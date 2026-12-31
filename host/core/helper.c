@@ -23,9 +23,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -35,6 +38,10 @@
 #endif
 
 extern char **environ;
+
+enum { ROP_DIR, ROP_FILE, ROP_BIND, ROP_DEV, ROP_LINK };
+#define ROOT_OPS_MAX 192
+#define ROOT_BUF     32768
 
 struct um_helper {
 	struct um_helper_cfg cfg;
@@ -52,10 +59,17 @@ struct um_helper {
 	pthread_cond_t cv;
 	int spawned, spawn_err;
 	const char *spawn_why;
+	/* cfg->root: the plan build_root makes in the parent; the child only runs it (raw syscalls, no allocation) */
+	struct root_op { int kind; unsigned long flags; const char *src, *dst; } rops[ROOT_OPS_MAX];
+	int nrops, nbinds, ndevs;
+	const char *rbase;          /* where the root tmpfs is mounted in the child's own mount namespace */
+	char rbuf[ROOT_BUF];
+	size_t roff;
+	char rmissing[512];         /* ro entries left out (logged) */
 };
 
 /* ---------------- child (after vfork: no libc state changes, only syscalls) ---------------- */
-struct child_report { int ns_ok; int stage; int err; };
+struct child_report { int ns_ok; int stage; int err; int op; }; /* op: the failing root step (-1: none) */
 
 static void child_fail(int sp, struct child_report *r, int stage)
 {
@@ -84,9 +98,63 @@ static int child_write_file_ok(const char *path, const char *s)
 	return n == (ssize_t)strlen(s) ? 0 : -1;
 }
 
+/* cfg->root, in the child's own mount namespace: run the parent's plan (build_root), then pivot_root into it.
+   op -1 .. -5: the steps around the plan (private, tmpfs, chdir, pivot_root, detach + read-only root). Every step
+   that fails ends the child here (child_fail: _exit before execve), so the device never runs with a partial root. */
+static void child_root(const struct um_helper *h, int sp, struct child_report *r)
+{
+	r->op = -1;
+	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL))
+		child_fail(sp, r, 8);
+	r->op = -2;
+	if (mount("tmpfs", h->rbase, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "size=1m,nr_inodes=4096,mode=0755"))
+		child_fail(sp, r, 8);
+	for (int i = 0; i < h->nrops; i++) {
+		const struct root_op *o = &h->rops[i];
+		r->op = i;
+		int fd;
+		switch (o->kind) {
+		case ROP_DIR:
+			if (mkdir(o->dst, 0755) && errno != EEXIST)
+				child_fail(sp, r, 8);
+			break;
+		case ROP_FILE:
+			if ((fd = open(o->dst, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644)) < 0)
+				child_fail(sp, r, 8);
+			close(fd);
+			break;
+		case ROP_BIND: /* read-only; the source mount's locked flags (o->flags) must be kept on the remount */
+			if (mount(o->src, o->dst, NULL, MS_BIND | MS_REC, NULL) ||
+			    mount(NULL, o->dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV | o->flags, NULL))
+				child_fail(sp, r, 8);
+			break;
+		case ROP_DEV: /* one character device, read-write, never a directory */
+			if (mount(o->src, o->dst, NULL, MS_BIND, NULL) ||
+			    mount(NULL, o->dst, NULL, MS_REMOUNT | MS_BIND | MS_NOSUID | MS_NOEXEC | o->flags, NULL))
+				child_fail(sp, r, 8);
+			break;
+		case ROP_LINK:
+			if (symlink(o->src, o->dst))
+				child_fail(sp, r, 8);
+			break;
+		}
+	}
+	r->op = -3;
+	if (chdir(h->rbase))
+		child_fail(sp, r, 8);
+	r->op = -4;
+	if (syscall(SYS_pivot_root, ".", "."))
+		child_fail(sp, r, 8);
+	r->op = -5;
+	if (umount2(".", MNT_DETACH) || chdir("/") ||
+	    mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL))
+		child_fail(sp, r, 8);
+	r->op = -1;
+}
+
 static void child_main(struct um_helper *h, pid_t parent)
 {
-	struct child_report r = { 0, 0, 0 };
+	struct child_report r = { 0, 0, 0, -1 };
 	int sp = h->status_pipe[1]; /* never write to *h here: it is the parent's memory (vfork) */
 	/* 1. fixed fd layout: dup every source above the layout first (dup2 onto the same number would keep CLOEXEC) */
 	int n = UM_HELPER_FD_FIRST + h->cfg.nfds;
@@ -152,9 +220,12 @@ static void child_main(struct um_helper *h, pid_t parent)
 		          !child_write_file_ok("/proc/self/gid_map", h->gidmap);
 		if (!r.ns_ok)
 			child_fail(sp, &r, 6);
-	} else if (h->cfg.require_ns) {
+	} else if (h->cfg.require_ns || h->cfg.root) {
 		child_fail(sp, &r, 6);
 	}
+	/* 6. the minimal root (cfg->root): only the planned files exist from here on */
+	if (h->cfg.root)
+		child_root(h, sp, &r);
 	(void)!write(sp, &r, sizeof(r)); /* ns result; execve closes the pipe */
 	execve(h->path, h->argv, h->envp);
 	child_fail(sp, &r, 7);
@@ -164,8 +235,8 @@ static void child_main(struct um_helper *h, pid_t parent)
 static const char *stage_name(int s)
 {
 	static const char *const n[] = { "?", "fd dup", "fd layout", "close_range", "pdeathsig", "rlimit",
-	                                 "namespaces (user+net+ipc+mount)", "execve" };
-	return s > 0 && s < 8 ? n[s] : n[0];
+	                                 "namespaces (user+net+ipc+mount)", "execve", "minimal root" };
+	return s > 0 && s < 9 ? n[s] : n[0];
 }
 
 static int env_key_in(const char *kv, const char *const *list)
@@ -247,6 +318,221 @@ static int build_exec(struct um_helper *h)
 	return 0;
 }
 
+/* ---------------- cfg->root: the plan (parent side) ---------------- */
+static const char *rstr(struct um_helper *h, const char *a, const char *b)
+{
+	const size_t la = strlen(a), lb = b ? strlen(b) : 0;
+	if (h->roff + la + lb + 1 > sizeof(h->rbuf))
+		return NULL;
+	char *d = h->rbuf + h->roff;
+	memcpy(d, a, la);
+	if (lb)
+		memcpy(d + la, b, lb);
+	d[la + lb] = 0;
+	h->roff += la + lb + 1;
+	return d;
+}
+
+/* pass 1 keeps the path inside the new root in dst; build_root prefixes the base once it is chosen */
+static int rop(struct um_helper *h, int kind, unsigned long flags, const char *src, const char *rel)
+{
+	for (int i = 0; i < h->nrops; i++) {
+		const struct root_op *o = &h->rops[i];
+		if (strcmp(o->dst, rel))
+			continue;
+		if (o->kind == kind && (kind == ROP_DIR || kind == ROP_FILE))
+			return 0;                   /* the same directory or mount-point file again */
+		if (o->kind == kind && (kind == ROP_BIND || kind == ROP_DEV) && !strcmp(o->src, src))
+			return 0;                   /* two entries resolving to one path */
+		if ((kind == ROP_BIND && (o->kind == ROP_DIR || o->kind == ROP_FILE)) || (kind == ROP_DEV && o->kind == ROP_FILE))
+			continue;                   /* its own mount point */
+		return -EEXIST;                 /* two different things at one path */
+	}
+	if (h->nrops >= ROOT_OPS_MAX)
+		return -E2BIG;
+	struct root_op *o = &h->rops[h->nrops++];
+	o->kind = kind;
+	o->flags = flags;
+	o->src = src;
+	o->dst = rel;
+	return 0;
+}
+
+/* the directories leading to rel (not rel itself) */
+static int rdirs(struct um_helper *h, const char *rel)
+{
+	char b[4096];
+	snprintf(b, sizeof(b), "%s", rel);
+	for (char *p = b + 1; (p = strchr(p, '/')); p++) {
+		*p = 0;
+		const char *d = rstr(h, b, NULL);
+		int r = d ? rop(h, ROP_DIR, 0, NULL, d) : -E2BIG;
+		*p = '/';
+		if (r)
+			return r;
+	}
+	return 0;
+}
+
+/* the source mount's flags a bind remount inside a user namespace must keep (they are locked) */
+static unsigned long locked_flags(const char *path)
+{
+	struct statvfs v;
+	if (statvfs(path, &v))
+		return 0;
+	unsigned long f = 0;
+	if (v.f_flag & ST_RDONLY)
+		f |= MS_RDONLY;
+	if (v.f_flag & ST_NOSUID)
+		f |= MS_NOSUID;
+	if (v.f_flag & ST_NODEV)
+		f |= MS_NODEV;
+	if (v.f_flag & ST_NOEXEC)
+		f |= MS_NOEXEC;
+	return f;              /* no atime flag: a bind remount then keeps the source's atime flags (locked too) */
+}
+
+static void rmiss(struct um_helper *h, const char *path)
+{
+	size_t n = strlen(h->rmissing);
+	snprintf(h->rmissing + n, sizeof(h->rmissing) - n, "%s%s", n ? ", " : "", path);
+}
+
+/* a read-only entry: a symlink as itself (at its directory's resolved path), else a directory or regular file bound at
+   its resolved path. link_only: a symlink or nothing (never a bind). */
+static int root_ro(struct um_helper *h, const char *e, int link_only)
+{
+	struct stat st;
+	char real[4096];
+	if (e[0] != '/' || !strcmp(e, "/"))
+		return -EINVAL;
+	if (lstat(e, &st)) {
+		rmiss(h, e);
+		return 0;
+	}
+	if (S_ISLNK(st.st_mode)) {
+		char t[4096], dir[4096];
+		ssize_t n = readlink(e, t, sizeof(t) - 1);
+		const char *sl = strrchr(e, '/');
+		if (n <= 0 || !sl[1])
+			return -EINVAL;
+		t[n] = 0;
+		snprintf(dir, sizeof(dir), "%.*s", (int)(sl - e), e);
+		if (!realpath(dir[0] ? dir : "/", real))
+			return -EINVAL;
+		const char *ts = rstr(h, t, NULL), *rel = rstr(h, strcmp(real, "/") ? real : "", sl);
+		int r = ts && rel ? rdirs(h, rel) : -E2BIG;
+		return r ? r : rop(h, ROP_LINK, 0, ts, rel);
+	}
+	if (link_only)
+		return 0;
+	if (!realpath(e, real) || !strcmp(real, "/") || stat(real, &st))
+		return -EINVAL;
+	if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) {
+		rmiss(h, e);                    /* neither: left out, named */
+		return 0;
+	}
+	const char *src = rstr(h, real, NULL);
+	int r = src ? rdirs(h, src) : -E2BIG;
+	if (!r)
+		r = rop(h, S_ISDIR(st.st_mode) ? ROP_DIR : ROP_FILE, 0, NULL, src);
+	if (!r)
+		r = rop(h, ROP_BIND, locked_flags(real), src, src);
+	if (!r)
+		h->nbinds++;
+	return r;
+}
+
+static int root_dev(struct um_helper *h, const char *e)
+{
+	struct stat st;
+	char real[4096];
+	if (e[0] != '/' || !realpath(e, real) || stat(real, &st))
+		return -ENOENT;
+	if (!S_ISCHR(st.st_mode))
+		return -ENODEV;                 /* never a directory, a file or a block device */
+	const char *src = rstr(h, real, NULL);
+	int r = src ? rdirs(h, src) : -E2BIG;
+	if (!r)
+		r = rop(h, ROP_FILE, 0, NULL, src);
+	if (!r)
+		r = rop(h, ROP_DEV, locked_flags(real), src, src);
+	return r;
+}
+
+/* the plan for cfg->root; h->path becomes the executable's resolved path (bound at the same path inside) */
+static int build_root(struct um_helper *h, const char **why)
+{
+	const struct um_helper_root *rt = h->cfg.root;
+	int nro = 0, ndev = 0, nl = 0, r;
+	for (const char *const *p = rt->ro; p && *p; p++)
+		nro++;
+	for (const char *const *p = rt->links; p && *p; p++)
+		nl++;
+	for (const char *const *p = rt->dev; p && *p; p++)
+		ndev++;
+	*why = "minimal root: too many entries";
+	if (nro > UM_HELPER_ROOT_MAX_RO || ndev > UM_HELPER_ROOT_MAX_DEV || nl > UM_HELPER_ROOT_MAX_RO)
+		return -E2BIG;
+	char real[4096];
+	*why = "minimal root: executable path";
+	if (!realpath(h->path, real))
+		return -errno;
+	snprintf(h->path, sizeof(h->path), "%s", real);
+	const char *exe = rstr(h, real, NULL);
+	if (!exe || (r = rdirs(h, exe)) || (r = rop(h, ROP_FILE, 0, NULL, exe)) ||
+	    (r = rop(h, ROP_BIND, locked_flags(real), exe, exe)))
+		return exe ? r : -E2BIG;
+	*why = "minimal root: a read-only entry (relative, \"/\", or two kinds at one path)";
+	for (const char *const *p = rt->ro; p && *p; p++)
+		if ((r = root_ro(h, *p, 0)))
+			return r;
+	for (const char *const *p = rt->links; p && *p; p++)
+		if ((r = root_ro(h, *p, 1)))
+			return r;
+	*why = "minimal root: a device entry is missing or not a character device";
+	if ((r = root_dev(h, "/dev/null")))
+		return r;
+	for (const char *const *p = rt->dev; p && *p; p++, h->ndevs++)
+		if ((r = root_dev(h, *p)))
+			return r;
+	/* the base: an existing directory of the host's tree, hidden only inside the child's own mount namespace, with
+	   no source under it (the tmpfs would hide it) */
+	static const char *const bases[] = { "/mnt", "/media", "/srv", "/opt", "/run", "/tmp", NULL };
+	h->rbase = NULL;
+	for (int b = 0; bases[b] && !h->rbase; b++) {
+		struct stat st;
+		if (lstat(bases[b], &st) || !S_ISDIR(st.st_mode))
+			continue;
+		const size_t l = strlen(bases[b]);
+		int clash = 0;
+		for (int i = 0; i < h->nrops; i++) {
+			const char *s = h->rops[i].src;
+			if ((h->rops[i].kind == ROP_BIND || h->rops[i].kind == ROP_DEV) &&
+			    !strncmp(s, bases[b], l) &&
+			    (s[l] == '/' || !s[l]))
+				clash = 1;
+		}
+		if (!clash)
+			h->rbase = bases[b];
+	}
+	*why = "minimal root: no directory to mount it on";
+	if (!h->rbase)
+		return -ENOENT;
+	*why = "minimal root: plan too large";
+	for (int i = 0; i < h->nrops; i++)
+		if (!(h->rops[i].dst = rstr(h, h->rbase, h->rops[i].dst)))
+			return -E2BIG;
+	*why = NULL;
+	return 0;
+}
+
+static const char *rop_name(int k)
+{
+	static const char *const n[] = { "mkdir", "create", "bind read-only", "bind device", "symlink" };
+	return k >= 0 && k < 5 ? n[k] : "?";
+}
+
 static void spawn_done(struct um_helper *h, int err, const char *why)
 {
 	pthread_mutex_lock(&h->mu);
@@ -319,6 +605,16 @@ static void *sup_main(void *arg)
 		h->isolated = r[0].ns_ok;
 	if (n == (ssize_t)sizeof(r) || (n == (ssize_t)sizeof(r[0]) && r[0].stage)) {
 		struct child_report *f = n == (ssize_t)sizeof(r) ? &r[1] : &r[0];
+		if (f->stage == 8) {
+			static const char *const step[] = { "", "make mounts private", "mount the tmpfs", "chdir",
+			                                    "pivot_root", "detach the old root / read-only root" };
+			if (f->op >= 0 && f->op < h->nrops)
+				um_log("%s: minimal root: %s %s failed: errno %d", h->name, rop_name(h->rops[f->op].kind),
+				       h->rops[f->op].dst + strlen(h->rbase), f->err);
+			else
+				um_log("%s: minimal root: %s failed: errno %d", h->name, step[f->op <= -1 && f->op >= -5 ? -f->op : 0],
+				       f->err);
+		}
 		while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
 			;
 		spawn_done(h, -(f->err ? f->err : EIO), stage_name(f->stage));
@@ -434,6 +730,15 @@ int um_helper_spawn(const struct um_helper_cfg *cfg, struct um_helper **out, con
 		*why = r == -E2BIG ? "environment too large" : "helper executable not found (or not executable)";
 		goto fail;
 	}
+	/* the uid map is the identity, so a uid 0 helper would keep its capabilities in its own user namespace
+	   after execve, could remount the binds writable and, as real uid 0, write to the host's libraries */
+	if (cfg->root && (getuid() == 0 || geteuid() == 0)) {
+		r = -EPERM;
+		*why = "minimal root: refused when the runtime runs as root";
+		goto fail;
+	}
+	if (cfg->root && (r = build_root(h, why)) < 0)
+		goto fail;
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) ||
 	    (h->devnull = open("/dev/null", O_RDWR | O_CLOEXEC)) < 0 || pipe2(h->status_pipe, O_CLOEXEC)) {
 		r = -errno;
@@ -454,6 +759,7 @@ int um_helper_spawn(const struct um_helper_cfg *cfg, struct um_helper **out, con
 	pthread_mutex_unlock(&h->mu);
 	close(h->ctl_child);
 	h->ctl_child = -1;
+	h->cfg.root = NULL;     /* the caller's (often its stack); the child has run the plan, nothing reads it later */
 	if (h->spawn_err) {
 		r = h->spawn_err;
 		*why = h->spawn_why;
@@ -463,6 +769,10 @@ int um_helper_spawn(const struct um_helper_cfg *cfg, struct um_helper **out, con
 	um_log("%s: pid %d, %s, %s%s", h->name, (int)h->pid, h->path,
 	       h->isolated ? "own user+net+ipc+mount namespaces" : "NOT isolated (unshare refused)",
 	       cfg->rlimit_data ? "" : ", no RLIMIT_DATA");
+	if (h->nrops)
+		um_log("%s: minimal root: the executable, %d read-only entries, /dev/null and %d device(s), RLIMIT_NOFILE %u; "
+		       "left out (not on this host): %s", h->name, h->nbinds, h->ndevs,
+		       cfg->rlimit_nofile ? cfg->rlimit_nofile : 64, h->rmissing[0] ? h->rmissing : "none");
 	live_set(h, 1);
 	*out = h;
 	return 0;

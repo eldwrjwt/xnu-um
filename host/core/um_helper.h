@@ -26,6 +26,30 @@
 #define UM_HELPER_MAX_FDS  4
 #define UM_HELPER_MSG_MAX  65536  /* largest control message either side sends */
 
+/* Optional minimal root (the PCI slot's device process; NULL in cfg->root: the helper sees the host's files as
+   before).
+   In the child, after the namespaces: the mounts are made private, a 1 MiB tmpfs (nosuid, nodev, noexec) becomes the
+   new root (pivot_root, the old one detached), and only these exist in it:
+     - the executable (cfg path, resolved), bound read-only at its resolved path;
+     - each ro[] entry that exists: a directory or regular file bound read-only (nosuid, nodev) at its resolved path,
+       or, when the entry itself is a symlink (merged /usr: /lib64 -> usr/lib64), the same symlink (at its resolved
+       directory);
+     - each links[] entry only when it is a symlink on the host (/lib on merged /usr); a real directory there is
+       never bound through this list;
+     - /dev/null, and each dev[] entry (a character device; the caller checks which kind), bound at its path with
+       nosuid and noexec, read-write;
+   then the root tmpfs is remounted read-only. No /proc, /sys, /tmp, /home, and nothing writable but the devices.
+   Entries that do not exist are left out and named in one log line (never replaced by a wider bind). Fails closed:
+   any mount step failing, or the switch of the root, ends the child before execve and fails the spawn. Refused
+   (-EPERM) when the runtime runs as uid 0: with the identity uid map the helper would keep its capabilities. */
+#define UM_HELPER_ROOT_MAX_RO  16
+#define UM_HELPER_ROOT_MAX_DEV 2
+struct um_helper_root {
+	const char *const *ro;        /* NULL-terminated, absolute paths, at most UM_HELPER_ROOT_MAX_RO */
+	const char *const *dev;       /* NULL-terminated, absolute paths, at most UM_HELPER_ROOT_MAX_DEV, may be NULL */
+	const char *const *links;     /* NULL-terminated, absolute paths, at most UM_HELPER_ROOT_MAX_RO, may be NULL */
+};
+
 struct um_helper_cfg {
 	const char *name;             /* argv[0] and log prefix, e.g. "test-helper-probe" */
 	const char *path;             /* NULL: $XNU_UM_<NAME>_PATH (name without "xnu-um-", upper case, '-' -> '_'),
@@ -42,6 +66,8 @@ struct um_helper_cfg {
 	uint32_t rlimit_nofile;       /* 0: 64 */
 	int oom_score_adj;            /* written to the helper's oom_score_adj (1..1000; raising needs no privilege) */
 	int require_ns;               /* 1: fail if the user+net+ipc+mount namespaces cannot be created */
+	const struct um_helper_root *root; /* NULL: none; else the minimal root above (needs the namespaces: implies
+	                                 require_ns) */
 	/* callbacks run on the helper's supervisor thread (never a vCPU) */
 	void (*on_event)(void *ctx, uint64_t count);  /* watch_fd became readable; count = the eventfd value read */
 	void (*on_msg)(void *ctx, const void *buf, size_t len, const int *fds, int nfds); /* fds are closed after */
