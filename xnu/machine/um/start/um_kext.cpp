@@ -51,7 +51,7 @@ static bool             um_prelink_built;
 static uint32_t         um_nkexts_accepted;
 
 /*
- * P-K1 / P-G5 handoff (include/um/PROPOSALS.md). The runtime agent's host loader (host/loader/kext.h) passes
+ * Handoff of the kexts. The host loader (host/loader/kext.h) passes
  * the kernel VA of this table in the boot table (kext_info). Its prelink XML is the source of truth here: Apple's
  * kernel-collection __PRELINK_INFO form, cut down to the kexts the host linked or mapped (KC fileset entries
  * re-bound by name, or our own kexts linked kxld-style), with run addresses in the kext basement. An optional

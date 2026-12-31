@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Copyright (c) 2026 xnu-um contributors.
 #
-# kext-publish.sh: publish one of our own built kexts at the shared location build/kexts/ (PROPOSALS.md P-B4).
+# kext-publish.sh: publish one of our own built kexts at the shared location build/kexts/.
 #
 #   tools/kext-publish.sh SRC.kext [NAME]      NAME defaults to the basename of SRC without .kext
 #
@@ -14,7 +14,7 @@
 #   see either the old or the new bundle, never a half-written one.
 # - Keeps every version. Versions older than the newest 3 are only listed, as cleanup candidates (AGENTS.md: no
 #   deletion from scripts). A VM that has started never needs them again: the host maps a snapshot of each
-#   kext executable from scratch/imgcache (host/README.md "Snapshot cache").
+#   kext executable from scratch/imgcache (host/README.md "The loader").
 # Only our own kexts (drivers/...) go here, never Apple binaries.
 set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd)

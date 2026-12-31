@@ -1,6 +1,6 @@
 /*
- * UMSMC.kext: a virtual Apple SMC for xnu-um, the equivalent of QEMU's isa-applesmc device (include/um/PROPOSALS.md
- * P-SMC1..3). Its one client is Apple's own Dont Steal Mac OS X.kext (boot KC), which looks up
+ * UMSMC.kext: a virtual Apple SMC for xnu-um, the equivalent of QEMU's isa-applesmc device (docs/drivers.md,
+ * "SMC"). Its one client is Apple's own Dont Steal Mac OS X.kext (boot KC), which looks up
  * serviceMatching("AppleSMC"), casts the service to AppleSMCFamily and reads the keys OSK0/OSK1 with smcReadKey
  * (vtable slot 268, which calls smcReadKeyWithSMC). With the user's own keys it then registers the kernel's
  * dsmos_page_transform hook, as on a Mac.

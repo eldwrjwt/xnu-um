@@ -5,7 +5,7 @@
 # where one vCPU took < 10% of the irq batches of the reference vCPU: the busiest vCPU other than vCPU 0 when the
 # boot has 3+ vCPUs (vCPU 0 also takes the device interrupts), else vCPU 0. Over 1321 boot logs (2026-12-23..26) the
 # ratio has a gap between 10% and 15%: the 22 boots below it are boots where one vCPU stopped taking work (all but
-# three already from the start of boot: kfaults 0-18 against 100-900 for a working vCPU). See host/STATUS.md.
+# three already from the start of boot: kfaults 0-18 against 100-900 for a working vCPU). See docs/known-issues.md.
 #
 # Output per log: "OK" or "DEAD-VCPU", the ratio, and v<N>:<irq batches>/<kfaults>/<kick signals> for each vCPU.
 # A log without 2+ vCPU exit lines prints "NO-EXIT-LINES" (1-vCPU boot, or the host did not reach its exit).

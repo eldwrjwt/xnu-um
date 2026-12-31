@@ -1,5 +1,5 @@
 /*
- * xnu-um wrapper TU (scratch nthreads, shape B B0 PROTOTYPE; DESIGN-B.md §4): unmodified libkern/os/log_queue.c plus
+ * xnu-um wrapper TU (part of the um_shape_b prototype): unmodified libkern/os/log_queue.c plus
  * um_lq_trim_cpu(): returns a never-booted slot's extra oslog queue memory (all but the LQ_MIN_ALLOCATED_LM_SLOTS
  * buffers that log_queue_init_memory gave every per-CPU queue at boot: 7 x 32 KiB by default). The queue keeps its
  * lq_cnt_mem_max, so it grows again on demand (log_queue_needs_memory -> thread call) if a slot ever logs into it

@@ -226,7 +226,7 @@ static void pages_unmap(struct umdisp_dev *d)
 }
 
 /*
- * Zero-copy view of a page list (DISPLAYPIPE.md section 9, the F1 prerequisite): reserve one VA run and MAP_FIXED each
+ * Zero-copy view of a page list: reserve one VA run and MAP_FIXED each
  * segment over it, read-only and shared, from the RAM memfd or the GPU memfd, so the sinks read the guest's pages in
  * place. Needs page-aligned pa and lengths (the last used segment may end mid-page). The mapping is kept and reused
  * while the guest's list (count, contents, size) is unchanged: a flip between the same buffers costs one memcmp.

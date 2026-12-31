@@ -220,7 +220,7 @@ um_slide_count_page(void)
  * mapping's file offset and size, the slide and the page size. On a hit the host returns a read-only DAX-window
  * range that already holds the slid pages; the pager maps those instead of sliding. On a miss the pager slides
  * into its own window run as without sharing.
- * A hit skips only the slide (STATUS.md, P-PERF5 b strict): each source cache page is still faulted in and checked
+ * A hit skips only the slide: each source cache page is still faulted in and checked
  * (vm_page_validate_cs_mapped in um_srp_window_page) exactly as without sharing, a failure is handled the same way,
  * and the private page gets the bits of that check; then the host's slid page is entered instead of a slid copy.
  * Only for mappings that cannot be executable: an executable (or possibly executable) mapping is refused here and

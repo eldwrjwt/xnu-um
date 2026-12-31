@@ -38,7 +38,7 @@ password the way dslocal stores one:
   iterations, 128 bytes), salt (32 random bytes), iterations}}) and `passwd` "********", the format opendirectoryd
   writes itself. Written offline because the stock setters fail under xnu-um: `dscl . -passwd` takes opendirectoryd's
   change-password path, which verifies an old password the record does not have ("no ShadowHash data"), and
-  `sysadminctl -addUser` hits a kernel fault (STATUS.md). The build boot checks the result with stock
+  `sysadminctl -addUser` hits a kernel fault here. The build boot checks the result with stock
   `dscl . -authonly user ''`.
 - collect: after the build boot ran stock `sysadminctl -autologin set -userName user -password ''` (loginwindow's
   SessionAgent writes /etc/kcpassword; sysadminctl sets autoLoginUser), COLLECT is copied from UPPER into LAYER.

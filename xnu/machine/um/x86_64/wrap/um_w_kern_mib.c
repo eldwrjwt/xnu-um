@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64 wrapper TU (scratch nthreads, shape B B1 PROTOTYPE; DESIGN-B.md §11 B1 entry criterion 2): unmodified
+ * xnu-um x86_64 wrapper TU (part of the um_shape_b prototype): unmodified
  * bsd/kern/kern_mib.c whose hw.cacheconfig (CPUs sharing each cache level; x86: ml_cpu_cache_sharing) is capped at the
  * host allowance at level >= 2, like hw.ncpu: the kernel's topology has K slot threads in one package, userland sees
  * the allowance. Off and level 1: the stock values. Replaces kern_mib.o (auto-exclusion: same symbols).

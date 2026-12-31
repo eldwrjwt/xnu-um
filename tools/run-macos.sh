@@ -6,19 +6,19 @@
 #
 #   tools/bootslot.sh tools/run-macos.sh [--log FILE] [EXTRA BOOT-ARGS...]
 #
-# Always start it through tools/bootslot.sh (AGENTS.md "Memory": at most 2 boots machine-wide). The container is
+# Always start it through tools/bootslot.sh (AGENTS.md "Host resources"). The container is
 # named $CNAME [xnu-um-run-<run root name>-<pid>].
 #
 # Runs inside the xnu-um-dev image as the calling user (docker -u). The root is the writable run root built by
 # `tools/macos-root/mkroot.sh layout` (a reflink clone of the pristine export plus System/Library/dyld and
-# hostfs.fs; see tools/macos-root/STATUS.md). The pristine export ($M/root) is never mounted or written.
+# hostfs.fs; see docs/macos-root.md). The pristine export ($M/root) is never mounted or written.
 #
 # Environment (defaults in brackets):
 #   M        macOS work dir outside the repo        [macos26 beside this repo]
 #   RUN=NAME the per-agent root, the default way to boot: an overlay root named NAME (= OVL=NAME below) [default]
 #            (P-MR4: no clone, one shared page cache; was a reflink clone $M/run/NAME before 22 Dec)
 #   RUNROOT  a classic hostfs root directory instead (e.g. an existing clone $M/run/<task>); set it explicitly
-#   OVL=NAME same as RUN=NAME (P-MR4, include/um/PROPOSALS.md): no clone. The container mounts a Linux overlayfs
+#   OVL=NAME same as RUN=NAME (docs/macos-root.md "Layers"): no clone. The container mounts a Linux overlayfs
 #            (unprivileged, tools/macos-root/ovl-exec.sh): lower = $OVL_LAYER [$M/layer/xnu-um, from
 #            `mkroot.sh layer`] over the pristine $M/root, shared read-only by all runs (one host page cache);
 #            upper/work = $M/ovl/NAME (created empty on first use; the guest's writes, copy-up on first write).
@@ -41,7 +41,7 @@
 #            text boots and is capped at the CPUs available).
 #            An explicit SKAS_SPIN / SKAS_SSPIN still wins. Unknown modes are refused.
 #   SKAS_RUN | XNU_UM_SKAS_RUN   the SKAS run engine [ring]: ring = `--skas run=ring,spin=$SKAS_SPIN,sspin=$SKAS_SSPIN`
-#            (P-S7, host/skas/README.md "Ring mode": no ptrace stop per syscall; spin/sspin in ns [5000 5000]);
+#            (host/user/skas/README.md: no ptrace stop per syscall; spin/sspin in ns [5000 5000]);
 #            ptrace = `--skas run=ptrace`, the engine's own default before 23 Dec. SKAS_OPTS=k=v,... adds more --skas
 #            keys (fault=, mm=, spawn=, pool=, check=). The host falls back to ptrace by itself without user FSGSBASE
 #   MEM CPUS                                        [1G 2; MEM 2G with SHELL=1 or KC_SYS=1; CPUS 3 with GUI=1]
@@ -109,7 +109,7 @@
 #
 #   KC       [1, the default since kernel k38] the host loads the real AppleImage4 / AMFI / Sandbox / ... (the KEXTS
 #            list + OSBundleLibraries closure) from $M/root/System/Library/KernelCollections/BootKernelExtensions.kc
-#            with --kc-boot (host/README.md "Apple kernel collections"; host/BOOTLOG.md "real macOS" step 13). The KC
+#            with --kc-boot (host/README.md "The loader"). The KC
 #            is read from the pristine export (read-only), not from the run root. Needs a kernel with the hostfs root
 #            IOMedia (k38: the codesign agent's rootmedia shim; P-CS1), or every /dev open fails with EIO under the
 #            real Sandbox. KC=0 opts out (the kernel's stand-ins then act; the stand-in boot-args such as
@@ -228,7 +228,7 @@
 #            (12 or more hex digits, of Info.plist + executable: the suffix kext-publish.sh gives). Every boot log starts
 #            with "run-macos: id ..." lines: sha256 of the kernel, the host (and what a wrapper execs) and each such kext
 #   KEXT_BUNDLES="a.kext b.kext"  our own kexts (host paths under $K, e.g. drivers/UMNet/.../UMNet.kext), each as
-#            --kext-bundle (host/README.md "Loose kext bundles"). Implies --kc-boot (and --kc unless KC_SYS=0, needed
+#            --kext-bundle (host/README.md "The loader"). Implies --kc-boot (and --kc unless KC_SYS=0, needed
 #            for IOGraphicsFamily) for the families they link against; with KC=0 only the bundles' OSBundleLibraries
 #            closure is loaded from the KCs, not the KEXTS list (Sandbox etc.)
 #   KEXT_REPORT=-  add --kext-report - (link report on stderr, i.e. in the log)
@@ -266,11 +266,11 @@
 #            Default TMO is 0 (no timeout) in this mode. SHELL_USER=NAME: the shell runs as NAME, as for CMD_USER.
 # Without CMD/SHELL=1 both jobs are rewritten with Disabled=true if a previous run installed them.
 #
-# Boot-args (each one is needed for the current bring-up; host/BOOTLOG.md "real macOS" steps 1-9):
+# Boot-args (each one is needed today):
 #   -v                        verbose boot: kernel printf and launchd's boot-task output reach the console.
 #   debug=0x14e               osfmk/kern/debug.h: DB_PRT 0x2 (panic print to serial) | DB_NMI 0x4 | DB_KPRT 0x8
 #                             (kprintf to the console) | DB_ARP 0x40 | 0x100 (obsolete DB_LOG_PI_SCRN); the flag
-#                             set every xnu-um boot in host/BOOTLOG.md uses.
+#                             set every xnu-um boot uses.
 #   serial=3                  SERIALMODE_OUTPUT|SERIALMODE_INPUT: serial console in and out, which is the host's
 #                             stdout/stdin on xnu-um.
 #   rd=hostfs                 root device: UMHostFS export 0. Without it the kernel waits for an IOMedia root.
@@ -283,7 +283,7 @@
 #   um_quarantine_stub=1      machine layer: a stand-in "Quarantine" MACF policy while the real Quarantine.kext is not
 #                             loaded (ignored when it is). Without it cfprefsd exits 254 in a loop (its
 #                             __mac_syscall("Quarantine", 0x57) gets ENOPOLICY) and every CFPreferences client,
-#                             e.g. sw_vers, hangs (host/BOOTLOG.md "real macOS" step 12).
+#                             e.g. sw_vers, hangs.
 #   panic_on_crash_disabled=1 stock XNU: do not panic when a launchd-critical daemon (e.g. applekeystored, which
 #                             aborts on the missing Sandbox policy) exits; for development boots until Sandbox.kext
 #                             loads (P-M8).
@@ -293,7 +293,7 @@
 #                                 like APFS on macOS. Not ro=1, because launchd remounts / rw (mount -P 2 runs
 #                                 hostfs.fs/Contents/Resources/mount_hostfs -o update) and the Data paths
 #                                 (/private, /Library, /Users, /System/Library/Caches, ...) are written during boot.
-#                                 sealed=1 (host/backends/hostfs.md "Sealed exports") keeps everything else
+#                                 sealed=1 (docs/hostfs.md "Safety") keeps everything else
 #                                 read-only, like the sealed system volume: mutations outside the directories
 #                                 carrying user.xnu-um.rw (every /usr/share/firmlinks target and System/Volumes/*
 #                                 except Preboot, set by tools/macos-root/mklayout.py) return EROFS.
@@ -309,8 +309,8 @@
 #   --hostfs root=$RUNROOT/private/var/db/dslocal,ci=1,id=2
 #                                 export 2 (P-H5): mount_hostfs mounts it at /private/var/db/dslocal next to the Data
 #                                 mount, as f_fstypename apfs from /dev/hostfs2, so opendirectoryd's SecureToken code
-#                                 finds an "APFS" volume there (on hostfs it SIGSEGVs after every successful local auth:
-#                                 tools/macos-root/STATUS.md "round 5"). After that mount dslocal is only reached through
+#                                 finds an "APFS" volume there (on hostfs it SIGSEGVs after every successful local
+#                                 auth). After that mount dslocal is only reached through
 #                                 it. A kernel or mount_hostfs without P-H5 leaves it unused. DSLOCAL=0 (or DATA=0) leaves it out
 #   XNU_UM_DUMP_ON_TERM=1         dump guest state when `timeout` terminates the run.
 #   --cap-add SYS_PTRACE --security-opt seccomp=unconfined   the SKAS userspace engine uses ptrace.
@@ -427,7 +427,7 @@ if [ "${OSK:-0}" = 1 ]; then
 fi
 if [ -z "${MEM:-}" ]; then MEM=1G; { [ "${SHELL:-}" = 1 ] || [ "${KC_SYS:-0}" = 1 ]; } && MEM=2G; fi
 if [ -z "${CPUS:-}" ]; then CPUS=2; [ "${XNU_UM_MODE:-}" = coloc ] && CPUS=4; [ "${GUI:-0}" = 1 ] && CPUS=3; fi   # P-PERF19; an explicit CPUS= wins
-# P-S7 ring mode by default (host/skas/README.md "Ring mode"); SKAS_RUN/XNU_UM_SKAS_RUN=ptrace switches back
+# P-S7 ring mode by default (host/user/skas/README.md); SKAS_RUN/XNU_UM_SKAS_RUN=ptrace switches back
 SKASRUN=${XNU_UM_SKAS_RUN:-${SKAS_RUN:-ring}}
 case "${XNU_UM_MODE:-ring}" in
 ring) ;;
@@ -719,8 +719,8 @@ if [ "${NET:-0}" = 1 ]; then
 	fi
 fi
 # LEAN=1 (default): the labels of tools/macos-root/lean-disabled.plist are merged into launchd's system-domain
-# disabled list: telemetry, update, iCloud/push/location and Apple-silicon-only daemons stay off (STATUS.md
-# "Startup"). LEAN=0 takes exactly those labels out again (also on a run booted with LEAN=1 before)
+# disabled list: telemetry, update, iCloud/push/location and Apple-silicon-only daemons stay off.
+# LEAN=0 takes exactly those labels out again (also on a run booted with LEAN=1 before)
 case "${LEAN:-1}" in 1) LEANM=on ;; 0) LEANM=off ;; *) echo "run-macos: LEAN must be 0 or 1"; exit 1 ;; esac
 # LEAN_LIST=FILE (a plist under $K) replaces the list, for trying a new one; LEAN=0 with it takes out that file's labels
 LEANL=${LEAN_LIST:-$R/tools/macos-root/lean-disabled.plist}
@@ -780,7 +780,7 @@ if [ "$LEANM" = on ] && [ -z "${LEAN_LIST:-}" ] && [ "${AUTOLOGIN:-0}" = 1 ]; th
 fi
 # LEAN=1 in headless boots (GUI=0) also disables tools/macos-root/lean-headless.plist: corebrightnessd, which with no
 # display ran 14-18 CPU-s per 300 s and kept mds/loginwindow/launchd/logd busy (docker agent, 25 Dec: a settled
-# headless guest 13.2% -> 3.2% of one CPU with it booted out; scratch/docker/STATUS.md "idle split"). GUI=1 boots and
+# headless guest 13.2% -> 3.2% of one CPU with it booted out). GUI=1 boots and
 # LEAN=0 take it out again (a run root reused across modes); a LEAN_LIST A/B leaves it alone
 LHM=$LEANM; [ "${GUI:-0}" = 1 ] && LHM=off
 [ -z "${LEAN_LIST:-}" ] && mkcmd --lean "/k${R#"$K"}/tools/macos-root/lean-headless.plist" \
@@ -788,8 +788,8 @@ LHM=$LEANM; [ "${GUI:-0}" = 1 ] && LHM=off
 # LEAN=1, GUI=0 and no OSK=1: also tools/macos-root/lean-nodsmos.plist, mds and loginwindow. Their __TEXT is
 # DSMOS-encrypted (SG_PROTECTED_VERSION_1); without the DSMOS hook (OSK=1) the first fetch from it faults into the
 # apple-protect pager, which fails and retries every 10 ms in an uninterruptible wait (vm_apple_protect.c), forever:
-# two threads in U state (load average 2.0), ~0.8% of a CPU each, and `sample` on them hangs (docker agent, 25 Dec,
-# scratch/docker/STATUS.md "U state"). GUI=1, OSK=1 and LEAN=0 take them out again; a LEAN_LIST A/B leaves them alone
+# two threads in U state (load average 2.0), ~0.8% of a CPU each, and `sample` on them hangs (25 Dec).
+# GUI=1, OSK=1 and LEAN=0 take them out again; a LEAN_LIST A/B leaves them alone
 LNM=$LHM; [ "${OSK:-0}" = 1 ] && LNM=off
 [ -z "${LEAN_LIST:-}" ] && mkcmd --lean "/k${R#"$K"}/tools/macos-root/lean-nodsmos.plist" \
 	private/var/db/com.apple.xpc.launchd/disabled.plist $LNM
@@ -817,7 +817,7 @@ if [ "$KC" = 1 ] || [ -n "${KEXT_BUNDLES:-}" ]; then
 	# Read-only and mapped from the pristine export, so its pages are the host's shared page cache
 	[ "${KC_SYS:-}" != 0 ] && [ -f "$M/root/$KCD/SystemKernelExtensions.kc" ] && KCO="$KCO --kc $KCR/SystemKernelExtensions.kc"
 	KBSEEN=" "
-	for b in ${KEXT_BUNDLES:-}; do     # our own kexts (host/README.md "Loose kext bundles"); families come from the KCs
+	for b in ${KEXT_BUNDLES:-}; do     # our own kexts (host/README.md "The loader"); families come from the KCs
 		bp=$(realpath -e "$b" 2>/dev/null) && [ -d "$bp" ] || { echo "run-macos: KEXT_BUNDLES: $b: not a .kext directory"; exit 1; }
 		case "$KBSEEN" in *" $bp "*) continue ;; esac    # each bundle once (GUI=1, NET=1, OSK=1 and KEXT_BUNDLES may overlap)
 		KBSEEN="$KBSEEN$bp "
@@ -1072,7 +1072,7 @@ export XNU_UM_MKCMD_IN
 DI=()        # SHELL=1: the guest console reads the host's stdin
 if [ "$ISHELL" = 1 ]; then DI=(-i); [ -t 0 ] && DI+=(-t); fi
 echo "run-macos: root ${OVL:+overlay $OVL = $OD over $MNTL}$RUNROOT ($HOPT${HDATA:+; Data: export 1}${HDSL:+; dslocal: export 2}), host $HOSTBIN $SKASO, kernel $KERNEL${KCO:+ $KCO}${NETO:+ $NETO}${GPUO:+ $GPUO}${SMCO:+ $SMCO}, boot-args: $BAE" >&2
-# Hard cgroup memory cap (coordinator rule, AGENTS.md "Memory"): guest RAM + 1024 MiB host overhead, or + 1536 MiB for
+# Hard cgroup memory cap (AGENTS.md "Host resources"): guest RAM + 1024 MiB host overhead, or + 1536 MiB for
 # a logged-in session (GUI=1 AUTOLOGIN=1), at least XNU_UM_JOB_MB (set by tools/bootslot.sh). Sized from cgroup
 # samples on the P-PT1 host (23 Dec 18:00, MEM=1G, k97, fresh uppers): a GUI=1 login-window boot peaks at
 # 1522/1565 MiB (memory.peak), so MEM+1024 is peak + 31%. A logged-in session's working set (anon + kernel + shmem +

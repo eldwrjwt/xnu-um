@@ -9,7 +9,7 @@
 # A job starts only when (used + estimate) <= 80% of MemTotal, where used = MemTotal - MemAvailable,
 # plus what running guests are still expected to grow by and jobs admitted in the last 30 s (see fits),
 # and at most $SLOTS jobs hold a slot at once. flock-based, so a crashed holder frees its slot.
-# Docker containers you start inside must also carry a hard cap: --memory=${XNU_UM_JOB_MB}m (see AGENTS.md).
+# Docker containers you start inside must also carry a hard cap: --memory=${XNU_UM_JOB_MB}m (AGENTS.md "Host resources").
 set -u
 SLOTS=${XNU_UM_BOOT_SLOTS:-3}
 # Default estimate = the container cap run-macos.sh will apply: MEM + 1024; GUI=1 AUTOLOGIN=1: MEM + 2048, or

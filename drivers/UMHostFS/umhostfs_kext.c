@@ -1,6 +1,6 @@
 /*
  * UMHostFS: kext entry points (only for the kext build; the static kernel build calls
- * umhostfs_boot_init() directly, see INTEGRATION.md).
+ * umhostfs_boot_init() directly from bsd_init).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd   (xnu/build/um-cc.py: compile with the flags of XNU's own bsd objects)

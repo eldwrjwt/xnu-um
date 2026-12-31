@@ -1,5 +1,5 @@
 /*
- * xnu-um host: virtual Apple SMC key table (see smc.h; include/um/PROPOSALS.md P-SMC1..3).
+ * xnu-um host: virtual Apple SMC key table (see smc.h).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
