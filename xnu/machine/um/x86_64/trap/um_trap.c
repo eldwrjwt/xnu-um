@@ -1023,6 +1023,9 @@ kb_ran:
 			/* P-S4: SIGBUS (BUS_ADRERR) on a DAX page = the host file shrank under the mapping: Darwin's
 			   answer to an access past EOF is EXC_BAD_ACCESS / KERN_MEMORY_ERROR (SIGBUS), this task only */
 			extern bool um_dax_user_sigbus(pmap_t pmap, uint64_t va);
+			if (ev->host_signo == 7 && ev->host_code == 2) {
+				ss->cr2 = ev->esr;      /* si_addr of the program's handler: else that of the thread's last page fault */
+			}
 			if (ev->host_signo == 7 && ev->host_code == 2 && um_dax_user_sigbus(pmap, ev->esr)) {
 				(void)um_irq_set_enabled(true);
 				i386_exception(EXC_BAD_ACCESS, KERN_MEMORY_ERROR, (mach_exception_subcode_t)ev->esr);
