@@ -5,7 +5,7 @@
  * UM-COMPONENT: osfmk
  *
  * What it does: a kernel load or store to a register BAR (no host page) faults; um_kfault_entry_regs calls
- * um_pcislot_kfault before anything else. A pa in no window: today's path. A pa in a window: the instruction is
+ * um_pcislot_kfault before anything else. A pa in no window: the usual path. A pa in a window: the instruction is
  * decoded, checked (address = fault address, load/store = the fault's access, mapping rights, alignment, inside the
  * window) and done through pci_mmio; or refused, which is fatal (um_kfault_fail), never vm_fault (a device mapping
  * "succeeds" there and the instruction would fault for ever). No lock and no vm call on this path: it runs with

@@ -152,7 +152,7 @@ um_cio_is_in(int type)
  * Fault the kernel side of a chunk in before the copy runs under the pmap spin lock
  * (pageable kernel memory). Writes use an atomic add of 0 so concurrent writers are not lost. It is an asm
  * `lock addb`: clang deletes an idempotent __atomic_fetch_add(p, 0) whose result is unused, which left the
- * destination of every copyin untouched (P1 2026-12-23: the first write then faulted inside the pmap lock,
+ * destination of every copyin untouched (the first write then faulted inside the pmap lock,
  * where vm_fault refuses to run, in ipc_kmsg_copyin_body's pageable ipc_kernel_copy_map buffer).
  */
 static void
@@ -203,8 +203,8 @@ uint64_t um_cio_bounce_st[2];
 /*
  * Fault retry. Stock copyio takes a recoverable #PF and restarts the copy for as long as vm_fault succeeds, so a
  * page that changes again between the fault and the access (another thread's mmap MAP_FIXED or munmap + mmap over
- * the buffer, pageout, a native range clip) is simply faulted again. xnu-um used to give up after one fault round:
- * read() into a mapping another thread kept replacing failed with EFAULT on a valid address. Now every round goes
+ * the buffer, pageout, a native range clip) is simply faulted again. Giving up after one fault round would fail a
+ * read() into a mapping another thread keeps replacing with EFAULT on a valid address. So every round goes
  * through the ordinary vm_fault path, so the stock protection and validity checks decide each time: EFAULT as soon
  * as vm_fault fails or the context cannot fault. No lock is held across rounds (the pmap lock is dropped before the
  * fault). After um_cio_ftries rounds every further round first leaves the loop if the thread is being aborted
@@ -416,7 +416,7 @@ copyio(int copy_type, user_addr_t user_addr, char *kernel_addr,
 			c.kaddr = kernel_addr + copied;
 		}
 
-		/* P-PERF10 (b): no pmap lock when both sides are resident (wired kernel side, ref/mod already set) */
+		/* fast path: no pmap lock when both sides are resident (wired kernel side, ref/mod already set) */
 		for (tries = 0, ktries = 0;
 		    !um_pmap_user_access_fast(pmap, va, access, phys ? NULL : c.kaddr, chunk, in, um_cio_fn, &c); tries++) {
 			if (__improbable(um_fs_on) && um_fs_direct(pmap, va, access, &c, phys, in)) {
@@ -670,11 +670,11 @@ copypv(addr64_t src64, addr64_t snk64, unsigned int size, int which)
 }
 
 /*
- * Boot selftest (2026-12-23, gpu agent's readBytes finding): copypv between a RAM page and the physmap alias of a
+ * Boot selftest: copypv between a RAM page and the physmap alias of a
  * GPU-window page, in both directions, the way IOMemoryDescriptor::readBytes / writeBytes call it (one side
  * physical, the other a kernel VA, cppvKmap). Prints "xnu-um copypv selftest: PASS" or FAIL. Called by um_gpumem_start
- * with the first page of the window (not without a window). Before the fix kvtophys of a window alias was 0, so both
- * copies returned KERN_FAILURE and moved nothing.
+ * with the first page of the window (not without a window). If kvtophys of a window alias gives 0, both copies
+ * return KERN_FAILURE and move nothing.
  * Nothing else owns that page. The assert checks it: the window starts as zeros, and the test leaves zeros behind.
  */
 #include <kern/assert.h>

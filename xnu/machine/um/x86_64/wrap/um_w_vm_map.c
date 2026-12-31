@@ -10,7 +10,7 @@
  */
 #define VM_UNSAFE_TYPES 1  /* per-object flag of the stock build */
 #include "um_pv.h"
-/* P-S4 DAX: um_dax.c defines vm_map_enter_mem_object_control (hostfs read-only/private mappings use the DAX pager)
+/* DAX: um_dax.c defines vm_map_enter_mem_object_control (hostfs read-only/private mappings use the DAX pager)
    and calls the stock one under this name */
 #define vm_map_enter_mem_object_control um_real_vm_map_enter_mem_object_control
 #define vm_map_fork      um_real_vm_map_fork

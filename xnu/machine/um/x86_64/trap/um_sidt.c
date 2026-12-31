@@ -30,9 +30,9 @@
  * without a passed check in a window page reads the host's CPU number (machdep.um.dax_sidt_left_code counts it).
  * A pattern that crosses a page end is not found.
  *
- * Modes (P-S6, coordinator round 11): um_sidt=2 (default) rewrites the site to "ANDL $0, m" (no trap; every
+ * Modes: um_sidt=2 (default) rewrites the site to "ANDL $0, m" (no trap; every
  * thread reads CPU 0, which libdispatch/libmalloc only use as a hint); um_sidt=1 rewrites SIDT to LIDT and
- * emulates the #GP with the real CPU number (about 20k traps a second while booting, about 30% of both vCPUs).
+ * emulates the #GP with the real CPU number (a trap on every read, which costs much vCPU time while booting).
  */
 #include <string.h>
 #include <mach/mach_types.h>
@@ -113,7 +113,7 @@ um_sidt_site(const uint8_t *p, size_t avail, unsigned reg)
 	return false;
 }
 
-/* P-S4 (um_dax.c): does the page hold a site to rewrite? (window pages are read-only, so they get a RAM copy) */
+/* DAX (um_dax.c): does the page hold a site to rewrite? (window pages are read-only, so they get a RAM copy) */
 bool um_sidt_page_has_site(const uint8_t *pg);
 bool
 um_sidt_page_has_site(const uint8_t *pg)
@@ -150,7 +150,7 @@ um_sidt_rewrite_page(uint8_t *pg)
 				 * ModRM/SIB/displacement, one opcode byte less, one imm8 byte more, so the length is unchanged.
 				 * The limit the site then reads is 0: every thread reports CPU 0, which is in range for
 				 * every per-CPU table (libdispatch, libmalloc), at the price of sharing CPU 0's slot.
-				 * The #GP round trip of mode 1 costs about 30 us and runs ~20k times a second while booting.
+				 * The #GP round trip of mode 1 is slow and runs very often while booting.
 				 */
 				pg[i] = 0x83;
 				pg[i + 1] = (uint8_t)((pg[i + 2] & 0xc7) | (4 << 3));

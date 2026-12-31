@@ -1,14 +1,13 @@
 /*
- * xnu-um shape B stage 1b (scratch nthreads, PROTOTYPE; DESIGN-B 5.1): paravirt ticket locks on claim slots.
- * Base: machine's staged P-PVL K1 (scratch/xnu-machine/work/um_lock_pv.c, 24 Dec), kept as is for the vCPU case
- * (boot-arg um_pvlock=1). Defines the two CONFIG_PV_TICKET hooks of kern/lock_ticket.c, so the build drops the stock
+ * xnu-um: paravirt ticket locks on the vCPUs and on shape B claim slots (prototype). The same code serves the vCPU
+ * case (boot-arg um_pvlock=1). Defines the two CONFIG_PV_TICKET hooks of kern/lock_ticket.c, so the build drops the stock
  * osfmk/i386/lock_ticket_pv.o (KVM hlt / sti / vmcall). A waiter that spun its budget (ticket_lock_spins pauses,
  * then hw_spin_should_keep_spinning) records (lock, ticket) per CPU, sets its waitmask bit, rechecks, and parks in
- * the host (cpu_idle with a deadline). The unlock that hands the ticket on wakes exactly that CPU (cpu_wake, P-PVL
- * H1: token semantics, so a wake sent between the recheck and the park ends the park at once).
+ * the host (cpu_idle with a deadline). The unlock that hands the ticket on wakes exactly that CPU (cpu_wake,
+ * with token semantics, so a wake sent between the recheck and the park ends the park at once).
  * Shape B (um_shape_b >= 2, boot-arg um_lock_pv, default 1): also on, if the host has cpu_wake (borrowed slots
- * [ncpus, K) park in their claimant's cpu_idle; the host build that serves them is srcb b1h). Off / level < 2 /
- * um_pvlock=0: has_lock_pv stays false, lck_is_pv is 0 in every lock, these functions are never called.
+ * [ncpus, K) park in their claimant's cpu_idle). Off / level < 2 / um_pvlock=0: has_lock_pv stays false, lck_is_pv
+ * is 0 in every lock, these functions are never called.
  * Counters (machdep.um.pvlock via um_lock_pv_snapshot): parks, already free at the recheck, kicks, parked ns total
  * and max, deadline expiries, and LATE = expiries that found the ticket already ours (a lost wake: must stay 0).
  * SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -54,7 +53,7 @@ static uint8_t um_pv_depth[UM_MAX_CPUS];
  *   Natively an interrupt that takes the lock its CPU waits for (or holds) deadlocks a ticket lock the same way: the
  *   interrupted waiter's ticket is never redeemed. So with istate true, neither this lock nor any lock this CPU holds
  *   (all ordered before it) is taken by a handler that runs in the park.
- * - A handler may wait for a different ticket lock (L2): that nested wait would overwrite this CPU's (lock, ticket)
+ * - A handler may wait for a different ticket lock: that nested wait would overwrite this CPU's (lock, ticket)
  *   and clear its waitmask bit, so the outer kick would be lost until the backstop. The nested wait saves and
  *   restores the outer record, keeps the bit, and wakes its own CPU so that the outer park returns and rechecks.
  *   A nested wait on the same lock is the deadlock above: panic.
@@ -65,7 +64,7 @@ static uint8_t um_pv_depth[UM_MAX_CPUS];
  */
 
 /*
- * P-PVL K3: the park on the host's lock_park (its own word per vCPU). The older path below parks in cpu_idle, which
+ * The park on the host's lock_park (its own word per vCPU). The older path below parks in cpu_idle, which
  * returns at once while an interrupt is pending; at splsched one usually is, so that waiter spun on and burned the
  * host CPU the next owner needed.
  *
@@ -83,7 +82,7 @@ static uint8_t um_pv_depth[UM_MAX_CPUS];
  * TLB flush requests are served by hw_spin_should_keep_spinning between parks, as in the stock loop.
  */
 #ifndef UM_HOSTOPS_LOCK_PARK
-#error "um_lock_pv.c: include/um/hostops.h has no lock_park (P-PVL H2)"
+#error "um_lock_pv.c: include/um/hostops.h has no lock_park"
 #endif
 /* NULL unless ops->size covers lock_park (and the host filled it): then the older cpu_idle park below is used */
 #define UM_LOCK_PARK_OP() um_hostop_sz(lock_park)
@@ -317,8 +316,8 @@ hw_lck_ticket_lock_wait_pv(hw_lck_ticket_t *lck, uint8_t mt)
 		os_atomic_store(&ltpi->ltpi_lck, NULL, release);
 		if (parked && ml_at_interrupt_context() && um_pv_wake != NULL) {
 			/*
-			 * (b5, 26 Dec) The interrupted code may be about to call cpu_idle itself: um_pal_hlt (irq_entry sent
-			 * its token before the handlers ran) or the P-AS2b nap. Our cpu_idle consumed any token of this cpu,
+			 * The interrupted code may be about to call cpu_idle itself: um_pal_hlt (irq_entry sent
+			 * its token before the handlers ran) or another idle wait. Our cpu_idle consumed any token of this cpu,
 			 * so give one back. At worst the next cpu_idle returns once for nothing; every caller rechecks.
 			 */
 			um_pv_wake(cpu);

@@ -1,6 +1,6 @@
 /*
  * xnu-um x86_64 wrapper TU (heap file, um_heapf.h): unmodified osfmk/vm/vm_kern.c, plus: a page that leaves its object gets
- * its own page number back (um_hf_give), and a zone page in the heap file is not exchanged for an identity page (P-M10).
+ * its own page number back (um_hf_give), and a zone page in the heap file is not exchanged for an identity page.
  * Off (um_hf_size == 0): one compare each. Replaces vm_kern.o.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk

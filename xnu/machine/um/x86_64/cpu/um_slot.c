@@ -1,9 +1,9 @@
 /*
- * xnu-um x86_64: shape B stage B0, claim-on-entry CPU slots (prototype, off by default;
- * host interface: include/um/hostops.h P-SB0, struct um_slot_ops and the um_boot_ext slot fields).
+ * xnu-um x86_64: shape B, claim-on-entry CPU slots (prototype, off by default;
+ * host interface: include/um/hostops.h, struct um_slot_ops and the um_boot_ext slot fields).
  *
  * Off (no um_shape_b boot-arg, or a host without the um_boot_ext slot fields): um_nslots = um_ncpus, nothing registered,
- * every caller sees today's values.
+ * every caller sees the stock values.
  *
  * On: slots [um_ncpus, um_nslots) are XNU CPUs that are registered (cpu_data, interrupt stack, per-CPU memory) but
  * never started, so the scheduler, IPIs and every "all running CPUs" wait leave them out (cpu_running == FALSE,
@@ -11,8 +11,8 @@
  *   host claims + binds the slot (cpu_self() = slot) -> um_slot_entry(slot, kind) -> %gs = cpu_datap(slot),
  *   current thread = the callout thread, onto the slot's interrupt stack with interrupt and preemption levels raised
  *   (interrupt context: must not block) -> callout -> back, %gs = 0 -> host releases the slot.
- * B0's only caller is the host timer thread (UM_SLOT_KIND_TIMER, every 10 ms). Its probe callout exercises what B1's
- * kernel halves need first: cpu_number() / current_thread() / preemption level on a slot, a scalable counter (per-CPU
+ * At level 1 the only caller is the host timer thread (UM_SLOT_KIND_TIMER, every 10 ms). Its probe callout exercises what
+ * the kernel halves need first: cpu_number() / current_thread() / preemption level on a slot, a scalable counter (per-CPU
  * memory of the slot), and a spin lock shared with the vCPUs (the machdep.um.slot reader takes it too).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -35,7 +35,7 @@
 #include <i386/mp.h>
 #include <i386/cpuid.h>
 #include "um_private.h"
-#include <um/hostops_b.h>   /* B1 additions to the P-SB0 interface (P-SB1) */
+#include <um/hostops_b.h>   /* additions to the slot interface for level 2 and the kernel halves */
 #include "um_slot.h"
 #include "um_kb.h"
 #include <kern/thread_call.h>
@@ -47,10 +47,10 @@ uint32_t um_nslots;
 uint32_t um_allow_cpus;
 int      um_shape_b;
 
-const struct um_slot_ops_b1 *um_slot_ops;   /* B0 prefix = struct um_slot_ops */
+const struct um_slot_ops_b1 *um_slot_ops;   /* its prefix is struct um_slot_ops */
 static thread_t um_slot_thread;           /* current_thread() of host-originated callouts */
 static bool     um_slot_live;             /* entry registered */
-/* B1 entry test (boot-arg um_slot_stress=1, host XNU_UM_SLOT_STRESS=T): many host threads enter at once, so each
+/* entry stress test (boot-arg um_slot_stress=1, host XNU_UM_SLOT_STRESS=T): many host threads enter at once, so each
    slot gets its own callout thread (a thread is never current on two CPUs), and UM_SLOT_KIND_STRESS is accepted */
 static uint32_t um_slot_stress;
 static thread_t um_slot_threads[UM_MAX_CPUS];
@@ -58,12 +58,12 @@ static thread_t um_slot_parked[UM_MAX_CPUS];     /* never run: a slot's current_
 static uint64_t um_slot_kind[2];          /* entries by kind, under um_slot_lock */
 static volatile uint64_t um_slot_pc[UM_MAX_CPUS];   /* per slot, updated without a lock: a second owner loses updates */
 
-/* B1 entry criteria (level >= UM_SHAPE_B1) */
+/* entry criteria for level 2 (um_shape_b >= UM_SHAPE_B1) */
 static uint32_t um_slot_procinit;         /* criterion 1: slots that got processor_init + smr_cpu_init */
 static uint64_t um_slot_relbad;           /* criterion 4: entry exits with a dirty slot (levels, signals, thread, SMR) */
 static uint64_t um_slot_trescan;          /* criterion 3: cpu 0 asked to rescan its timer queue after a slot exit */
 static uint64_t um_slot_tnote[UM_MAX_CPUS]; /* earliest deadline put on cpu 0's queue during this entry, 0 = none */
-static uint32_t um_slot_tlk = 1;          /* boot-arg um_slot_tlk=0: stress entries skip the ticket-lock section (1a workload) */
+static uint32_t um_slot_tlk = 1;          /* boot-arg um_slot_tlk=0: stress entries skip the ticket-lock section (spin-then-yield only) */
 static uint32_t um_slot_tkick = 1;        /* boot-arg um_slot_tkick=0: no rescan (shows the late timers) */
 static SMR_DEFINE(um_slot_smr, "um slot");  /* criterion 1 under stress: an SMR domain entered on slots */
 static uint64_t um_slot_smr_sync_ns;      /* last smr_synchronize over every slot, from um_slot_selftest */
@@ -73,9 +73,9 @@ static uint64_t um_slot_tc_deadline[UM_MAX_CPUS];
 static uint32_t um_slot_tc_armed[UM_MAX_CPUS];
 static uint64_t um_slot_tc_arms, um_slot_tc_fires, um_slot_tc_late_sum_ns, um_slot_tc_late_max_ns;
 static uint64_t um_slot_tc_late_over1ms;
-/* B1 stage 1a: spin-then-yield (um_lock_spin_timebase) */
+/* level 2: spin-then-yield (um_lock_spin_timebase) */
 static void   (*um_lock_yield_fn)(void);
-static uint32_t um_lock_yield = 1;        /* boot-arg um_lock_yield=0: spin as stock (LHP1 A/B) */
+static uint32_t um_lock_yield = 1;        /* boot-arg um_lock_yield=0: spin as stock (for an A/B comparison) */
 static uint64_t um_spin_last[UM_MAX_CPUS], um_spin_start[UM_MAX_CPUS];
 static uint64_t um_spin_gap_abs, um_spin_yield_abs;
 static uint64_t um_lock_yields;
@@ -90,7 +90,7 @@ static uint64_t um_slot_mismatch;         /* cpu_number() / current_thread() / l
 static uint64_t um_slot_max_ns, um_slot_sum_ns;
 static uint64_t um_slot_lw_max, um_slot_lw_sum, um_slot_lh_max;   /* level >= 2: um_slot_lock acquire wait / hold */
 static uint64_t um_slot_lw_hist[28];     /* acquire waits by log2 ns */
-static uint64_t um_slot_lw_n, um_slot_lw_over1ms, um_slot_ms_abs;   /* exact count at the LHP1 1 ms gate */
+static uint64_t um_slot_lw_n, um_slot_lw_over1ms, um_slot_ms_abs;   /* exact count at the 1 ms gate */
 static uint64_t um_slot_hist[28];        /* level >= 2: callouts by log2 duration (bucket b: < 2^b ns) */
 static uint32_t um_slot_busy[UM_MAX_CPUS];
 static uint64_t um_slot_kb_claims, um_slot_kb_relbad;   /* kernel halves: slot claims; releases with a dirty slot */
@@ -101,7 +101,7 @@ size_t um_lq_trim_cpu(int cpu);           /* ../um_w_log_queue.c */
 static uint64_t um_slot_lock_seq;         /* bumped under um_slot_lock by callouts and by um_slot_selftest */
 SCALABLE_COUNTER_DEFINE(um_slot_counter);
 decl_simple_lock_data(static, um_slot_lock);
-/* stage 1b: a ticket lock taken by every stress entry at level >= 2 (lck_is_pv from has_lock_pv at init) */
+/* a ticket lock taken by every stress entry at level >= 2 (lck_is_pv from has_lock_pv at init) */
 static hw_lck_ticket_t um_slot_tlock;
 static uint64_t um_slot_tseq, um_slot_tw_n, um_slot_tw_sum, um_slot_tw_max, um_slot_tw_over1ms;
 
@@ -145,12 +145,12 @@ void
 um_slot_attach(const struct um_boot_info *bi)
 {
 	uint32_t lvl = 0;
-	/* P-SB0 fields of struct um_boot_ext (include/um/hostops.h): present when the host built them */
+	/* the slot fields of struct um_boot_ext (include/um/hostops.h): present when the host built them */
 	bool host_on = UM_BEXT_HAS(slot_ops) && um_bext->nslots != 0;
 
 	um_nslots = um_ncpus;
 	um_allow_cpus = 0;
-	/* boot_ext tunables first (P-BI1), then the boot-args, like PE_parse_boot_argn */
+	/* boot_ext tunables first, then the boot-args, like PE_parse_boot_argn */
 	if (!um_slot_arg_u32(um_boot_ext_args(), "um_shape_b", &lvl)) {
 		(void)um_slot_arg_u32(bi->boot_args, "um_shape_b", &lvl);
 	}
@@ -170,13 +170,13 @@ um_slot_attach(const struct um_boot_info *bi)
 		return;
 	}
 	um_shape_b = (int)lvl;
-	/* B1: the host built a struct um_slot_ops_b1 (hostops_b.h); B1 fields are checked with UM_SLOT_OPS_HAS */
+	/* the host built a struct um_slot_ops_b1 (hostops_b.h); its added fields are checked with UM_SLOT_OPS_HAS */
 	um_slot_ops = (const struct um_slot_ops_b1 *)(const void *)um_bext->slot_ops;
 	um_nslots = um_bext->nslots;
 	um_allow_cpus = um_bext->allow_cpus;
 	/*
 	 * Never below the boot vCPUs: those always run, and host_info max_cpus sizes per-cpu arrays indexed by
-	 * cpu_number() (vm_compressor scratch buffers; nthreads 25 Dec). A cgroup cpu.max below um_ncpus throttles on the
+	 * cpu_number() (vm_compressor scratch buffers). A cgroup cpu.max below um_ncpus throttles on the
 	 * host side; it does not hide boot vCPUs.
 	 */
 	if (um_allow_cpus < um_ncpus) {
@@ -196,8 +196,8 @@ um_slot_attach(const struct um_boot_info *bi)
 	um_early_putx("xnu-um: shape B: slots ", um_nslots);
 	um_early_putx("xnu-um: shape B: user-visible cpus ", um_allow_cpus);
 	if (um_shape_b >= UM_SHAPE_B1) {
-		/* nthreads 25 Dec, b2h2 mg-t1: a 4-thread memory-pressure run with paired halves did not finish in 900 s
-		 * under contention (shared slot); cause not proven (per-AS lock spin at um_pmap.c site 3311 suspected) */
+		/* a 4-thread memory-pressure run with paired halves did not finish under contention (shared slot); the cause
+		 * is not proven (a per-address-space lock spin in um_pmap.c is suspected) */
 		um_early_puts("xnu-um: WARNING: shape B is experimental: a memory-pressure test did not finish in 900 s "
 		    "in this kernel (cause not proven)\n");
 	}
@@ -253,7 +253,7 @@ um_slot_callout(uint32_t slot, uint32_t kind)
 	}
 	if (um_shape_b >= UM_SHAPE_B1 && kind == UM_SLOT_KIND_STRESS) {
 		/* SMR sections are thread context in XNU (smr_enter asserts !ml_at_interrupt_context()): drop the
-		   callout's interrupt level around it, as a B1 kernel half on this slot would run */
+		   callout's interrupt level around it, as a kernel half on this slot would run */
 		cdp->cpu_interrupt_level--;
 		smr_enter(&um_slot_smr);
 		__builtin_ia32_pause();
@@ -338,7 +338,7 @@ um_slot_tnote_rescan(cpu_data_t *cdp)
 	}
 }
 
-/* B1 entry criteria 3 and 4, on the slot after the entry's kernel code returned (B1: the release path) */
+/* entry criteria 3 and 4, on the slot after the entry's kernel code returned (the release path) */
 static void
 um_slot_exit_check(cpu_data_t *cdp, thread_t th)
 {
@@ -448,7 +448,7 @@ um_slot_dbg_go(void)
 	}
 }
 
-/* B1 kernel halves (um_kb.h): a kernel thread's host thread claims a slot for as long as the thread runs */
+/* kernel halves (um_kb.h): a kernel thread's host thread claims a slot for as long as the thread runs */
 uint32_t
 um_slot_kb_claim(void)
 {
@@ -665,7 +665,7 @@ um_slot_tc_fire(timer_call_param_t p0, __unused timer_call_param_t p1)
 	os_atomic_store(&um_slot_tc_armed[slot], 0, relaxed);
 }
 
-/* B1 entry criterion 1: cpu_topology_sort() runs processor_init / smr_cpu_init only for i < machine_info.max_cpus
+/* entry criterion 1: cpu_topology_sort() runs processor_init / smr_cpu_init only for i < machine_info.max_cpus
    (the started vCPUs); the never-started slots get the same here, in the boot pset (one package, one LLC). Then a
    slot's processor_t, recount and SMR worker are real: smr_call / smr_barrier / recount on a slot work. */
 extern void cpu_desc_init(cpu_data_t *cdp);   /* i386/mp_desc.c */
@@ -689,7 +689,7 @@ um_slot_topology_init(void)
 		   code on a slot reads them (machine_thread_create: gdt_desc_p(USER_DS)); a never-started slot had none */
 		cpu_desc_init(cdp);
 		um_pmap_slot_cpu_init(cdp);     /* and pmap_cpu_init's fields (kernel cr3, task map) */
-		/* and cpu_init's cpu_type / cpu_subtype: exec on a slot (B2 user halves) grades binaries by them
+		/* and cpu_init's cpu_type / cpu_subtype: exec on a slot (user halves) grades binaries by them
 		   (grade_binary -> cpu_subtype() = current_cpu_datap()->cpu_subtype; 0 = EBADARCH) */
 		cdp->cpu_type = cpuid_cputype();
 		cdp->cpu_subtype = cpuid_cpusubtype();
@@ -766,7 +766,7 @@ um_slot_wait_user_cpus(void)
 {
 	unsigned int n = ml_wait_max_cpus();
 
-	return um_shape_b >= UM_SHAPE_B1 ? um_slot_user_cpus(n) : n;   /* level 1 = B0: unchanged */
+	return um_shape_b >= UM_SHAPE_B1 ? um_slot_user_cpus(n) : n;   /* level 1: unchanged */
 }
 
 uint32_t
@@ -882,14 +882,14 @@ um_slot_cpus_registered(void)
 	    "timer slot entry on%s\n", um_shape_b, um_nslots, um_ncpus, um_allow_cpus, (unsigned long)(um_slot_lq_freed >> 10),
 	    um_slot_stress ? ", stress entries on (per-slot callout threads)" : "");
 	if (um_shape_b >= UM_SHAPE_B1) {
-		printf("xnu-um: shape B B1 entry: %u slot processors initialized, max_cpus %d, timer rescan %s, "
+		printf("xnu-um: shape B entry criteria: %u slot processors initialized, max_cpus %d, timer rescan %s, "
 		    "spin-then-yield %s\n", um_slot_procinit, machine_info.max_cpus, um_slot_tkick ? "on" : "off",
 		    um_lock_yield_fn ? "on" : "off");
 		um_tc_lat_on = true;    /* callout latency histogram (um_w_thread_call.c): the um_kb on / off comparison */
 		/* kernel halves: boot-arg um_kb=MASK (default 0 = off); needs the host's kernel-half ops */
 		uint32_t kb = 0;
 		(void)PE_parse_boot_argn("um_kb", &kb, sizeof(kb));
-		char kbu[4];        /* B2: um_kb_user=NAME alone also turns the halves on (um_kb_enable reads it) */
+		char kbu[4];        /* user halves: um_kb_user=NAME alone also turns the halves on (um_kb_enable reads it) */
 		if (kb != 0 || PE_parse_boot_arg_str("um_kb_user", kbu, sizeof(kbu))) {
 			if (UM_SLOT_OPS_HAS(um_slot_ops, kb_thread_create) && UM_SLOT_OPS_HAS(um_slot_ops, kb_futex_wait) &&
 			    UM_SLOT_OPS_HAS(um_slot_ops, kb_futex_wake)) {
@@ -915,7 +915,7 @@ um_slot_cpus_registered(void)
 }
 
 /*
- * P-SYSRO: the lock and SMR part of the slot test, only on a root write to machdep.um.slot_test. smr_synchronize waits
+ * The lock and SMR part of the slot test, only on a root write to machdep.um.slot_test (not on every read). smr_synchronize waits
  * on every CPU with an SMR worker (the slots included). machdep.um.slot shows the result: lockseq, smr_sync_us.
  */
 void
@@ -966,7 +966,7 @@ um_slot_snapshot(char *buf, int len)
 		    um_slot_dbg_late, um_slot_dbg_held, um_slot_dbg_max / 1000);
 	}
 	if (um_shape_b >= UM_SHAPE_B1 && n > 0 && n < len) {
-		n += snprintf(buf + n, len - n, " b1 procinit %u max_cpus %d host_pcount %u relbad %llu trescan %llu tkick %u "
+		n += snprintf(buf + n, len - n, " procinit %u max_cpus %d host_pcount %u relbad %llu trescan %llu tkick %u "
 		    "tarm %llu tfire %llu tlate_avg_us %llu tlate_max_us %llu tlate_over1ms %llu smr_sync_us %llu lock_yields %llu",
 		    um_slot_procinit, machine_info.max_cpus, um_slot_host_processor_count(), um_slot_relbad, um_slot_trescan,
 		    um_slot_tkick, um_slot_tc_arms, um_slot_tc_fires,

@@ -16,8 +16,8 @@
  *     set: its MSR interface is emulated by um_cpuregs.c (timer -> timer_arm, ICR -> cpu_kick);
  *   - topology: ncpus cores, one thread per core, one package (leaves 1, 4, 0xB);
  *   - XSAVE leaf 0xD is passed through unchanged except AMX components (Darwin has no AMX), so
- *     the XSAVE layout the kernel computes matches the host (coordinator decision: um threads always
- *     carry the full XSAVE state, no #UD-driven AVX-512 promotion).
+ *     the XSAVE layout the kernel computes matches the host (um threads always carry the full
+ *     XSAVE state, no #UD-driven AVX-512 promotion).
  * On an AMD host leaf 4 is synthesised from 0x8000001D (same format) and leaf 2 says "use leaf 4".
  */
 #ifndef _UM_CPUID_CORE_H_

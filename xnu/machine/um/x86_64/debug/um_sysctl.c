@@ -8,7 +8,7 @@
  *                          pages are the same physical pages in every task / host stub.
  *   machdep.um.nest        (read) "<ranges> <first start> <first end>" of the caller's pmap nesting
  *                          (pmap_nest of the shared region at SHARED_REGION_NESTING_BASE).
- *   machdep.um.kfaults     (read) kernel faults resolved through the P-M6 kfault entry.
+ *   machdep.um.kfaults     (read) kernel faults resolved through the kfault entry.
  *   machdep.um.stats       (read) u64[5]: as_batch calls, as_batch ops, user faults resolved by ref/mod
  *                          emulation (no vm_fault), user faults through vm_fault (each is a host round trip),
  *                          pages entered by fault-around (um_faultaround.c).
@@ -134,7 +134,7 @@ extern uint64_t vm_um_kcontig_hits, vm_um_kcontig_misses, vm_um_kcontig_vahints;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, kcontig_hits, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_um_kcontig_hits, "");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, kcontig_misses, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_um_kcontig_misses, "");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, kcontig_vahints, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_um_kcontig_vahints, "");
-/* P-M10 identity chunks (xnu/patches/um/vm-kernel-chunks.patch) */
+/* kernel identity chunks (xnu/patches/um/vm-kernel-chunks.patch) */
 extern uint64_t vm_um_kc_st_live, vm_um_kc_st_created, vm_um_kc_st_norun, vm_um_kc_st_lowmem, vm_um_kc_st_identity,
     vm_um_kc_st_fallback, vm_um_kc_st_held, vm_um_kc_st_released, vm_um_kc_st_lost;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, kchunk_live, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_um_kc_st_live, "chunks owned now");
@@ -155,14 +155,14 @@ extern uint64_t vm_um_kc_st_near, vm_um_kc_st_reclaimed;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, kchunk_near, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_um_kc_st_near, "chunks placed pa-next to a VA neighbour's");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, kchunk_reclaimed, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_um_kc_st_reclaimed, "lost slots taken back");
 /*
- * osserialize-kalloc.patch (P-KM1 a) self-tests, libkern OSSerialize.cpp, test builds only (XNU_UM_TESTS=1):
+ * osserialize-kalloc.patch self-tests, libkern OSSerialize.cpp, test builds only (XNU_UM_TESTS=1):
  *   machdep.um.osser_selftest  OSSerialize_um_selftest(): XML and binary round trips of OSData around KHEAP_MAX_SIZE,
  *                              across the kalloc/kmem limit
  *   machdep.um.osser_timing    OSSerialize_um_timing(): binary serializations of 12 KiB .. 1 MiB, linear vs geometric
  * A read only returns the last result ("not run" before the first) and never runs anything. Writing "1" (root, as
- * every sysctl write) runs the test and then returns its result; EBUSY while either test runs. 27 Dec: the old
- * read-runs handlers made every "sysctl -a" run both (osser_timing alone wires ~725k pages), and two overlapping
- * timing runs could leave the global OSSerialize_um_grow off until reboot: OSSerialize_um_timing saves, changes and
+ * every sysctl write) runs the test and then returns its result; EBUSY while either test runs. Handlers that run on
+ * a read would make every "sysctl -a" run both (osser_timing alone wires a lot of memory), and two overlapping timing
+ * runs could leave the global OSSerialize_um_grow off until reboot: OSSerialize_um_timing saves, changes and
  * restores it. One run at a time (um_osser_busy) makes the restore exact; while a timing run is in progress other
  * serializations may grow linearly (both growth modes are correct), and nothing stays changed after it.
  */
@@ -231,7 +231,7 @@ um_sysctl_osser_timing SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_machdep_um, OID_AUTO, osser_timing, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, um_sysctl_osser_timing, "A", "OSSerialize growth timing (linear vs geometric): write 1 to run, read the last result");
 #endif /* XNU_UM_TESTS */
-extern uint32_t um_klazy_log;   /* um_pmap.c: countdown of foreign-enter log lines (P-KM1 diagnostics) */
+extern uint32_t um_klazy_log;   /* um_pmap.c: countdown of foreign-enter log lines (diagnostics) */
 SYSCTL_UINT(_machdep_um, OID_AUTO, klazy_log, CTLFLAG_RW | CTLFLAG_LOCKED, &um_klazy_log, 0, "log the next N klazy foreign enters");
 /* vm-fault-kernel-chunks.patch: kernel_pmap grabs / identity pages per vm_fault grab site 1..7 */
 extern uint64_t vm_um_fault_ident_st[8][2];
@@ -249,7 +249,7 @@ um_sysctl_kchunk_fault SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, kchunk_fault, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_kchunk_fault, "A", "vm_fault kernel_pmap grabs/identity pages per site");
-/* P-M11 lazy kernel chunks (um_pmap.c): chunks mapped, pages installed / zapped, foreign pages put back, enters
+/* lazy kernel chunks (um_pmap.c): chunks mapped, pages installed / zapped, foreign pages put back, enters
    refused (live pages at another base), kfault re-installs, host op failures, installs needing a protect, emptied chunks made holes again */
 extern uint64_t um_klz_st[9];
 extern uint64_t um_cio_kretry;  /* um_pmap.c: copyio retries whose kernel side went away after the pre-touch */
@@ -264,7 +264,7 @@ um_sysctl_klazy SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, klazy, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_klazy, "A", "P-M11 lazy kernel chunk counters");
+    0, 0, um_sysctl_klazy, "A", "lazy kernel chunk counters");
 #if XNU_UM_TESTS
 /* um_refclr_diag=1 (um_pmap.c): callers that clear REF on mapped pages, "pc2/pc3:count" */
 extern uint64_t um_refclr_pc[12][3];
@@ -315,7 +315,7 @@ um_sysctl_fastfault SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_machdep_um, OID_AUTO, fastfault, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_fastfault, "A", "fast user faults: REF clear, MOD clear, host mirror behind, lazy nested");
 /*
- * P-SYSRO: censuses that walk whole queues or tables under a VM or pmap lock. "sysctl -a" reads every node, so a read
+ * Censuses that walk whole queues or tables under a VM or pmap lock. "sysctl -a" reads every node, so a read
  * never starts one: root writes anything to take a census (that call returns it), a read returns the last one.
  */
 struct um_census_node {
@@ -362,12 +362,12 @@ um_sysctl_census SYSCTL_HANDLER_ARGS
 	lck_mtx_unlock(&um_census_mtx);
 	return err;
 }
-/* runtime P-MEM1 (um_dax.c um_pagecensus): queued pages by queue x owner class, top vnodes */
+/* um_dax.c um_pagecensus: queued pages by queue x owner class, top vnodes */
 int um_pagecensus(char *buf, size_t len);
 static struct um_census_node um_pagecensus_node = { .fn = um_pagecensus };
 SYSCTL_PROC(_machdep_um, OID_AUTO, pagecensus, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
-    &um_pagecensus_node, 0, um_sysctl_census, "A", "root write takes it, read shows the last: P-MEM1 queued pages by queue (active inactive anon throttled spec) x owner class, top vnodes");
-/* P-PERF20 2b (um_dax.c): DAX pv-head chunk occupancy by 64-page sub-chunk */
+    &um_pagecensus_node, 0, um_sysctl_census, "A", "root write takes it, read shows the last: queued pages by queue (active inactive anon throttled spec) x owner class, top vnodes");
+/* um_dax.c: DAX pv-head chunk occupancy by 64-page sub-chunk */
 int um_dax_pvocc(char *buf, size_t len);
 static int
 um_sysctl_daxpv SYSCTL_HANDLER_ARGS
@@ -378,8 +378,8 @@ um_sysctl_daxpv SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, daxpv, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_daxpv, "A", "P-PERF20 2b: DAX pv-head chunks, live 64-head sub-chunks, their bytes and the chunk directory bytes");
-/* P-G1 (um_native.c): native anonymous window state and counters */
+    0, 0, um_sysctl_daxpv, "A", "DAX pv-head chunks, live 64-head sub-chunks, their bytes and the chunk directory bytes");
+/* um_native.c: native anonymous window state and counters */
 int um_native_report(char *buf, size_t len, bool addrs);
 static int
 um_sysctl_native SYSCTL_HANDLER_ARGS
@@ -390,13 +390,13 @@ um_sysctl_native SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, native, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_native, "A", "P-G1 native anon: state, window, alloc/free, grants, fills, ranges, balloon");
-/* um_pmap.c: radix-table census of every task pmap and nested subord (walks them all: P-SYSRO, only on a write) */
+    0, 0, um_sysctl_native, "A", "native anon: state, window, alloc/free, grants, fills, ranges, balloon");
+/* um_pmap.c: radix-table census of every task pmap and nested subord (walks them all: only on a write) */
 int um_ptcensus(char *buf, size_t len);
 static struct um_census_node um_ptcensus_node = { .fn = um_ptcensus };
 SYSCTL_PROC(_machdep_um, OID_AUTO, ptcensus, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_MASKED,
     &um_ptcensus_node, 0, um_sysctl_census, "A", "root write takes it, read shows the last: radix tables of all task pmaps and subords: leaf tables by content (DAX/RAM/mixed), occupancy");
-/* um_native.c: fresh private anonymous RW entries at vm_map_enter by VM tag and size class (G1 grant sizing) */
+/* um_native.c: fresh private anonymous RW entries at vm_map_enter by VM tag and size class (for sizing the native window's grants) */
 int um_anon_census_report(char *buf, size_t len);
 static int
 um_sysctl_anoncensus SYSCTL_HANDLER_ARGS
@@ -414,7 +414,7 @@ um_sysctl_anoncensus SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, anoncensus, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_anoncensus, "A", "fresh private anon RW entries: tag/class(<64K,<1M,<4M,<16M,16M+):entries:KiB");
-/* um_debug.c: one task's suspend state and threads (runtime's rc8c `sample` hang). Write the pid to taskdump_pid,
+/* um_debug.c: one task's suspend state and threads (to debug a hang of `sample`). Write the pid to taskdump_pid,
    then read taskdump. Root only (both). */
 int um_debug_task_report(task_t task, char *buf, size_t len);
 extern task_t proc_task(proc_t);
@@ -454,7 +454,7 @@ um_sysctl_taskdump SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, taskdump, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_taskdump, "A", "task of machdep.um.taskdump_pid: suspend counts and suspenders, threads (state, counts, wait event, kernel bt)");
-/* P-UMR1 (um_pmap.c um_reserve): pmap pool levels and refills */
+/* um_pmap.c um_reserve: pmap pool levels and refills */
 extern uint64_t um_pool_st[4], um_pool_trim_st[2];
 void um_pool_levels(uint32_t out[4]);
 static int
@@ -470,8 +470,8 @@ um_sysctl_pool SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, pool, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_pool, "A", "P-UMR1 pmap pools: free tables, free pv entries, refill/sync/queue-locked/failed grabs");
-/* P-PERF14 (2b) one-pass fault-around (um_faultaround.c, vm-fault-around-onepass.patch) */
+    0, 0, um_sysctl_pool, "A", "pmap pools: free tables, free pv entries, refill/sync/queue-locked/failed grabs");
+/* one-pass fault-around (um_faultaround.c, vm-fault-around-onepass.patch) */
 extern uint64_t um_fa_st[3];
 extern uint64_t vm_um_fa_skip[6];       /* vm_fault.c vm_fault_um_around */
 static int
@@ -487,7 +487,7 @@ um_sysctl_fa SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_machdep_um, OID_AUTO, fa, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_fa, "A", "fault-around: one-pass calls, pages entered in one pass, ranges left to vm_fault()");
 extern uint64_t um_tsc_hz;
-/* P-PERF10 (b) lockless copyio (um_pmap.c um_pmap_user_access_fast) */
+/* lockless copyio (um_pmap.c um_pmap_user_access_fast) */
 void um_cio_stats(uint64_t out[6]);
 extern uint64_t um_cio_bounce_st[2];    /* um_copyio.c: pageable kernel side copied through a bounce buffer */
 extern uint64_t um_cio_ef_st[6];        /* um_copyio.c: fault retry rounds and EFAULT causes */
@@ -506,8 +506,8 @@ um_sysctl_ciofast SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, ciofast, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_ciofast, "A", "P-PERF10 b copyio: fast, slow (kside nest pte refmod), quiesce waits, bounce copies");
-/* P-S9 step 3 user anon chunks (vm-user-chunks.patch: vm_fault.c, vm_resident.c) */
+    0, 0, um_sysctl_ciofast, "A", "copyio: fast, slow (kside nest pte refmod), quiesce waits, bounce copies");
+/* user anonymous chunks (vm-user-chunks.patch: vm_fault.c, vm_resident.c) */
 extern uint64_t vm_um_uc_fault_st[8];
 extern uint64_t vm_um_uc_st_runs, vm_um_uc_st_adjacent, vm_um_uc_st_norun, vm_um_uc_st_lowmem, vm_um_uc_st_near_hit,
     vm_um_uc_st_near_miss, vm_um_uc_st_zfall;
@@ -526,8 +526,8 @@ um_sysctl_uchunk SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, uchunk, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_uchunk, "A", "P-S9 step 3 user anonymous chunk counters");
-/* P-PERF18 run-ahead window fills (vm_fault.c vm_um_uchunk_ahead, boot-arg um_uc_ahead) */
+    0, 0, um_sysctl_uchunk, "A", "user anonymous chunk counters");
+/* run-ahead window fills (vm_fault.c vm_um_uchunk_ahead, boot-arg um_uc_ahead) */
 extern uint64_t vm_um_uc_ahead_st[4];
 static int
 um_sysctl_uc_ahead SYSCTL_HANDLER_ARGS
@@ -539,8 +539,8 @@ um_sysctl_uc_ahead SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, uc_ahead, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_uc_ahead, "A", "P-PERF18 run-ahead window fills: tried, filled, stopped (present, no chunk)");
-/* P-PERF17 um_pmap_lock per-site counters (um_pmap.c um_pmap_lockstat); writing machdep.um.pmlock_reset clears them */
+    0, 0, um_sysctl_uc_ahead, "A", "run-ahead window fills: tried, filled, stopped (present, no chunk)");
+/* um_pmap_lock per-site counters (um_pmap.c um_pmap_lockstat); writing machdep.um.pmlock_reset clears them */
 extern int um_pmap_lockstat(char *buf, size_t sz, bool reset);
 static int
 um_sysctl_pmlock SYSCTL_HANDLER_ARGS
@@ -565,10 +565,10 @@ um_sysctl_pmlock SYSCTL_HANDLER_ARGS
 	return err;
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, pmlock, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    NULL, 0, um_sysctl_pmlock, "A", "P-PERF17 um_pmap_lock per-site line:acq/cont/spin_us/hold_us/maxhold_us");
+    NULL, 0, um_sysctl_pmlock, "A", "um_pmap_lock per-site line:acq/cont/spin_us/hold_us/maxhold_us");
 SYSCTL_PROC(_machdep_um, OID_AUTO, pmlock_reset, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
-    (void *)1, 0, um_sysctl_pmlock, "A", "P-PERF17 write anything: clear machdep.um.pmlock");
-/* P-S9 slide window (um_slide.c) */
+    (void *)1, 0, um_sysctl_pmlock, "A", "write anything: clear machdep.um.pmlock");
+/* slide window (um_slide.c) */
 extern uint64_t um_slide_st_runs, um_slide_st_fallback, um_slide_st_pages, um_slide_st_inuse;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, slide_runs, CTLFLAG_RD | CTLFLAG_LOCKED, &um_slide_st_runs, "slide pagers given a window run");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, slide_fallback, CTLFLAG_RD | CTLFLAG_LOCKED, &um_slide_st_fallback, "slide pagers on the stock path");
@@ -579,7 +579,7 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, slide_discarded, CTLFLAG_RD | CTLFLAG_LOCKED,
     "pages of freed window runs given back to the host (phys_discard)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, slide_kept, CTLFLAG_RD | CTLFLAG_LOCKED, &um_slide_st_kept,
     "pages of freed window runs whose host copies stay (host refused phys_discard)");
-/* P-PERF5 (b) shared slid runs (um_slide.c): hit, miss, commit, commit failed, host answer rejected, no key,
+/* shared slid runs (um_slide.c): hit, miss, commit, commit failed, host answer rejected, no key,
    executable mapping (not looked up) */
 extern uint64_t um_slide_sh_st[7];
 static int
@@ -594,7 +594,7 @@ um_sysctl_slide_share SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, slide_share, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_slide_share, "A", "P-PERF5 b shared slid runs");
+    0, 0, um_sysctl_slide_share, "A", "shared slid runs");
 /* the no-key lookups by reason (um_slide_key.h UM_SLIDE_NOKEY_*) */
 extern uint64_t um_slide_nokey_st[5];
 static int
@@ -607,7 +607,7 @@ um_sysctl_slide_nokey SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, slide_nokey, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_slide_nokey, "A", "P-PERF5 b lookups without a key, by reason");
+    0, 0, um_sysctl_slide_nokey, "A", "shared slid runs: lookups without a key, by reason");
 /* slide-window pager pages (um_slide.c um_srp_note_page): slid in the guest / host-slid (hit), count and ns */
 extern uint64_t um_srp_pg_st[4];
 static int
@@ -634,7 +634,7 @@ um_sysctl_srp_src SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, srp_src, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_srp_src, "A", "slide-window pager source pages (DAX / RAM) and hit fallbacks");
-/* P-PERF26 (um_intr.c um_pal_hlt): idle halts, interrupts taken in the halt window, halts entered runnable */
+/* um_intr.c um_pal_hlt: idle halts, interrupts taken in the halt window, halts entered runnable */
 extern uint64_t um_hlt_st[13];
 extern int um_hlt_mode_get(void);
 static int
@@ -650,8 +650,8 @@ um_sysctl_hltidle SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, hltidle, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_hltidle, "A", "idle halts: interrupts in the halt window, halts entered with work (P-PERF26)");
-/* P-S5 free-page reporting (um_freerep.c), runtime P-MEM1 item 1: cumulative counters */
+    0, 0, um_sysctl_hltidle, "A", "idle halts: interrupts in the halt window, halts entered with work");
+/* free-page reporting (um_freerep.c): cumulative counters */
 extern uint32_t um_freerep_active;
 extern uint64_t um_freerep_sweeps, um_freerep_grabbed, um_freerep_pages, um_freerep_runs, um_freerep_errors,
     um_freerep_ns, um_freerep_held_max, um_freerep_skipped_floor;
@@ -670,8 +670,8 @@ um_sysctl_freerep SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, freerep, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_freerep, "A", "P-S5 free-page reporting: sweeps, pages handed back, host runs, errors");
-/* P-S4 DAX (um_dax.c): machdep.um.dax_* counters, cumulative */
+    0, 0, um_sysctl_freerep, "A", "free-page reporting: sweeps, pages handed back, host runs, errors");
+/* DAX (um_dax.c): machdep.um.dax_* counters, cumulative */
 extern uint64_t um_dax_st_pagers, um_dax_st_maps, um_dax_st_sr, um_dax_st_pages, um_dax_st_validated,
     um_dax_st_sidt, um_dax_st_eof, um_dax_st_trunc, um_dax_st_sigbus, um_dax_st_fallback, um_dax_st_zap,
     um_dax_st_pvfree;
@@ -706,7 +706,7 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, chwire_absent, CTLFLAG_RD | CTLFLAG_LOCKED, &
 extern uint64_t um_dax_st_fill_novp, um_dax_st_fill_noblob;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_fill_novp, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_fill_novp, "DAX pages filled without a live vnode (unvalidated)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_fill_noblob, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_fill_noblob, "DAX pages filled from a vnode without a code signature (unvalidated)");
-extern uint64_t um_dax_st_fill_nohash, um_dax_st_fill_nohash_cov, um_dax_st_cs_reset[5], um_srp_fill_pages, um_srp_fill_raced;      /* um_dax.c (k122s) */
+extern uint64_t um_dax_st_fill_nohash, um_dax_st_fill_nohash_cov, um_dax_st_cs_reset[5], um_srp_fill_pages, um_srp_fill_raced;      /* um_dax.c */
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_fill_nohash, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_fill_nohash, "DAX fills from a signed vnode where cs_validate_page found no hash (unvalidated)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_fill_nohash_covered, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_fill_nohash_cov, "of those, pages inside a blob's range (outside: other slices, past codeLimit)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_cs_reset_uplwire, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_cs_reset[0], "stock cs_validated resets of private pages: upl commit, IO wire, clear dirty");
@@ -714,7 +714,7 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_cs_reset_upl, CTLFLAG_RD | CTLFLAG_LOCKED
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_cs_reset_uiomove, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_cs_reset[2], "stock cs_validated resets of private pages: memory_object_control_uiomove");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_cs_reset_csclear, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_cs_reset[3], "stock cs_validated resets of private pages: vm_fault_cs_clear");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_cs_reset_dax, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_cs_reset[4], "of the resets above, DAX window pages");
-SYSCTL_QUAD(_machdep_um, OID_AUTO, srp_fill_pages, CTLFLAG_RD | CTLFLAG_LOCKED, &um_srp_fill_pages, "slide-window pages made with their cs bits in one lock hold (k122s)");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, srp_fill_pages, CTLFLAG_RD | CTLFLAG_LOCKED, &um_srp_fill_pages, "slide-window pages made with their cs bits in one lock hold");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, srp_fill_raced, CTLFLAG_RD | CTLFLAG_LOCKED, &um_srp_fill_raced, "slide-window fills that found the page already entered");
 extern uint64_t um_cs16k_blocks, um_cs16k_bad, um_cs16k_refused, um_cs16k_single, um_cs_blob_ealready;  /* ubc_subr.c */
 extern uint64_t um_cs16k_sidt_skipped;          /* um_dax.c */
@@ -726,17 +726,17 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, cs16k_bad, CTLFLAG_RD | CTLFLAG_LOCKED, &um_c
 SYSCTL_QUAD(_machdep_um, OID_AUTO, cs16k_refused, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs16k_refused, "pages refused: their 16 KiB block is not wholly in the file window");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, cs16k_single, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs16k_single, "pages of 16 KiB blocks refused because the caller has a single page");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, cs_blob_ealready, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs_blob_ealready, "signature records refused because of another record of the same file (EALREADY)");
-extern uint64_t um_lkmix_mixed;                 /* um_intr.c (k122u) */
-extern uint64_t um_q_mapdrop;                   /* um_pmap.c (k122u) */
+extern uint64_t um_lkmix_mixed;                 /* um_intr.c */
+extern uint64_t um_q_mapdrop;                   /* um_pmap.c */
 SYSCTL_QUAD(_machdep_um, OID_AUTO, q_mapdrop, CTLFLAG_RD | CTLFLAG_LOCKED, &um_q_mapdrop, "unsent host maps dropped because an unmap of the same range followed");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, lkmix_mixed, CTLFLAG_RD | CTLFLAG_LOCKED, &um_lkmix_mixed, "spin locks seen taken with interrupts both enabled and masked");
 extern uint64_t um_dax_st_alias, um_dax_st_alias_own;
-SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_alias, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_alias, "new DAX mappings that use another vnode's pager of the same host extent (k121)");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_alias, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_alias, "new DAX mappings that use another vnode's pager of the same host extent");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_alias_own, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_alias_own, "same-extent pagers kept apart (only the new vnode is signed)");
 extern uint64_t um_dax_st_alias_ask, um_dax_st_alias_noans;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_alias_ask, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_alias_ask, "new DAX pagers that asked the host for the file's extent of the other size (signed: file pages, unsigned: window slots)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_alias_noans, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_alias_noans, "of these: the host had no room to answer, the file is mapped from the page cache");
-extern uint64_t um_ledger_st[4];        /* um_pmap.c (P-PERF20 2c) */
+extern uint64_t um_ledger_st[4];        /* um_pmap.c */
 SYSCTL_QUAD(_machdep_um, OID_AUTO, ledger_cat, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ledger_st[0], "user leaf ledger category changes (internal/external/reusable credits and debits)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, ledger_cmp, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ledger_st[1], "compressed-marker ledger changes");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, ledger_reusable, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ledger_st[2], "mappings moved by SET/CLEAR_REUSABLE");
@@ -781,7 +781,7 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relbusy, CTLFLAG_RD | CTLFLAG_LOCKED, &um
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_nohead, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_nohead, "window pages entered without pv heads");
 
 /*
- * machdep.um.schedlat (k121, NATIVE-VM T4): run-queue latency at dispatch (thread_setrun to dispatch, um_w_pmCPU.c),
+ * machdep.um.schedlat: run-queue latency at dispatch (thread_setrun to dispatch, um_w_pmCPU.c),
  * "user n:N avg_us:A <5us:N <10us:N ... >=5ms:N kernel ..." for user-task and kernel_task threads.
  */
 #define UM_SCHEDLAT_B 10

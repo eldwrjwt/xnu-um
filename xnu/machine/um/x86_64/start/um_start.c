@@ -82,7 +82,7 @@ um_copy_cmdline(char *dst, const char *src, size_t n)
 }
 
 static bool um_early_bootarg_u32(const char *word, uint32_t *val);
-void um_bootfb_fill(boot_args *a);   /* um_bootfb.c (P-G1) */
+void um_bootfb_fill(boot_args *a);   /* um_bootfb.c */
 
 static void
 um_build_boot_args(boot_args *a)
@@ -124,7 +124,7 @@ um_build_boot_args(boot_args *a)
 		}
 		a->deviceTreeP = UM_BOOTDATA_PA;
 	}
-	um_bootfb_fill(a);  /* P-G1: boot_args->Video = host display0 fb 0 */
+	um_bootfb_fill(a);  /* boot_args->Video = host display0 fb 0 */
 	a->kaddr = 0;      /* only vstart() (not used) derives physfree from these */
 	a->ksize = 0;
 	um_x86_firmware_init(a, &um_bootdata[UM_BOOTDATA_EFI_OFF], UM_BOOTDATA_PA + UM_BOOTDATA_EFI_OFF);
@@ -175,8 +175,8 @@ static const char *um_tsc_src = "calibrated";
  *    e.g. 3000007 kHz) is the rate the host kernel's own TSC clocksource uses, so guest
  *    time then runs at host CLOCK_MONOTONIC rate (kHz granularity: < 1 ppm at GHz rates).
  * 2. Otherwise calibrate against host CLOCK_MONOTONIC over 50 ms, reading each clock sample between two
- *    TSC reads and keeping the tightest of 8 tries at both ends (a 20 ms single-sample calibration was
- *    measured 7..16 ppm off on EC2 against leaf 0x40000010).
+ *    TSC reads and keeping the tightest of 8 tries at both ends (a short single-sample calibration is
+ *    several ppm off against leaf 0x40000010).
  */
 static uint64_t
 um_tsc_hz_from_hypervisor(void)
@@ -322,7 +322,7 @@ um_kernel_entry(const struct um_hostops *ops, const struct um_boot_info *bi)
 	um_early_puts("xnu-um: TEST BUILD (XNU_UM_TESTS=1), not for promotion\n");
 #endif /* XNU_UM_TESTS */
 
-	for (uint32_t i = 0; i < um_nslots; i++) {   /* shape B B0: slots too (um_slot.c); off: um_nslots == um_ncpus */
+	for (uint32_t i = 0; i < um_nslots; i++) {   /* shape B: slots too (um_slot.c); off: um_nslots == um_ncpus */
 		um_x86_cpuregs_init(i);
 	}
 
@@ -357,7 +357,7 @@ um_kernel_entry(const struct um_hostops *ops, const struct um_boot_info *bi)
 		ops->set_kfault_entry(um_kfault_entry);
 		um_kfault_registered = true;
 	}
-	if (ops->set_ktrap_entry != NULL) {       /* v5, P-M9: kernel ud1/ud2/int3/#DE -> kernel_trap() */
+	if (ops->set_ktrap_entry != NULL) {       /* v5: kernel ud1/ud2/int3/#DE -> kernel_trap() */
 		ops->set_ktrap_entry(um_ktrap_entry);
 	}
 	UM_BOOT_STEP("irq entry");

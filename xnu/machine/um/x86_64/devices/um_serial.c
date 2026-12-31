@@ -107,7 +107,7 @@ um_console_out(const char *buf, unsigned long len)
 }
 
 /*
- * P-T2: the host terminal's size (hostops v6 console_winsize). 0 and *rows/*cols set, or -1 when the host has no
+ * The host terminal's size (hostops v6 console_winsize). 0 and *rows/*cols set, or -1 when the host has no
  * terminal or no entry (a v5 host: ops->version < 6, or the slot is NULL).
  */
 int

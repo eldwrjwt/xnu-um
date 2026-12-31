@@ -10,7 +10,7 @@
  * xnu-um: commpage_allocate() ends with vm_protect(kernel_map, RW) to drop X. vm_map_protect also drops W
  * from the pmap and leaves it to the next write fault. The first writer can be another vCPU in
  * thread_invoke (commpage_update_mach_approximate_time, interrupts off), where a kernel fault cannot be
- * resolved. Touch every page right after the vm_protect, here, with interrupts on (P-M6 kfault -> vm_fault),
+ * resolved. Touch every page right after the vm_protect, here, with interrupts on (kfault -> vm_fault),
  * before commPagePtr is published.
  */
 #include <mach/mach_types.h>
@@ -19,7 +19,7 @@ static kern_return_t um_commpage_vm_protect(vm_map_t map, vm_offset_t addr, vm_s
     boolean_t set_max, vm_prot_t prot);
 #define vm_protect um_commpage_vm_protect
 /*
- * xnu-um shape B B0 (um_slot.c, nthreads PROTOTYPE): with um_shape_b on, the commpage CPU counts (kNumCPUs in
+ * xnu-um shape B (um_slot.c, prototype): with um_shape_b on, the commpage CPU counts (kNumCPUs in
  * _cpu_capabilities, _COMM_PAGE_PHYSICAL_CPUS / _LOGICAL_CPUS / _ACTIVE_CPUS) report the allowance like hw.ncpu.
  * Off (um_allow_cpus == 0): the stock functions, unchanged values.
  */
