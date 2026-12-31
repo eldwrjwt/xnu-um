@@ -1,0 +1,67 @@
+vm_map_enter: MALLOC_* ranges that get a no-cow object can be offered to um_native_grant() too. Stock makes that object before
+the entry exists. When um_native_nocow_defer() says that a grant is possible, the entry is made without an object; it is then
+granted, or gets the same no-cow object. Without um_native_policy bit 2 that answer is
+always no, and the stock branch runs.
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -3031,6 +3031,7 @@
+ extern bool um_native_hook;     /* native on, or the anon census */
+ extern vm_object_t um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot,
+     vm_prot_t maxprot, int alias);
++extern bool um_native_nocow_defer(int alias, uint64_t size, vm_prot_t prot, vm_prot_t maxprot);
+ #endif /* XNU_UM */
+ kern_return_t
+ vm_map_enter(
+@@ -3108,6 +3109,9 @@
+ 	vm_tag_t                user_alias;
+ 	kern_return_t           kr;
+ 	vm_map_size_t           chunk_size = 0;
++#if XNU_UM
++	bool                    um_nocow_defer = false; /* the no-cow object is left to um_native_grant's caller below */
++#endif /* XNU_UM */
+ 	vm_object_t             caller_object;
+ 	VM_MAP_ZAP_DECLARE(zap_old_list);
+ 	VM_MAP_ZAP_DECLARE(zap_new_list);
+@@ -3536,6 +3540,20 @@
+ 			RETURN(KERN_INVALID_ARGUMENT);
+ 		}
+ 
++#if XNU_UM
++		/*
++		 * xnu-um: stock makes the no-cow object up front, so a MALLOC_* range would never be offered to um_native_grant()
++		 * (object != NULL there). Where a grant is possible the entry is left without one: it is granted below, or the same
++		 * no-cow object is made for it there. One entry only (size <= chunk_size), no coalescing (this branch).
++		 */
++		if (object == VM_OBJECT_NULL && __improbable(um_native_hook) && !purgable && !entry_for_jit &&
++		    !entry_for_tpro && !is_submap && map->pmap != kernel_pmap && size <= chunk_size &&
++		    vm_memory_malloc_no_cow(user_alias) &&
++		    um_native_nocow_defer(user_alias, size, cur_protection, max_protection)) {
++			um_nocow_defer = true;
++			offset = (vm_object_offset_t)0;
++		} else
++#endif /* XNU_UM */
+ 		if (object == VM_OBJECT_NULL) {
+ 			assert(!superpage_size);
+ 			object = vm_object_allocate(size, map->serial_id);
+@@ -3788,6 +3806,21 @@
+ 					VME_OBJECT_SET(new_entry, um_nobj, false, 0);
+ 					VME_OFFSET_SET(new_entry, 0);
+ 				}
++			}
++			if (__improbable(um_nocow_defer) && VME_OBJECT(new_entry) == VM_OBJECT_NULL) {
++				/* not granted after all: the no-cow object stock makes up front */
++				vm_object_t um_sobj = vm_object_allocate(new_entry->vme_end - new_entry->vme_start,
++				    map->serial_id);
++				vm_object_lock(um_sobj);
++				um_sobj->copy_strategy = MEMORY_OBJECT_COPY_NONE;
++				VM_OBJECT_SET_TRUE_SHARE(um_sobj, FALSE);
++				if (malloc_no_cow_except_fork) {
++					um_sobj->copy_strategy = MEMORY_OBJECT_COPY_DELAY_FORK;
++					VM_OBJECT_SET_TRUE_SHARE(um_sobj, TRUE);
++				}
++				vm_object_unlock(um_sobj);
++				VME_OBJECT_SET(new_entry, um_sobj, false, 0);
++				VME_OFFSET_SET(new_entry, 0);
+ 			}
+ #endif /* XNU_UM */
+ 

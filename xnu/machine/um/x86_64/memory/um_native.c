@@ -43,6 +43,18 @@ bool um_native_on;                      /* window + ops + um_native_anon=1 */
  */
 bool um_native_hook;
 static TUNABLE(bool, um_anon_census, "um_anon_census", true);
+/*
+ * What is granted, a bit mask (boot-arg um_native_policy). Not set: UM_NP_GRANT with um_native_anon=1, else 0.
+ *   UM_NP_GRANT   1  grant at all: MALLOC_TINY, _SMALL, _NANO, stacks, small untagged entries, um_native_tag0..3
+ *   UM_NP_NOCOW   2  also ranges that stock gives a no-cow object: vm_map_enter offers them first (um_native_nocow_defer)
+ *   UM_NP_DYLD    8  + VM_MEMORY_DYLD, VM_MEMORY_DYLD_MALLOC
+ *   UM_NP_MALLOC 16  + VM_MEMORY_MALLOC, VM_MEMORY_MALLOC_MEDIUM
+ */
+#define UM_NP_GRANT     1u
+#define UM_NP_NOCOW     2u
+#define UM_NP_DYLD      8u
+#define UM_NP_MALLOC    16u
+static TUNABLE_WRITEABLE(uint32_t, um_native_policy, "um_native_policy", UINT32_MAX);   /* written once, at start */
 #define UM_AC_CLASSES 5u
 static uint64_t um_ac_n[256][UM_AC_CLASSES], um_ac_kb[256][UM_AC_CLASSES];
 static const char *um_native_why = "not started";
@@ -107,6 +119,7 @@ um_native_start(void)
 	if (um_nat_size == 0) {
 		printf("xnu-um native: off (%s)\n", um_native_why);
 		um_native_hook = um_anon_census;
+		um_native_policy = 0;
 		return;
 	}
 	um_nat_alloc_op = um_hostop_sz(nat_alloc);
@@ -123,6 +136,9 @@ um_native_start(void)
 	printf("xnu-um native: window [%#llx, %#llx) %llu MiB, %s\n", um_nat_base, um_nat_base + um_nat_size,
 	    um_nat_size >> 20, um_native_why);
 	um_native_hook = um_native_on || um_anon_census;
+	if (um_native_policy == UINT32_MAX) {
+		um_native_policy = um_native_on ? UM_NP_GRANT : 0;
+	}
 	if (um_native_on) {
 		um_nb_start();
 	}
@@ -474,15 +490,44 @@ um_native_tag_ok(int alias, uint64_t size)
 	case VM_MEMORY_MALLOC_NANO:
 	case VM_MEMORY_STACK:
 		return 1;
+	case VM_MEMORY_DYLD:
+	case VM_MEMORY_DYLD_MALLOC:
+		if (um_native_policy & UM_NP_DYLD) {
+			return 1;
+		}
+		break;
+	case VM_MEMORY_MALLOC:
+	case VM_MEMORY_MALLOC_MEDIUM:
+		if (um_native_policy & UM_NP_MALLOC) {
+			return 1;
+		}
+		break;
 	case 0:
 		return size < ((uint64_t)um_native_untagged_kb << 10);  /* untagged anon below 1 MiB by default */
 	default:
-		if (alias == (int)um_native_tag0 || alias == (int)um_native_tag1 || alias == (int)um_native_tag2 ||
-		    alias == (int)um_native_tag3) {
-			return 2;
-		}
-		return 0;
+		break;
 	}
+	if (alias == (int)um_native_tag0 || alias == (int)um_native_tag1 || alias == (int)um_native_tag2 ||
+	    alias == (int)um_native_tag3) {
+		return 2;
+	}
+	return 0;
+}
+
+/*
+ * vm_map_enter (patch): a no-cow anonymous range of user_alias about to get the stock no-cow object. True: leave the
+ * entry without an object; the hook grants it, or makes the stock no-cow object for it after all. Only for what a
+ * grant could take (so a refusal is rare: the caps).
+ */
+bool um_native_nocow_defer(int alias, uint64_t size, vm_prot_t prot, vm_prot_t maxprot);
+bool
+um_native_nocow_defer(int alias, uint64_t size, vm_prot_t prot, vm_prot_t maxprot)
+{
+	const vm_prot_t rw = VM_PROT_READ | VM_PROT_WRITE;
+
+	return um_native_on && (um_native_policy & (UM_NP_GRANT | UM_NP_NOCOW)) == (UM_NP_GRANT | UM_NP_NOCOW) &&
+	       (prot & VM_PROT_ALL) == rw && (maxprot & rw) == rw && size != 0 && (size & PAGE_MASK) == 0 &&
+	       size <= ((uint64_t)um_native_entry_mb << 20) && um_native_tag_ok(alias, size) != 0;
 }
 
 /* punch window pages of a live object (they read zero after; the range stays allocated to the object) */
@@ -519,7 +564,8 @@ um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size,
 		os_atomic_inc(&um_ac_n[t][c], relaxed);
 		os_atomic_add(&um_ac_kb[t][c], size >> 10, relaxed);
 	}
-	if (!um_native_on || pmap == PMAP_NULL || pmap == kernel_pmap || size == 0 || (size & PAGE_MASK) != 0 ||
+	if (!um_native_on || (um_native_policy & UM_NP_GRANT) == 0 || pmap == PMAP_NULL || pmap == kernel_pmap ||
+	    size == 0 || (size & PAGE_MASK) != 0 ||
 	    (prot & VM_PROT_ALL) != rw || (maxprot & rw) != rw || size > ((uint64_t)um_native_entry_mb << 20) ||
 	    (how = um_native_tag_ok(alias, size)) == 0) {
 		return VM_OBJECT_NULL;
