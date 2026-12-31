@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # apply.sh DOWNLOAD OUT: the engine that a64run is built from. DOWNLOAD is the untouched checkout named in BASE, with its submodules; OUT is made new.
 # Copies the parts that are used, applies a64run.patch and compares every file with SUMS. Needs patch and sha256sum; no network.
 set -euo pipefail

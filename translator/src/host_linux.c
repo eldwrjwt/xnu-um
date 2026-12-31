@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Test stand-in for XNU on Linux: only the calls our own test programs make. Not part of the product. */
 #define _GNU_SOURCE
 #include "run.h"
@@ -327,7 +327,7 @@ bool host_region_inner(uint64_t addr, int *prot)
 
 /* What exec does with um_a64exec, for A64SR_FAKE=exec (the region is filled), =execempty (no region):
  * thin files only, A64_PROG and A64_DYLD in the environment. Not as our kernel does it: =execold (a kernel that says so only when asked), =execshort,
- * =execversion, =execsigns. A64SR_SANDBOX: every question about the region is refused, as in a sandbox (boot r7). */
+ * =execversion, =execsigns. A64SR_SANDBOX: every question about the region is refused, as in a sandbox. */
 static bool load(const char *path, bool dyld, struct um_a64_file *f)
 {
 	static _Alignas(8) unsigned char b[0x8000];

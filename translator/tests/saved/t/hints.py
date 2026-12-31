@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # hints.py GOOD DIR: false hints made from a good one (struct hint in help.c). DIR: must be refused; DIR2: starts that are no code.
 import os, struct, sys
 if sys.argv[1] == '--region':        # is it a hint about the shared cache

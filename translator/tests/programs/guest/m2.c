@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Milestone 2 test program: an ordinary dynamically linked arm64 macOS program (dyld, libSystem). Declares what it uses
  * itself, so that it needs no system headers. Prints one line per check, then M2 PASS or the number of failures. */
 typedef unsigned long size_t;

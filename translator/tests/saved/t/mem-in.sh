@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part mem: what the private memory is made of (memlog.c), d0 and m1e, without files, with an empty folder, and from files. Our own programs only.
 r=0 P="python3 -I /t/fmt3.py"
 bad() { r=1; echo "BAD $*"; }

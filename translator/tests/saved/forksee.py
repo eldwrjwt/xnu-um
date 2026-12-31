@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # forksee.py LASTLOG: watches from outside (reads /proc only) every a64run that runs "drop .. forkbusy" and is not a child of one: descriptors, threads, mappings, private KiB.
 # One line per run: first sample with its threads, highest, last sample. Ends when LASTLOG has its end line, or after 90 minutes. CPUs 5,13.
 import os, re, sys, time

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part dyn: programs with our own dynamic linker (fd.c), refusals by name, instructions against the reference (ref/insn.txt), signatures; then p3-in.sh.
 r=0
 run() { local n=$1 want=$2; shift 2; timeout -s KILL 240 /e/a64run -N "$@" > "/o/$n.txt" 2> "/o/$n.err"; local c=$?; [ $c = "$want" ] || r=1; echo "$n rc $c (expected $want)"; }

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * shost.c: host_darwin.c for the static a64run: the same answers to run.h's questions without libSystem. Traps where XNU has them, two messages where it has not. */
 #include "run.h"
 #include "um_a64sr.h"

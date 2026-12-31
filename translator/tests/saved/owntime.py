@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # owntime.py FROM TO: copies of the two engine files with the calls of owntime.h put in. Stops if a place is not there exactly once.
 import sys
 def make(name, changes):

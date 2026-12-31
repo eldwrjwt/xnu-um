@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * st.c: start, threads, workqueue threads, locks, signals and fork of a static x86_64 program for XNU. See st.h.
  * No table of pointers may be used and no symbol of another file be read before st_move has run. */
 #include "st.h"

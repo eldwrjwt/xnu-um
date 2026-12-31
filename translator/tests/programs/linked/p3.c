@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Milestone 3 test program: fork, vfork, execve and posix_spawn from a translated program. Static, raw calls, no Apple code.
  * p3 all SELF NATIVE_TRUE NATIVE_ENV SCRIPT PLAIN_FILE | p3 wx | p3 inherit FILE | p3 marked SCRIPT | p3 actions SELF (XNU only); "args" and "script" are what "all" starts. */
 #include "sv.h"

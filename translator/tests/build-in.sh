@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Inside the containers of build.sh. linux: the build as it is. help: that build with our own user number as root and helper, and one folder for each test build; only what differs is compiled again.
 set -e
 B="-MMD -MP -DROOT=${U}u -DWORKER=${U}u"

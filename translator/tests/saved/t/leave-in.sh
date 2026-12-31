@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part leave: 1. what a wrong signature's chance is; 2. a linker whose code is unmapped leaves its hint then, and its blocks come from files
 r=0
 S=/o/sys H=/o/hints M=${M:-}; E="/e/tiny/a64run $M"		# tiny: 256 bytes instead of 64 KiB

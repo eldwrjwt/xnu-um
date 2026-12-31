@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Signing examples of our engine, for the kernel's um_a64sign: "I|D pointer modifier key-low key-high signed". Test keys only. */
 #include <cstdio>
 #include "dynarmic/common/crypto/qarma.h"

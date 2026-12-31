@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Reads the code directories of a signature and compares them with what the kernel holds. Layout: cs_blobs.h, CS_CodeDirectory. */
 #include "run.h"
 

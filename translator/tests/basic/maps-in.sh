@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part maps: 16 KiB for the program over 4 KiB in the kernel: what is asked of the kernel at mapping, free and madvise, with holes in a block; -t and -U.
 r=0
 adv() { local n=$1; shift; A64SR_FAKE=1 A64SR_GUARD=1 timeout -s KILL 100 /e/a64run "$@" -R -d /d/adv /d/d0 > "/o/$n.txt" 2> "/o/$n.err"; local c=$?

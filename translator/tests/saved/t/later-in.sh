@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part later: a program that never ends by itself leaves its hints SAVE_AFTER seconds after its second thread began (2 in this build, soon/), once, in a thread that then goes.
 # A program with one thread never gets another from us: XNU then refuses task_restartable_ranges_register, and launchd stops.
 r=0 S=/o/sys H=/o/hints

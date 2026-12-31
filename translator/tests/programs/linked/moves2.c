@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * mach_vm_reallocate (message 4829) to the program's own task. Takes the place of the dynamic linker, as asks.c. No Apple code.
  * grow | given | move | refuse (A64_REALLOCATE unset, unset, move, refuse on Linux): what the program sees, and that its later frees reach whole pages.
  * lost: a refused FIXED + OVERWRITE. odd | code: must be stopped by name. */

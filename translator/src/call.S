@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * int a64r_call(uint64_t nr, const uint64_t a[8], uint64_t r[2], const volatile uint32_t *pending)
  * One host system call with up to 8 arguments. Returns the carry flag (Darwin's error mark), or 2 when a signal was
  * pending and the call was not made. The signal handler sends a thread found between a64r_begin and a64r_sys to

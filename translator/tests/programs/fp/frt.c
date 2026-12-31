@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * frt: runs gen.py's functions with every kind of operand (normal, zero, infinity, quiet and signalling NaN, denormal, large) in four FPCR
  * modes: the registers that have nothing to do with the instruction must keep their values, and its result must not depend on how many there are. */
 #pragma clang diagnostic ignored "-Wunused-function"

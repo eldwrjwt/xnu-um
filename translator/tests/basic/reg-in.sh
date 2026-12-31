@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part reg: the shared region of arm64 (-R, the stand-in of host_linux.c), a small code cache, the kernel's three functions, stopped threads, signal masks.
 python3 -I /t/mark64e.py || exit 1	# an arm64e program that asks for a dynamic linker; /d/reg takes that place, nothing else is loaded
 r=0

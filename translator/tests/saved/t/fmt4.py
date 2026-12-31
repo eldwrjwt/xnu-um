@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # fmt4.py: for refuse-in.sh
 #   watch OUT DIR DIR COMMAND...   runs it, output to OUT and OUTe; prints how often anybody opened a folder or a file in it (the kernel's count), and its exit code.
 #                                  BLOCK=PATH: that one has no rights at all while it runs (a watch can not be put on it later)

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part byexec: a64run as exec starts it (the Linux stand-in plays the kernel, A64SR_FAKE=exec...), with saved translations.
 # There are no options then: the two fixed folders, and what the kernel says of the process. Not tested here: a signature with entitlements; macOS's own csops.
 r=0

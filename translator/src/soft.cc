@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Instructions the engine does not translate, done in software: exact, slow, rarely used.
  * Half precision vector forms, half precision with a fixed point, FMLAL/FMLSL, SQRDMLAH/SQRDMLSH, SQDMLAL/SQDMLSL and the half precision complex forms.
  * Written from the Arm Architecture Reference Manual; unpacking, rounding and NaN rules are the engine's own (0BSD).

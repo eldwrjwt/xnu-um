@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * oldval: runs gen.py's functions and compares with the right answers. */
 #pragma clang diagnostic ignored "-Wunused-function"
 #include "rt.h"

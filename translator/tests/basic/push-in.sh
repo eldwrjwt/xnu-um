@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part push: the four places of the static form where a call can be pushed out before the kernel saw it (unit/pushed.py takes these functions out of st.c and shost.c).
 # Not the static form itself: only these functions, in a small Linux program.
 python3 -I /t/pushed.py /thr/st.c /as/shost.c /o/push.c && clang-19 -O0 -Wall -Wno-unused-function -o /o/push /o/push.c || { echo "PUSHTEST: does not build"; exit 1; }

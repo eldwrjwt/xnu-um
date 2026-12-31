@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # build.sh static|linux OUT [TEST=1]: a64run (see Makefile) in one container without network -> OUT/a64run, OUT/build.log.
 # An existing OUT is continued: only what is missing or older is compiled. Take a new OUT when flags or the engine changed.
 # From the environment: EXT, the folder that ext/unpack.sh and engine/apply.sh filled (../../ext beside the tree unless given); CPUS (6,7,14,15); JOBS (2);

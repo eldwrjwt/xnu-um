@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Freestanding runtime for the translator benchmarks: the same C source runs as a static arm64 Darwin program under a64run
  * and as a static x86_64 Linux program natively. Only output, exit and a nanosecond clock. */
 #ifndef XB_RT_H

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # nofix.py FILE...: thin 64-bit Mach-O files that nobody relocates (they stand in the dynamic linker's place). Exit 1 if one holds a pointer to be fixed, or if that can not be told.
 import struct
 import sys

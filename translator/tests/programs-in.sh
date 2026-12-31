@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Inside the container of build.sh: our own arm64 test programs. /p = programs, /n = saved/n, /t = unit, /o = new output folder. Each has the linker's ad-hoc signature with 4 KiB hashes.
 set -euo pipefail
 trap 'echo "peak $(cat /sys/fs/cgroup/memory.peak)"' EXIT

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Neutral arm64 engine interface: the rest of a64run knows nothing about the translator behind it.
  * Guest addresses are host addresses. One engine per process, one a64_cpu per guest thread. */
 #ifndef A64_ENGINE_H

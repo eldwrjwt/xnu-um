@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * As dlib.c, TAG 1 and 2, for a file with many links: the first function goes through 10,000 pairs of small blocks, in several units, before it comes back, and
  * calls _leaf after every tenth. The last one calls _leaf 500 times; it is not called when the files are made, so no file has it. */
 #if TAG == 1

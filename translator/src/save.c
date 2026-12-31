@@ -1,5 +1,5 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
- * Saved translations: which files of translated code this process uses (AOT.md). Off without -A. The folder is root's, for every program; only the
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
+ * Saved translations: which files of translated code this process uses (docs/AOT.md). Off without -A. The folder is root's, for every program; only the
  * root helper (help.c) writes there. A saved file is protected by the rights of folder and file and by checksums, not by a signature.
  * Whatever is wrong with a file: it is not used, and the code is translated as always.
  * The shared cache is not one image but one for each SAVE_STRETCH bytes of its addresses, opened when a block of it is first needed: a program
@@ -839,7 +839,7 @@ int save_kind(int kind, uint32_t flags)
 }
 
 /* Exec started a64run for the program. The kernel says what this process is: asked once, before anything is opened. No answer, or not exactly the expected
- * one, means nothing. Entitlements and the other flags do not count (user, 31 Dec): what is loaded is data for the translator, and what the kernel grants the program
+ * one, means nothing. Entitlements and the other flags do not count: what is loaded is data for the translator, and what the kernel grants the program
  * stays as it is. Programs write hints only, never code; root's helper writes the files. KNOWN WEAKNESS: a block's checks show which code
  * it was made from, not that the translation is right. For the shared cache the helper takes the file's name from its worker unchecked (right_name), and every process of root can write there.
  * Only the two fixed folders, and without root's nothing else is looked at. */

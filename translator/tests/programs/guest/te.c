@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * The main thread ends and the process goes on, as every daemon with dispatch_main does. An ordinary arm64 program with libSystem through Apple's
  * dyld. The second thread then uses memory, takes a signal, makes a thread, forks, starts this program again and ends the process.
  * Expected last line: TE PASS, exit code 7.

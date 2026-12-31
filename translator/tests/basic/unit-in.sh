@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part unit: two pieces by themselves: the priority flags of a workqueue thread (src/wqflags.h), and signing examples of the engine's cipher, which an own kernel has to make alike.
 r=0
 clang-19 -Wall -Wextra -O1 -o /o/wqflags /t/wqflags.c && /o/wqflags || r=1

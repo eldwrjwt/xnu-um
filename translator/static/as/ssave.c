@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * ssave.c: the part of the C library that saved translations (save.c, help.c) need in the static a64run: files, folders, limits and the helper's child. As slibc.c: Apple's types
  * and names, system calls go to the kernel directly. */
 #include "as.h"

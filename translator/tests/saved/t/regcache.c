@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * In the place of the dynamic linker: asks for the shared region (the stand-in of host_linux.c, A64SR_FAKE=cache) and calls two pieces of code in it. No Apple code. */
 #include "sv.h"
 #define BASE 0x180000000ull

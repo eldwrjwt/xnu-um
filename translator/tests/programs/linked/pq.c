@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * mach_vm_page_range_query (message 4820) with one number for each 16 KiB (page_query in mem.c). For each question: the kernel's answer, the count
  * in it, every number, and what is behind them. Takes the place of the dynamic linker, as adv.c. No Apple code.
  * The stand-in for the kernel (host_linux.c) gives 0x10d for a page in core that starts with a byte other than 0, 0xd for another one in core,
