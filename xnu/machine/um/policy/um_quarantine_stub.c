@@ -14,7 +14,17 @@
  * This policy registers the name "Quarantine" with only mpo_policy_syscall, and answers:
  *   - proc apply (0x57, called by _qtn_proc_apply_to_pid with a 0x48-byte argument block): 0, as if
  *     the process quarantine label had been set. Nothing is recorded or enforced;
- *   - everything else (the file, mount and tracking calls 0x50-0x53, 0x58, 0x59, 0xb4-0xbb, whose
+ *   - "which quarantine data does this process have" (0x54, called by _qtn_proc_init_with_self): ENOATTR,
+ *     only with boot-arg um_quarantine_none=1 (default 0: ENOPOLICY as before). It is the plain truth: no
+ *     process has such data here. libquarantine makes "not quarantined" (-1) of it, and macOS 27's
+ *     colorsyncd, which ends itself by abort() on ENOPOLICY, then makes its own data and applies it by 0x57.
+ *     Nothing is copied out. For test VMs of macOS 27 only: file quarantine is not in force;
+ *   - "this process is responsible for me" (0xb5, called by _responsibility_init and
+ *     _responsibility_set_pid_responsible_for_pid with two numbers, no output): 0, only with
+ *     um_quarantine_none=1. NOTHING IS RECORDED: who asks later (0xb4, 0xb6) still hears ENOPOLICY.
+ *     macOS 27's xpcproxy ends with "Failed to setup responsibility: 103" otherwise, and with it every
+ *     XPC service that is started this way, ColorSync's agent among them;
+ *   - everything else (the file, mount and tracking calls 0x50-0x53, 0x58, 0x59, 0xb4, 0xb6-0xbb, whose
  *     output buffers a stand-in cannot fill): ENOPOLICY, the same answer as before this policy
  *     existed, which libquarantine reports as "quarantine not available".
  * If another policy named "Quarantine" with a policy syscall is registered later (the real kext),
@@ -34,9 +44,12 @@ extern void um_stub_call_seen(const char *policy, struct proc *p, int call, int 
 extern bool um_kext_present(const char *bundle_id);   /* um_kext.cpp */
 
 #define UM_QTN_CALL_PROC_APPLY  0x57
+#define UM_QTN_CALL_PROC_SELF   0x54
+#define UM_QTN_CALL_RESP_SET    0xb5
 
 static struct mac_policy_conf um_quarantine_conf;
 static int um_quarantine_stub = 0;     /* opt-in for now: boot-arg um_quarantine_stub=1 */
+static int um_quarantine_none = 0;     /* boot-arg um_quarantine_none=1: 0x54 is answered with ENOATTR, 0xb5 with 0 */
 uint64_t um_quarantine_stub_calls[3];   /* pretended proc applies, forwarded, ENOPOLICY */
 
 static const char um_quarantine_name[] = "Quarantine";
@@ -84,6 +97,14 @@ um_quarantine_policy_syscall(struct proc *p, int call, user_addr_t arg)
 		um_stub_call_seen(um_quarantine_name, p, call, 0);
 		return 0;
 	}
+	if (call == UM_QTN_CALL_PROC_SELF && um_quarantine_none == 1) {
+		um_stub_call_seen(um_quarantine_name, p, call, ENOATTR);
+		return ENOATTR;
+	}
+	if (call == UM_QTN_CALL_RESP_SET && um_quarantine_none == 1) {
+		um_stub_call_seen(um_quarantine_name, p, call, 0);
+		return 0;
+	}
 	os_atomic_inc(&um_quarantine_stub_calls[2], relaxed);
 	um_stub_call_seen(um_quarantine_name, p, call, ENOPOLICY);
 	return ENOPOLICY;
@@ -112,6 +133,7 @@ um_quarantine_stub_register(void)
 	int err;
 
 	PE_parse_boot_argn("um_quarantine_stub", &um_quarantine_stub, sizeof(um_quarantine_stub));
+	PE_parse_boot_argn("um_quarantine_none", &um_quarantine_none, sizeof(um_quarantine_none));
 	if (!um_quarantine_stub) {
 		printf("xnu-um: Quarantine stand-in off (boot-arg um_quarantine_stub=1 enables it)\n");
 		return;
@@ -122,4 +144,8 @@ um_quarantine_stub_register(void)
 	}
 	err = mac_policy_register(&um_quarantine_conf, &um_quarantine_handle, NULL);
 	printf("xnu-um: Quarantine stand-in MACF policy %s (err %d)\n", err ? "not registered" : "registered", err);
+	if (um_quarantine_none == 1) {
+		printf("xnu-um: um_quarantine_none=1: no process has quarantine data, and naming a responsible "
+		    "process succeeds, but nothing is recorded; file quarantine is not in force\n");
+	}
 }
