@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
- * The root helper for saved translations (AOT.md section 10), step 1. Programs leave hints: which file, where blocks start. Here:
+ * The root helper for saved translations (docs/AOT.md). Programs leave hints: which file, where blocks start. Here:
  *   hint_write  in every program at its end, and when a file's code is unmapped: one hint for each of its files that has enough blocks which root's folder does not have;
  *   keeper      a64run -F, root, started by launchd: takes hints, opens the files, writes what a worker gives it;
  *   worker      a child of the keeper without its rights: checks and maps one file as for a program, translates, never runs any of it.
@@ -184,7 +184,7 @@ static int open_file(const char *path)
 }
 
 /* Is the file at f the one that the hint, and with it the result, is named after? The kernel says what it holds for this descriptor; the worker is
- * not asked. For the shared cache only the worker can tell: known limit of step 1. */
+ * not asked. For the shared cache only the worker can tell: known limit. */
 static bool right_name(int f, const struct hint *h)
 {
 	struct code_id id = { .type = -1 };

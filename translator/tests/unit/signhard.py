@@ -1,6 +1,6 @@
 # Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # signhard.py IN OUT: our own test program jit with the hardened runtime flag, for one test: it gets no memory for generated code.
-# Allowed by the coordinator (29 Dec 2026) for this one program. IN must have exactly the linker's ad-hoc signature: one CodeDirectory, flags
+# For this one program only. IN must have exactly the linker's ad-hoc signature: one CodeDirectory, flags
 # 0x20002, 4 KiB pages, no team, no special slots. Only the flags word changes, to 0x10002 (ad hoc, hardened). It lies in the signature, behind
 # the hashed bytes, so every hash stays right; all are computed again here. OUT must not exist. Not for any other file.
 import hashlib, os, struct, sys

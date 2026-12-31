@@ -1,5 +1,5 @@
 # Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
-# Part big: the shared cache in stretches (AOT.md section 25). A stand-in region of our own: 60 stretches, 302,400 blocks (mkbig.py, regbig.c).
+# Part big: the shared cache in stretches (docs/AOT.md). A stand-in region of our own: 60 stretches, 302,400 blocks (mkbig.py, regbig.c).
 r=0 H=/o/hints
 bad() { r=1; echo "BAD $*"; }
 umask 022; mkdir $H /o/b; chmod 1733 $H; export A64SR_FAKE=large A64SR_FILE=/o/b/cache

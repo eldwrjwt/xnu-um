@@ -1,5 +1,5 @@
 /*
- * umhostfs_a64sys.h: P-HX1, the interface between UMHostFS and the kernel for the a64sys helper volume
+ * umhostfs_a64sys.h: the interface between UMHostFS and the kernel for the a64sys helper volume
  * (saved translations, docs/AOT.md). The only place of these four prototypes and the two answers
  * below (a64run may include it outside the kernel: only the two constants then): UMHostFS (umhostfs.h
  * includes this file) and the kernel's callers and writer mark include it, so a signature change is a compile error
@@ -18,7 +18,7 @@
 
 /*
  * What a program sees of the helper volume, both answered by UMHostFS alone for an open descriptor (a64run asks
- * them on its read-only descriptor before it maps a saved translation; AGENTS.md, 30 Dec):
+ * them on its read-only descriptor before it maps a saved translation):
  * - fstatfs: f_fstypename "umhostfs" and f_fssubtype UMHFS_FSSUBTYPE_A64SYS: the file lies on a helper=1 mount.
  *   Every other UMHostFS mount reports 0, and a helper mount never reports another type name. Set from the
  *   host's export flag (hfs_export_flags) only; no mount option or call changes it.
@@ -37,7 +37,7 @@ __BEGIN_DECLS
 /*
  * The kernel's writer mark: true if ctx's process is the a64sys writer. Defined by the kernel (a normal, strong
  * definition with exactly this signature). UMHostFS has a weak default that answers false (nobody is the writer), for
- * kernels without the mark; the link shows which one it took (klinkm-hx1-in.sh, HX_WRITER). Never declare it weak.
+ * kernels without the mark; the link shows which one it took. Never declare it weak.
  */
 bool um_a64sys_writer(vfs_context_t ctx);
 

@@ -295,7 +295,7 @@ bool host_region_inner(uint64_t addr, int *prot)
 	mach_vm_size_t n = 0;
 	natural_t depth = 8;
 	/* The short form: with the long one XNU looks at every page of the whole mapping to count them, about 42 ms for one question in the
-	 * shared cache (vm_map_region_recurse_64, look_for_pages; boot g1). The rights are the same in both. */
+	 * shared cache (vm_map_region_recurse_64, look_for_pages). The rights are the same in both. */
 	vm_region_submap_short_info_data_64_t i;
 	mach_msg_type_number_t c = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
 	if (mach_vm_region_recurse(mach_task_self(), &a, &n, &depth, (vm_region_recurse_info_t)&i, &c) != KERN_SUCCESS || a > addr || i.is_submap || depth < 1)

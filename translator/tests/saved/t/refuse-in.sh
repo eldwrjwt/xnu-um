@@ -34,7 +34,7 @@ mv $S /o/sys-empty; mv /o/sys-full $S
 none=0; for f in $S/*; do mv $f /o/kept; ln -s /o/kept $f; go link$none /g/d0; none=$((none + 1)); case $own in *refused*) bad "link: ends everything" ;; esac; [ $h -gt 0 ] || bad "link: no hint"; mv $f /o/aside/link$none; mv /o/kept $f; aside; done
 # 6. a marked copy has another code hash, so only the linker's file is used, and one hint is left: what an unmarked copy gets is the measure
 python3 -I /t/fmt4.py flag /g/d0 /o/d0-0 4; go copy /o/d0-0; like="$b $h"; [ "$b" -gt 0 ] && [ $h = 1 ] || bad "copy: $like"; aside
-# user, 31 Dec: every translated program may use files, so hard, kill, signed pages only, library validation (both marks), and one of them with the hardened runtime
+# every translated program may use files, so hard, kill, signed pages only, library validation (both marks), and one of them with the hardened runtime
 # as well. NOFILES: marks that are to stay without all the same: no open at all, no hint
 for m in 100 200 1000 2000 10 12000 10200; do python3 -I /t/fmt4.py flag /g/d0 /o/d0-$m $m || bad "flag $m"; go out$m /o/d0-$m
 	if [[ " ${NOFILES:-} " = *" $m "* ]]; then [ "$own" = "0 opens; not for this program" ] && [ "$seen" = 0 ] && [ $h = 0 ]; else [ "$b $h" = "$like" ]; fi || bad "mark $m: $b $h"; aside; done

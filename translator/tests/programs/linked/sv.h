@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
- * Raw system calls and output for the milestone 2 test programs. */
+ * Raw system calls and output for the test programs. */
 #include <stddef.h>
 #include <stdint.h>
 struct ret { uint64_t v; int err; };
