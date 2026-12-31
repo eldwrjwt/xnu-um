@@ -63,6 +63,7 @@
 #include "stub_layout.h"
 #include "stubgone.h"
 #include "iplk.h"
+#include "um_falloc.h"
 
 #ifndef NT_X86_XSTATE
 #define NT_X86_XSTATE 0x202
@@ -6348,10 +6349,8 @@ static int64_t skas_phys_discard(uint64_t pa, uint64_t size)
 		atomic_fetch_add(&pd_errors, 1);
 		return -EINVAL;
 	}
-	int r = (int)UM_IP_LK(LK_PUNCH, 0, fallocate(G.physmem_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
-	                                             (off_t)(pa - G.phys_base), (off_t)size));
-	if (r < 0) {
-		int e = errno;
+	const int e = UM_IP_LK(LK_PUNCH, 0, um_fpunch(G.physmem_fd, pa - G.phys_base, size));
+	if (e) {
 		atomic_fetch_add(&pd_errors, 1);
 		return -(int64_t)skas_e2d(e);
 	}

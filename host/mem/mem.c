@@ -37,6 +37,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "iplk.h"
+#include "um_falloc.h"
 
 static int g_fd = -1;
 static uint8_t *g_map;
@@ -51,9 +52,10 @@ static struct { uint64_t lo, hi; } g_kr[MAX_KRANGES];
 static unsigned g_nkr;
 
 int um_physmem_fd(void) { return g_fd; }
+/* 0 or the Linux error */
 static int um_ram_punch(uint64_t off, uint64_t len)
 {
-	return UM_IP_LK(LK_PUNCH, 0, fallocate(g_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)off, (off_t)len)) ? -1 : 0;
+	return UM_IP_LK(LK_PUNCH, 0, um_fpunch(g_fd, off, len));
 }
 void *um_physmem_map(void) { return g_map; }
 uint64_t um_physmem_base(void) { return g_base; }
@@ -190,8 +192,9 @@ int64_t um_slide_discard(uint64_t pa, uint64_t size)
 {
 	if (!size || !in_slide(pa, size) || ((pa | size) & (g_hpage - 1)))
 		return -UM_DARWIN_EINVAL;
-	if (um_ram_punch(g_slide_off + (pa - g_slide_pa), size))
-		return um_err(errno);
+	const int e = um_ram_punch(g_slide_off + (pa - g_slide_pa), size);
+	if (e)
+		return um_err(e);
 	atomic_fetch_add(&g_slide_discards, 1);
 	atomic_fetch_add(&g_slide_discard_bytes, size);
 	return 0;
@@ -254,9 +257,8 @@ int64_t um_gpu_discard(uint64_t pa, uint64_t size)
 {
 	if (!in_gpu(pa, size) || ((pa | size) & (g_hpage - 1)))
 		return -UM_DARWIN_EINVAL;
-	if (fallocate(g_gfd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)(pa - g_gpu_pa), (off_t)size))
-		return um_err(errno);
-	return 0;
+	const int e = um_fpunch(g_gfd, pa - g_gpu_pa, size);
+	return e ? um_err(e) : 0;
 }
 
 void um_gpu_window_log(void)
@@ -444,9 +446,8 @@ int64_t um_nat_alloc(uint64_t size, uint64_t *pa)
 /* punch [pa, pa + size) out of the native memfd: every mapping (physmap, stubs) reads zero afterwards */
 static int64_t nat_punch(uint64_t pa, uint64_t size)
 {
-	if (fallocate(g_nfd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)(pa - g_nat_pa), (off_t)size))
-		return um_err(errno);
-	return 0;
+	const int e = um_fpunch(g_nfd, pa - g_nat_pa, size);
+	return e ? um_err(e) : 0;
 }
 
 int64_t um_nat_free(uint64_t pa, uint64_t size)
@@ -882,9 +883,7 @@ int um_phys_alias_file(int fd, uint64_t pa, uint64_t len, uint64_t fileoff)
 		return -EINVAL;
 	if (mmap(g_map + (pa - g_base), len, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, (off_t)fileoff) == MAP_FAILED)
 		return -errno;
-	if (um_ram_punch(pa - g_base, len))
-		return -errno;
-	return 0;
+	return -um_ram_punch(pa - g_base, len);
 }
 
 static int prot_of(uint32_t p)

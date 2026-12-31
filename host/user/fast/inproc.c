@@ -18,6 +18,7 @@
 #include "um/hostops.h"
 #include "um/hostops_b.h"
 #include "iptrim.h"
+#include "um_falloc.h"
 #include <dirent.h>
 #include <elf.h>
 #include <errno.h>
@@ -1210,25 +1211,6 @@ int64_t um_ip_heap_probe(const uint64_t *pa, uint32_t n)
 	}
 	return r;
 }
-/* Older Linux ends fallocate on a memfd with EINTR when any signal is pending, and gives back what it had; newer Linux
-   only does so for a fatal one. The kicks of the slots are such signals. So the second call has them all blocked: they
-   come when it is done. */
-static int hf_alloc(off_t at, off_t size)
-{
-	const uint64_t all = ~0ull;
-	uint64_t old;
-	int e = fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, at, size) ? errno : 0;
-
-	if (e != EINTR)
-		return e;
-	atomic_fetch_add_explicit(&st_hf_intr, 1, memory_order_relaxed);
-	syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all, &old, 8);
-	do {    /* EINTR is left only when Linux itself has something for this thread to do, which it does on the way out */
-		e = fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, at, size) ? errno : 0;
-	} while (e == EINTR);
-	syscall(SYS_rt_sigprocmask, SIG_SETMASK, &old, NULL, 8);
-	return e;
-}
 int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 {
 	if (va + size > um_ip_hf_base + um_ip_hf_size || pa - IP_HFPA != va - um_ip_hf_base ||
@@ -1237,7 +1219,10 @@ int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 		return EINVAL;
 	}
 	const uint64_t t0 = um_now_ns();
-	const int e = hf_alloc((off_t)(va - um_ip_hf_base), (off_t)size);
+	int again;
+	const int e = um_fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, va - um_ip_hf_base, size, &again);
+	if (again)
+		atomic_fetch_add_explicit(&st_hf_intr, 1, memory_order_relaxed);
 	if (e) {
 		map_failed("fallocate (heap file)", va, size, e);
 		return e;
@@ -1252,8 +1237,9 @@ int um_ip_hf_punch(uint64_t va, uint64_t size)
 	if (va + size > um_ip_hf_base + um_ip_hf_size)
 		return EINVAL;
 	const uint64_t t0 = um_now_ns();
-	if (UM_IP_LK(LK_PUNCH, size, fallocate(g_hf_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)(va - um_ip_hf_base), (off_t)size)))
-		return errno;
+	const int e = UM_IP_LK(LK_PUNCH, size, um_fpunch(g_hf_fd, va - um_ip_hf_base, size));
+	if (e)
+		return e;
 	const uint64_t d = um_now_ns() - t0;
 	atomic_fetch_add_explicit(&st_hf_pun, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&st_hf_punp, size >> IP_PGSH, memory_order_relaxed);

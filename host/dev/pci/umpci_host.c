@@ -36,6 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "umpci_host.h"
+#include "um_falloc.h"
 #ifdef UMPCI_USE_HELPER
 #include "um_helper.h"
 #endif
@@ -346,9 +347,8 @@ static void punch_memfd(struct umpci_slot *s)
 	s->kib_at_death = umpci_mem_kib(s);
 	s->size_at_death = fstat(s->memfd, &st) == 0 ? (uint64_t)st.st_size : 0;
 	int perr = 0;
-	if (s->size_at_death > 0 &&
-	    fallocate(s->memfd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0, (off_t)s->size_at_death) != 0)
-		perr = errno;
+	if (s->size_at_death > 0)
+		perr = um_fpunch(s->memfd, 0, s->size_at_death);
 	if (perr != 0)
 		fprintf(stderr, "umpci: PCI device gone, but emptying BAR2 failed (%d): its old data is still readable\n", perr);
 	else if (__atomic_load_n(&s->bar2_offered, __ATOMIC_ACQUIRE))

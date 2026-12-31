@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include "umdisplay.h"
 #include "umshare.h"
+#include "um_falloc.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1434,12 +1435,12 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 	   drawn yet. Give them back: a punched memfd range reads as zeros and is only allocated where the guest draws. */
 	if (!c.no_punch && env->ram_fd >= 0 && env->shm_pa >= env->ram_phys_base) {
 		uint64_t off = env->shm_pa - env->ram_phys_base + s->fb_offset, len = (uint64_t)s->fb_size * s->fb_count;
-		if (fallocate(env->ram_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)off, (off_t)len) == 0)
+		if (um_fpunch(env->ram_fd, off, len) == 0)
 			d->punched = len;
 		/* the clipboard buffers too: pages only where text was written */
 		off = env->shm_pa - env->ram_phys_base + s->clip.offset;
 		len = 2ull * s->clip.size;
-		if (len && fallocate(env->ram_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)off, (off_t)len) == 0)
+		if (len && um_fpunch(env->ram_fd, off, len) == 0)
 			d->punched += len;
 	}
 	/* the runtime tracks user-task writes to all framebuffers (every task that maps them from now on) */
