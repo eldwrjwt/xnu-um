@@ -1,6 +1,6 @@
 /*
- * xnu-um x86_64: test helpers behind machdep.um.pcitest (um_pcislot_sysctl.c) for the slot's memory BAR in fast
- * mode; test builds only (XNU_UM_TESTS=1).
+ * xnu-um x86_64: test helpers behind machdep.um.pcitest (um_pcislot_sysctl.c) for the slot's memory BAR; test
+ * builds only (XNU_UM_TESTS=1).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: iokit
  *
@@ -9,7 +9,7 @@
  *                    and the version on the calling thread: the loads fault into um_pcislot_kfault (the register path).
  *   um_pcitest_map:  map a page range of the memory BAR into a task, read-write, no X (a physical descriptor: a
  *                    device pager, so vm_fault takes its contiguous path, pmap_map_block, pmap_enter per page, and
- *                    um_pmap.c's fast-mode memory-BAR rules apply). The IOMemoryMap is kept in a table of
+ *                    um_pmap.c's memory-BAR rules apply). The IOMemoryMap is kept in a table of
  *                    UM_PCITEST_MAPS; um_pcitest_release drops them all (each unmaps its range; a dead task's map
  *                    goes with it).
  */

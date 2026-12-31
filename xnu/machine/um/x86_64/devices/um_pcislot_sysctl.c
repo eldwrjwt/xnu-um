@@ -1,6 +1,6 @@
 /*
  * xnu-um x86_64: machdep.um.pcislot, the PCI slot's counters (um_pcislot.c). Test builds (XNU_UM_TESTS=1)
- * also have machdep.um.pcitest below, helpers for the memory BAR in fast mode (um_pcitest.cpp).
+ * also have machdep.um.pcitest below, helpers for the memory BAR (um_pcitest.cpp).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
  *
@@ -40,7 +40,7 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, pcislot, CTLTYPE_STRING | CTLFLAG_RD | CTLFLA
  *   1                     read BAR0's magic (offset 0) and version (4) from this thread through the register path:
  *                         result version << 32 | magic; one console line
  *   2 | n << 8 | k << 16  map n (1..16) pages of the memory BAR from its page k into the caller, read-write, no X:
- *                         result the address (printed nowhere); fast mode with the host's IPMEM only (else ENODEV)
+ *                         result the address (printed nowhere); any mode, when there is a memory BAR (else ENODEV)
  *   3                     has the slot gone (um_pcimem_gone): 0 or 1
  *   4                     release every mapping op 2 made (16 at most at a time, ENOSPC beyond)
  * ENODEV without a slot.
@@ -86,7 +86,7 @@ um_sysctl_pcitest SYSCTL_HANDLER_ARGS
 		break;
 	case 2: {
 		const uint64_t n = (op >> 8) & 0xff, k = (op >> 16) & 0xffffffffull, pages = um_pcimem_size >> PAGE_SHIFT;
-		if (!um_pcimem_ip || pages == 0) {
+		if (pages == 0) {
 			return ENODEV;
 		}
 		if (n == 0 || n > 16 || k >= pages || n > pages - k) {
@@ -112,5 +112,5 @@ um_sysctl_pcitest SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, &res, sizeof(res));
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, pcitest, CTLTYPE_QUAD | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_pcitest, "Q", "test builds: fast-mode memory BAR test helpers (boot-arg um_pcitest=1)");
+    0, 0, um_sysctl_pcitest, "Q", "test builds: memory BAR test helpers (boot-arg um_pcitest=1)");
 #endif /* XNU_UM_TESTS */
