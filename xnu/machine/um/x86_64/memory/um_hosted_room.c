@@ -159,7 +159,8 @@ um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 		if (n.size != 0 && um_hosted_kill(n.pid, n.uid, n.size, room)) {
 			(void)um_hr_walk(false, false, &n);
 			um_hr_st[3]++;
-			size = n.size + (t_kill != 0 ? size : 0);     /* the room is below at: nothing has come back yet */
+			/* some of the earlier memory may be back already: then the wait is only longer */
+			size = n.size + (t_kill != 0 ? size : 0);
 			at = room;
 			t_kill = mach_absolute_time();
 		} else if (n.size == 0 && t_kill == 0) {
