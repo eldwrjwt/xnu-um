@@ -182,7 +182,10 @@ static void root_cases(void)
 	exe[n] = 0;
 	*strrchr(exe, '/') = 0;
 	snprintf(top, sizeof(top), "%.*s", (int)strcspn(exe + 1, "/"), exe + 1);
-	snprintf(base, sizeof(base), "%s/rootdirs-XXXXXX", exe);
+	CHECK(strlen(exe) <= 2048, "test directory path too long");
+	if (strlen(exe) > 2048)
+		return;
+	snprintf(base, sizeof(base), "%.2048s/rootdirs-XXXXXX", exe);
 	CHECK(mkdtemp(base) != NULL, "mkdtemp %s", base);
 	snprintf(cache, sizeof(cache), "%s/cache", base);
 	snprintf(c755, sizeof(c755), "%s/cache755", base);
