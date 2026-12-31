@@ -5,9 +5,9 @@
 (`include/um/hostops.h`). Read [docs/architecture.md](../docs/architecture.md) first.
 
 ```
-make                          # build/x86_64/{xnu-um,umld-inspect,umld-kextlink} and the unit tests
+make                          # build/x86_64/{xnu-um,fast/xnu-um,umld-inspect,umld-kextlink} and the unit tests
 make test                     # unit tests
-make fast                     # host half of the fast mode: build/x86_64/fast/xnu-um
+make fast                     # only the host half of the fast mode: build/x86_64/fast/xnu-um
 make ARCH=aarch64 [test]      # static build for arm64, tests under qemu
 ```
 

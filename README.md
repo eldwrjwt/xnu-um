@@ -77,7 +77,7 @@ With macOS 26.6.2 (25G83):
 | ✅ | Desktop with automatic login, Dock, Finder and applications |
 | ✅ | Display over VNC, keyboard, mouse, clipboard, screen resize |
 | ✅ | Outgoing network through NAT, no incoming connections |
-| 🚧 | **Fast mode:** programs and kernel in one address space. Boots to a shell and runs programs; off by default, isolation is weak |
+| 🚧 | **Fast mode:** programs and kernel in one address space. Boots to a shell and runs programs; [`FAST=1`](#fast-mode), off by default, isolation is weak |
 | 🚧 | **Memory owned by Linux:** in fast mode Linux can keep the programs' memory and file mappings itself. [Its switches](docs/architecture.md#memory-that-linux-owns), all off by default |
 | 🚧 | **arm64 programs** on an x86_64 host through a [translator](translator/README.md). In the tree, for test guests only |
 | 🚧 | **macOS 27.** The [kernel's part](docs/macos27.md), the launcher's (`OS27=1`) and a [display driver](docs/iomfb.md) are in this tree, off by default. The root and the graphics driver it needs are not; no desktop yet |
@@ -113,6 +113,20 @@ tools/bootslot.sh env RUN=job1 CMD='sw_vers; uname -a' tools/run-macos.sh
 # The desktop, visible over VNC on a private unix socket (needs your own SMC key file)
 tools/bootslot.sh env RUN=desk1 GUI=1 OSK=1 AUTOLOGIN=1 SHELL=1 VIEW=1 tools/run-macos.sh
 ```
+
+## Fast mode
+
+`FAST=1` starts a guest in the fast mode: macOS programs, the kernel and the host program share one address space, so a
+system call needs no switch between two threads. The same build and the same macOS root serve both modes.
+
+```bash
+tools/bootslot.sh env FAST=1 RUN=shell1 SHELL=1 MEM=2G tools/run-macos.sh
+```
+
+It is experimental and off by default. **Its isolation is weak:** a program in the guest can read the memory of the
+kernel and of the host program, and one made for it can write there. Run only programs you trust. It needs an x86_64
+host and has no network (`NET=1` is refused). Text guests are tested, the macOS 26 desktop is not. How it works and what
+the switch sets: [docs/architecture.md](docs/architecture.md#fast-mode-experimental).
 
 ## Project structure
 

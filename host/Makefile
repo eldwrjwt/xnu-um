@@ -1,6 +1,7 @@
 # xnu-um host runtime. SPDX-License-Identifier: BSD-2-Clause-Patent
 #
-#   make                      native x86_64 build (primary)       -> build/x86_64/{xnu-um,umld-inspect,umld-kextlink,test-loader,test-kmem-lazy,test-helper,test-helper-probe,test-boot-ext,test-kext-vt,test-slideshare,test-opsize}
+#   make                      native x86_64 build (primary), with the fast-mode host fast/xnu-um
+#                                                                  -> build/x86_64/{xnu-um,fast/xnu-um,umld-inspect,umld-kextlink,test-loader,test-kmem-lazy,test-helper,test-helper-probe,test-boot-ext,test-kext-vt,test-slideshare,test-opsize}
 #   make ARCH=aarch64         cross build, static (secondary)      -> build/aarch64/...
 #   make test                 loader unit tests (+ under qemu-aarch64 for ARCH=aarch64), kmem lazy and helper
 #                             sandbox tests (native; XNU_UM_TEST_REQUIRE_NS=1 also requires user+net namespaces)
@@ -57,7 +58,8 @@ RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c mem/mem.c mem/swapstate.c 
 # normal xnu-um has um_ip_on as the constant 0, so the compiler drops every fast-mode branch; it still links the
 # fast-mode sources for the skas in-process backend's entry points, which nothing reaches (um_ip_self stays NULL).
 # x86_64 only: arm64 links none.
-# `make fast` builds the fast-mode host (inproc's recipe: static-pie, own entry point) into $(B)/fast/xnu-um.
+# `make fast` builds the fast-mode host (static-pie, own entry point) into $(B)/fast/xnu-um, where the launcher's FAST=1
+# looks for it. Plain `make` does it too on x86_64.
 IP_SRCS := user/fast/inproc.c user/fast/ipload.c arch/$(ADIR)/ipentry.S arch/$(ADIR)/inproc_arch.c
 ifneq ($(UM_FAST),)
 IP_SRCS += user/fast/ipsync.c
@@ -73,6 +75,9 @@ obj = $(patsubst %,$(B)/obj/%.o,$(1))
 all: $(B)/xnu-um $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper \
      $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native \
      $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
+ifeq ($(ARCH),x86_64)
+all: fast
+endif
 
 $(B)/obj/%.c.o: %.c
 	@mkdir -p $(dir $@)

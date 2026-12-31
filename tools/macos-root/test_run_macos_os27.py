@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""test_run_macos_os27.py [SCRATCH_DIR]: tests for OS27=1 and PCI_SLOT in tools/run-macos.sh. Nothing is booted.
+"""test_run_macos_os27.py [SCRATCH_DIR]: tests for OS27=1, PCI_SLOT and FAST=1 in tools/run-macos.sh. Nothing is booted.
 
 A throwaway work folder (a new mktemp dir under SCRATCH_DIR [$K/scratch]; nothing is deleted) gets a copy of tools/ and
 small stand-in files for roots, layers, kexts, kernel and host. A program named docker, first in PATH, writes its
 arguments to a file instead of starting a container.
-With --against=OLD_SCRIPT the test instead runs macOS 26 settings through OLD_SCRIPT and this tree's script and compares
-messages and container arguments.
+With --against=OLD_SCRIPT the test instead runs settings without FAST=1 through OLD_SCRIPT and this tree's script and
+compares messages and container arguments.
 """
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -41,8 +41,10 @@ KCD = "System/Library/KernelCollections/"
 shutil.copytree(os.path.join(R, "tools"), os.path.join(T, "tools"))
 put("bin/docker", b'#!/bin/sh\nprintf "%s\\0" "$@" > "$FAKE_DOCKER_OUT"\n', 0o755)
 put("osk.txt", b"not a key\n", 0o600)
-put("xnu-um/xnu/out/xnu-um.kernel", b"\xcf\xfa um_pcislot")
-put("xnu-um/host/build/x86_64/xnu-um", b"\x7fELF smc: Apple SMC present, pci-slot", 0o755)
+put("xnu-um/xnu/out/xnu-um.kernel", b"\xcf\xfa um_pcislot um_inproc um_pvlock_park")
+HOST = b"\x7fELF smc: Apple SMC present, pci-slot op_lock_park syscall rewrite: %s"
+put("xnu-um/host/build/x86_64/xnu-um", HOST, 0o755)
+put("xnu-um/host/build/x86_64/fast/xnu-um", HOST + b" the host program is not linked at its fixed address", 0o755)
 for k in ("UMPlatform", "UMDisplay", "UMHID", "UMSMC", "UMNet", "UMPCIBridge", "UMIOMFB", "ReimsGraphics"):
     put("xnu-um/build/kexts/%s.kext/Contents/Info.plist" % k)
     put("xnu-um/build/kexts/%s.kext/Contents/MacOS/%s" % (k, k))
@@ -82,7 +84,11 @@ if against:
     sets = [{}, {"GUI": "1"}, {"GUI": "1", "OSK": "1"}, {"NET": "1"}, {"KC": "0"}, {"K_RO": "1"}, {"LEAN": "0"},
             {"CMD": "sw_vers"}, {"SHELL": "1"}, {"KC_SYS": "0"}, {"MEM": "3G", "CPUS": "4", "GUI": "1"},
             {"KEXT_BUNDLES": T + "/build/kexts/UMHID.kext", "KC": "0"}, {"OS27": "0"}, {"XNU_UM_JOB_MB": None},
-            {"M": K + "/macos26", "TMO": "5", "XNU_UM_SYSRW": "0"}, {"M": K + "/macos27"}, {"M": K + "/none"}]
+            {"M": K + "/macos26", "TMO": "5", "XNU_UM_SYSRW": "0"}, {"M": K + "/macos27"}, {"M": K + "/none"},
+            {"FAST": "0"}, {"FAST": "0", "OS27": "1"}, {"OS27": "1"},
+            {"OS27": "1", "GUI": "1"}, {"GUI": "1", "OSK": "1", "AUTOLOGIN": "0", "K_RO": "1", "CPUS": "3"},
+            {"XNU_UM_INPROC": "1", "XNU_UM_INPROC_STATS": "20", "XNU_UM_SHAPE_B": "1"}, {"XNU_UM_SYSRW": "1"},
+            {"PCI_SLOT": K + "/bin/docker"}, {"HOSTBIN": T + "/host/build/x86_64/fast/xnu-um"}]
     for s in sets:
         got = []
         for text in (old, new):
@@ -93,8 +99,8 @@ if against:
                 msg = re.sub(r"cmd\.\w+\.log", "cmd.log", msg)
             msg = re.sub(r"line \d+:", "line:", re.sub(r"prep [\d.]+ s", "prep", msg))
             got.append((rc, msg, [re.sub(r"^xnu-um-run-t-\d+$", "NAME", x) for x in a]))
-        check("macOS 26 with %s" % s, got[0] == got[1], "\n old %r\n new %r" % tuple(got))
-        print("macOS 26 with %s: rc %d, %d container arguments" % (s, got[1][0], len(got[1][2])))
+        check("with %s" % s, got[0] == got[1], "\n old %r\n new %r" % tuple(got))
+        print("with %s: rc %d, %d container arguments" % (s, got[1][0], len(got[1][2])))
 else:
     BA = ("launchdsuffix=um um_os27=1 um_cs16k=1 um_a64sr=1 um_a64exec=1 um_a64ent=1 um_a64lv=1 um_a64_memadd=64 "
           "disable_exc_resource=1").split()
@@ -197,6 +203,75 @@ else:
                 ("x86_64 only", (), {"PCI_SLOT": dev, "PATH": K + "/arm:" + K + "/bin:/usr/sbin:/usr/bin:/sbin:/bin"})):
             rc, msg, a = run(*extra, **dict({"OS27": os27}, **env))
             check(t + "refused: %s %s" % (extra, env), rc != 0 and not a and word in msg, (rc, msg[-400:], len(a)))
+
+    # FAST=1, with macOS 26 and 27
+    fast_ba = ("um_shape_b=2 um_inproc=1 um_kb_user=* um_heapf=3 um_sysrw=1 um_pvlock=0 um_ip_prewait=1 um_kb_keep=1 "
+               "um_kb_light=1 um_spin_yield=1").split()
+    fast_env = ["XNU_UM_%s=1" % x for x in ("SHAPE_B", "GSBASE_INSN", "SLOT_WAKE1", "INPROC", "INPROC_SYSRW")]
+    fast_host = " host/build/x86_64/fast/xnu-um "
+    put("bin/fast-wrapper", b"#!/bin/sh\nexec /k/xnu-um/host/build/x86_64/fast/xnu-um \"$@\"\n", 0o755)
+    put("dev/old-kernel", b"\xcf\xfa")
+    put("dev/fast-no-exec", b"is not linked at its fixed address")
+
+    def bootargs(a):
+        return re.search(r'--boot-args "([^"]*)"', a[-1]).group(1).split() if a else []
+
+    def fastenv(a):
+        return [y for x, y in zip(a, a[1:]) if x == "-e" and
+                re.match("XNU_UM_(INPROC|SHAPE_B|SYSRW|GSBASE_INSN|SLOT_WAKE1)", y)]
+
+    for os27 in ("0", "1"):
+        t = "fast, OS27=%s: " % os27
+        for off in ({}, {"FAST": "0"}):
+            rc, msg, a = run(OS27=os27, **off)
+            check(t + "off with %s" % off, rc == 0 and fast_host not in a[-1] and "WEAK" not in msg and
+                  not [x for x in bootargs(a) if x in fast_ba and x != "um_sysrw=1"] and
+                  not [x for x in fastenv(a) if "SYSRW" not in x], (msg[-300:], a))
+        rc, msg, a = run(OS27=os27, FAST="1")
+        ba = bootargs(a)
+        check(t + "starts, one warning", rc == 0 and a and msg.count("isolation is WEAK") == 1, msg[-600:])
+        check(t + "host program", a and fast_host in a[-1], a)
+        check(t + "boot-args, each once", all(ba.count(x) == 1 for x in fast_ba) and
+              len({x.split("=")[0] for x in ba}) == len(ba), ba)
+        more = "um_(fs|fs_ro|fs_priv|native_anon|hand|shm|hosted|ip_reuse)="
+        check(t + "nothing that is not proven", not re.search(more, " ".join(ba)), ba)
+        check(t + "host variables, no other", sorted(fastenv(a)) == sorted(fast_env), fastenv(a))
+        check(t + "still no network", "--network=none" in a, a)
+        rc, msg, a = run("um_heapf=0", "um_sysrw=0", "um_kb_user=perl", OS27=os27, FAST="1", XNU_UM_GSBASE_INSN="0",
+                         XNU_UM_INPROC_STATS="20", FAST_HOSTBIN=K + "/bin/fast-wrapper")
+        ba = bootargs(a)
+        check(t + "other values", rc == 0 and [x for x in ba if re.match("um_(heapf|sysrw|kb_user)=", x)] ==
+              ["um_heapf=0", "um_sysrw=0", "um_kb_user=perl"] and "um_kb_keep=1" in ba, (msg[-300:], ba))
+        want = [x for x in fast_env if "GSBASE" not in x] + ["XNU_UM_GSBASE_INSN=0", "XNU_UM_INPROC_STATS=20"]
+        check(t + "other variables", sorted(fastenv(a)) == sorted(want), fastenv(a))
+        check(t + "other host program", a and " /k/bin/fast-wrapper " in a[-1], a)
+        rc, msg, a = run("um_sysrw=1", OS27=os27, FAST="1", XNU_UM_SYSRW="1")
+        check(t + "both rewrites on request", rc == 0 and bootargs(a).count("um_sysrw=1") == 1 and
+              "XNU_UM_SYSRW=1" in fastenv(a), (msg[-300:], a))
+        rc, msg, a = run(OS27=os27, FAST="1", PCI_SLOT=dev)
+        check(t + "with the PCI slot", rc == 0 and "XNU_UM_INPROC_PCIMEM=1" in fastenv(a) and
+              "um_pcislot=1" in bootargs(a), (msg[-300:], a))
+        rc, msg, a = run(OS27=os27, FAST="1", GUI="1")
+        check(t + "desktop", rc == 0 and fast_host in a[-1] and all(x in bootargs(a) for x in fast_ba), msg[-600:])
+        for word, extra, env in (
+                ("0 or 1", (), {"FAST": "2"}),
+                ("x86_64 only", (), {"PATH": K + "/arm:" + K + "/bin:/usr/sbin:/usr/bin:/sbin:/bin"}),
+                ("FAST_HOSTBIN", (), {"HOSTBIN": T + "/host/build/x86_64/fast/xnu-um"}),
+                ("no fast host program", (), {"FAST_HOSTBIN": K + "/bin/none"}),
+                ("no fast host program", (), {"FAST_HOSTBIN": K + "/dev/fast-no-exec"}),
+                ("is not a fast host program", (), {"FAST_HOSTBIN": T + "/host/build/x86_64/xnu-um"}),
+                ("no fast mode in the kernel", (), {"KERNEL": K + "/dev/old-kernel"}),
+                ("ring engine", (), {"SKAS_RUN": "ptrace"}), ("ring engine", (), {"XNU_UM_MODE": "coloc"}),
+                ("XNU_UM_INPROC=0", (), {"XNU_UM_INPROC": "0"}), ("XNU_UM_SHAPE_B=0", (), {"XNU_UM_SHAPE_B": "0"}),
+                ("um_inproc=0", ("um_inproc=0",), {}), ("um_shape_b=1", ("um_shape_b=1",), {}),
+                ("um_pvlock=1", ("um_pvlock=1",), {}), ("um_kb_user=", ("um_kb_user=",), {})):
+            rc, msg, a = run(*extra, **dict({"OS27": os27, "FAST": "1"}, **env))
+            check(t + "refused: %s %s" % (extra, env), rc != 0 and not a and word in msg and msg.count("\n") == 1,
+                  (rc, msg[-400:], len(a)))
+    rc, msg, a = run(FAST="1", NET="1")
+    check("fast: refused with NET=1", rc != 0 and not a and "no network" in msg and msg.count("\n") == 1, msg[-400:])
+    rc, msg, a = run(FAST="1", GUI="1", OSK="1")
+    check("fast: with OSK=1", rc == 0 and "--smc osk=/k/osk.txt" in a[-1] and fast_host in a[-1], msg[-600:])
 
     check("explicit boot-arg wins", "um_a64_memadd=0" in run("um_a64_memadd=0", OS27="1")[2][-1] and
           "um_a64_memadd=64" not in run("um_a64_memadd=0", OS27="1")[2][-1])

@@ -108,9 +108,29 @@ In the normal mode every system call needs two thread switches. The fast mode av
 mapped into every guest process, and a program enters the kernel by a stack switch in its own thread. Threads of macOS
 are then real Linux threads.
 
-The host half is `host/user/fast`, built with `make -C host fast` and switched on with `XNU_UM_INPROC=1` (x86_64 only).
-The kernel half is switched on with the boot-args `um_shape_b=2 um_kb_user=* um_inproc=1`; `um_heapf=3` adds the heap
-file. The kernel refuses the mode together with `um_pvlock=1`. It is off by default.
+`FAST=1 tools/run-macos.sh` starts a guest in it; it is off by default. The launcher then takes the host program
+`host/build/x86_64/fast/xnu-um` (`FAST_HOSTBIN` names another), prints a warning about the isolation, and sets:
+
+| | |
+|---|---|
+| `um_shape_b=2 um_inproc=1 um_kb_user=*` | the mode itself, for all programs; in the host `XNU_UM_SHAPE_B=1` and `XNU_UM_INPROC=1` |
+| `um_heapf=3` | the kernel's heap in one host file |
+| `um_sysrw=1` | system calls of `libsystem_kernel` enter the kernel without a signal; in the host `XNU_UM_INPROC_SYSRW=1` |
+| `um_kb_keep=1 um_kb_light=1 um_spin_yield=1` | fewer hand-overs of CPU slots, shorter waits on a CPU |
+| `um_pvlock=0 um_ip_prewait=1` | the kernel's defaults, named so that they stay |
+| `XNU_UM_GSBASE_INSN=1 XNU_UM_SLOT_WAKE1=1` | the host sets the CPU base with an instruction, and wakes threads that wait for a CPU slot one at a time |
+
+A boot-arg given as an extra argument, or a variable given in the environment, wins over these. Values that turn the
+mode itself off are refused, and so are:
+
+- arm64 hosts: only the x86_64 half is built;
+- `NET=1`: the fast host program has no network;
+- an engine other than ring, a missing fast host program, and a kernel without the mode.
+
+Other limits: text guests are tested, the macOS 26 desktop is not. The mode can be combined with `OS27=1`. The switches
+that leave memory to Linux (below) stay off.
+
+The host half is `host/user/fast`. `make -C host` builds it with the rest, `make -C host fast` alone.
 
 | | normal mode | fast mode |
 |---|---|---|

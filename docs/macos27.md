@@ -29,13 +29,14 @@ kernel's part. **It is for test guests only.** Everything is off by default. A m
 ## Starting a guest
 
 ```
-OS27=1 RUN=t27 XNU_UM_JOB_MB=3072 tools/bootslot.sh tools/run-macos.sh          # text
-OS27=1 GUI=1 RUN=t27 XNU_UM_JOB_MB=8192 tools/bootslot.sh tools/run-macos.sh    # desktop, see below
+FAST=1 OS27=1 RUN=t27 XNU_UM_JOB_MB=3072 tools/bootslot.sh tools/run-macos.sh          # text
+FAST=1 OS27=1 GUI=1 RUN=t27 XNU_UM_JOB_MB=8192 tools/bootslot.sh tools/run-macos.sh    # desktop, see below
 ```
 
 `OS27=1` chooses the root and layers in `$WORK/macos27`, the switches below, four kext families of macOS 26 and the list
 of services left out (`tools/macos-root/os27-disabled.plist`). The guest has no network, and the work folder is
-read-only for it. The header of the launcher names each default. The fast mode is chosen as for macOS 26.
+read-only for it. The header of the launcher names each default. Add `FAST=1` for the
+fast mode, as for macOS 26.
 
 | setting | effect |
 |---|---|

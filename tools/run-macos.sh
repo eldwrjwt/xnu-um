@@ -36,6 +36,17 @@
 #   HOSTBIN  host runtime: relative to $R, or absolute [host/build/x86_64/xnu-um] (outside $K: mounted ro at /hbin)
 #   SEALED   1: sealed hostfs export (only the user.xnu-um.rw subtrees mklayout.py marks are writable) [1];
 #            0: the whole run root is writable
+#   FAST=1   [0] the fast mode (docs/architecture.md "Fast mode"): macOS programs share one address space with the
+#            kernel and the host program. ISOLATION IS WEAK: run only programs you trust. x86_64 only. It takes the host
+#            program FAST_HOSTBIN [host/build/x86_64/fast/xnu-um, from `make -C host`] and sets
+#              boot-args       um_shape_b=2 um_inproc=1 um_kb_user=* um_heapf=3 um_sysrw=1 um_pvlock=0 um_ip_prewait=1
+#                              um_kb_keep=1 um_kb_light=1 um_spin_yield=1
+#              host variables  XNU_UM_SHAPE_B=1 XNU_UM_INPROC=1 XNU_UM_INPROC_SYSRW=1 XNU_UM_GSBASE_INSN=1
+#                              XNU_UM_SLOT_WAKE1=1, and XNU_UM_SYSRW 0 instead of auto
+#            Each one can be given another value, a boot-arg as an extra argument, a variable in the environment; any
+#            other XNU_UM_INPROC_* variable is passed on too (XNU_UM_INPROC_STATS=20: counters in the log every 20 s).
+#            Works with OS27=1. Refused: arm64, no fast host program or a kernel without the mode, HOSTBIN, NET=1 (this
+#            host program has no network), another engine than ring, and values that turn the mode itself off
 #   XNU_UM_MODE  execution mode [ring]: ring = vCPU threads that spin briefly for a stub (default); coloc = each stub
 #            runs on its vCPU's CPU, vCPUs pinned (sets XNU_UM_SKAS_COLOC=1, spins 0/0; opt-in; CPUS defaults to 4 for
 #            text boots and is capped at the CPUs available).
@@ -251,8 +262,8 @@
 #            Refused with it: NET=1, OSK=1, AUTOLOGIN=1, SLIDE_SHARE=1, RUNROOT, K_RO=0.
 #            Boot-args: um_os27, um_cs16k, um_a64sr, um_a64exec, um_a64ent, um_a64lv (all 1), um_a64_memadd=64,
 #            launchdsuffix=um, disable_exc_resource=1 (launchd's limits are meant for native code), with GUI=1 also
-#            um_dtdisp=1, and um_iomfb=1 when UMIOMFB is loaded. The same name among the extra arguments wins. The fast
-#            mode is chosen as for macOS 26, by its boot-args and HOSTBIN; macOS 27 was only tested with it.
+#            um_dtdisp=1, and um_iomfb=1 when UMIOMFB is loaded. The same name among the extra arguments wins. macOS 27
+#            was only tested in the fast mode: add FAST=1.
 #            Other defaults: MEM 2G (GUI=1: 3G), CPUS 2, TMO 600, XNU_UM_SYSRW 0, no warm and no lean layer. The boot is
 #            refused when bootslot.sh's estimate XNU_UM_JOB_MB is below the container's cap: MEM + 1024, GUI=1: MEM + 5120.
 #     OS27_LAYERS="a b"  layers between ours and the root, top first: names in $M/layer or paths under $K
@@ -357,6 +368,41 @@ else
 	RUNROOT=
 fi
 KERNEL=${KERNEL:-xnu/out/xnu-um.kernel}
+# FAST=1 (header): checks, host program, boot-args and host variables of the fast mode. With FAST=0 nothing here is used
+FASTBA=(); FASTE=()
+fastno() { echo "run-macos: FAST=1: $*"; exit 1; }
+case "${FAST:-0}" in
+0) ;;
+1)	[ "$(uname -m)" = x86_64 ] || fastno "x86_64 only, this is $(uname -m)"
+	[ -z "${HOSTBIN:-}" ] || fastno "name the host program with FAST_HOSTBIN, not with HOSTBIN"
+	[ "${NET:-0}" = 0 ] || fastno "not possible with NET=$NET: the fast host program has no network"
+	[ "${XNU_UM_SKAS_RUN:-${SKAS_RUN:-ring}}/${XNU_UM_MODE:-ring}" = ring/ring ] ||
+		fastno "only with the ring engine: leave SKAS_RUN, XNU_UM_SKAS_RUN and XNU_UM_MODE unset"
+	for v in XNU_UM_INPROC XNU_UM_SHAPE_B; do
+		[ "${!v-1}" = 1 ] || fastno "not possible with $v=${!v}; for the normal mode leave FAST unset"
+	done
+	for a in "$@"; do case "$a" in
+		um_inproc=1|um_shape_b=2|um_pvlock=0|um_kb_user=?*) ;;
+		um_inproc=*|um_shape_b=*|um_pvlock=*|um_kb_user=*)
+			fastno "not possible with $a; for the normal mode leave FAST unset" ;;
+	esac; done
+	HOSTBIN=${FAST_HOSTBIN:-host/build/x86_64/fast/xnu-um}
+	p=$HOSTBIN; case "$p" in /k/*) p=$K/${p#/k/} ;; /*) ;; *) p=$R/$p ;; esac
+	[ -f "$p" ] && [ -x "$p" ] || fastno "no fast host program $p (make -C host builds it; FAST_HOSTBIN names another)"
+	[ "$(head -c 2 "$p" | tr -d '\0')" = '#!' ] || grep -aqF 'is not linked at its fixed address' "$p" ||
+		fastno "$p is not a fast host program"
+	p=$KERNEL; case "$p" in /k/*) p=$K/${p#/k/} ;; /*) ;; *) p=$R/$p ;; esac
+	grep -aqF um_inproc "$p" 2>/dev/null || fastno "no fast mode in the kernel $p"
+	FASTBA=(um_shape_b=2 um_inproc=1 'um_kb_user=*' um_heapf=3 um_sysrw=1 um_pvlock=0 um_ip_prewait=1 um_kb_keep=1
+		um_kb_light=1 um_spin_yield=1)
+	XNU_UM_SHAPE_B=1 XNU_UM_INPROC=1 XNU_UM_INPROC_SYSRW=${XNU_UM_INPROC_SYSRW-1} XNU_UM_SYSRW=${XNU_UM_SYSRW:-0}
+	XNU_UM_GSBASE_INSN=${XNU_UM_GSBASE_INSN-1} XNU_UM_SLOT_WAKE1=${XNU_UM_SLOT_WAKE1-1}
+	for v in XNU_UM_SHAPE_B XNU_UM_GSBASE_INSN XNU_UM_SLOT_WAKE1 "${!XNU_UM_INPROC@}"; do FASTE+=(-e "$v=${!v}"); done
+	HOST_PIN=0      # the layers name the normal host program
+	echo "run-macos: FAST=1: WARNING: isolation is WEAK: a guest program can read the memory of the kernel and of the" \
+	    "host program, and one made for it can write there. Only for programs you trust." >&2 ;;
+*) echo "run-macos: FAST must be 0 or 1"; exit 1 ;;
+esac
 HOSTBIN=${HOSTBIN:-host/build/x86_64/xnu-um}
 SEALED=${SEALED:-1}
 USERCMD=${CMD:-}
@@ -1082,6 +1128,7 @@ fi
 # UM_CSR (header): the SIP flags the booter would pass; an explicit um_csr= argument wins
 UM_CSR=${UM_CSR-0x6f}
 if [ -n "$UM_CSR" ]; then case " $* " in *" um_csr="*) ;; *) BA="$BA um_csr=$UM_CSR" ;; esac; fi
+for a in "${FASTBA[@]}"; do case " $* " in *" ${a%%=*}="*) ;; *) BA="$BA $a" ;; esac; done     # FAST=1; an explicit one wins
 # private copy-on-write pages (header: um_cow_priv) and the syscall rewrite's kernel half. Ring only; an
 # explicit argument wins; kernels without them ignore both
 if [ "$SKASRUN" = ring ]; then
@@ -1095,7 +1142,7 @@ if [ "$SKASRUN" = ring ]; then
 		# not in-process / native threads: lock_park's futexes are process-private, so a wake would be lost there
 		case " $BA $* " in *" um_pvlock="*|*" um_inproc="[1-9]*|*" um_shape_b="[1-9]*) ;; *) BA="$BA um_pvlock=1" ;; esac
 	fi
-	if [ ${#SRWE[@]} -gt 0 ]; then case " $* " in *" um_sysrw="*) ;; *) BA="$BA um_sysrw=1" ;; esac; fi
+	if [ ${#SRWE[@]} -gt 0 ]; then case " $BA $* " in *" um_sysrw="*) ;; *) BA="$BA um_sysrw=1" ;; esac; fi
 fi
 for a in $OS27BA; do case " $* " in *" ${a%%=*}="*) ;; *) BA="$BA $a" ;; esac; done     # OS27=1; an explicit one wins
 if [ -n "$PCIF" ]; then case " $* " in *" um_pcislot="*) ;; *) BA="$BA um_pcislot=1" ;; esac; fi
@@ -1306,7 +1353,7 @@ run() {
 	local cnet=--network=none; [ "${NET:-0}" = 1 ] && cnet=--network=bridge
 	case " ${DXA[*]:-} " in *" --network=none "*) cnet= ;; esac    # the options file already says it
 	docker run --rm $cnet --memory=${CAPMB}m --memory-swap=${CAPMB}m --ulimit nice=20:20 --ulimit nofile=262144:262144 --ulimit core=$COREUL $CSA "${DXA[@]}" --name "${CNAME:-xnu-um-run-$RNAME-$$}" "${DI[@]}" -u "$(id -u):$(id -g)" \
-	    -e HOME=/tmp "${DOTE[@]}" -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" "${PCIE[@]}" \
+	    -e HOME=/tmp "${DOTE[@]}" -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" "${PCIE[@]}" "${FASTE[@]}" \
 	    ${SLSE:+-e "$SLSE"} ${XNU_UM_HOSTFS_TRACE_SEALED:+-e XNU_UM_HOSTFS_TRACE_SEALED=1} ${XNU_UM_HOSTFS_TRACE_ERR:+-e XNU_UM_HOSTFS_TRACE_ERR=$XNU_UM_HOSTFS_TRACE_ERR} ${XNU_UM_HOSTFS_OPSTATS:+-e XNU_UM_HOSTFS_OPSTATS=$XNU_UM_HOSTFS_OPSTATS} ${XNU_UM_DAX_GIVEBACK:+-e XNU_UM_DAX_GIVEBACK=$XNU_UM_DAX_GIVEBACK} \
 	    ${XNU_UM_SKAS_COLOC:+-e XNU_UM_SKAS_COLOC=$XNU_UM_SKAS_COLOC} ${XNU_UM_PIN_VCPUS:+-e XNU_UM_PIN_VCPUS=$XNU_UM_PIN_VCPUS} ${XNU_UM_SKAS_ASPIN:+-e XNU_UM_SKAS_ASPIN=$XNU_UM_SKAS_ASPIN} ${XNU_UM_SKAS_FAULT_SPIN:+-e XNU_UM_SKAS_FAULT_SPIN=$XNU_UM_SKAS_FAULT_SPIN} ${XNU_UM_SKAS_ASPIN_NS:+-e XNU_UM_SKAS_ASPIN_NS=$XNU_UM_SKAS_ASPIN_NS} ${XNU_UM_CPU_HALTPOLL_NS:+-e XNU_UM_CPU_HALTPOLL_NS=$XNU_UM_CPU_HALTPOLL_NS} ${XNU_UM_SKAS_STATS:+-e XNU_UM_SKAS_STATS=$XNU_UM_SKAS_STATS} ${XNU_UM_SKAS_ALLOC:+-e XNU_UM_SKAS_ALLOC=$XNU_UM_SKAS_ALLOC} ${XNU_UM_HOSTFS_FASTLIST:+-e XNU_UM_HOSTFS_FASTLIST=$XNU_UM_HOSTFS_FASTLIST} ${XNU_UM_HOSTFS_FOLD_MAX_KB:+-e XNU_UM_HOSTFS_FOLD_MAX_KB=$XNU_UM_HOSTFS_FOLD_MAX_KB} ${XNU_UM_AS_DEFER:+-e XNU_UM_AS_DEFER=$XNU_UM_AS_DEFER} ${XNU_UM_NAT_MB:+-e XNU_UM_NAT_MB=$XNU_UM_NAT_MB} \
 	    --cap-add SYS_PTRACE --security-opt seccomp=unconfined \

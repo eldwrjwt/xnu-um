@@ -44,7 +44,7 @@ scripts take it from their own location.
 |---|---|---|
 | kernel | `xnu/build/build.sh` in image `xnu-um-xnubuild` | `xnu/out/xnu-um.kernel` |
 | host program | `make -C host` in image `xnu-um-dev` | `host/build/x86_64/xnu-um` |
-| fast-mode host | `make -C host fast` | `host/build/x86_64/fast/xnu-um` |
+| fast-mode host | the same, or alone: `make -C host fast` | `host/build/x86_64/fast/xnu-um` |
 | drivers as kexts | `drivers/*/build*.sh`, then `tools/kext-publish.sh` | `build/kexts/` |
 
 The full command lines are in [QUICKSTART.md](QUICKSTART.md). A kernel and a host program are a pair when the

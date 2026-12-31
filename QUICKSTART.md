@@ -57,7 +57,7 @@ Apple's source is unpacked and patched in `xnu/src/`, which is not under version
 
     tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w "/k/${R##*/}/host" xnu-um-dev:latest make
 
-The result is `host/build/x86_64/xnu-um`. `make test` in the same place runs its unit tests.
+The result is `host/build/x86_64/xnu-um`, and `host/build/x86_64/fast/xnu-um` for the fast mode. `make test` in the same place runs its unit tests.
 
 ## 5. Build the drivers
 
@@ -141,6 +141,7 @@ Dock and Finder are up after about 60 to 70 seconds. Start an application from t
 | `CPUS` | 2; 3 with `GUI=1` | virtual CPUs. A fourth gives no gain |
 | `TMO` | 150 s; 360 with `CMD`; none with `SHELL=1` | time limit of the run |
 | `NET=1` | off | outgoing network through NAT |
+| `FAST=1` | off | the fast mode. **Its isolation is weak**, see [docs/architecture.md](docs/architecture.md#fast-mode-experimental) |
 | `LEAN=0` | on | keep the services that a guest cannot use, among them iMessage and FaceTime |
 | `GLASS=1` | off | macOS's glass effects; slower, because all drawing is done by the CPU |
 | `KERNEL`, `HOSTBIN` | the built files | other kernel or host program |
