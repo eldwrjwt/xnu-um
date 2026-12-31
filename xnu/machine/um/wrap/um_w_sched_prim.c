@@ -1259,6 +1259,48 @@ um_kb_thread_allowed_for_handoff(thread_t thread)
 	return um_thread_allowed_for_handoff_stock(thread);
 }
 
+static TUNABLE(bool, um_ip_lazy, "um_ip_lazy", true);           /* 0: every kernel unmap at once, in all processes */
+static TUNABLE(bool, um_ip_prewait, "um_ip_prewait", true);     /* 0: the wait stays under the pmap lock */
+
+/* boot-arg um_inproc=1: the in-process mode, if the host has it (XNU_UM_INPROC=1). Before any program runs */
+static void
+um_ip_enable(uint32_t *mask, const struct um_slot_ops_b1 *ops)
+{
+	uint32_t want = 0, pvlock = 0;
+
+	if (!PE_parse_boot_argn("um_inproc", &want, sizeof(want)) || want == 0) {
+		return;
+	}
+	(void)PE_parse_boot_argn("um_pvlock", &pvlock, sizeof(pvlock));
+	const char *no = !um_kb_user_on ? "it needs um_kb_user" :
+	    pvlock != 0 ? "not together with um_pvlock=1 (lost lock wakes)" :
+	    !UM_SLOT_OPS_HAS(ops, ip_as_create) || !UM_SLOT_OPS_HAS(ops, kb_thread_create_as) ? "the host has no XNU_UM_INPROC=1" : NULL;
+	if (no != NULL) {
+		printf("xnu-um: inproc off: %s\n", no);
+		return;
+	}
+#if defined(__x86_64__)
+	/* a kernel thread woken by a guest process would get its host thread there: pthread_create crashes in any process but the
+	   first. Goes when the host makes such threads in the first process on x86_64 too */
+	if (*mask != 0) {
+		printf("xnu-um: um_kb=0x%x refused: not together with um_inproc=1; kernel threads stay on vCPUs\n", *mask);
+		*mask = 0;
+	}
+#endif
+	(void)PE_parse_boot_argn("um_kb_high", &um_kb_high, sizeof(um_kb_high));
+	(void)PE_parse_boot_argn("um_kb_max", &um_kb_max, sizeof(um_kb_max));
+	if (um_ip_lazy && UM_SLOT_OPS_HAS(ops, ip_kmem_unmap_lazy)) {
+		um_ip_unmap_lazy = ops->ip_kmem_unmap_lazy;
+	}
+	if (um_ip_prewait && UM_SLOT_OPS_HAS(ops, ip_kmem_map_wait)) {
+		um_ip_map_wait = ops->ip_kmem_map_wait;
+	}
+	um_kb_ip_create = ops->ip_as_create;
+	um_ip_on = 1;
+	printf("xnu-um: inproc on: tasks %s run with this kernel mapped (WEAK isolation, development only)\n", um_kb_user_name);
+	/* parts that build on this mode are switched on here, one line each: um_<part>_enable(ops) */
+}
+
 void
 um_kb_enable(uint32_t mask, const struct um_slot_ops_b1 *ops)
 {
@@ -1272,7 +1314,6 @@ um_kb_enable(uint32_t mask, const struct um_slot_ops_b1 *ops)
 	um_slot_lq_init();
 	um_kb_hoff = um_ops->now_ns() - mach_absolute_time();
 	um_kb_ops = ops;
-	um_kb_mask = mask;
 	if (!PE_parse_boot_argn("um_kb_dbg", &um_kb_dbg, sizeof(um_kb_dbg))) {
 		um_kb_dbg = 0;
 	}
@@ -1285,6 +1326,8 @@ um_kb_enable(uint32_t mask, const struct um_slot_ops_b1 *ops)
 		printf("xnu-um: shape B B2 user halves on (um_kb_user=%s): new threads of those tasks run on host threads%s\n",
 		    um_kb_user_name, um_kb_urun ? "" : " (host has no uthread_run_b: the vCPU spin applies)");
 	}
+	um_ip_enable(&mask, ops);
+	um_kb_mask = mask;
 	(void)um_kb_grow();             /* 64 pairs to begin with */
 	(void)um_kb_grow();
 	os_atomic_store(&um_kb_on, true, release);

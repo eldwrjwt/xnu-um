@@ -125,6 +125,9 @@ are most likely to need:
 | `um_free_report` | 5 | seconds between giving free pages back; 0 = never |
 | `um_pmap_defer` | 1 | collect mapping calls |
 | `um_klazy`, `um_kchunk` | 64 KiB | chunk sizes of kernel memory |
+| `um_inproc` | 0 | fast mode; needs `um_shape_b=2`, `um_kb_user` and a host with `XNU_UM_INPROC=1` |
+| `um_heapf` | 0 | fast mode: zone memory in one host file (3: all zones) |
+| `um_ip_lazy` | 1 | fast mode: other processes drop a removed kernel mapping later; 0: at once |
 | `um_pvlock` | 0, launcher 1 | a CPU that waits for a kernel lock sleeps; never with the fast mode |
 | `um_sysrw` | 0, launcher 1 | allow the system call rewrite |
 | `um_cow_priv` | 0, launcher 1 | see above |
