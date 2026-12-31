@@ -149,8 +149,8 @@
 #            (3385 apsd lines by the desktop in perf's dp1). So with LEAN=1, iMessage, FaceTime and the phone
 #            (call relay, SMS) features are off; LEAN=0 brings them back. rootfs lane-1 pair rf-bwA/rf-bwB:
 #            guest CPU to the desktop 267.6 -> 246.6 s, 394 -> 362 processes, no crash exits; failed lookups
-#            per boot 899 -> 782 (51 of them now for these agents, no retry loop; apsd's 371 -> 245). The 25 Dec list is
-#            tools/macos-root/lean-disabled-user-20261225.plist, the 24 Dec one ...-20261224.plist (LEAN_USER_LIST= pins it for A/Bs).
+#            per boot 899 -> 782 (51 of them now for these agents, no retry loop; apsd's 371 -> 245).
+#            LEAN_USER_LIST= names another list for an A/B.
 #            The lean layer also adds the stock cookie files of tools/macos-root/lean-empty.txt
 #            (/var/db/.spindump_disable_symbolication: the shutdown-stall spindump skips symbolication).
 #            RUN/OVL runs also get the lean layer $OVL_LEAN_LAYER [$M/layer/lean -> lean-<stamp>] (P-PERF12,

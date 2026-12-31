@@ -510,7 +510,7 @@ About 9 agents boot xnu-um at the same time on 16 cores and 30 GB of RAM. Isolat
       never bypass it.
   - Every `docker run` gets a hard cgroup cap: `--memory=${XNU_UM_JOB_MB:-2048}m --memory-swap=${XNU_UM_JOB_MB:-2048}m`.
     The default guest is `MEM=1G`, so the cap is MEM+1 GiB (run-macos.sh sets it). If you set `MEM=2G`, also set `XNU_UM_JOB_MB=3072`.
-  - The coordinator runs `tools/memwatch.sh`. Above 88% it kills the newest xnu-um container.
+  - The coordinator runs its own memory watcher (kept outside this repo). Above 88% it kills the newest xnu-um container.
   - Run one guest at a time per agent (coordinator default, not a user rule; shape B may run two while bootslot admits them, 25 Dec), and always set a timeout (`TMO=`).
   - Start containers with `tools/drun.sh` (auto-cleanup; see the command-line rule below) and name them `--name xnu-um-<yourtask>-<n>`.
     drun.sh hides $WORK/osk.txt (empty, read-only) in every container that mounts the work root or above (06:40 UTC, 27 Dec;
