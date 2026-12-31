@@ -40,6 +40,7 @@
 #include "um_hosted.h"
 #include "um_ho_adopt.h"
 #include "um_pcislot.h"
+#include "um_fs.h"
 
 #undef copyin
 #undef copyout
@@ -176,6 +177,8 @@ um_cio_can_fault(void)
 {
 	return preemption_enabled() && ml_get_interrupts_enabled() && current_thread() != THREAD_NULL;
 }
+
+#include "um_fs_copyio.h"       /* file mappings that belong to Linux */
 
 static uint64_t
 um_cio_kfaults(void)
@@ -399,7 +402,7 @@ copyio(int copy_type, user_addr_t user_addr, char *kernel_addr,
 		struct um_cio c;
 		user_addr_t va = user_addr + copied;
 		vm_size_t chunk = MIN(nbytes - copied, PAGE_SIZE - (va & PAGE_MASK));
-		int tries, ktries;
+		int tries, ktries, ftries = 0;
 		uint64_t kf0 = 0;
 
 		c.type = copy_type;
@@ -416,8 +419,24 @@ copyio(int copy_type, user_addr_t user_addr, char *kernel_addr,
 		/* P-PERF10 (b): no pmap lock when both sides are resident (wired kernel side, ref/mod already set) */
 		for (tries = 0, ktries = 0;
 		    !um_pmap_user_access_fast(pmap, va, access, phys ? NULL : c.kaddr, chunk, in, um_cio_fn, &c); tries++) {
+			if (__improbable(um_fs_on) && um_fs_direct(pmap, va, access, &c, phys, in)) {
+				break;
+			}
 			if (tries == 0 && !phys) {
 				um_cio_touch_kernel(c.kaddr, chunk, in);
+			}
+			if (__improbable(um_fs_on)) {
+				const int fr = um_fs_copyio(map, pmap, va, access, &c, phys, in, &ftries);
+				if (fr == UM_FS_CIO_DONE) {
+					break;
+				}
+				if (fr == UM_FS_CIO_EFAULT) {
+					return EFAULT;
+				}
+				if (fr == UM_FS_CIO_AGAIN) {
+					tries--;
+					continue;
+				}
 			}
 			int r = um_pmap_user_access_k(pmap, va, access, phys ? NULL : c.kaddr, chunk, in, um_cio_fn, &c);
 			if (r > 0) {
@@ -445,6 +464,10 @@ copyio(int copy_type, user_addr_t user_addr, char *kernel_addr,
 			}
 			/* shared or purgeable memory that Linux owns; after eight rounds stock's fault decides */
 			if (__improbable(um_shm_on) && tries < 8 && !um_cio_is_atomic(copy_type) && um_cio_can_fault() && um_shm_fault(map, va, access)) {
+				continue;
+			}
+			/* only in the first round: when the host's copy failed on such a range, vm_fault has to look at the page */
+			if (__improbable(um_fs_on) && tries == 0 && !um_cio_is_atomic(copy_type) && um_fs_fault(map, va, access)) {
 				continue;
 			}
 			if (um_cio_fault(map, vm_map_trunc_page(va, PAGE_MASK),

@@ -63,6 +63,7 @@ typedef x86_saved_state64_t um_x86_ss64_t;
 #include "um_hosted.h"
 #include "um_ho_adopt.h"
 #include "um_pcislot.h"
+#include "um_fs.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -1070,6 +1071,14 @@ kb_ran:
 					}
 					(void)um_irq_set_enabled(false);
 				}
+				if (__improbable(um_fs_on)) {
+					/* a mapping of an unsigned file: Linux may take the range over. May sleep; what user_trap needs is in ss */
+					(void)um_irq_set_enabled(true);
+					if (um_fs_fault(th->map, fva, facc)) {
+						continue;
+					}
+					(void)um_irq_set_enabled(false);
+				}
 				if (__improbable(um_hosted_on)) {
 					/* private memory that Linux comes to own on the first touch (um_ho_adopt_map.h). May sleep */
 					(void)um_irq_set_enabled(true);
@@ -1112,6 +1121,19 @@ kb_ran:
 				panic("xnu-um: i386_exception returned");
 			}
 			struct um_trap_exc_frame f = um_trap_exception_frame(ev->esr, ev->host_signo, ev->host_code);
+			if (__improbable(um_fs_on) && ev->host_signo == 7 && ev->host_code == 2) {
+				const uint64_t bva = ev->esr;   /* ev is per-vCPU: not after a sleep */
+				(void)um_irq_set_enabled(true);
+				const int k = um_fs_sigbus(th->map, bva);
+				if (k == 1) {
+					i386_exception(EXC_BAD_ACCESS, KERN_MEMORY_ERROR, (mach_exception_subcode_t)bva);
+					panic("xnu-um: i386_exception returned");
+				}
+				if (k == 2) {
+					continue;
+				}
+				(void)um_irq_set_enabled(false);
+			}
 			ss->isf.trapno = (uint16_t)f.trapno;
 			ss->isf.err = f.err;
 			user_trap(state);

@@ -4274,3 +4274,5 @@ um_hosted_report(char *buf, size_t len)
 	return n;
 }
 #endif /* XNU_UM_TESTS */
+
+#include "um_fs_hosted.h"       /* private file mappings (um_fs.h) */

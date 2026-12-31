@@ -126,6 +126,7 @@ umhfs_dio_cache_drain(void)
 	}
 }
 
+const struct umhfs_fs_hooks *umhfs_fs;     /* file mappings that belong to Linux (umhostfs.h); NULL: none */
 const struct umhfs_dax_hooks *umhfs_dax;   /* DAX pager hooks (umhostfs.h); NULL: no DAX */
 
 static void
@@ -299,7 +300,9 @@ umhfs_attr_cached(struct umhfs_node *np, struct um_hfs_attr *a)
 {
 	int hit = 0;
 	lck_mtx_lock(np->n_um->um_lock);
-	if ((np->n_cflags & UMHFS_C_ATTR) && mach_absolute_time() - np->n_attr_at < umhfs_attr_ttl) {
+	/* stores through a mapping that belongs to Linux change the times on the host without a word to us */
+	if ((np->n_cflags & UMHFS_C_ATTR) && mach_absolute_time() - np->n_attr_at < umhfs_attr_ttl &&
+	    !(__c11_atomic_load(&np->n_fsfl, __ATOMIC_RELAXED) & UMHFS_FS_ON)) {
 		*a = np->n_attr;
 		hit = 1;
 	}
@@ -370,6 +373,9 @@ umhfs_dax_settle(vnode_t vp)
 	 */
 	if (__atomic_load_n(&np->n_mutated, __ATOMIC_SEQ_CST) && !__atomic_load_n(&np->n_zapped, __ATOMIC_SEQ_CST)) {
 		umhfs_dax_zap(vp, 0, INT64_MAX);
+		if (umhfs_fs != NULL && vnode_isreg(vp)) {
+			umhfs_fs->moved(vp);    /* may come twice, as the zap */
+		}
 		__atomic_store_n(&np->n_zapped, 1, __ATOMIC_SEQ_CST);
 	}
 }
@@ -1642,6 +1648,10 @@ umhfs_vnop_setattr(struct vnop_setattr_args *ap)
 			 * write already started has finished (one that read the old n_size could otherwise land past the new
 			 * EOF after the host truncate and grow the file back with old bytes), then the host.
 			 */
+			if (umhfs_fs != NULL && (error = umhfs_fs->shrink(vp)) != 0) {
+				lck_rw_unlock_exclusive(np->n_rwlock);
+				return error;
+			}
 			np->n_size = (off_t)a.size;
 			(void)ubc_setsize(vp, np->n_size);
 			umhfs_wait_writes(vp);
@@ -2353,7 +2363,7 @@ umhfs_host_fsync(struct umhfs_node *np, uint32_t how)
 	had = np->n_cflags & clr;
 	np->n_cflags &= ~clr;
 	lck_mtx_unlock(np->n_um->um_lock);
-	if ((had & need) == 0 && !umhfs_fsync_all) {
+	if ((had & need) == 0 && !umhfs_fsync_all && !(__c11_atomic_load(&np->n_fsfl, __ATOMIC_RELAXED) & UMHFS_FS_ON)) {
 		return 0;
 	}
 	error = umhfs_err(fs2 != NULL ? fs2(np->n_hfd, how) : um_ops->hfs_fsync(np->n_hfd));
@@ -2384,12 +2394,24 @@ umhfs_vnop_fsync(struct vnop_fsync_args *ap)
 	return error;
 }
 
+/* before a page of vp is filled from the host. The page is in the object already, so whoever turns the file on later sees it */
+static void
+umhfs_fs_gate(vnode_t vp, struct umhfs_node *np, int strategy)
+{
+	void *fs = __c11_atomic_load(&np->n_fs, __ATOMIC_SEQ_CST);
+
+	if (__improbable(fs != NULL)) {
+		umhfs_fs->gate(vp, fs, strategy);
+	}
+}
+
 static int
 umhfs_vnop_pagein(struct vnop_pagein_args *ap)
 {
 	vnode_t vp = ap->a_vp;
 	struct umhfs_node *np = VTOUMN(vp);
 
+	umhfs_fs_gate(vp, np, 0);
 	/*
 	 * cluster_pagein zeroes the page from the EOF it is given. A direct write that is running now did not see this
 	 * page (it is in the object already) and may be moving EOF inside it: with the old EOF the page would keep zeros
@@ -2555,6 +2577,7 @@ umhfs_vnop_strategy(struct vnop_strategy_args *ap)
 	int rd = (buf_flags(bp) & B_READ) != 0, wrote = 0, error;
 
 	if (rd) {
+		umhfs_fs_gate(vp, np, 1);
 		umhfs_dio_wait(np, (off_t)off, (off_t)count);   /* no fill from the host while a direct write runs */
 	} else {
 		umhfs_tr(vp, "strategy-write", off, count, (uint64_t)buf_flags(bp));
@@ -2614,6 +2637,9 @@ umhfs_vnop_mnomap(struct vnop_mnomap_args *ap)
 {
 	if (vnode_isreg(ap->a_vp) && ubc_is_mapped_writable(ap->a_vp)) {
 		(void)__atomic_fetch_add(&VTOUMN(ap->a_vp)->n_wmaps, 1, __ATOMIC_SEQ_CST);   /* before ubc_unmap clears its flag */
+	}
+	if (umhfs_fs != NULL && vnode_isreg(ap->a_vp)) {
+		umhfs_fs->unmapped(ap->a_vp);
 	}
 	return 0;
 }
@@ -3033,6 +3059,9 @@ umhfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 		return 0;
 	}
 	umhfs_node_unhash(np);
+	if (umhfs_fs != NULL && vnode_isreg(vp)) {
+		umhfs_fs->reclaim(vp);
+	}
 	if (umhfs_dax != NULL && umhfs_dax->reclaim != NULL && vnode_isreg(vp)) {
 		umhfs_dax->reclaim(vp);     /* before the host handle (and its DAX extents) goes */
 	}
@@ -3194,6 +3223,36 @@ umhfs_dax_info(vnode_t vp, um_hfd_t *hfd, uint64_t *size)
 	*hfd = np->n_hfd;
 	*size = (uint64_t)np->n_size;
 	return 0;
+}
+
+/* file mappings that belong to Linux (umhostfs.h): the calls of um_fs.c. The caller has an iocount */
+int
+umhfs_fs_info(vnode_t vp, struct umhfs_fs_ref *r)
+{
+	struct umhfs_node *np;
+
+	if (umhfs_dax_info(vp, &r->hfd, &r->size) != 0) {
+		return ENOTSUP;
+	}
+	np = VTOUMN(vp);
+	r->fs = &np->n_fs;
+	r->fl = &np->n_fsfl;
+	r->rw = np->n_rwlock;
+	r->can = umhfs_dio && !umhfs_strat_phys && np->n_size > 0;
+	r->ro = vnode_vfsisrdonly(vp) != 0;
+	return 0;
+}
+
+void
+umhfs_fs_began(vnode_t vp)
+{
+	umhfs_mutated(vp);
+}
+
+void
+umhfs_fs_ended(vnode_t vp)
+{
+	umhfs_inval(vp);
 }
 
 int

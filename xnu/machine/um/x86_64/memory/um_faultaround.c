@@ -65,6 +65,7 @@ uint64_t um_stat_fault_around;      /* pages entered by fault-around (machdep.um
 uint64_t um_fa_st[3];               /* [0] one-pass calls [1] pages entered in one pass [2] fallback ranges */
 static TUNABLE(bool, um_fa_onepass, "um_fa_onepass", true);
 
+#include "um_fs.h"
 extern uint32_t vm_fault_um_around(vm_map_t map, vm_map_offset_t vaddr, vm_map_offset_t start, vm_map_offset_t end,
     vm_map_offset_t *lo, vm_map_offset_t *hi);       /* vm_fault.c */
 
@@ -110,7 +111,14 @@ um_fault_around(vm_map_t map, pmap_t pmap, uint64_t va, uint32_t write)
 	}
 	if (um_fa_onepass || __improbable(um_ip_on != 0)) {
 		vm_map_offset_t lo, hi;
+		const bool fs = __improbable(um_fs_on);
+		if (fs && !um_fs_around_begin(map, pmap, va)) {
+			return 0;
+		}
 		uint32_t n = vm_fault_um_around(map, va, start, end, &lo, &hi);
+		if (fs) {
+			um_fs_around_end(pmap);
+		}
 
 		__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fa_st[0], 1, __ATOMIC_RELAXED);
 		if (n != 0) {

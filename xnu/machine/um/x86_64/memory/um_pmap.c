@@ -197,6 +197,9 @@ struct um_pmap_ext {
 	uint64_t              ho_due_t;            /* mach time of the last one */
 	uint64_t              ho_spur_va;          /* the last fault on a host-owned piece that had the rights (racy, as spur_va) */
 	void                 *ho_spur_thr;
+	/* file mappings that belong to Linux (um_fs_pmap.h) */
+	_Atomic uint32_t      fs_around;           /* fault-arounds under way (um_pmap_fs_around) */
+	uint64_t              fs_gen;              /* file ranges ever made here, for the checker (pmap lock) */
 };
 
 static struct um_pmap_ext um_kernel_ext;
@@ -3219,6 +3222,8 @@ int (*um_ip_self)(um_as_t as);
 int um_hosted_other = 1;    /* 0: another task's host-owned memory is refused */
 uint64_t um_hosted_far;     /* pieces the helper took for a thread on a vCPU */
 
+#include "um_fs_pmap.h"         /* file mappings that belong to Linux: records with UMNR_FILE */
+
 /* map [va, va + size) to fresh private memory of the pmap's host process. The caller holds the map lock exclusive and
  * guarantees that the va range has no leaves. pa: the object's cookie range, never used before. zero: a zero piece (UMNR_ZERO), for prot without write */
 kern_return_t
@@ -4229,6 +4234,9 @@ pmap_destroy(pmap_t p)
 	if (x->nr_ever) {
 		extern void um_native_pmap_gone(pmap_t pmap);
 		um_pmap_pins_end(p);            /* before the host address space goes; may sleep */
+		if (__improbable(um_fs_on)) {
+			um_fs_pmap_gone(p);     /* no new pin, no thread left: the files forget p */
+		}
 		um_native_pmap_gone(p);         /* um_native.c forgets p before it is freed */
 	}
 
@@ -7607,3 +7615,36 @@ um_ptcensus(char *buf, size_t len)
 	kfree_type(struct um_ptc, c);
 	return n;
 }
+
+#if XNU_UM_TESTS
+/* the checker: the file ranges, by address (at most max), the address space, and how many were ever made. Ops still queued are sent first. How many
+   there are */
+uint32_t
+um_pmap_fs_list(pmap_t pmap, struct um_fs_map *out, uint32_t max, um_as_t *as, uint64_t *gen)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	uint32_t n = 0;
+
+	*as = 0;
+	UM_LOCK();
+	*gen = x->fs_gen;
+	if (x->ip && x->as_valid && !x->destroying) {
+		um_q_flush_locked(x);
+		*as = x->as;
+		for (uint32_t i = 0; i < x->nr.n; i++) {
+			const struct umnr *r = &x->nr.r[i];
+			if (!(r->flags & UMNR_FILE)) {
+				continue;
+			}
+			if (n < max) {
+				/* a private one: which file and where is not in the record; the host names it by its address too */
+				out[n] = (struct um_fs_map){ .va = r->va, .end = r->end, .pa = um_nr_shfile(r) ? r->pa : UM_FS_PA | UM_FS_PRIV | r->va,
+					.prot = ((r->hw & UMP_R) ? UM_PROT_READ : 0) | ((r->hw & UMP_W) ? UM_PROT_WRITE : 0) };
+			}
+			n++;
+		}
+	}
+	UM_UNLOCK();
+	return n;
+}
+#endif /* XNU_UM_TESTS */
