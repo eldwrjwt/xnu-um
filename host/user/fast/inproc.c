@@ -66,7 +66,8 @@ struct ipp {
 	_Atomic uint32_t gen;             /* counts the uses of this slot: the watcher must not mix up two processes */
 	int pid, pidfd;
 	int ufd;                          /* its userfaultfd for the heap file; the fd table is everybody's */
-	_Atomic int mfd;                  /* its /proc/PID/statm (with swap: status), opened at the first use, -1 before */
+	/* its /proc/PID/statm (with swap: status), opened at the first use, -1 before */
+	_Atomic int mfd;
 	_Atomic uint32_t bell;            /* futex: work for the helper */
 	_Atomic uint32_t zreq;            /* the last unmap it was asked to serve */
 	_Atomic uint32_t zdone;           /* futex: last served unmap */
@@ -2662,8 +2663,8 @@ static void parent_loop(void *a)
 	}
 }
 
-/* When memory runs out Linux takes a program, not the process that the kernel started in: its score is as high as it goes. Raising it needs no right.
-   Every later program process is a clone of this one and has the score too */
+/* When memory runs out Linux takes a program, not the process that the kernel started in: its score is as high as it
+   goes. Raising it needs no right. Every later program process is a clone of this one and has the score too */
 static void oom_first(void)
 {
 	const int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
@@ -2807,7 +2808,8 @@ int64_t um_ip_lazy_of(int pid)
  * made in one go, shared first.
  */
 static _Atomic uint64_t g_mf_n, g_mf_max;          /* files opened for it, the longest open (ns) */
-static _Atomic int g_swap;                         /* 1: this host has swap. Pages in it are not in statm; /proc/PID/status has both figures */
+/* 1: this host has swap. Pages in it are not in statm; /proc/PID/status has both figures */
+static _Atomic int g_swap;
 static void swap_look(void)
 {
 	char b[512];

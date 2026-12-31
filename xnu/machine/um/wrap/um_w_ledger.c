@@ -147,7 +147,8 @@ ledger_get_task_entry_info_multiple(task_t task, void **buf, int *len, bool v2)
 	return r;
 }
 
-/* before the limits are looked at: host-owned memory that came back to XNU is settled, and XNU's goes to the host again */
+/* before the limits are looked at: host-owned memory that came back to XNU is settled, and XNU's goes to the host
+   again */
 void ledger_ast(thread_t thread);
 void
 ledger_ast(thread_t thread)

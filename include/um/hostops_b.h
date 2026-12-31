@@ -129,10 +129,11 @@ struct um_slot_ops_b1 {
 	/* as (from ip_as_create, not run yet) is for one program only: its process is not used again. 1: and no program had it before.
 	   0: one had, or not known: the caller wants another one */
 	int (*ip_as_own)(um_as_t as); /* [SPIN] */
-	/* host-owned memory [va, va + size) of as, which the calling thread runs in: UM_HA_FREE: the pages may go when the host is short,
-	   until they are written again; UM_HA_DROP: they go now and read zero; UM_HA_SETTLE: those given up by UM_HA_FREE and not written
-	   since go now, the others keep their data. UM_HA_MAP_RW, UM_HA_MAP_R: new memory that reads zero, over whatever is there;
-	   UM_HA_UNMAP: it goes, and the addresses are free; UM_HA_PROT | rights: it has these rights. 0 or a negative errno */
+	/* host-owned memory [va, va + size) of as, which the calling thread runs in: UM_HA_FREE: the pages may go when
+	   the host is short, until they are written again; UM_HA_DROP: they go now and read zero; UM_HA_SETTLE: those
+	   given up by UM_HA_FREE and not written since go now, the others keep their data. UM_HA_MAP_RW, UM_HA_MAP_R:
+	   new memory that reads zero, over whatever is there; UM_HA_UNMAP: it goes, and the addresses are free;
+	   UM_HA_PROT | rights: it has these rights. 0 or a negative errno */
 	int64_t (*hosted_advise)(um_as_t as, uint64_t va, uint64_t size, uint32_t how); /* [SLEEP] */
 	/* bytes of as given up by UM_HA_FREE, still in memory and not written since; or a negative errno. Any caller. May sleep */
 	int64_t (*hosted_lazy)(um_as_t as); /* [SLEEP] */
@@ -179,9 +180,9 @@ struct um_slot_ops_b1 {
 	/* TEST (um_fs_check): what as's process maps of the files of open slots, and all its private file mappings (pa: UM_FS_PA | UM_FS_PRIV | va),
 	   by address. How many, or a negative errno. May sleep */
 	int64_t (*fs_maps)(um_as_t as, struct um_fs_map *out, uint32_t max); /* [SLEEP, test] */
-	/* For the waiter of a spin lock: the calling host thread sleeps while *word == val, until kb_futex_wake on word or
-	   deadline_ns (now_ns clock). It keeps its slot and its interrupt state; a signal may end the sleep early. The
-	   caller looks again in every case */
+	/* For the waiter of a spin lock: the calling host thread sleeps while *word == val, until kb_futex_wake on word
+	   or deadline_ns (now_ns clock). It keeps its slot and its interrupt state; a signal may end the sleep early.
+	   The caller looks again in every case */
 	void (*lock_wait)(volatile uint32_t *word, uint32_t val, uint64_t deadline_ns); /* [SPIN] */
 };
 #define UM_FS_PA         (1ull << 52)

@@ -3,17 +3,20 @@
 #ifndef UM_HO_ADOPT_H
 #define UM_HO_ADOPT_H
 /* why an entry stays with XNU, by the last look at it; and what was done */
-enum { UM_HA_N_ADOPT, UM_HA_N_STEP, UM_HA_N_RAISE, UM_HA_N_PAGES, UM_HA_N_KIB, UM_HA_N_GATE, UM_HA_N_SHARED, UM_HA_N_CHAIN,
+enum { UM_HA_N_ADOPT, UM_HA_N_STEP, UM_HA_N_RAISE, UM_HA_N_PAGES, UM_HA_N_KIB, UM_HA_N_GATE, UM_HA_N_SHARED,
+       UM_HA_N_CHAIN,
        UM_HA_N_PAGED, UM_HA_N_PAGE, UM_HA_N_MOVED, UM_HA_N_GIVE, UM_HA_N_SWEEP, UM_HA_N_SLOT, UM_HA_N_SPUR, UM_HA_N_GIVENS, UM_HA_N_FILE, UM_HA_N_PURGE, UM_HA_N_SIGNED, UM_HA_N_DEEP, UM_HA_N_MANY, UM_HA_N_ZKIB, UM_HA_N_N };
 extern uint64_t um_ha_n[UM_HA_N_N];
 struct um_ho_need {             /* a step near a limit */
 	bool     fold;          /* out: not opened, fold first */
 	bool     last;          /* in: folded already, open one page whatever the limit says */
 };
-#define UM_HO_OPENING (8ull << 20)      /* a first touch opens the untouched rest of its range, up to this much; a power of 2 */
+/* a first touch opens the untouched rest of its range, up to this much; a power of 2 */
+#define UM_HO_OPENING (8ull << 20)
 void um_ho_slim(vm_map_t map);                          /* the calling task, no locks: opened memory that was never touched goes, and its charge */
 struct um_nobj;
-uint64_t um_ho_ask(uint64_t want, struct um_ho_need *need, bool *near);        /* how much of want the limit of the calling task allows: want, a page, or 0: fold first (need) */
+/* how much of want the limit of the calling task allows: want, a page, or 0: fold first (need) */
+uint64_t um_ho_ask(uint64_t want, struct um_ho_need *need, bool *near);
 void um_ho_opened(struct um_nobj *h, pmap_t pmap, uint64_t va, uint64_t bytes, bool fill);     /* object held: near a limit the page of the fault is there before the fault ends */
 bool um_pmap_hosted_fold(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t pa, uint64_t size, uint64_t *gone, uint64_t *left);
 uint64_t um_pmap_pieces(pmap_t pmap);                    /* host-owned ranges of the pmap, a hint (no lock) */
@@ -36,12 +39,13 @@ void um_hosted_sweep(vm_map_t map);
 void um_hosted_sweep_now(vm_map_t map);         /* before a fork by clone, due or not */
 /* um_hosted.c */
 bool um_ho_can_adopt(vm_map_t map);
-/* um_pmap.c. A host-owned piece with the rights prot is at va already: another thread opened it. True only once in a row for a thread and an address */
+/* um_pmap.c. A host-owned piece with the rights prot is at va already: another thread opened it. True only once in a
+   row for a thread and an address */
 bool um_pmap_hosted_there(pmap_t pmap, uint64_t va, vm_prot_t prot);
 /* entry locked exclusively, object is its object: open the step at va, or give a piece there the rights of the entry. false: stock's fault */
 bool um_ho_open(vm_object_t object, pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, uint64_t off, vm_prot_t prot, struct um_ho_need *need);
-/* a record and an object for [va, va + size), of which the steps in open, but for less bytes, are charged; the object comes back
-   locked, with the copy marks of like (NULL: none). NULL: refused */
+/* a record and an object for [va, va + size), of which the steps in open, but for less bytes, are charged; the object
+   comes back locked, with the copy marks of like (NULL: none). NULL: refused */
 struct um_nobj *um_ho_make(vm_map_t map, uint64_t va, uint64_t size, int alias, const uint64_t open[UM_HO_STEPS / 64], uint8_t sh, uint64_t less, vm_object_t like,
     vm_object_t *object);
 void um_ho_given(struct um_nobj *h);                    /* all of open is in the process and in the page map */

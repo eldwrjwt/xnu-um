@@ -71,7 +71,8 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 	const uint64_t size = end - start;
 	const uint8_t sh = um_ho_shift(size);
 	vm_object_t ch[UM_HO_CHAIN], old = VM_OBJECT_NULL, fresh = VM_OBJECT_NULL;
-	uint64_t at[UM_HO_CHAIN], open[UM_HO_STEPS / 64] = { 0 }, had[UM_HO_STEPS / 64];       /* had: steps with pages of XNU */
+	/* had: steps with pages of XNU */
+	uint64_t at[UM_HO_CHAIN], open[UM_HO_STEPS / 64] = { 0 }, had[UM_HO_STEPS / 64];
 	uint32_t n = 0, refs = 0;
 	uint64_t oldoff = 0;
 	bool done = false, any = want != ~0ull, ours = false;
@@ -169,7 +170,8 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 		}
 		open[k / 64] |= 1ull << (k & 63);
 		if (!ro && !near && be == 0 && most > 1ull << sh && (had[k / 64] & (1ull << (k & 63))) == 0) {
-			const uint64_t w = (want - start) / most * most, lim = (MIN(w + most, size) + (1ull << sh) - 1) >> sh;
+			const uint64_t w = (want - start) / most * most;
+			const uint64_t lim = (MIN(w + most, size) + (1ull << sh) - 1) >> sh;
 			uint64_t a = k, b = k + 1;
 			while (a > w >> sh && (had[(a - 1) / 64] & (1ull << ((a - 1) & 63))) == 0) {
 				a--;
@@ -227,8 +229,10 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 			continue;
 		}
 		const bool block = be != 0 && s >> sh == bs >> sh;
-		/* neighbours without a page of XNU go in one piece; one with pages alone, because the host copies them with a lock held */
-		while (!block && (had[(s >> sh) / 64] & (1ull << ((s >> sh) & 63))) == 0 && run + stp <= most && s + run < size) {
+		/* neighbours without a page of XNU go in one piece; one with pages alone, because the host copies them
+		   with a lock held */
+		while (!block && (had[(s >> sh) / 64] & (1ull << ((s >> sh) & 63))) == 0 &&
+		    run + stp <= most && s + run < size) {
 			const uint64_t i = (s + run) >> sh;
 			if ((open[i / 64] & ~had[i / 64] & (1ull << (i & 63))) == 0 || (be != 0 && i == bs >> sh)) {
 				break;

@@ -32,11 +32,11 @@ lck_mcs_node_t lck_mcs_enqueue(lck_mcs_id_t *, lck_mcs_mode_t, void *, hw_spin_p
 /*
  * The threads that wait for a mutex or a read/write lock stand in a strict queue and spin there without a time limit;
  * only the first one has a limit and then blocks. That needs every one of them to keep its CPU. With native threads
- * Linux takes CPUs away: the first in the queue may not run, and all behind it spin for it.
- * um_lock_one=1: only one thread at a time spins for a mutex, or to write to a read/write lock. Whoever finds another one
- * there gets NULL, which the callers know as a wait that was given up: they block at once, and a blocked thread gives its
- * slot back. Readers of a read/write lock never stand in this queue; they spin side by side up to their limit, as in stock.
- * The queues that can not be left (spin locks, the inside of a mutex) stay as they are.
+ * Linux takes CPUs away: the first in the queue may not run, and all behind it spin for it. um_lock_one=1: only one
+ * thread at a time spins for a mutex, or to write to a read/write lock. Whoever finds another one there gets NULL,
+ * which the callers know as a wait that was given up: they block at once, and a blocked thread gives its slot back.
+ * Readers of a read/write lock never stand in this queue; they spin side by side up to their limit, as in stock. The
+ * queues that can not be left (spin locks, the inside of a mutex) stay as they are.
  */
 static TUNABLE(uint32_t, um_lock_one, "um_lock_one", 0);
 

@@ -108,7 +108,8 @@ bool    um_pmap_ip_any(struct pmap *pmap);          /* um_pmap_ip, or prepared t
 bool    um_pmap_ip_no(struct pmap *pmap, bool set); /* this program stays on the ring */
 bool    um_pmap_inproc(struct pmap *pmap);          /* replace a ring address space by a guest process */
 struct um_slot_ops_b1;
-void    um_pmap_ip_waits(const struct um_slot_ops_b1 *ops); /* the mode is on: how the waits for um_pmap_lock differ in it */
+/* the mode is on: how the waits for um_pmap_lock differ in it */
+void    um_pmap_ip_waits(const struct um_slot_ops_b1 *ops);
 extern uint32_t um_ip_ring;     /* address spaces of the ring engine made while the mode is on */
 /* resolve a host fault that is only a ref/mod emulation or a stale host mirror: true = retry user */
 bool    um_pmap_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access);

@@ -43,7 +43,8 @@ bool um_ho_zone(int alias);     /* a malloc tag the boot-arg lets in */
 bool um_hosted_zone_ok(int alias, uint64_t size, vm_prot_t prot, vm_prot_t maxprot);     /* a malloc zone a grant could take */
 void um_hosted_unmap(pmap_t pmap, uint64_t start, uint64_t end);                          /* a delete: parts of ranges leave the charge */
 void um_pmap_hosted_up(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, vm_prot_t prot);
-void um_ho_rights(vm_object_t object, pmap_t pmap, uint64_t start, uint64_t end, uint64_t off, vm_prot_t prot);  /* vm_map_protect gave more */
+/* vm_map_protect gave more */
+void um_ho_rights(vm_object_t object, pmap_t pmap, uint64_t start, uint64_t end, uint64_t off, vm_prot_t prot);
 bool um_pmap_hosted_cut(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, uint64_t *charged);
 int um_hosted_begin(vm_map_t map, uint64_t start, uint64_t end, int why, uint32_t need);
 int um_hosted_gate(vm_map_t map);        /* no new grants for map until um_hosted_end */

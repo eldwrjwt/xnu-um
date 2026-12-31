@@ -53,7 +53,8 @@ static TUNABLE_STR(um_p1_name, 64, "um_native_name", "");               /* the s
 #define um_p1_name ""
 #endif
 
-static TUNABLE(uint32_t, um_hosted_zones, "um_hosted_zones", 3);        /* malloc zones too, a mask: 1 TINY and SMALL; 2 tags 1, 3, 8, 9, 12 */
+/* malloc zones too, a mask: 1 TINY and SMALL; 2 tags 1, 3, 8, 9, 12 */
+static TUNABLE(uint32_t, um_hosted_zones, "um_hosted_zones", 3);
 
 static struct thread_call um_ho_due_tc;
 static uint32_t um_ho_due_ready;
@@ -69,7 +70,8 @@ static uint64_t um_ho_live, um_ho_peak; /* charged bytes: the whole size of each
 static uint64_t um_ho_next = UM_HOSTED_PA;      /* next cookie; only goes up */
 static uint64_t um_ho_why[UM_HO_NWHY];  /* objects converted, by caller */
 static uint64_t um_ho_whyp[UM_HO_NWHY][2];      /* pages moved, by caller: all, of malloc zones */
-/* [0] open in all tasks, [1] all bytes ever opened (both um_nreg_lock), [2] bytes that left by a partial unmap, [3] zone grants, [4] zone grants refused */
+/* [0] open in all tasks, [1] all bytes ever opened (both um_nreg_lock), [2] bytes that left by a partial unmap, [3]
+   zone grants, [4] zone grants refused */
 static uint64_t um_ho_m1[5];
 /* [0] grants, [1] not used, [2] refused: page map, [3] pages copied, [4] pages found empty, [5] waits for free pages,
    [6] torn down, [7] torn down with memory still mapped, [8] list lock retries, [9] conversion left unfinished (no pages),
@@ -134,7 +136,8 @@ static LCK_GRP_DECLARE(um_ho_grp, "um_hosted");
  *  - Readers get the ledger less the untouched bytes (um_w_ledger.c, um_hosted_correct); resident and internal memory, which do
  *    not have these pages, get the touched bytes added. A thread that may sleep asks the host first, so its
  *    figure is fresh; that holds for every reader that decides about a kill (they hold mutexes at most).
- *  - Near a limit a task opens by steps and then by pages, and the callback of a limit first looks at what is there (um_hosted_exceeded).
+ *  - Near a limit a task opens by steps and then by pages, and the callback of a limit first looks at what is there
+ *    (um_hosted_exceeded).
  *  - Pages taken back count once they are mapped, as in stock XNU. Until um_hosted_ast has mapped them the bound stays ("owed").
  * Changed under um_nreg_lock; a slot is free when bound is 0.
  */
@@ -178,9 +181,9 @@ static void um_ho_late_note(pmap_t pmap, bool open);
 static uint32_t um_ho_pend_n;           /* ranges with mhi or whole set, each counts once per kind (um_nreg_lock) */
 static uint64_t um_ho_wholes;           /* ranges with too many pieces */
 #define UM_HO_PARTS 64u
-/* [0] counts asked of the host, [1] their longest (ns), [2] reads without one (no sleep allowed), [3] count failed, [4] pages mapped again,
-   [5] grants refused: no slot, [6] records settled, [7] longest hold of the lock by a count (ns), [8] counts started again, [9] counts before a
-   delete, [10] limits set by another task that need a check */
+/* [0] counts asked of the host, [1] their longest (ns), [2] reads without one (no sleep allowed), [3] count failed, [4]
+   pages mapped again, [5] grants refused: no slot, [6] records settled, [7] longest hold of the lock by a count (ns),
+   [8] counts started again, [9] counts before a delete, [10] limits set by another task that need a check */
 static uint64_t um_ho_cs[11];
 /* who waited for a count of one task: number, sum and longest (ns) */
 enum { UM_HO_C_READ, UM_HO_C_PEAK, UM_HO_C_DELETE, UM_HO_C_ALL, UM_HO_C_LIMIT, UM_HO_C_FORK, UM_HO_C_LOOK, UM_HO_C_N };
@@ -212,7 +215,8 @@ static uint64_t um_ho_lazy, um_ho_lazy_peak, um_ho_lazy_t;
 static uint64_t um_ho_lz[3];            /* [0] ranges that went at once because of the bound, [1] host asked, [2] rounds over all programs */
 static void um_ho_lazy_set(struct um_ho_acct *a, uint64_t v);
 static bool um_ho_lazy_room(ledger_t l, uint64_t size);
-TUNABLE_WRITEABLE(uint32_t, um_hosted_advice, "um_hosted_advice", 1);   /* 1: Linux gets the advice, 0: the range is converted */
+/* 1: Linux gets the advice, 0: the range is converted */
+TUNABLE_WRITEABLE(uint32_t, um_hosted_advice, "um_hosted_advice", 1);
 static void um_ho_settle_free(pmap_t pmap, uint64_t va, uint64_t pa, uint64_t size);
 static uint32_t um_ho_gone_max;         /* most misses in a row of a conversion: pieces unmapped just before they were taken */
 static uint64_t um_ho_parts;            /* faults that moved their own pages only */
@@ -238,8 +242,9 @@ um_ho_acct(ledger_t l, bool add)
 	return add ? fr : NULL;
 }
 
-/* [0] folds, [1] bytes that went, [2] bytes not looked at, [3] put off: a fork, [4] callbacks refused, [5] single pages filled, [6] zero pieces mapped,
-   [7] longest fold (ns), [8] pages that could not be filled (0), [9] callbacks put off as the count failed */
+/* [0] folds, [1] bytes that went, [2] bytes not looked at, [3] put off: a fork, [4] callbacks refused, [5] single pages
+   filled, [6] zero pieces mapped, [7] longest fold (ns), [8] pages that could not be filled (0), [9] callbacks put off
+   as the count failed */
 static uint64_t um_ho_ex[10];
 /* [0] stock faults that met a hole, [1] pages these moved to XNU, [2] holes left to stock: the object has a pager */
 static uint64_t um_ho_hole[3];
@@ -252,11 +257,13 @@ um_ho_open_all(void)
 }
 
 /*
- * Open from the creation on: Linux alone manages this memory. A range that a program makes can be written at once, and no first touch comes here. There
- * is no balloon and no check for room: MEM is what XNU itself manages, and this comes on top, up to what the host or the container has. The ledger has
- * what is open; whoever reads a figure gets what the host holds (um_ho_count). A task near its limit opens by steps, so its limit is seen in time.
+ * Open from the creation on: Linux alone manages this memory. A range that a program makes can be written at once, and
+ * no first touch comes here. There is no balloon and no check for room: MEM is what XNU itself manages, and this comes
+ * on top, up to what the host or the container has. The ledger has what is open; whoever reads a figure gets what the
+ * host holds (um_ho_count). A task near its limit opens by steps, so its limit is seen in time.
  */
-static uint64_t um_ho_us[3];            /* [0] bytes of the ranges opened when made, [1] ranges left to steps: a limit, [2] most open */
+/* [0] bytes of the ranges opened when made, [1] ranges left to steps: a limit, [2] most open */
+static uint64_t um_ho_us[3];
 
 /* um_nreg_lock held, and h's object, so that no fold looks at h in between: size bytes of it are open, and nobody has touched them */
 static void
@@ -652,8 +659,9 @@ um_hosted_before_delete(pmap_t pmap, uint64_t size, bool ending)
 }
 
 /*
- * Host-owned memory is charged when it is opened, and what is there of it is known only by asking. A limit that kills must not find a task late: near its
- * level the task opens only the page of each fault (um_ho_ask), and it does not fork by a clone.
+ * Host-owned memory is charged when it is opened, and what is there of it is known only by asking. A limit that kills
+ * must not find a task late: near its level the task opens only the page of each fault (um_ho_ask), and it does not
+ * fork by a clone.
  */
 static bool
 um_ho_fatal(task_t task)
@@ -1346,7 +1354,8 @@ um_ho_ask(uint64_t want, struct um_ho_need *need, bool *near)
 	ledger_amount_t lim = 0, bal = 0;
 
 	*near = false;
-	if (ledger_get_limit(l, task_ledgers.phys_footprint, &lim) != KERN_SUCCESS || lim <= 0 || lim == LEDGER_LIMIT_INFINITY) {
+	if (ledger_get_limit(l, task_ledgers.phys_footprint, &lim) != KERN_SUCCESS || lim <= 0 ||
+	    lim == LEDGER_LIMIT_INFINITY) {
 		return want;
 	}
 	um_nreg_take();
@@ -1403,9 +1412,9 @@ um_ho_opened(struct um_nobj *h, pmap_t pmap, uint64_t va, uint64_t bytes, bool f
 }
 
 /*
- * The callback of a footprint limit, in ledger_ast (own thread, no locks): is it due? For a task with shared pages it is when two
- * counts of its own pages say so, for others when what is there is over it (um_ho_exact_over). Else the question comes again in a
- * second: stock calls back once each time a limit is passed.
+ * The callback of a footprint limit, in ledger_ast (own thread, no locks): is it due? For a task with shared pages it
+ * is when two counts of its own pages say so, for others when what is there is over it (um_ho_exact_over). Else the
+ * question comes again in a second: stock calls back once each time a limit is passed.
  */
 bool
 um_hosted_exceeded(bool critical)
@@ -1432,8 +1441,8 @@ um_hosted_exceeded(bool critical)
 }
 
 /*
- * ledger_ast, before the callbacks of the limits (own thread, no locks, may sleep): settle what came back to XNU, and sweep. Stock looks at the
- * ledger after this; when it calls back, um_hosted_exceeded folds and looks again.
+ * ledger_ast, before the callbacks of the limits (own thread, no locks, may sleep): settle what came back to XNU, and
+ * sweep. Stock looks at the ledger after this; when it calls back, um_hosted_exceeded folds and looks again.
  */
 void
 um_hosted_ast(void)
@@ -1447,7 +1456,8 @@ um_hosted_ast(void)
 	}
 	if (l == LEDGER_NULL || current_map() != map || !um_ho_mine(vm_map_pmap(map))) {
 		if (um_pmap_ho_due(vm_map_pmap(map), true) != 0) {
-			um_ho_due_again(vm_map_pmap(map));      /* not now, its map is another one just now: be told again */
+			/* not now, its map is another one just now: be told again */
+			um_ho_due_again(vm_map_pmap(map));
 		}
 		return;
 	}
@@ -1461,7 +1471,8 @@ um_hosted_ast(void)
 	um_ho_settle(map);
 	um_nreg_take();
 	struct um_ho_acct *const a = um_ho_acct(l, false);
-	if (a != NULL && a->again == 2) {       /* the second is over: stock's callback once more, and the timer can be set again */
+	/* the second is over: stock's callback once more, and the timer can be set again */
+	if (a != NULL && a->again == 2) {
 		a->again = 0;
 		um_ledger_callback_again(l);
 	}
@@ -2137,7 +2148,8 @@ um_ho_rf_str(char *buf, size_t sz)
 	int n = scnprintf(buf, sz, "copyin KiB all/converted 4:%llu/%llu 16:%llu/%llu 32:%llu/%llu 128:%llu/%llu 1024:%llu/%llu more:%llu/%llu lost %u far %llu tvcpu %u other %llu/%llu faults %llu longest_us %llu look: as is %llu, done %llu, memory error %llu, shared remaps %llu, partly allowed writes %llu, marks set %llu kept %llu lost %llu now %u; foreign settling: calls %llu avg_ns %llu longest_us %llu, late: noted %llu done %llu again %llu passes %llu, open now %u most %llu, no account %llu, grants without a free account %llu", um_ho_ci[0][0], um_ho_ci[0][1],
 	    um_ho_ci[1][0], um_ho_ci[1][1], um_ho_ci[2][0], um_ho_ci[2][1], um_ho_ci[3][0], um_ho_ci[3][1], um_ho_ci[4][0], um_ho_ci[4][1], um_ho_ci[5][0],
 	    um_ho_ci[5][1], um_ho_rflost, um_hosted_far, um_hosted_tvcpu_n, um_ho_oth[0], um_ho_oth[3], um_ho_oth[1], um_ho_oth[2] / 1000, um_ho_flt[0], um_ho_flt[1], um_ho_flt[2], um_ho_flt[3], um_ho_flt[4], um_ho_loose[0], um_ho_loose[1], um_ho_loose[2], um_ho_marks,
-	    um_ho_lt[4], um_ho_lt[5] / MAX(um_ho_lt[4], 1ull), um_ho_lt[6] / 1000, um_ho_lt[0], um_ho_lt[1], um_ho_lt[2], um_ho_lt[7], um_ho_owed_n + um_ho_pend_n, um_ho_lt[3], um_ho_lt[8], um_ho_cs[5]);
+	    um_ho_lt[4], um_ho_lt[5] / MAX(um_ho_lt[4], 1ull), um_ho_lt[6] / 1000, um_ho_lt[0], um_ho_lt[1],
+	    um_ho_lt[2], um_ho_lt[7], um_ho_owed_n + um_ho_pend_n, um_ho_lt[3], um_ho_lt[8], um_ho_cs[5]);
 	for (uint32_t i = 0; i < um_ho_rfn && n < (int)sz - 400; i++) {
 		const struct um_ho_rf *r = &um_ho_rf[i];
 		uint64_t f = 0;
@@ -2641,8 +2653,8 @@ uint64_t um_ha_n[UM_HA_N_N];
 bool
 um_ho_can_adopt(vm_map_t map)
 {
-	return um_hosted_on && um_hosted_give_op != NULL && !map->mapped_in_other_pmaps && um_ho_mine(vm_map_pmap(map)) &&
-	       um_pmap_ip(vm_map_pmap(map)) != 0 && um_ho_name_in(um_hosted_name);
+	return um_hosted_on && um_hosted_give_op != NULL && !map->mapped_in_other_pmaps &&
+	       um_ho_mine(vm_map_pmap(map)) && um_pmap_ip(vm_map_pmap(map)) != 0 && um_ho_name_in(um_hosted_name);
 }
 
 /* is object, compared only, one of ours? */
@@ -2665,7 +2677,8 @@ um_ho_cookie(const struct um_nobj *h)
 }
 
 struct um_nobj *
-um_ho_make(vm_map_t map, uint64_t va, uint64_t size, int alias, const uint64_t open[UM_HO_STEPS / 64], uint8_t sh, uint64_t less, vm_object_t like, vm_object_t *out)
+um_ho_make(vm_map_t map, uint64_t va, uint64_t size, int alias, const uint64_t open[UM_HO_STEPS / 64],
+    uint8_t sh, uint64_t less, vm_object_t like, vm_object_t *out)
 {
 	const pmap_t pmap = vm_map_pmap(map);
 	uint64_t bytes = 0;
@@ -2732,9 +2745,10 @@ um_ho_unmake(struct um_nobj *h, vm_object_t object)
 }
 
 /*
- * vm_map_protect gave the entry [start, end) of object, at offset off, the rights prot, with more than before: Linux gets them at once. It is only a
- * step ahead of the fault, on the same conditions, so whatever is left out here is given there: a clone fork is under way, or a delayed copy
- * wants the old page before a write; or another task's map is changed. The entry is held.
+ * vm_map_protect gave the entry [start, end) of object, at offset off, the rights prot, with more than before: Linux
+ * gets them at once. It is only a step ahead of the fault, on the same conditions, so whatever is left out here is
+ * given there: a clone fork is under way, or a delayed copy wants the old page before a write; or another task's map is
+ * changed. The entry is held.
  */
 void
 um_ho_rights(vm_object_t object, pmap_t pmap, uint64_t start, uint64_t end, uint64_t off, vm_prot_t prot)
@@ -2744,7 +2758,8 @@ um_ho_rights(vm_object_t object, pmap_t pmap, uint64_t start, uint64_t end, uint
 	}
 	vm_object_lock(object);
 	struct um_nobj *const h = object->um_native ? um_nreg_find(object) : NULL;
-	if (h != NULL && h->kind == &um_kind_hosted && h->pmap == pmap && !h->lost && h->va + off == start && object->vo_copy == VM_OBJECT_NULL) {
+	if (h != NULL && h->kind == &um_kind_hosted && h->pmap == pmap && !h->lost && h->va + off == start &&
+	    object->vo_copy == VM_OBJECT_NULL) {
 		um_nreg_take();
 		const bool busy = um_ho_gate[um_ho_gate_of(current_task()->map)] != 0;
 		um_nreg_drop();
@@ -2825,20 +2840,24 @@ um_ho_open(vm_object_t object, pmap_t pmap, uint64_t va, uint64_t start, uint64_
 		goto out;
 	}
 	if (he == 0 && h->fvp == NULL && h->sh != 0 && UM_HO_OPENING > 1ull << h->sh) {
-		const uint64_t w = h->va + (va - h->va) / UM_HO_OPENING * UM_HO_OPENING, lo = MAX(w, start), hi = MIN(MIN(w + UM_HO_OPENING, h->va + h->size), end);
-		uint64_t a = k, b = k + 1;      /* steps [a, b): whole ones, inside the entry, and nothing of them was ever opened */
-		while (a > 0 && h->va + ((a - 1) << h->sh) >= lo && (h->seen[(a - 1) / 64] & (1ull << ((a - 1) & 63))) == 0) {
+		const uint64_t w = h->va + (va - h->va) / UM_HO_OPENING * UM_HO_OPENING, top = h->va + h->size;
+		const uint64_t lo = MAX(w, start), hi = MIN(MIN(w + UM_HO_OPENING, top), end);
+		/* steps [a, b): whole ones, inside the entry, and nothing of them was ever opened */
+		uint64_t a = k, b = k + 1;
+		while (a > 0 && h->va + ((a - 1) << h->sh) >= lo &&
+		    (h->seen[(a - 1) / 64] & (1ull << ((a - 1) & 63))) == 0) {
 			a--;
 		}
-		while (h->va + (b << h->sh) < hi && MIN(h->va + ((b + 1) << h->sh), h->va + h->size) <= hi && (h->seen[b / 64] & (1ull << (b & 63))) == 0) {
+		while (h->va + (b << h->sh) < hi && MIN(h->va + ((b + 1) << h->sh), top) <= hi &&
+		    (h->seen[b / 64] & (1ull << (b & 63))) == 0) {
 			b++;
 		}
-		const uint64_t s1 = MIN(s, h->va + (a << h->sh)), e1 = MAX(e, MIN(h->va + (b << h->sh), h->va + h->size));
+		const uint64_t s1 = MIN(s, h->va + (a << h->sh)), e1 = MIN(MAX(e, MIN(h->va + (b << h->sh), top)), end);
 		struct um_ho_need n1 = { .last = true };
 		bool n2 = false;
-		if (b - a > 1 && h->va + (k << h->sh) >= start && um_ho_ask(MIN(e1, end) - s1, &n1, &n2) == MIN(e1, end) - s1 && !n2) {
+		if (b - a > 1 && h->va + (k << h->sh) >= start && um_ho_ask(e1 - s1, &n1, &n2) == e1 - s1 && !n2) {
 			s = s1;
-			e = MIN(e1, end);
+			e = e1;
 		}
 	}
 	const uint64_t q = um_ho_ask(e - s, need, &near);
@@ -3518,8 +3537,9 @@ um_hosted_m1_report(char *buf, size_t len)
 	static const char *const wn[UM_HO_NWHY] = { "fork", "copyin", "remap", "extract", "wire", "protect", "inherit", "purge", "advice",
 		                                    "overwrite", "move", "upl", "fault", "shared" };
 
-	int n = scnprintf(buf, len, "@@M1 bound:%llu ever:%llu cut:%llu critical:%llu warned:%llu critpid:%llu warnpid:%llu zones:%llu zonesno:%llu held:%llu heldno:%llu "
-	    "prepmax:%llu lockmax:%llu takemax:%llu @@TB", um_ho_m1[0], um_ho_m1[1], um_ho_m1[2], um_fp_cb[0], um_fp_cb[1], um_fp_cb[2], um_fp_cb[3], um_ho_m1[3],
+	int n = scnprintf(buf, len, "@@M1 bound:%llu ever:%llu cut:%llu critical:%llu warned:%llu critpid:%llu "
+	    "warnpid:%llu zones:%llu zonesno:%llu held:%llu heldno:%llu prepmax:%llu lockmax:%llu takemax:%llu @@TB",
+	    um_ho_m1[0], um_ho_m1[1], um_ho_m1[2], um_fp_cb[0], um_fp_cb[1], um_fp_cb[2], um_fp_cb[3], um_ho_m1[3],
 	    um_ho_m1[4], um_ho_held_st[0], um_ho_held_st[1], um_ho_prep_max, um_hosted_take_wait, um_nr_st[10]);
 	for (uint32_t i = 0; i < UM_HO_NWHY; i++) {     /* pages taken back: all / of malloc zones */
 		if (um_ho_whyp[i][0] != 0) {
@@ -3534,7 +3554,8 @@ um_hosted_m1_report(char *buf, size_t len)
 	for (uint32_t i = 0; i < UM_HO_C_N; i++) {      /* counts/sum/longest, ns */
 		n += scnprintf(buf + n, len - (size_t)n, " %s:%llu/%llu/%llu", cn[i], um_ho_cw[i][0], um_ho_cw[i][1], um_ho_cw[i][2]);
 	}
-	static const char *const hn[UM_HA_N_N] = { "adopted", "steps", "raised", "pages", "kib", "gated", "shared", "chain", "paged", "page", "mixed",
+	static const char *const hn[UM_HA_N_N] = { "adopted", "steps", "raised", "pages", "kib", "gated",
+		"shared", "chain", "paged", "page", "mixed",
 		                                    "refused", "sweeps", "noslot", "again", "givens", "file", "purge", "signed", "deep", "many", "zero_kib" };
 	n += scnprintf(buf + n, len - (size_t)n, " @@HA");
 	for (uint32_t i = 0; i < UM_HA_N_N; i++) {
@@ -3636,9 +3657,11 @@ um_hosted_report(char *buf, size_t len)
 	}
 	n += scnprintf(buf + n, len - (size_t)n, " deleted:%llu kept:%llu lowall:%llu delcalls:%llu takes:%llu takefail:%llu takemax_ns:%llu "
 	    "direct:%llu", um_nr_st[4], um_nr_st[5], um_nr_st[6], um_nr_st[7], um_nr_st[8], um_nr_st[9], um_nr_st[10], um_nr_st[11]);
-	n += scnprintf(buf + n, len - (size_t)n, " @@CH count:%llu countmax_ns:%llu old:%llu countfail:%llu mapped:%llu noslot:%llu settled:%llu owed:%u "
-	    "counthold_ns:%llu again:%llu predelete:%llu foreign:%llu nocover:%llu/%llu", um_ho_cs[0], um_ho_cs[1], um_ho_cs[2], um_ho_cs[3], um_ho_cs[4],
-	    um_ho_cs[5], um_ho_cs[6], um_ho_owed_n, um_ho_cs[7], um_ho_cs[8], um_ho_cs[9], um_ho_cs[10], um_ho_nocover[0], um_ho_nocover[1]);
+	n += scnprintf(buf + n, len - (size_t)n, " @@CH count:%llu countmax_ns:%llu old:%llu countfail:%llu "
+	    "mapped:%llu noslot:%llu settled:%llu owed:%u counthold_ns:%llu again:%llu predelete:%llu foreign:%llu "
+	    "nocover:%llu/%llu", um_ho_cs[0], um_ho_cs[1], um_ho_cs[2], um_ho_cs[3], um_ho_cs[4],
+	    um_ho_cs[5], um_ho_cs[6], um_ho_owed_n, um_ho_cs[7], um_ho_cs[8], um_ho_cs[9], um_ho_cs[10],
+	    um_ho_nocover[0], um_ho_nocover[1]);
 	n += scnprintf(buf + n, len - (size_t)n, " @@CS over:%llu notover:%llu unclear:%llu later:%llu maxns:%llu", um_ho_ss[0], um_ho_ss[1],
 	    um_ho_ss[2], um_ho_ss[3], um_ho_ss[4]);
 	static const char *const fn[UM_HOFK_ST] = { "clone", "away", "limits", "stuck", "converted", "entries", "nohost", "ranges", "setup", "n", "bytes",
@@ -3651,21 +3674,24 @@ um_hosted_report(char *buf, size_t len)
 	}
 	n += scnprintf(buf + n, len - (size_t)n, " parts:%llu wholes:%llu gonemax:%u @@LZ now:%llu peak:%llu capped:%llu looks:%llu rounds:%llu @@HP paused:%llu wholemax_ns:%llu @@AV free:%llu bytes:%llu dropped:%llu settle:%llu refused:%llu lazy:%llu lazyfail:%llu maxns:%llu ns:%llu",
 	    um_ho_parts, um_ho_wholes, um_ho_gone_max, um_ho_lazy, um_ho_lazy_peak, um_ho_lz[0], um_ho_lz[1], um_ho_lz[2], um_ho_paused, um_ho_whole_max, um_ho_av[0], um_ho_av[1], um_ho_av[2], um_ho_av[3], um_ho_av[4], um_ho_av[5], um_ho_av[6], um_ho_av[7], um_ho_av[8]);
-	static const char *const en[10] = { "folds", "foldbytes", "unfolded", "putoff", "refused", "filled", "zero", "foldmax_ns", "fillfail", "nocount" };
+	static const char *const en[10] = { "folds", "foldbytes", "unfolded", "putoff", "refused", "filled", "zero",
+		"foldmax_ns", "fillfail", "nocount" };
 	n += scnprintf(buf + n, len - (size_t)n, " @@BL open:%llu", um_ho_open_all());
 	for (uint32_t i = 0; i < 10; i++) {
 		n += scnprintf(buf + n, len - (size_t)n, " %s:%llu", en[i], um_ho_ex[i]);
 	}
-	n += scnprintf(buf + n, len - (size_t)n, " holefault:%llu holemoved:%llu holepager:%llu", um_ho_hole[0], um_ho_hole[1], um_ho_hole[2]);
+	n += scnprintf(buf + n, len - (size_t)n, " holefault:%llu holemoved:%llu holepager:%llu", um_ho_hole[0],
+	    um_ho_hole[1], um_ho_hole[2]);
 	uint64_t used = 0;
 	um_nreg_take();
 	for (uint32_t i = 0; i < UM_HO_AC; i++) {
-		const struct um_ho_acct *a = um_ho_ac[i].bound != 0 ? um_ho_count(um_ho_ac[i].ledger, UM_HO_C_ALL) : NULL;
+		const struct um_ho_acct *a = um_ho_ac[i].bound != 0 ?
+		    um_ho_count(um_ho_ac[i].ledger, UM_HO_C_ALL) : NULL;
 		used += a != NULL ? a->bound - MIN(a->bound, a->untouched) : 0;
 	}
 	um_nreg_drop();
-	n += scnprintf(buf + n, len - (size_t)n, " @@US used:%llu madebytes:%llu bylimit:%llu openmax:%llu", used, um_ho_us[0],
-	    um_ho_us[1], um_ho_us[2]);
+	n += scnprintf(buf + n, len - (size_t)n, " @@US used:%llu madebytes:%llu bylimit:%llu openmax:%llu", used,
+	    um_ho_us[0], um_ho_us[1], um_ho_us[2]);
 	n += scnprintf(buf + n, len - (size_t)n, " @@CF small:%llu", um_hofk_small);
 	for (uint32_t i = 0; i < UM_HOFK_ST; i++) {
 		n += scnprintf(buf + n, len - (size_t)n, " %s:%llu", fn[i], um_hofk_st[i]);

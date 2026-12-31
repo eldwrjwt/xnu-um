@@ -732,7 +732,8 @@ um_slot_timer_note(uint64_t deadline)
 }
 
 #if XNU_UM_TESTS
-/* who waits: the return addresses above each yield, counted (machdep.um.yieldpc). Racy inserts may split a row, no more */
+/* who waits: the return addresses above each yield, counted (machdep.um.yieldpc). Racy inserts may split a row, no
+   more */
 #define UM_YPC_N 1024u
 #define UM_YPC_D 6u
 static struct { uint64_t key, n; uint32_t pc[UM_YPC_D]; } um_ypc[UM_YPC_N];
@@ -787,7 +788,8 @@ um_ypc_read(char *buf, int len)
 	for (uint32_t s = 0; s < UM_YPC_N; s++) {
 		const uint64_t c = os_atomic_xchg(&um_ypc[s].n, 0, relaxed);
 		if (c > sum / 500 && n < len - 100) {
-			n += snprintf(buf + n, (size_t)(len - n), " %llu:%x,%x,%x,%x,%x,%x", c, um_ypc[s].pc[0], um_ypc[s].pc[1], um_ypc[s].pc[2],
+			n += snprintf(buf + n, (size_t)(len - n), " %llu:%x,%x,%x,%x,%x,%x", c,
+			    um_ypc[s].pc[0], um_ypc[s].pc[1], um_ypc[s].pc[2],
 			    um_ypc[s].pc[3], um_ypc[s].pc[4], um_ypc[s].pc[5]);
 		}
 	}
