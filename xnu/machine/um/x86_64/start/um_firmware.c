@@ -165,7 +165,7 @@ um_x86_firmware_init(boot_args *args, void *efi_st_va, uint32_t efi_st_pa)
  *   /chosen { name = "chosen"; random-seed = 64 bytes; }   (PE_get_random_seed: early_random's seed)
  * The seed comes from RDSEED/RDRAND (unprivileged) mixed with the host clock.
  */
-uint32_t um_x86_build_device_tree(uint8_t *buf, uint32_t cap);
+uint32_t um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display);
 
 struct um_dt_w {
 	uint8_t *buf;
@@ -236,12 +236,15 @@ um_dt_str(struct um_dt_w *w, const char *name, const char *val)
  *   No /chosen/memory-map TrustCache: xnu-um kernels carry no static trust cache (an Intel Mac has none).
  *   /efi/platform      system-id -> IOPlatformUUID (generatePlatformUUID). No FSBFrequency:
  *                      tsc_init keeps its BASE_NHM_CLOCK_SOURCE / ART defaults as before.
+ *   /arm-io/disp0      only with um_dtdisp=1 (arm64 programs of macOS 27): device_type "display-subsystem". Their
+ *                      IOMobileFramebuffer library counts these nodes to know how many built-in displays to wait for,
+ *                      and looks for none without them. One node, for UMIOMFB's one display.
  * No /options node: um_platform.cpp adds it (then the IODTNVRAM on it) after the security extensions
  * are loaded (P-K2). AppleImage4's phase 0 reads /options when it exists and crashes on x86 (a
  * getProperty with a NULL key), as it never sees one on an Intel Mac at that point.
  */
 uint32_t
-um_x86_build_device_tree(uint8_t *buf, uint32_t cap)
+um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display)
 {
 	struct um_dt_w w = { .buf = buf, .cap = cap, .off = 0 };
 	const struct um_identity *id = um_identity_get(um_hw_random64);
@@ -261,7 +264,7 @@ um_x86_build_device_tree(uint8_t *buf, uint32_t cap)
 	memcpy(compat + ml + 1, "xnu-um", sizeof("xnu-um"));
 
 	um_dt_u32(&w, 7);       /* root */
-	um_dt_u32(&w, 2);       /* chosen, efi */
+	um_dt_u32(&w, display ? 3 : 2); /* chosen, efi, arm-io */
 	um_dt_str(&w, "name", "device-tree");
 	um_dt_prop(&w, "compatible", compat, (uint32_t)(ml + 1 + sizeof("xnu-um")));
 	um_dt_str(&w, "model", id->model);
@@ -295,6 +298,16 @@ um_x86_build_device_tree(uint8_t *buf, uint32_t cap)
 	um_dt_u32(&w, 0);
 	um_dt_str(&w, "name", "platform");
 	um_dt_prop(&w, "system-id", id->system_id, 16);
+
+	if (display) {
+		um_dt_u32(&w, 1);       /* /arm-io */
+		um_dt_u32(&w, 1);
+		um_dt_str(&w, "name", "arm-io");
+		um_dt_u32(&w, 2);       /* /arm-io/disp0 */
+		um_dt_u32(&w, 0);
+		um_dt_str(&w, "name", "disp0");
+		um_dt_str(&w, "device_type", "display-subsystem");
+	}
 	return w.off;
 }
 

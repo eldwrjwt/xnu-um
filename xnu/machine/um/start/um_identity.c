@@ -8,7 +8,8 @@
  * read back by the device-tree builder (x86_64/um_firmware.c) and the platform expert
  * (um_platform.cpp):
  *
- *   um.model=<s>         root "model" / "product-name" / first "compatible" (default VMware7,1)
+ *   um.model=<s>         root "model" / "product-name" / first "compatible" (default VMware7,1; on the x86_64 kernel
+ *                        with um_a64hw, by default as um_os27: VirtualMac2,1, a macOS VM on Apple silicon)
  *   um.board-id=<s>      root "board-id" (default VMM-x86_64)
  *   um.manufacturer=<s>  root "manufacturer" (default xnu-um)
  *   um.serial=<s>        root "serial-number" -> IOPlatformSerialNumber (default derived from the
@@ -404,6 +405,12 @@ um_identity_get(uint64_t (*random64)(void))
 		return &um_id;
 	}
 	strlcpy(um_id.model, "VMware7,1", sizeof(um_id.model));
+#ifdef __x86_64__
+	/* the same rule as um_a64hw.c, which reads the switches later: um_a64hw if given, else um_os27 */
+	if ((um_bootarg_str("um_a64hw", buf, sizeof(buf)) || um_bootarg_str("um_os27", buf, sizeof(buf))) && strcmp(buf, "1") == 0) {
+		strlcpy(um_id.model, "VirtualMac2,1", sizeof(um_id.model));
+	}
+#endif
 	strlcpy(um_id.board_id, "VMM-x86_64", sizeof(um_id.board_id));
 	strlcpy(um_id.manufacturer, "xnu-um", sizeof(um_id.manufacturer));
 	(void)um_bootarg_str("um.model", um_id.model, sizeof(um_id.model));

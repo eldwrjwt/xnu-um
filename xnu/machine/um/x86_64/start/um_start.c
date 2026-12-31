@@ -52,7 +52,7 @@ static boot_args um_boot_args __attribute__((aligned(4096)));
 /* last page of the window: EFI system table (um_firmware.c); the device tree goes at offset 0 */
 #define UM_BOOTDATA_EFI_OFF (UM_BOOTDATA_SIZE - 4096u)
 void um_x86_firmware_init(boot_args *args, void *efi_st_va, uint32_t efi_st_pa);
-uint32_t um_x86_build_device_tree(uint8_t *buf, uint32_t cap);
+uint32_t um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display);
 void um_crypto_register(void);
 
 vm_offset_t
@@ -113,7 +113,13 @@ um_build_boot_args(boot_args *a)
 		a->deviceTreeLength = (uint32_t)um_bi.device_tree_size;
 	} else {
 		/* no host device tree: a minimal one (/chosen/random-seed, um_firmware.c) */
-		a->deviceTreeLength = um_x86_build_device_tree(um_bootdata, UM_BOOTDATA_EFI_OFF);
+		uint32_t display = 0;   /* um_dtdisp=1: /arm-io/disp0, see um_firmware.c */
+
+		(void)um_early_bootarg_u32("um_dtdisp", &display);
+		a->deviceTreeLength = um_x86_build_device_tree(um_bootdata, UM_BOOTDATA_EFI_OFF, display == 1);
+		if (display == 1) {
+			um_early_puts("xnu-um: device tree: /arm-io/disp0 added (um_dtdisp=1)\n");
+		}
 		a->deviceTreeP = UM_BOOTDATA_PA;
 	}
 	um_bootfb_fill(a);  /* P-G1: boot_args->Video = host display0 fb 0 */
