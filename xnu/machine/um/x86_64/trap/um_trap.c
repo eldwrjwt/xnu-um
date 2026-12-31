@@ -147,6 +147,7 @@ struct um_uthr {
 	struct pmap    *kb_tried;       /* user halves: adoption checked for this address space */
 	uint32_t        kb_idle_n;      /* um_kb_idle: idle detaches within 120 s of each other (backoff shift) */
 	uint64_t        kb_idle_at;     /* mach_absolute_time of the last idle detach */
+	uint64_t        let;            /* the page whose last fault was let through as already mapped (um_add_spurious) */
 };
 
 /*
@@ -1022,7 +1023,7 @@ kb_ran:
 			i386_exception(EXC_SYSCALL, (uint32_t)ss->rax, 1);
 			panic("xnu-um: i386_exception returned");
 		case UM_ACT_FAULT:
-			if (um_pmap_fast_fault(pmap, ev->addr, ev->access)) {
+			if (um_pmap_fast_fault(pmap, ev->addr, ev->access, &e->let)) {
 				__c11_atomic_fetch_add((_Atomic uint64_t *)&um_stat_fast_faults, 1, __ATOMIC_RELAXED);
 				if (__improbable(um_fwatch_on)) {
 					um_fwatch_trap(true, 0, 0, 0);

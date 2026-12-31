@@ -191,9 +191,6 @@ struct um_pmap_ext {
 	/* native anonymous memory (um_native.c): native ranges, sorted by va, disjoint, never overlapping a leaf (see um_nr_*) */
 	struct umnr_set       nr;
 	bool                  nr_ever;             /* had a range once: pmap_destroy tells um_native.c */
-	/* additive ops: the last fast fault resumed as spurious (um_add_spurious); racy by design, either outcome is safe */
-	uint64_t              spur_va;
-	void                 *spur_thr;
 	/* um_nreg_lock */
 	uint32_t              nr_pins;             /* uses that keep the pmap and its host address space from going away */
 	bool                  nr_nopin;            /* being destroyed, no new ones */
@@ -1819,23 +1816,22 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, um_as_additive_init);
  * A fast fault on a page of x whose table entry already grants the access with the host rights it has (the mirror
  * looks behind). With additive ops that is most likely a sibling that ran ahead of a queued map or widening: resume
  * once without an op (the host applies the chain before this thread runs again). The same thread faulting at the
- * same va again means the mirror really is behind: the caller re-sends, as without additive ops.
+ * same va again means the mirror really is behind: the caller re-sends, as without additive ops. That is usual after
+ * the host gave mappings back (vm.max_map_count), and then for many threads at once: the mark belongs to the thread
+ * (let, in its struct um_uthr). With one mark for the pmap they overwrite each other's and fault for ever.
  */
 static inline bool
-um_add_spurious(struct um_pmap_ext *x, uint64_t va)
+um_add_spurious(uint64_t *let, uint64_t va)
 {
-	void *t = (void *)current_thread();
-
-	if (um_as_add == 0) {
+	if (um_as_add == 0 || let == NULL) {
 		return false;
 	}
-	if (__atomic_load_n(&x->spur_va, __ATOMIC_RELAXED) == va && __atomic_load_n(&x->spur_thr, __ATOMIC_RELAXED) == t) {
-		__atomic_store_n(&x->spur_thr, NULL, __ATOMIC_RELAXED);
+	if (*let == (va | 1)) {         /* 0: no mark */
+		*let = 0;
 		__atomic_fetch_add(&um_add_st[2], 1, __ATOMIC_RELAXED);
 		return false;
 	}
-	__atomic_store_n(&x->spur_va, va, __ATOMIC_RELAXED);
-	__atomic_store_n(&x->spur_thr, t, __ATOMIC_RELAXED);
+	*let = va | 1;
 	__atomic_fetch_add(&um_add_st[1], 1, __ATOMIC_RELAXED);
 	return true;
 }
@@ -5296,7 +5292,7 @@ extern void um_fwatch_fast(int cause);
 static TUNABLE(bool, um_nest_ff_sh, "um_nest_ff_sh", true);
 
 static int
-um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool nested_only)
+um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool nested_only, uint64_t *let)
 {
 	struct um_pmap_ext *owner;
 	umpt_entry_t *slot;
@@ -5350,7 +5346,7 @@ um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool neste
 			} else if (new_hw != old_hw) {
 				*slot = umpt_set_hwprot(e, new_hw);
 				um_user_host_update_locked(x, va, pa, old_hw, new_hw, false);
-			} else if (!um_add_spurious(x, va)) {
+			} else if (!um_add_spurious(let, va)) {
 				um_host_op2_locked(x, UMQ_OP_MAP, va, pa, new_hw, UMQ_OP_MAP);
 			}
 			handled = 1;
@@ -5362,7 +5358,7 @@ um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool neste
 }
 
 static bool
-um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only)
+um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only, uint64_t *let)
 {
 	struct um_pmap_ext *x, *owner;
 	umpt_entry_t *slot;
@@ -5374,7 +5370,7 @@ um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only)
 	x = um_ext(pmap);
 	va &= ~(uint64_t)PAGE_MASK;
 	if (um_pmlock_split && x->grands == NULL) {
-		int r = um_fast_fault_sh(x, va, access, nested_only);
+		int r = um_fast_fault_sh(x, va, access, nested_only, let);
 		if (r >= 0) {
 			return r != 0;
 		}
@@ -5401,7 +5397,7 @@ um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only)
 			if (new_hw != old_hw) {
 				*slot = umpt_set_hwprot(e, new_hw);
 				um_user_host_update_locked(owner, va, pa, old_hw, new_hw, false);
-			} else if ((owner == x && !um_add_spurious(x, va)) || (owner != x && !um_nest_lazy)) {
+			} else if ((owner == x && !um_add_spurious(let, va)) || (owner != x && !um_nest_lazy)) {
 				/* the host mirror is behind (queued op not yet flushed, or lost): re-send */
 				um_host_op2_locked(owner, UMQ_OP_MAP, va, pa, new_hw, UMQ_OP_MAP);
 			}
@@ -5436,9 +5432,9 @@ um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only)
 }
 
 bool
-um_pmap_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access)
+um_pmap_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, uint64_t *let)
 {
-	return um_fast_fault(pmap, va, access, false);
+	return um_fast_fault(pmap, va, access, false, let);
 }
 
 /*
@@ -5449,7 +5445,7 @@ void
 um_pmap_nested_fault_done(struct pmap *pmap, uint64_t va, uint32_t access)
 {
 	if (um_nest_lazy) {
-		(void)um_fast_fault(pmap, va, access, true);
+		(void)um_fast_fault(pmap, va, access, true, NULL);
 	}
 }
 
