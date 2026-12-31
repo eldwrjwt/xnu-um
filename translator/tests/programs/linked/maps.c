@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Map calls for the lines of a64run -t: hint, fixed, refused, a bad address pointer; as trap, message and call. Takes the place of the dynamic linker, as reg.c. No Apple code. */
 #include "sv.h"
 #define AT(n) (0x3000000000ull + (n) * 0x10000ull)

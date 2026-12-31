@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* memlog.so (LD_PRELOAD, tests only): what the private memory of a program is made of when it is largest, and at its end.
  * Counts are exact: smaps_rollup walks the page tables. Asked before every free, realloc or unmapping of 4 KiB or more, after every mapping, at every
  * 64th other call, and at the end. At a new maximum (and at the end): the whole of smaps, and all live allocations by caller. Its own tables are

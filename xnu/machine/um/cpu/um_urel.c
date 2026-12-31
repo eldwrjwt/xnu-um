@@ -1,5 +1,5 @@
 /*
- * xnu-um: shape D, released user threads (scratch nthreads PROTOTYPE; DESIGN-D.md, docs/NATIVE-VM.md T0).
+ * xnu-um: shape D, released user threads (prototype, off by default).
  *
  * Boot-arg um_user_release=1 (default 0 = off, today's behaviour) with a host that has the P-D1 ops
  * (XNU_UM_SKAS_ASYNC=1): when a thread returns to user mode the vCPU calls uthread_run2 with a short linger; if the
@@ -13,7 +13,7 @@
  * other wait observers must not see it as blocked). A periodic timeout (um_user_rel_tick_ms, 10) catches ASTs that do
  * not abort a wait (thread_suspend's AST_APC, task suspension).
  *
- * v0 limit (see DESIGN-D.md §6): the kernel thread keeps its kernel stack while released (no continuation yet).
+ * Limit of this first version: the kernel thread keeps its kernel stack while released (no continuation yet).
  * The user time while released (host-measured, collect's user_ns) is credited by um_urel_credit.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

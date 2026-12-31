@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part drop: code of a signed file is replaced by mmap while threads run in it (n/drop.c). $M: empty or -X. Our own programs only.
 r=0 M=${M:-} S=/o/sys H=/o/hints
 bad() { r=1; echo "BAD $*"; }

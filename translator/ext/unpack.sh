@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # unpack.sh ARCHIVES EXT: the parts of the two archives in README.md that a64run is built with -> EXT/boost, EXT/zig (made new). No network, nothing of them is run.
 # Boost: headers only. Zig: files that are linked into a64run (static.sums), and headers that are only read by the compiler.
 set -euo pipefail

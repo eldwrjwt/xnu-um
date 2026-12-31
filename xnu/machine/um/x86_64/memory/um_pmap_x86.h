@@ -270,7 +270,7 @@ umk_layout_compute(struct umk_layout *l, uint64_t win_base, uint64_t win_end, ui
 	l->heap_size_max = (win_end > l->heap_hint) ? ((win_end - l->heap_hint) & ~(align - 1)) : 0;
 }
 
-/* ---------------- P-G1 native ranges of a user pmap (NATIVE-VM.md G1.8 step 2) ----------------
+/* ---------------- native ranges of a user pmap (um_native.c) ----------------
  * A sorted, disjoint array of page-aligned [va, end) -> pa host mappings in the native window. Every page of a range
  * is host-mapped at hw (no holes); the pmap clips a range before a leaf takes one of its pages. Host changes go to
  * op(ctx, UMQ_OP_*, va, pa, size, prot). When a split finds the array full, the cut-off piece is unmapped instead

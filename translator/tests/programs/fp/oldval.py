@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # oldval.py OUT.S: the old value of a register, still needed after the register was changed in place. Own patterns only.
 # One straight block each: xN is known, xC gets a copy, K loads make registers scarce, xN is changed by one instruction, then everything is stored.
 # main.c knows the right answers: they are in the table with each function.

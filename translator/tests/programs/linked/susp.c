@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * A program suspends its own threads and reads their registers with Mach messages, as a garbage collector does. Also the fault address of an access
  * that crosses into a bad page. Takes the place of the dynamic linker, as reg.c. No Apple code. Last line SUSP PASS. */
 #include "sv.h"

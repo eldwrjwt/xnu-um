@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Measuring, off unless asked for. -P: where the main thread's processor time goes; a second thread looks every 2 ms at which instruction it is
  * and gives that place the user and system time used since the last look. -M: what becomes of the pages of large ranges the program makes
  * read-only. -W: what the memory is made of at the end, by kind and the largest ranges. All only read; the program's calls and memory stay as they are. */

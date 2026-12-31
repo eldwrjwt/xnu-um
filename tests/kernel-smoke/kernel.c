@@ -704,7 +704,7 @@ static void test_kext(void)
 	check(r == 4242 + 50 + 70 + 4 + 1, "kext relocations against kernel symbols");
 }
 
-/* PROPOSALS.md P-K1: the host's table of linked kexts (mirrors host/loader/kext.h) */
+/* The host's table of linked kexts (mirrors host/loader/kext.h) */
 struct kinfo_hdr { uint32_t magic, version, count, entry_size; uint64_t prelink_xml, prelink_len; };
 struct kinfo {
 	uint64_t mh, size, kmod_info, start, stop, bundle_id, version, plist, plist_len, deps;

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Every form of the pointer signing instructions, with signing off (a64run's default) or on (-K, argument "on"). Our own arm64e program, no libraries.
  * off: signing and checking leave the pointer, also with a wrong modifier; on: right modifiers work, wrong ones do not. xpac and pacga in both. */
 #include "sv.h"

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part unmap: files are closed and given back by some threads while another one attaches and runs others, and a fork loop beside it (n/unmap.c, n/dfile.c).
 # tiny: as built. unmap: 3 ms between the engine's lock and each unmapping. unmapopen: the same, but attaching does not wait for the unmapping: there the test has to fail, else it shows nothing.
 r=0

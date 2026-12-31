@@ -1,6 +1,6 @@
 # Licences
 
-Our own files: BSD-2-Clause-Patent, named in the first lines of each file. Nothing here is under the GPL.
+Our own files: BSD-2-Clause-Patent, named in the first lines of each file; the text is `LICENSE` at the top of the repository. Nothing here is under the GPL.
 
 | text | belongs to | in the program a64run? |
 |---|---|---|

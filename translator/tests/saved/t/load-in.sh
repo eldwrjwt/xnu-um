@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part load: attaching saved files: the same output, damaged files, wrong names and places, the size limit, and the shared region.
 r=0
 M=${M:-}; E="/e/a64run $M"

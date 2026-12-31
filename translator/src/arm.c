@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * What an arm64 program is told about the machine: the two commpages and the sysctl answers that differ from the host's.
  * Offsets and bits: osfmk/arm/cpu_capabilities.h. Only features the engine carries out are reported. */
 #include "run.h"

@@ -1,5 +1,5 @@
 /*
- * xnu-um wrapper TU (scratch nthreads, shape B stage B1 kernel halves PROTOTYPE; DESIGN-B.md 6.4.1): unmodified
+ * xnu-um wrapper TU (part of the um_shape_b prototype): unmodified
  * osfmk/kern/smr.c plus what SMR needs once kernel code runs on a slot (a borrowed XNU CPU in [um_ncpus, um_nslots)
  * whose processor is never started):
  *   - smr_call on a slot. A slot's SMR worker stays detached (smr_cpu_init leaves detach_reason OFFLINE and nothing

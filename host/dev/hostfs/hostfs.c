@@ -2154,7 +2154,7 @@ hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 		int rr;
 		if (S_ISLNK(n->hmode)) {
 			/* Linux has no user.* xattrs on symlinks: symlink owner/mode/flags are not persisted
-			   (reported as default uid/gid, 0755). Accepted silently, see hostfs.md. */
+			   (reported as default uid/gid, 0755). Accepted silently, see docs/hostfs.md. */
 			RET(n, 0);
 		}
 		/* a regular file that already has an I/O fd (opened, created): fd-based xattr and chmod calls instead of

@@ -1,5 +1,5 @@
 /*
- * xnu-um: shape B stage B0, claim-on-entry CPU slots (scratch nthreads PROTOTYPE, DESIGN-B.md §4 / §11 B0).
+ * xnu-um: shape B stage B0, claim-on-entry CPU slots (prototype, off by default).
  *
  * Off unless the boot-arg um_shape_b=N (N >= 1) AND a host that fills the um_boot_ext slot fields (XNU_UM_SHAPE_B=1).
  * Off: um_nslots == um_ncpus, um_allow_cpus == 0, every hook below returns today's value.

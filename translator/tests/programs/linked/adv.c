@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * madvise over the unmapped rest of a 16 KiB block (mem_advice in mem.c), and mincore with one byte for each 16 KiB (do_mincore in run.c).
  * What each call must say, and for mincore every byte of the vector and the bytes behind it. Each case has its own address, so the lines of
  * a64run and of the stand-in name the case. Takes the place of the dynamic linker, as rt.c. No Apple code. */

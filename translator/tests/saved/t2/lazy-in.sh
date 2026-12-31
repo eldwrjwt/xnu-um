@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part lazy: a block of a saved unit that is first used after its page changed (n/lazy.c, dlazy.c, and regbig.c's `change` in the stand-in region). Copied and mapped. Our own programs only.
 r=0 S=/o/sys H=/o/hints E=/e/tiny/a64run
 bad() { r=1; echo "BAD $*"; }

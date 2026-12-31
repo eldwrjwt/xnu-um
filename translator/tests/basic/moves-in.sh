@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part moves: mach_vm_reallocate (moves2.c). The kernel's part is the stand-in's: this shows a64run's bookkeeping, not XNU.
 r=0
 run() { local n=$1 want=$2 how=$3 text=$4; shift 4; env A64SR_FAKE=1 ${how:+A64_REALLOCATE=$how} timeout -s KILL 60 /e/a64run -c "$@" > "/o/$n.txt" 2> "/o/$n.err"; local c=$?

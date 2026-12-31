@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Load an arm64 or arm64e Mach-O main program, or the dynamic linker it asks for. Every page comes in through the host's ordinary file mapping, with the
  * file's own signature registered first, so the kernel's page checks apply before anything is translated. */
 #include "run.h"

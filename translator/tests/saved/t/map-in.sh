@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part map: files run in place (-X) and copied. 1. The helper reads a new file once more before it gets its name. 2. A file is replaced or removed while a
 # program has it mapped: the program goes on with the old one, every block still comes from it. 3. A file that was cut short is refused before anything of it is used.
 # Not tested, because it can not be survived: a mapped file that is cut short or written to while it is in use. Our own tools never do that.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Guest mappings: 16 KiB rules over a 4 KiB kernel, the list of ranges the guest may run code from, and the rule which
  * code that may be: only file pages inside what XNU accepted and covers with the file's signature. */
 #define _GNU_SOURCE	/* for the fair lock below */
@@ -101,7 +101,7 @@ static bool is_made(uint64_t lo, uint64_t hi, bool all)
 
 /* The kernel can take memory away without a call we see (reclamation buffer, out-of-line memory in a message) and use the place again. So
  * before code of a page is translated for the first time, the kernel is asked what the page is now. Pages already asked for are kept
- * here until the list of code changes. Code translated before such a hidden change keeps running: known limit (STATUS.md). */
+ * here until the list of code changes. Code translated before such a hidden change keeps running: known limit. */
 static _Atomic uint64_t g_asked[4096];
 _Atomic uint64_t g_pages_asked;
 /* SHA-256 of pages that saved translations were compared with, for the next unit of the same page. A sum counts exactly as long as an answer in g_asked:
@@ -562,7 +562,7 @@ static _Noreturn void no_code(int fd, uint64_t off, uint64_t len, const char *wh
 
 /* The signature is compared once, the pages later: a file that changes in between, or after its code was translated, is not followed.
  * So a file with a registered signature is not opened for writing and not mapped shared from such a descriptor, and a file that is
- * open for writing, or was ever mapped that way, does not become code. Only this process is seen; others: STATUS.md. */
+ * open for writing, or was ever mapped that way, does not become code. Only this process is seen, others are not: known limit. */
 static struct file { uint64_t dev, ino; } *g_shared;	/* files mapped shared with the right to write; never taken off the list */
 static size_t g_nshared;
 static _Atomic uint64_t g_searches, g_searched, g_search_time;
@@ -851,7 +851,7 @@ int mem_map(uint64_t *addr, uint64_t len, int prot, int flags, int fd, uint64_t 
 		}
 	} else {
 		/* A file's last page: the part of the 16 KiB page after the file's last 4 KiB page reads as zero on arm64. The
-		 * reserved zero pages stay there for a new mapping; with MAP_FIXED it is not repaired (listed in STATUS.md). */
+		 * reserved zero pages stay there for a new mapping; with MAP_FIXED it is not repaired (docs/DESIGN.md). */
 		uint64_t mlen = glen;
 		struct stat st;
 		bool shm = false;	/* shm_open: XNU shows it without a file type, and refuses a mapping longer than its 4 KiB pages (posix_shm.c, pshm_mmap) */

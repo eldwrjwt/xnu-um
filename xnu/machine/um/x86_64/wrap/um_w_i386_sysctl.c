@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64 wrapper TU (scratch nthreads, shape B B0 PROTOTYPE; DESIGN-B.md §4): unmodified bsd/dev/i386/sysctl.c
+ * xnu-um x86_64 wrapper TU (part of the um_shape_b prototype): unmodified bsd/dev/i386/sysctl.c
  * (machdep.cpu.*) reading a copy of cpuid_info() whose CPU counts (core_count, thread_count, cores_per_package,
  * logical_per_package) are the host allowance when um_shape_b is on, like hw.ncpu. The kernel's own cpuid_info()
  * keeps the 64-slot topology x86_validate_topology needs. Off (um_allow_cpus == 0): cpuid_info() itself.

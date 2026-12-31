@@ -5831,7 +5831,7 @@
 +                                         Xbyak::Reg64 vaddr, Xbyak::Reg64 arg1, std::optional<Xbyak::Reg64> arg2, u64 arg2_imm) {
 +    ASSERT(thunk && atomic_fault_return);
 +    // AddFastmemSite below runs in the deferred stub, where in_loop is no longer this access's own: inline atomics in
-+    // loops need the flag taken here first (lockcut)
++    // loops need the flag taken here first
 +    ASSERT(!in_loop);
 +    SharedLabel end = GenSharedLabel();
 +    code.L(*end);
@@ -10979,7 +10979,7 @@
          const Xbyak::Xmm value = ctx.reg_alloc.UseXmm(args[0]);
  
          // Double-conversion here is acceptable as this is expanding precision.
-+        // perf (lockcut): vcvtph2ps converts four halves and raises the exceptions of all four. The half comes through
++        // vcvtph2ps converts four halves and raises the exceptions of all four. The half comes through
 +        // VectorGetElement16 (pextrw to a GPR), so the rest is zero; giving VectorGetElement16 a DefineLowElement
 +        // would need zeroing here, as in EmitFPSingleToHalf.
          code.vcvtph2ps(result, value);
@@ -10989,7 +10989,7 @@
          const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm();
          const Xbyak::Xmm value = ctx.reg_alloc.UseXmm(args[0]);
  
-+        // perf (lockcut): vcvtph2ps converts four halves and raises the exceptions of all four. The half comes through
++        // vcvtph2ps converts four halves and raises the exceptions of all four. The half comes through
 +        // VectorGetElement16 (pextrw to a GPR), so the rest is zero; giving VectorGetElement16 a DefineLowElement
 +        // would need zeroing here, as in EmitFPSingleToHalf.
          code.vcvtph2ps(result, value);

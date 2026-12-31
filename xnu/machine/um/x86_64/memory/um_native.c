@@ -1,5 +1,5 @@
 /*
- * um_native.c - P-G1 native anonymous memory, guest side (docs/NATIVE-VM.md G1.7/G1.8).
+ * um_native.c - P-G1 native anonymous memory, guest side (prototype, off by default).
  *
  * The host gives a guest-physical window [um_nat_base, +um_nat_size) above the GPU window (own memfd,
  * physmap-covered) and three ops: nat_alloc (a zero-filled range), nat_free (punch a subrange), nat_mincore
@@ -603,7 +603,7 @@ um_native_pmap_gone(pmap_t pmap)
 }
 
 /*
- * G1.9 part 1: the zero-sum balloon (docs/NATIVE-VM.md G1.9). A resident native page lives in the host memfd,
+ * The zero-sum balloon. A resident native page lives in the host memfd,
  * outside vm_pages[], so XNU does not see it as used. Each one is paid for by one guest RAM page that XNU cannot
  * use. The balloon thread does three things on every pass:
  *   - samples the native resident count with nat_mincore over the window, up to the high-water mark of nat_alloc;

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # frt.py OUT.S: one floating-point instruction with K other vector registers in use. Own patterns only.
 # f(area): v0-v2 = operands (area 0, 16, 32), K registers from area 64 on, the instruction (result in v31, or x9 moved there), then the result to
 # area 48 and the K registers to area 448 on. main.c: the K registers must be unchanged and the result must be that of K = 0.

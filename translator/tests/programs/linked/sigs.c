@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * How often does a data pointer signed with one modifier pass the check with another? 65536 pairs. Three counts: checks that gave the plain pointer back; pairs whose
  * two signatures are the same; pairs where one is so and the other is not. And each signature with one of its bits turned over: none may pass. */
 #include "sv.h"

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # fmt2.py COMMAND ...: small tools for the *-in.sh (form of a64_saved.h version 4, of struct hint in help.c)
 #   show FILE...            units, blocks, starts that can not be saved, bytes; which blocks are twice in all of them
 #   stat DIR FILE...        how many starts of the hints in DIR the files have

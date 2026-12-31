@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part fp: exact registers at a fault inside a block (pf), registers a floating-point instruction has nothing to do with (frt), a register's old value after a change in place (oldval).
 r=0
 for p in pf frt oldval; do

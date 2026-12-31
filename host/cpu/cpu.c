@@ -1,7 +1,7 @@
 /*
  * xnu-um host runtime: vCPU threads, soft interrupts, per-vCPU deadline timers, idle.
  *
- * Soft-IRQ model (implements the contract in include/um/hostops.h, details in host/README.md):
+ * Soft-IRQ model (implements the contract in include/um/hostops.h, overview in docs/architecture.md):
  *  - um_cpu_shared[cpu].pending gets a bit per raised line (atomic OR), then the vCPU thread is woken:
  *    futex wake if it sits in cpu_idle(), else tgkill(UM_SIG_IRQ).
  *  - The UM_SIG_IRQ handler runs on the vCPU's sigaltstack. It delivers only if

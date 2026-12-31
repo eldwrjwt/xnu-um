@@ -4,7 +4,7 @@
 #                         ROOT is populated in place (nothing is deleted); for a pristine root pass a fresh
 #                         directory, e.g. ./build.sh "$(mktemp -d)"
 #   SKIP="test.name ..." ./build.sh   writes /xnu-um/skip so the runner skips those tests (kernel-killers
-#                                     that are logged in host/BOOTLOG.md and being fixed)
+#                                     that are known and being fixed)
 # Layout: /sbin/launchd (suite runner, pid 1), /bin/hello (exec target), /dev (devfs mount point),
 # /usr/lib/dyld (our own test dylinker, tests/userland/dyld/), /usr/lib/libumtest.dylib, /bin/dyntest (dynamic PIE),
 # /System/Library/dyld/dyld_shared_cache_x86_64 (synthetic 32 KiB cache from tools/mkcache.c),

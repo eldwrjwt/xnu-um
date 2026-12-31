@@ -2391,7 +2391,7 @@ um_remove_cb_sh(void *ctx, uint64_t va, umpt_entry_t *slot)
 }
 
 /*
- * P-G1 native ranges (docs/NATIVE-VM.md G1.8 step 2). A native anonymous entry is mapped on the host with one
+ * Native ranges (um_native.c; prototype, off by default). A native anonymous entry is mapped on the host with one
  * as_map of its whole window range; no radix leaf exists for those pages until XNU faults one in. Invariants:
  *  - ranges are sorted by va, disjoint, page aligned, and every page of a range is host-mapped at r->hw with
  *    pa = r->pa + (va - r->va): no holes, so a host protect of a range piece never meets a hole;

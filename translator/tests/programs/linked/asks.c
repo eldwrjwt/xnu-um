@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * A program that may run signed code only asks for memory for generated code. Takes the place of the dynamic linker, as reg.c. No Apple code.
  * refused: the kernel says no: the program gets that answer and goes on. gwx gjit gx glater gtrap gprot gmsg gremap: the kernel says yes: a64run must stop by name.
  * advise | inherit | mbehave: calls on the memory of the translated code: must be stopped. helper: long blocks of an instruction that calls a helper. */

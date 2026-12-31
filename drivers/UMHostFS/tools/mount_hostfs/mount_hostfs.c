@@ -17,7 +17,7 @@
  *    Not nobrowse: CacheDelete maps "/" to /System/Volumes/Data and accepts a nobrowse volume only if it is an APFS
  *    volume with the Data role (an AppleAPFSVolume IORegistry entry's RoleValue), which a hostfs volume is not.
  *    With nobrowse, +[CacheDeleteVolume volumeWithPath:@"/"] is nil and WallpaperAerialsExtension crash-loops in
- *    CacheDeleteRegisterVolumePurgeNotification (grey desktop; PROPOSALS.md, rootfs agent, 2026-12-23).
+ *    CacheDeleteRegisterVolumePurgeNotification (grey desktop, seen 2026-12-23).
  *    fseventsd: the Data mount's root is the run root, sealed like "/", so /System/Volumes/Data/.fseventsd cannot be
  *    created there. The mount passes args version 3 with fsevparent "System/Volumes/Data" (the writable directory
  *    the Data mount covers in "/"'s namespace), which keeps the Data volume's own .fseventsd there

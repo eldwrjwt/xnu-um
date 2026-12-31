@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part pq: page queries (pq.c) and mincore (adv.c), with and without -t.
 r=0
 t() { local n=$1 p=$2 l=$3 e=$4; shift 4

@@ -61,7 +61,7 @@ struct umnet_cfg {
    thresholds on the connection's t_maxseg, which is the guest's own MSS (MTU - 40), and libslirp sends from a 128 KiB
    buffer in segments of up to min(MTU - 40, 32768) whatever MSS the guest offers. With MTU 32768 or more, downloads
    stall at 1-2 MB/s on 100 ms delayed-ACK and persist timers. 16384 keeps 16 KiB TCP segments both ways (downloads as
-   fast as at 1500, uploads several times faster). Measured: drivers/UMNet/STATUS.md. */
+   fast as at 1500, uploads several times faster). Measured in December 2026. */
 #define UMNET_MTU_DEFAULT 16384u
 
 struct umnet_dev;

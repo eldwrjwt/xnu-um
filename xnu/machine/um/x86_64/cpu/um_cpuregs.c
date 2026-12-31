@@ -210,7 +210,7 @@ um_x2apic_apply(uint32_t cpu, const struct um_x2_action *act)
 }
 
 /*
- * Boot-time identity/power MSRs (research/darwin-abi-notes.md A9) read as constants; mitigation and
+ * Boot-time identity/power MSRs read as constants; mitigation and
  * TSX control MSRs accept writes into a small soft store (they only matter on bare metal: the host
  * kernel owns speculation controls).
  */

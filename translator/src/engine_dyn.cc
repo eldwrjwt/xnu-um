@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * The engine interface on top of our copy of dynarmic (0BSD, work/dyn plus patches/). */
 #include "engine.h"
 #include "soft.h"

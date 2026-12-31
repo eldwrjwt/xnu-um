@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64 wrapper TU (scratch nthreads, shape B B1 PROTOTYPE; DESIGN-B.md §11 B1 entry criterion 2): unmodified
+ * xnu-um x86_64 wrapper TU (part of the um_shape_b prototype): unmodified
  * bsd/pthread/pthread_workqueue.c whose constrained-pool limit (WORKQUEUE_CONSTRAINED_FACTOR x CPUs) reads the host
  * allowance instead of ml_wait_max_cpus() (the slot count K at level >= 2). Off and level 1: ml_wait_max_cpus().
  * Replaces pthread_workqueue.o (auto-exclusion: same symbols).

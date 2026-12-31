@@ -11,7 +11,7 @@
  *  - one tracer thread per uthread (ptrace requests are only accepted from the tracing thread; the
  *    vCPU thread hands run requests to it through two futex counters)
  *  - in UM_SKAS_MM_PTRACE mode one tracer thread per address space for the mm thread
- * See ../README.md for the full design and the runtime integration contract.
+ * See ../README.md for the rules of the design, ../um_skas.h for the interface.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -2485,7 +2485,7 @@ static int nat_encode(const struct um_as_op *op, uint64_t raw[7])
 	return 0;
 }
 
-/* ------------------------------------------------------------------ host-owned private memory (prototype, ho/DESIGN.md) */
+/* ------------------------------------------------------------------ host-owned private memory (prototype) */
 static _Atomic uint64_t ho_maps, ho_map_pg, ho_takes, ho_take_pg, ho_take_empty, ho_take_far, ho_take_cy;
 static inline int hosted_pa(uint64_t pa)
 {
@@ -4856,7 +4856,7 @@ static void ring_classify(struct skas_ut *t, uint32_t sig, const siginfo_t *si, 
 enum { KT_FAULT, KT_EXC, KT_INTR, KT_N = 4096 };
 #define NM_STEAL_US_DEFAULT 1000u   /* N:M: see nm_lease */
 #define NM_DEFAULT       0        /* N:M ring uthreads (see nm_lease), opt-in XNU_UM_SKAS_NM=1: off by default after the
-                                     12-23 desktop A/B showed slower cold app launches (host/BOOTLOG.md B34) */
+                                     12-23 desktop A/B showed slower cold app launches */
 #define NAP_DEFAULT_NS   15000u   /* 15 us: at the run-macos sspin of 5 us it mostly saves stub CPU; it lets a longer sspin pay */
 #define WSPIN_DEFAULT_NS 0u
 #define ASPIN_DEFAULT    0        /* P-PERF18 adaptive vCPU spin: opt-in XNU_UM_SKAS_ASPIN=1 until the CPUS=2/4 boots;
@@ -7967,7 +7967,7 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 	} else {
 		fprintf(stderr, "skas: P-AS1/P-AS2 deferred as ops off (XNU_UM_AS_DEFER=0)\n");
 	}
-	/* on by default (10 s) since the A/B in host/BOOTLOG.md B32; XNU_UM_SKAS_PTTRIM=0 turns it off */
+	/* on by default (10 s) since an A/B in December 2026; XNU_UM_SKAS_PTTRIM=0 turns it off */
 	const char *ptv = getenv("XNU_UM_SKAS_PTTRIM");
 	double pts = ptv && *ptv ? strtod(ptv, NULL) : 10;
 	if (pts > 0 && (G.mm_mode != UM_SKAS_MM_MAILBOX || CK.mode)) {

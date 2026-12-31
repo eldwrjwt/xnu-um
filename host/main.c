@@ -453,7 +453,7 @@ int main(int argc, char **argv)
 	 * dependencies first. x86_64 placement: first fit in the kernel window just above the image (within
 	 * +-2 GiB of kernel text for rel32), never in the kext basement: pmap_bootstrap's first kmem_reserve must
 	 * get the whole basement [UM_KWIN_BASE, UM_KIMAGE_BASE) at UM_KWIN_BASE (P-M5), and it counts host kexts as
-	 * "below virtual_avail". arm64: plain mmap hint. The kernel side gets the P-K1 table (PROPOSALS.md):
+	 * "below virtual_avail". arm64: plain mmap hint. The kernel side gets the kext table (loader/kext.h):
 	 * boot-arg um_kext_info=ADDR, plus boot_info.kext_mh[] for the first 16 linked kexts. */
 	if (nkext) {
 		/* P-B2 builtins: ids our image provides. The image's own um_builtin_kexts[] table is the authority;

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Frees over the unmapped rest of a 16 KiB block (mem.c, free_size), four ways: munmap, the trap, messages 4801 and 3802. Each case is a child of fork
  * and must end as listed: alive, or killed by the guard for a free over a hole. Each case has its own address, so a64run's lines name the case.
  *   rt         every case, on Linux: the stand-in is the guard (A64SR_GUARD=1)

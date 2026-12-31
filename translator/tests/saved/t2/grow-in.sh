@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part grow: does a program that changes its code, forks, or opens and closes a library grow? n/drop.c, dbig.c and dlarge.c are compiled here; libraries and gonel are the built ones (/g). forksee.py watches from outside.
 r=0 S=/o/sys H=/o/hints
 bad() { r=1; echo "BAD $*"; }

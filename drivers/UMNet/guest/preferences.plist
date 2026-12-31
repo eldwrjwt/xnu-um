@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent. drivers/UMNet/guest/preferences.plist: the SystemConfiguration
      network set configd itself writes on a fresh macOS once IOKit is quiet (one "Ethernet" service on en0, IPv4 DHCP,
-     IPv6 Automatic). On xnu-um IOKit never goes quiet (kernelmanagerd, include/um/PROPOSALS.md P-N2), so configd
+     IPv6 Automatic). On xnu-um IOKit never goes quiet (kernelmanagerd), so configd
      would wait for its 240 s WaitQuietTimeout. tools/run-macos.sh NET=1 copies this file to
      /Library/Preferences/SystemConfiguration/preferences.plist when the run's copy has no CurrentSet (P-N4). -->
 <plist version="1.0">

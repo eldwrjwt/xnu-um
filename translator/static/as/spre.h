@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * spre.h: put before every C++ file of the static a64run (-include), so that the engine's sources stay as they are. The static program has no exceptions: the engine
  * throws only when memory is refused, when its own assembler reports a mistake, or in checks at compile time. Each of these ends the program, with the place and errno.
  * The one place that catches (engine_dyn.cc, at start: the kernel refused the code memory) therefore never gets there: its message is replaced by that of the stop. */

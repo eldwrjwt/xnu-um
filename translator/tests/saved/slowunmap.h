@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Only for build-in.sh's unmap/ and unmapopen/ (own tests, Linux): save.c waits before it takes a mapped file's code away, so that the time between the engine's lock and
  * the unmapping is long enough for another thread to come in between. Given with -include; no source of a64run is changed. */
 #ifndef _GNU_SOURCE

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * a64run PROGRAM [ARGS]: runs an arm64 Darwin program on an x86_64 Darwin kernel. Threads, signals, system calls. */
 #define _GNU_SOURCE
 #include "run.h"

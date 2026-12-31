@@ -16,21 +16,24 @@
  Linux
 ```
 
-- **The kernel image** is a Mach-O file built from Apple's XNU (xnu-12377.121.6). It is not a Linux program and calls no Linux
-  function. Where XNU expects hardware (page tables, interrupt controller, clock), our machine layer asks the host instead.
-- **The host program** `xnu-um` is an ordinary Linux program. It loads the kernel image into its own address space, links it to
-  Apple's kexts and ours, and starts it.
+- **The kernel image** is a Mach-O file built from Apple's XNU (xnu-12377.121.6). It is not a Linux program and calls no
+  Linux function. Where XNU expects hardware (page tables, interrupt controller, clock), our machine layer asks the host
+  instead.
+- **The host program** `xnu-um` is an ordinary Linux program. It loads the kernel image into its own address space,
+  links it to Apple's kexts and ours, and starts it.
 - **The interface** is one table of functions, `struct um_hostops`. It is the only connection. See
   [interface.md](interface.md).
-- **macOS programs** are not translated or emulated. Their code runs on the CPU in Linux processes ("stubs") whose
-  memory the kernel sets up page by page.
+- **macOS programs** for x86_64 are not translated or emulated. Their code runs on the CPU in Linux processes ("stubs")
+  whose memory the kernel sets up page by page.
 
-Two rules shape the design. The Linux kernel does the work wherever it can, and data is shared instead of copied. For example, a
-page of a macOS library is one page in Linux's file cache, mapped by every guest and every process that uses it.
+Two rules shape the design. The Linux kernel does the work wherever it can, and data is shared instead of copied. For
+example, a page of a macOS library is one page in Linux's file cache, mapped by every guest and every process that uses
+it.
 
 ## Memory
 
-Guest memory is one Linux memory file (memfd). The host program maps all of it; a user process maps the pages XNU gives it.
+Guest memory is one Linux memory file (memfd). The host program maps all of it; a user process maps the pages XNU gives
+it.
 
 | address (x86_64) | use |
 |---|---|
@@ -41,72 +44,73 @@ Guest memory is one Linux memory file (memfd). The host program maps all of it; 
 
 Two windows follow guest memory in the guest-physical address space:
 
-- **File window (DAX).** A page of a host file gets a guest-physical address without being copied into guest memory. XNU maps it
-  like normal memory, read-only; the host maps the file itself. Programs and libraries use it.
-- **Slide window.** Pages of the shared library cache that must be changed at load time (their pointers are moved) are kept once
-  for all processes, 512 MiB of address space by default.
+- **File window (DAX).** A page of a host file gets a guest-physical address without being copied into guest memory. XNU
+  maps it like normal memory, read-only; the host maps the file itself. Programs and libraries use it.
+- **Slide window.** Pages of the shared library cache that must be changed at load time (their pointers are moved) are
+  kept once for all processes, 512 MiB of address space by default.
 
-XNU's physical map (`xnu/machine/um/x86_64/memory/um_pmap.c`) keeps its own page tables as data. It does not feed them to
-the CPU. It turns changes into `mmap`, `mprotect` and `munmap` calls in the user process, many at a time (`as_batch`). Kernel memory
-that is mapped page by page is filled in when it is first touched.
+XNU's physical map (`xnu/machine/um/x86_64/memory/um_pmap.c`) keeps its own page tables as data. It does not feed them
+to the CPU. It turns changes into `mmap`, `mprotect` and `munmap` calls in the user process, many at a time
+(`as_batch`). Kernel memory that is mapped page by page is filled in when it is first touched.
 
-Memory that XNU frees goes back to Linux: about every 5 seconds the kernel reports free pages and the host punches holes in the
-memory file. Page tables of idle processes are trimmed after 10 seconds and rarely used mappings after 60.
+Memory that XNU frees goes back to Linux: about every 5 seconds the kernel reports free pages and the host punches holes
+in the memory file. Page tables of idle processes are trimmed after 10 seconds and rarely used mappings after 60.
 
 ## CPUs and interrupts
 
-Each virtual CPU is one Linux thread. XNU's scheduler runs on these threads and switches between kernel threads by itself; Linux
-does not know them. An idle CPU sleeps in a futex.
+Each virtual CPU is one Linux thread. XNU's scheduler runs on these threads and switches between kernel threads by
+itself; Linux does not know them. An idle CPU sleeps in a futex.
 
 An interrupt is a bit in a word that the CPU shares with the host. This is how one travels:
 
 1. A timer, a device or another CPU sets the bit and wakes the thread: by futex if it is idle, else by a signal.
-2. If the thread is in kernel code and interrupts are on, the signal handler changes the saved registers so that the thread
-   enters our trampoline when the handler returns. If interrupts are off, the bit stays set, and XNU looks at it when it turns them on.
-   If the thread is in host code, the signal is sent again 1 ms later.
-3. The trampoline saves all registers on the kernel thread's own stack and calls XNU's interrupt entry. This is no longer signal
-   context, so XNU may switch threads there.
+2. If the thread is in kernel code and interrupts are on, the signal handler changes the saved registers so that the
+   thread enters our trampoline when the handler returns. If interrupts are off, the bit stays set, and XNU looks at it
+   when it turns them on. If the thread is in host code, the signal is sent again 1 ms later.
+3. The trampoline saves all registers on the kernel thread's own stack and calls XNU's interrupt entry. This is no
+   longer signal context, so XNU may switch threads there.
 4. If a user program was running on that CPU, `uthread_run` returns "interrupted" and XNU continues from there.
 
-A page fault in kernel code takes the same way: Linux raises SIGSEGV, the handler sends the thread to a trampoline, and XNU's
-`vm_fault` runs on the kernel stack.
+A page fault in kernel code takes the same way: Linux raises SIGSEGV, the handler sends the thread to a trampoline, and
+XNU's `vm_fault` runs on the kernel stack.
 
 ## Running user code: the normal mode
 
-Each macOS address space is one Linux process, and each running macOS thread uses a thread of it. A virtual CPU that wants to
-run a user thread calls `uthread_run` and waits until that thread traps. There are two engines:
+Each macOS address space is one Linux process, and each running macOS thread uses a thread of it. A virtual CPU that
+wants to run a user thread calls `uthread_run` and waits until that thread traps. There are two engines:
 
-- **ring** (the launcher's choice): thread and virtual CPU exchange registers through a shared memory slot and wake each other
-  with futexes. Both wait a few microseconds actively before they sleep.
-- **ptrace**: the classic way, slower. The host falls back to it when user FSGSBASE is missing, and uses it for the threads of a
-  process beyond the 124 slots.
+- **ring** (the launcher's choice): thread and virtual CPU exchange registers through a shared memory slot and wake each
+  other with futexes. Both wait a few microseconds actively before they sleep.
+- **ptrace**: the classic way, slower. The host falls back to it when user FSGSBASE is missing, and uses it for the
+  threads of a process beyond the 124 slots.
 
 **A system call**
 
-1. The program runs `syscall`. A seccomp filter of the process forbids every system call, so Linux delivers SIGSYS instead. The most
-   used calls do not even trap: in libsystem_kernel the instruction is replaced, in memory only, by a jump to our code ("syscall
-   rewrite").
+1. The program runs `syscall`. A seccomp filter of the process forbids every system call, so Linux delivers SIGSYS
+   instead. The most used calls do not even trap: in libsystem_kernel the instruction is replaced, in memory only, by a
+   jump to our code ("syscall rewrite").
 2. Our code stores the registers in the slot and wakes the virtual CPU.
-3. `uthread_run` returns to the machine layer. It checks the registers, fills XNU's saved state and calls XNU's normal system call
-   entry (`xnu/machine/um/x86_64/trap`).
+3. `uthread_run` returns to the machine layer. It checks the registers, fills XNU's saved state and calls XNU's normal
+   system call entry (`xnu/machine/um/x86_64/trap`).
 4. XNU does the work. It may block the thread and run others on this CPU.
 5. The next `uthread_run` for this thread writes the results into the slot, and the program continues.
 
-**A page fault** starts with SIGSEGV instead of SIGSYS. XNU's `vm_fault` finds the page: zero-filled, copied, or a page of the file
-window. The physical map queues the mapping, the user process carries it out with `mmap`, and the instruction runs again. No thread
-runs user code before the result of its queued mapping work was read.
+**A page fault** starts with SIGSEGV instead of SIGSYS. XNU's `vm_fault` finds the page: zero-filled, copied, or a page
+of the file window. The physical map queues the mapping, the user process carries it out with `mmap`, and the
+instruction runs again. No thread runs user code before the result of its queued mapping work was read.
 
-New processes come from a small helper process (the zygote), which forks quickly because it is nearly empty. Two address spaces
-are kept ready.
+New processes come from a small helper process (the zygote), which forks quickly because it is nearly empty. Two address
+spaces are kept ready.
 
 ## Fast mode (experimental)
 
-In the normal mode every system call needs two thread switches. The fast mode avoids them: kernel and host program are mapped into
-every guest process, and a program enters the kernel by a stack switch in its own thread. Threads of macOS are then real Linux
-threads.
+In the normal mode every system call needs two thread switches. The fast mode avoids them: kernel and host program are
+mapped into every guest process, and a program enters the kernel by a stack switch in its own thread. Threads of macOS
+are then real Linux threads.
 
-What is in this tree is the host half (`host/user/fast`, built with `make -C host fast`, switched on with `XNU_UM_INPROC=1`, x86_64 only). The
-kernel half is in progress and not merged. A kernel built from this tree cannot use it.
+What is in this tree is the host half (`host/user/fast`, built with `make -C host fast`, switched on with
+`XNU_UM_INPROC=1`, x86_64 only). The kernel half is in progress and not merged. A kernel built from this tree cannot
+use it.
 
 | | normal mode | fast mode |
 |---|---|---|
@@ -117,24 +121,28 @@ kernel half is in progress and not merged. A kernel built from this tree cannot 
 
 ## Isolation
 
-**Normal mode.** A macOS program cannot make Linux system calls: the filter blocks them all except the few our own code needs in its slot.
-It sees only its own pages. The slot can be written by the program, so the host treats everything in it as untrusted: it reads each
-value once and checks it. A bad value ends that process only. The host program itself runs as your user in a container without
-network. The launcher starts that container with `SYS_PTRACE` allowed and without Docker's own seccomp profile, so the
-container is a weaker wall than usual. This design has not been reviewed by an outside party.
+**Normal mode.** A macOS program cannot make Linux system calls: the filter blocks them all except the few our own code
+needs in its slot. It sees only its own pages. The slot can be written by the program, so the host treats everything in
+it as untrusted: it reads each value once and checks it. A bad value is meant to end that process only. One hole is
+known and open: a program can pretend to be stopped and then reach memory of another process (see
+[known-issues.md](known-issues.md#normal-mode)).
 
-**Fast mode.** Isolation is weak. Guest code shares its address space with the kernel and the host program. It can read their
-memory. With protection keys in the CPU, accidental writes are stopped, but a program made for it can get around that; without keys
-it can write too. Do not run untrusted programs in it.
+The host program itself runs as your user in a container without network. The launcher starts that container with
+`SYS_PTRACE` allowed and without Docker's own seccomp profile, so the container is a weaker wall than usual. No outside
+party has reviewed this design. Do not run untrusted programs in this mode either.
+
+**Fast mode.** Isolation is weak. Guest code shares its address space with the kernel and the host program. It can read
+their memory. With protection keys in the CPU, accidental writes are stopped, but a program made for it can get around
+that; without keys it can write too. Do not run untrusted programs in it.
 
 Between macOS programs, XNU's own rules hold (users, code signing, sandbox), with the limits listed in
 [known-issues.md](known-issues.md).
 
 ## Locks
 
-XNU's own locks work unchanged, with one addition: a virtual CPU that waits for a lock whose holder is not running can sleep in the
-host (`um_pvlock=1`, given by the launcher with the ring engine). Before that, guests sometimes
-stood still for up to 2.9 seconds (December 2026). It must not be combined with the fast mode; the launcher refuses that.
+XNU's own locks work unchanged, with one addition: a virtual CPU that waits for a lock whose holder is not running can
+sleep in the host (`um_pvlock=1`, given by the launcher with the ring engine). Before that, guests sometimes stood
+still for up to 2.9 seconds (December 2026). It must not be combined with the fast mode; the launcher refuses that.
 
 | lock | protects | rule |
 |---|---|---|
@@ -151,8 +159,8 @@ A host function must never call back into the kernel while it holds one of its l
 - **Screen, keyboard, mouse:** a frame buffer in shared memory and an event ring. See [display.md](display.md).
 - **Network:** a frame ring to a user-mode NAT (libslirp), off by default. See [drivers.md](drivers.md).
 - **SMC:** hands the user's key to Apple's own kext, `OSK=1`.
-- **Apple's kexts:** the host reads them from Apple's kernel collection, binds them to our kernel by symbol and passes them on as
-  already loaded (`host/loader/kc.c`, `kext.c`).
+- **Apple's kexts:** the host reads them from Apple's kernel collection, binds them to our kernel by symbol and passes
+  them on as already loaded (`host/loader/kc.c`, `kext.c`).
 
 ## Start of a guest
 

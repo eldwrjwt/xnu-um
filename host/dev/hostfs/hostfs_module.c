@@ -4,8 +4,8 @@
  *   --hostfs root=<dir>[,id=<n>][,ci=1][,ro=1][,sealed=1][,xdev=1][,uid=<n>][,gid=<n>][,inline=<bytes>]
  *
  * may be given several times (one export each; id defaults to the option's position). The guest
- * mounts export 0 as / with the boot-arg rd=hostfs (drivers/UMHostFS/INTEGRATION.md).
- * sealed=1: read-only except below objects carrying the host xattr user.xnu-um.rw (hostfs.md).
+ * mounts export 0 as / with the boot-arg rd=hostfs (docs/hostfs.md).
+ * sealed=1: read-only except below objects carrying the host xattr user.xnu-um.rw (docs/hostfs.md).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */

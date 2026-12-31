@@ -313,7 +313,7 @@ static uint64_t nat_window_open(uint64_t want)
 {
 	if (!want)
 		return 0;
-	if (g_hpage > NAT_KPAGE) {   /* 64K hosts: um_nat_mincore/discard work per kernel page (docs/ARM64.md section 12) */
+	if (g_hpage > NAT_KPAGE) {   /* 64K hosts: um_nat_mincore/discard work per kernel page (docs/arm64.md) */
 		um_log("native window off: host page %llu > kernel page %u (unsupported)", (unsigned long long)g_hpage,
 		       NAT_KPAGE);
 		return 0;

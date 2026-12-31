@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Dynamic program with our own library, for Apple's arm64 dyld. Both name libSystem, which only the shared cache has. */
 #include "sv.h"
 int own_add(int);

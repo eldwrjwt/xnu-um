@@ -1,6 +1,6 @@
 /*
  * xnu-um host: a virtual Apple SMC key table, the equivalent of QEMU's isa-applesmc device with its osk= option
- * (include/um/PROPOSALS.md P-SMC1..3). The kernel side is drivers/UMSMC (an AppleSMC for Apple's own
+ * (docs/drivers.md "SMC"). The kernel side is drivers/UMSMC (an AppleSMC for Apple's own
  * Dont Steal Mac OS X.kext); it reaches this table through the hostops slot smc_read_key.
  *
  * Keys (4 ASCII characters, the first one in the top byte):

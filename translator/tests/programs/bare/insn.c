@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Instruction self-check. Each case runs one instruction on fixed inputs and prints "name hash".
  * The lines must be identical under a64run (Darwin build) and qemu-aarch64 (Linux build).
  * Checks with a known right answer (exclusives, threads, PAC round trip) print ok/BAD and set the exit code. */

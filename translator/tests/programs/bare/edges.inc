@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* kind, name, instruction. Kind = what fills v1/v2 and v0: H = halves, halves; L = halves, singles; I = integers.
  * Included twice by insn.c. First the instructions done in software by a64run, then some of the engine's own. */
 E(H, e_fmaxnm_8h, "fmaxnm v0.8h, v1.8h, v2.8h")

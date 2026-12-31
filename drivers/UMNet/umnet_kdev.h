@@ -1,5 +1,5 @@
 /*
- * The xnu-um driver KPI (drivers/README.md, PROPOSALS.md P-G2) as UMNet uses it, declared here because
+ * The xnu-um driver KPI (docs/drivers.md) as UMNet uses it, declared here because
  * xnu/machine/um/um_private.h is not exported to kexts. Resolved by the host kext binder from the kernel symtab.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

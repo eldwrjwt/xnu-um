@@ -17,7 +17,7 @@
  * UM-COMPONENT: kext
  * UM-CFLAGS: -Ithird_party/IOGraphics/include
  */
-#if defined(__x86_64__)   /* arm64 macOS uses IOMobileFramebuffer instead: see arm64/README.md */
+#if defined(__x86_64__)   /* arm64 macOS uses IOMobileFramebuffer instead (no driver yet) */
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOInterruptEventSource.h>

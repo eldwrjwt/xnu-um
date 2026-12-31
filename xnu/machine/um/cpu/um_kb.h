@@ -1,5 +1,5 @@
 /*
- * xnu-um: shape B stage B1 kernel halves (scratch nthreads PROTOTYPE; DESIGN-B.md 6.4, 11 B1).
+ * xnu-um: shape B stage B1 kernel halves (prototype, off by default).
  *
  * A kernel half is an XNU kernel thread that runs on its own host thread instead of a vCPU. While it runs it holds
  * a slot (a borrowed XNU CPU in [um_ncpus, um_nslots), claimed with UM_SLOT_LOCKED: kernel_task threads may use the

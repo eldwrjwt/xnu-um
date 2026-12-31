@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Throughput / latency peer for the UMNet guest benchmark (tests/net/bench/README in STATUS: drivers/UMNet/STATUS.md).
+"""Throughput / latency peer for the UMNet guest benchmark.
 
 Runs ONLY inside its own throwaway container on docker's default bridge with no published port (`docker run` without
 -p): nothing listens on the host. The guest reaches it outbound through the slirp NAT (10.0.2.15 -> 172.17.0.x).

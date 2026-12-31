@@ -1006,7 +1006,7 @@ static uint64_t g_run;        /* next run address in the kext basement (cfg->run
  * kext_alloc()s the run range and OSKext copies the bytes there, then edits the copy (slidePrelinkedExecutable
  * rewrites the header, jettisonLinkeditSegment frees __LINKEDIT), so the copy must be writable while OSKext sets it
  * up. Per-segment protections of the copy are the kernel's: stock OSKext does not protect prelinked kexts
- * (setVMAttributes(protect = !isPrelinked())); see PROPOSALS.md P-K3. The island (branch stubs, GOT slots,
+ * (setVMAttributes(protect = !isPrelinked())). The island (branch stubs, GOT slots,
  * unresolved-import stubs) lies past the last segment and goes over as its own r-x region.
  */
 static int basement_handover(struct um_kext *k, struct um_image *im)

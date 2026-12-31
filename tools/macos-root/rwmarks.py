@@ -4,7 +4,7 @@
 """rwmarks.py [-n] UPPER LOWER...: keep an overlay upper from hiding the lowers' writable marks (run by tools/run-macos.sh
 before the overlay is mounted).
 
-The sealed hostfs export allows writes only below a directory with the host xattr user.xnu-um.rw (hostfs.md,
+The sealed hostfs export allows writes only below a directory with the host xattr user.xnu-um.rw (docs/hostfs.md,
 "writable mark"). In a merged overlay a directory's xattrs come from the topmost layer that has it, so an upper
 directory made by hand (not by overlayfs copy-up, which copies the xattrs) without the mark makes the whole subtree
 read-only, e.g. an upper/Library: /Library read-only, iconservicesd's store writes fail (metal agent, 23 Dec).

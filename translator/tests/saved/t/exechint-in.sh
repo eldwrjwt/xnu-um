@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part exechint: a program that ends by exec, as xpcproxy does, leaves its hints before, one for each file although it tries twice, and is served from files the next time.
 # Then a shell that starts a program 20 times by fork and exec: its children leave no hint for it. Hints of several programs for one file are joined: one file is written for each.
 # Only execve: the Linux stand-in has no posix_spawn that replaces the caller.

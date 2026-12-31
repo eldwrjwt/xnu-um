@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Guest-side microbenchmarks for the UMNet throughput profile (drivers/UMNet/STATUS.md "Where the time goes").
+# Guest-side microbenchmarks for the UMNet throughput profile.
 # Uses only perl 5.34 core modules (macOS ships /usr/bin/perl; the guest has no python3). Every network test is an
 # outbound client (to the bench peer, tests/net/bench/peer.py); nothing here binds or listens.
 #   ub.pl sys N                  getppid() and select(0) loops: cost of one guest syscall (SKAS round trip)

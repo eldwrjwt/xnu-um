@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Libraries of one form for unmap.c: TAG 2 to 9, REP groups of ten pairs of small blocks. Every instruction is at the same place in all of them; only the number that
  * comes back differs. */
 #define S2(x) #x

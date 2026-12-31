@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * With FORKS, shell FILE: like a shell, 20 times fork, exec of FILE in the child, wait; then it ends by exit.
  * With END: says so and ends by exit. Else, execs FILE: some blocks of its own, a try that fails, then FILE takes its place (execve). Started by gonel. A program that ends like this never calls exit. */
 #include "sv.h"

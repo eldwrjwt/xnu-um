@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part help: hints, keeper and worker, all with one user number (so giving up root is NOT tested here)
 r=0
 E=/e/a64run S=/o/sys H=/o/hints

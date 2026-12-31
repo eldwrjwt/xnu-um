@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 // CRC32C of a64_crc.h: the known value, the plain table and the instruction give the same for all lengths and places, one changed bit is always seen, and so is another length.
 #include <cstdio>
 #include <vector>
