@@ -34,8 +34,9 @@ the points below are open.
 ### Fast mode
 
 Isolation is weak by design. Guest programs, the kernel and the host program share one address space. A guest program
-can read their memory. Protection keys stop accidental writes, but a program made for it can get around them. On a CPU
-without them it can write as well. See [architecture.md](architecture.md#isolation).
+can read their memory. Protection keys stop accidental writes, but a program made for it can get around them. Without keys
+(an older CPU, or a Linux that cannot deliver a signal while a key is closed) it can write as well. See
+[architecture.md](architecture.md#isolation).
 
 ### The PCI slot
 
