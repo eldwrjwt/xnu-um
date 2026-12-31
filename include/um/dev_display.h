@@ -10,10 +10,10 @@
  * Kernel drivers this serves:
  *  - x86_64 macOS (primary): UMFramebuffer, an IOFramebuffer (IOGraphicsFamily) subclass modelled
  *    on IOBootFramebuffer. getApertureRange() returns fb buffer 0 below (guest RAM), WindowServer
- *    renders into it (software / CoreAnimation CPU path, or Metal via UMGPU later). The host scans
+ *    renders into it (software / CoreAnimation CPU path). The host scans
  *    the "front" buffer out at every vsync tick: single buffering works without any flip calls.
- *  - arm64 macOS (secondary): IOMobileFramebuffer-style swap: a surface (guest pages) or a GPU
- *    image token is latched per plane at vsync (src_kind PAGES / GPU_TOKEN).
+ *  - arm64 macOS (secondary): IOMobileFramebuffer-style swap: a surface (guest pages) is latched
+ *    per plane at vsync (src_kind PAGES).
  *
  * Shared memory (um_dev_info.shm_pa/shm_size from ops->dev_open("display0")):
  *   0             struct umdisp_shm (host initialises; then guest/host fields as marked)
@@ -73,7 +73,8 @@ enum umdisp_src_kind {
 	UMDISP_SRC_NONE  = 0,
 	UMDISP_SRC_FB    = 1,        /* src = fb buffer index inside this shm */
 	UMDISP_SRC_PAGES = 2,        /* src = first entry in the sg table, sg_count entries (guest pages) */
-	UMDISP_SRC_GPU   = 3,        /* src = UMGPU export token (host resolves it in the gpu backend) */
+	UMDISP_SRC_GPU   = 3,        /* reserved, do not reuse: was a UMGPU export token (UMGPU removed 31 Dec 2026);
+	                                no driver sets it and the host shows no picture for it */
 };
 
 enum { UMDISP_PLANE_PRIMARY = 0, UMDISP_PLANE_CURSOR = 1, UMDISP_NPLANES = 2 };
