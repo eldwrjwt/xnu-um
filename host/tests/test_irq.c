@@ -78,6 +78,9 @@ int um_kva_is_kernel(uint64_t va) { (void)va; return 0; }
 struct um_image *um_image_for_addr(uint64_t addr) { (void)addr; return NULL; }
 uint64_t um_pac_strip(uint64_t p) { return p; }
 void um_hstack_thread_init(void) {}
+__thread struct um_uregs *um_ktrap_regs;   /* hstack.c is not linked */
+void um_hstack_thread_fini(void) {}
+void um_hstack_bounds(uint64_t *lo, uint64_t *top) { *lo = *top = 0; }
 void um_gpu_window_log(void) {}
 void um_kmem_lazy_log(void) {}
 void um_slideshare_log(void) {}

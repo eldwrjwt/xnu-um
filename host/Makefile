@@ -50,13 +50,27 @@ LOADER_SRCS := loader/fixups.c loader/macho_parse.c loader/apply.c loader/load.c
 RUNTIME_SRCS := runtime/runtime.c runtime/abort.c runtime/cpu.c runtime/mem.c runtime/swapstate.c runtime/dax.c runtime/dev.c runtime/stubs.c runtime/errno.c \
                 runtime/crash.c runtime/hstack.c runtime/helper.c runtime/bootext.c runtime/slideshare.c runtime/opsize.c runtime/memlog.c runtime/hostthread.c runtime/exitrep.c runtime/$(ADIR)/arch.c runtime/$(ADIR)/irq.S \
                 runtime/$(ADIR)/hstack.S
+# Fast mode (inproc's in-process mode). The in-process sources, per architecture: IP_SRCS. Only `make fast` can run
+# it: UM_FAST makes um_ip_on a variable (runtime/inproc.h) and adds runtime/ipsync.c (shared locks and malloc). The
+# normal xnu-um has um_ip_on as the constant 0, so the compiler drops every fast-mode branch; it still links the
+# fast-mode sources for the skas in-process backend's entry points, which nothing reaches (um_ip_self stays NULL).
+# x86_64 only for now: arm64 links none until its own merge step.
+# `make fast` builds the fast-mode host (inproc's recipe: static-pie, own entry point) into $(B)/fast/xnu-um.
+IP_SRCS := runtime/inproc.c runtime/ipload.c runtime/$(ADIR)/ipentry.S runtime/$(ADIR)/inproc_arch.c
+ifneq ($(UM_FAST),)
+IP_SRCS += runtime/ipsync.c
+CFLAGS_COMMON += -DUM_FAST=1
+endif
+ifeq ($(ARCH),x86_64)
+RUNTIME_SRCS += $(IP_SRCS)
+endif
 XNU_UM_SRCS := main.c $(RUNTIME_SRCS) $(LOADER_SRCS) $(MODULE_SRCS)
 
 obj = $(patsubst %,$(B)/obj/%.o,$(1))
 
 all: $(B)/xnu-um $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper \
      $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native \
-     $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
+     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
 
 $(B)/obj/%.c.o: %.c
 	@mkdir -p $(dir $@)
@@ -119,6 +133,8 @@ $(B)/test-swapstate: $(call obj,tests/test_swapstate.c runtime/swapstate.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 # P-IRQ1 IRQ kicks: the real cpu.c (stubs for the rest), a flooded vCPU must not nest kicks; no lost wakeup
+$(B)/test-slots: $(call obj,tests/test_slots.c runtime/cpu.c runtime/errno.c)
+	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 $(B)/test-irq: $(call obj,tests/test_irq.c runtime/cpu.c runtime/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
@@ -150,7 +166,7 @@ $(B)/test-slidegen: $(call obj,tests/test_slidegen.c $(SLIDEGEN_SRCS))
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 XNU_UM_TEST_REQUIRE_NS ?= 0
-test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax
+test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax
 	$(RUN) $(abspath $(B))/test-loader
 	$(RUN) $(abspath $(B))/test-slidegen
 	$(RUN) $(abspath $(B))/test-abort
@@ -159,6 +175,7 @@ test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-pro
 	$(RUN) $(abspath $(B))/test-opsize
 	$(RUN) $(abspath $(B))/test-kext-vt
 	$(RUN) $(abspath $(B))/test-irq
+	$(RUN) $(abspath $(B))/test-slots
 	$(RUN) $(abspath $(B))/test-boot-ext
 ifeq ($(ARCH),$(HOST_ARCH))
 	$(abspath $(B))/test-kmem-lazy
@@ -178,3 +195,23 @@ clean:
 
 -include $(shell find $(B) -name '*.d' 2>/dev/null)
 .PHONY: all test clean
+
+$(B)/obj/runtime/ipsync.c.o: CFLAGS_COMMON += -fno-builtin
+
+# fast mode: inproc's module set (hostfs, smc, skas, display, gpu Metal slots, metal launcher), objects in their own
+# directory (-fPIC, ipsync.h forced in)
+FAST_MODULES := backends/hostfs.c backends/hostfs_util.c backends/hostfs/hostfs_module.c backends/smc/smc.c \
+	backends/smc/smc_module.c skas/x86_64/skas_x86_64.c skas/x86_64/stub.S skas/skas_module.c backends/gpu/umgpu_core.c \
+	backends/gpu/umgpu_exec.c backends/gpu/umgpu_vk.c backends/gpu/gpu_module.c backends/display/display.c \
+	backends/display/input.c backends/display/png.c backends/display/edid.c backends/display/inscript.c \
+	backends/display/sdl.c backends/display/share.c backends/display/vnc.c backends/display/display_module.c \
+	backends/metal/umtl_gpuhook.c backends/metal/umtl_launch.c
+fast:
+	$(MAKE) B=$(B)/fast UM_FAST=1 "MODULE_SRCS=$(FAST_MODULES)" MODULE_LDLIBS=-pthread \
+	  MODULE_CFLAGS='-DUMGPU_MTL_ONLY -fPIC -include runtime/ipsync.h' INTERPOSE_CFLAGS= \
+	  INTERPOSE_LDFLAGS='-Wl,-e,um_ip_start,-z,norelro,-z,noexecstack' STATIC=-static-pie HOSTTHREAD_TEST= $(B)/fast/xnu-um
+	@# guest processes share these locks: no fast-mode object may call the C library's own (process-private) ones
+	@if find $(B)/fast/obj -name '*.o' -exec nm -u {} + | grep -E ' U (pthread_(cond|mutex|rwlock|once)|sem_)'; then \
+	  echo "fast: the objects above call the C library's locks, not runtime/ipsync.c's" >&2; exit 1; fi
+	@echo "fast: lock check ok (nm -u: no pthread_cond/mutex/rwlock/once or sem_ calls)"
+.PHONY: fast

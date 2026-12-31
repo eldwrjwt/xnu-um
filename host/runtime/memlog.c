@@ -4,7 +4,7 @@
  * runtime memfds (SKAS stub code, mailboxes, metald irq page) and the helpers' own memfds (lavapipe backs every
  * VkDeviceMemory with one). An OOM kill (EXIT=137) leaves no exit report, so this samples periodically and writes one
  * line per sample to stderr (the run log):
- *   memlog <t> s: MiB ram R slide S gpu G own O | cg shmem C anon A file F cur U max X | rest Z | <helper> shmem H anon N
+ *   memlog <t> s: MiB ram R slide S gpu G own O | cg shmem C anon A file F cur U max X | rest Z | lazy L (of A) | <helper> shmem H anon N
  *     ram/slide/gpu/own: allocated blocks of our memfds (fstat st_blocks; slide: mincore over the slide window VA, as
  *       the slide window shares the RAM memfd); rest = cgroup shmem - (ram + slide + gpu + own), i.e. helper memfds
  *       and anything else in the container; per helper: /proc/<pid>/status RssShmem (includes the GPU window pages it
@@ -141,6 +141,7 @@ static uint64_t own_cached(int ramfd, int gpufd, int force, double rest0)
 	return val;
 }
 
+extern double um_ip_lazy_mib(void) __attribute__((weak));       /* in-process mode: MADV_FREE pages still there, part of cg anon */
 void um_memlog_sample(const char *tag)
 {
 	int gfd = -1;
@@ -149,7 +150,11 @@ void um_memlog_sample(const char *tag)
 	if (!um_gpu_window(&gpa, &gsz, &gfd))
 		gfd = -1;
 	double slide = slide_resident() / MIB;
-	double ram = fd_blocks(ramfd) / MIB - slide;
+	double ram = -slide;
+	uint64_t chunk;
+	(void)um_ram_fd(0, &chunk);
+	for (int i = 0; i < um_ram_files(); i++)
+		ram += fd_blocks(um_ram_fd((uint64_t)i * chunk, NULL)) / MIB;
 	double gpu = fd_blocks(gfd) / MIB;
 	static const char *const ck[] = { "shmem", "anon", "file" };
 	double cg[3] = { -1, -1, -1 };
@@ -179,9 +184,9 @@ void um_memlog_sample(const char *tag)
 	double rest = cg[0] >= 0 ? cg[0] - (ram + slide + gpu + own) : -1;
 	const char *spike = g_last_cg >= 0 && cg[0] >= 0 && cg[0] - g_last_cg >= 128 ? " SPIKE" : "";
 	um_log("memlog %.0f s%s%s: MiB ram %.0f slide %.0f gpu %.0f own %.1f | cg shmem %.0f anon %.0f file %.0f cur %.0f max %s"
-	       " | rest %.0f%s",
+	       " | rest %.0f%s | lazy %.0f",
 	       (double)(um_now_ns() - g_t0) / 1e9, tag ? " " : "", tag ? tag : spike, ram, slide, gpu, own, cg[0], cg[1], cg[2],
-	       cur, mxs, rest, hb);
+	       cur, mxs, rest, hb, um_ip_lazy_mib ? um_ip_lazy_mib() : -1.0);
 	if (cg[0] >= 0)
 		g_last_cg = cg[0];
 }

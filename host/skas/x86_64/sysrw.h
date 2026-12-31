@@ -26,7 +26,7 @@ static struct {
 int um_skas_sysrw_build(uint8_t *out, size_t len, uint64_t lo, const uint64_t *sysc, const uint32_t *nr,
 			const uint8_t *r10set, uint32_t n)
 {
-	if (!RW.on || n > SYSRW_MAX || len < 32ull * (n + 1) || (lo & 4095) || RW.n)
+	if (!(RW.on || RL.on) || n > SYSRW_MAX || len < 32ull * (n + 1) || (lo & 4095) || RW.n)
 		return -EINVAL;
 	const uint64_t body = STUB_VA(um_sysrw_entry);
 	memset(out, 0xcc, 32ull * (n + 1));

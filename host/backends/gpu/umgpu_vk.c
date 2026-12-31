@@ -50,6 +50,15 @@ int umgpu_find_memtype(struct umgpu_dev *d, uint32_t bits, VkMemoryPropertyFlags
 int umgpu_vk_init(struct umgpu_dev *d, const char **why)
 {
 	struct umgpu_vk *vk = &d->vk;
+#ifdef UMGPU_MTL_ONLY
+	/* the fast-mode host is a static program that shares its memory with the guest's programs: a Vulkan driver cannot be loaded into it */
+	if (d->cfg.mtl) {
+		snprintf(d->props.deviceName, sizeof(d->props.deviceName), "xnu-um metal only");
+		return 0;
+	}
+	*why = "no Vulkan in the fast-mode host";
+	return -1;
+#endif
 	if (umgpu_vk_load(vk)) {
 		*why = "libvulkan.so.1 not found";
 		return -1;

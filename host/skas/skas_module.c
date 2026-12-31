@@ -149,6 +149,8 @@ static void skas_install(struct um_hostops *ops)
 		return;
 	}
 	um_cpu_set_kick_hook(skas_kick_hook);
+	um_slots_set_urun_b(um_skas_uthread_run_nospin);
+	um_slots_set_ucpu(um_skas_uthread_cpu_ns, um_skas_ucpu_stats);
 	if (um_verbose)
 		um_log("skas: installed (fault=%s mm=%s spin=%u spawn=%s pool=%d run=%s sspin=%u cspin=%d slice=%u)",
 		       cfg.fault_mode ? "heuristic" : "precise", cfg.mm_mode ? "ptrace" : "mailbox", cfg.spin_ns,

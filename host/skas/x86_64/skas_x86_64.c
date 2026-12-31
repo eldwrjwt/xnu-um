@@ -55,9 +55,14 @@
 #include <sys/auxv.h>
 #include <malloc.h>                /* mallinfo2: XNU_UM_SKAS_ALLOC */
 
+#include "stubgone.h"
+#include "um/hostops_b.h"
+#include "runtime/runtime_int.h"
+#include "runtime/inproc.h"
 #include "../um_skas.h"
 #include "stub_layout.h"
 #include "stubgone.h"
+#include "../../runtime/iplk.h"
 
 #ifndef NT_X86_XSTATE
 #define NT_X86_XSTATE 0x202
@@ -125,6 +130,7 @@ static struct {
 	pthread_cond_t sp_cv;
 	int sp_busy, sp_done;
 	int sp_fds[3];  /* mb_fd, done_wr, zygote control fd (-1 = make a stub) */
+	struct skas_as *sp_ip;          /* inproc: make this address space's guest process instead */
 	long sp_result;
 	/* zygote */
 	uint32_t spawn_mode;
@@ -141,6 +147,9 @@ static struct um_skas_percpu {
 } PC[UM_MAX_CPUS] __attribute__((aligned(64)));
 
 /* ------------------------------------------------------------------ small helpers */
+/* futex words only this process uses outside fast mode: private there (as live), shared in fast mode, where guest
+   processes share the host's data (src59). Words shared with stub processes never use it. */
+#define SK_FXP (um_ip_on ? 0 : FUTEX_PRIVATE_FLAG)
 static long sys_futex(void *uaddr, int op, uint32_t val, const struct timespec *ts)
 {
 	return syscall(SYS_futex, uaddr, op, val, ts, NULL, 0);
@@ -148,7 +157,7 @@ static long sys_futex(void *uaddr, int op, uint32_t val, const struct timespec *
 
 static void futex_wake_all(_Atomic uint32_t *w)
 {
-	sys_futex((void *)w, FUTEX_WAKE_PRIVATE, INT32_MAX, NULL);
+	sys_futex((void *)w, FUTEX_WAKE | SK_FXP, INT32_MAX, NULL);
 }
 
 /* bytes of an snprintf'd stats line to write: snprintf returns the untruncated length, so a line longer than its
@@ -210,7 +219,7 @@ static void futex_wait_change(_Atomic uint32_t *w, uint32_t seen, uint32_t spin_
 		}
 	}
 	while (atomic_load_explicit(w, memory_order_acquire) == seen)
-		sys_futex((void *)w, FUTEX_WAIT_PRIVATE, seen, NULL);
+		sys_futex((void *)w, FUTEX_WAIT | SK_FXP, seen, NULL);
 }
 
 static int skas_e2d(int e)
@@ -662,6 +671,7 @@ static void __attribute__((noreturn)) stub_child(int physmem_fd, int done_wr, in
 #undef CX
 }
 
+static long ip_spawn_here(struct skas_as *as);
 static void *spawner_main(void *arg)
 {
 	(void)arg;
@@ -698,7 +708,7 @@ static void *spawner_main(void *arg)
 		while (!G.sp_busy || G.sp_done)
 			pthread_cond_wait(&G.sp_cv, &G.sp_lock);
 		/* exit_signal 0: the host gets no SIGCHLD; reap with __WALL */
-		long pid = syscall(SYS_clone, 0ul, 0ul, NULL, NULL, 0ul);
+		long pid = G.sp_ip ? ip_spawn_here(G.sp_ip) : syscall(SYS_clone, 0ul, 0ul, NULL, NULL, 0ul);
 		if (pid == 0)
 			stub_child(G.physmem_fd, G.sp_fds[1], G.code_fd, G.sp_fds[0], G.host_pid, G.sp_fds[2]);
 		G.sp_result = pid < 0 ? -errno : pid;
@@ -709,7 +719,7 @@ static void *spawner_main(void *arg)
 }
 
 /* fork-like clone of the host from the spawner thread (stub, or the zygote when ctl_fd >= 0) */
-static long spawn_direct(int mb_fd, int done_wr, int ctl_fd)
+static long spawn_direct(int mb_fd, int done_wr, int ctl_fd, struct skas_as *ip)
 {
 	pthread_mutex_lock(&G.sp_lock);
 	while (G.sp_busy)
@@ -719,6 +729,7 @@ static long spawn_direct(int mb_fd, int done_wr, int ctl_fd)
 	G.sp_fds[0] = mb_fd;
 	G.sp_fds[1] = done_wr;
 	G.sp_fds[2] = ctl_fd;
+	G.sp_ip = ip;
 	pthread_cond_broadcast(&G.sp_cv);
 	while (!G.sp_done)
 		pthread_cond_wait(&G.sp_cv, &G.sp_lock);
@@ -747,7 +758,7 @@ static int zygote_start(void)
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) < 0)
 		return -errno;
-	long pid = spawn_direct(-1, -1, sv[1]);
+	long pid = spawn_direct(-1, -1, sv[1], NULL);
 	close(sv[1]);
 	if (pid < 0) {
 		close(sv[0]);
@@ -818,7 +829,7 @@ static long spawn_stub(int mb_fd, int done_wr, int *pidfd)
 		if (pid != -EPIPE)
 			return pid;
 	}
-	return spawn_direct(mb_fd, done_wr, -1);
+	return spawn_direct(mb_fd, done_wr, -1, NULL);
 }
 
 /* ------------------------------------------------------------------ handles
@@ -854,7 +865,7 @@ static struct htab HA = { .lk = PTHREAD_MUTEX_INITIALIZER }, HU = { .lk = PTHREA
 static _Atomic uint64_t stale_handles, busy_runs;
 /* XNU_UM_SKAS_ALLOC census (counted always, printed only when asked): address spaces made / finally freed,
    uthreads made / buried (their memory is freed 256 burials later, GY) */
-static _Atomic uint64_t al_as_made, al_as_final, al_ut_made, al_ut_buried;
+static _Atomic uint64_t al_as_made, al_as_final, al_ut_made, al_ut_buried, al_as_gone;   /* gone: the kernel let it go */
 static _Atomic uint32_t al_pt_vcap;           /* pt_main's v[] capacity (entries of 8 B) */
 static _Atomic uint64_t al_sh_ents;           /* shadow-run capacity summed over live address spaces */
 static _Atomic uint64_t al_sh_used;           /* shadow runs in use (sh_n) summed over live address spaces */
@@ -1040,7 +1051,9 @@ struct skas_as {
 	   knows them; set and cleared under lock, read without it by run_enter */
 	_Atomic int evicted;
 	uint32_t ev_kept;                /* runs the eviction left mapped (GPU, DAX without a stub fd): under lock */
+	struct ipp *ip;                  /* inproc: a guest process with the kernel mapped (runtime/inproc.c), else NULL */
 };
+static int ip_call(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int64_t *res);
 
 static struct skas_as *as_get(um_as_t h)
 {
@@ -1090,6 +1103,8 @@ static void as_wait_gone(struct skas_as *as, int op)
 {
 	if (atomic_load(&as->gone))
 		return;
+	if (as->ip)         /* it may be the caller itself; and a guest process that dies this way stops the VM anyway */
+		skas_host_abort("inproc: a map operation for a process that is already dead");
 	const uint64_t t0 = mono_ns();
 	as_kill(as);        /* some callers set dead first */
 	for (int w = 1; !um_stub_wait_gone(as->pid, as->pidfd >= 0 ? as->pidfd : as->wpidfd,
@@ -1369,6 +1384,8 @@ static inline void ab_add(int i, uint64_t ns)
 
 static int mm_call_mailbox(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int64_t *res)
 {
+	if (as->ip)
+		return ip_call(as, ops, n, res);
 	if (!prof_on) {
 		mb_post(as, ops, n, 0);
 		return mb_collect(as, n, res);
@@ -1734,7 +1751,8 @@ static void as_put_async(struct skas_as *as)
 {
 	if (atomic_fetch_sub(&as->refs, 1) != 1)
 		return;
-	as_kill(as);
+	if (!as->ip)
+		as_kill(as);
 	if (!RP.started) {
 		as_final(as);
 		return;
@@ -1749,6 +1767,12 @@ static void as_put_async(struct skas_as *as)
 
 static void as_final(struct skas_as *as)
 {
+	if (as->ip) {
+		um_ip_finish(as->ip);       /* waits until no thread of it is in the kernel */
+		um_ip_reuse_drain();
+		free(as->mb);
+		goto rest;
+	}
 	as_kill(as);
 	if (as->mmt_started) {
 		as->mquit = 1;
@@ -1780,14 +1804,18 @@ static void as_final(struct skas_as *as)
 		}
 	}
 	close(as->done_rd);
+	if (um_ip_on)
+		um_ip_mbx_unmap(as->mb, MB_FILE_SIZE);
+	else
+		munmap(as->mb, MB_FILE_SIZE);
+	close(as->mb_fd);
+rest:
 	atomic_fetch_sub_explicit(&al_sh_ents, as->sh_cap, memory_order_relaxed);
 	atomic_fetch_sub_explicit(&al_sh_used, as->sh_n, memory_order_relaxed);
 	free(as->sh);
 	free(as->tk);
 	if (as->wpidfd >= 0 && as->wpidfd != as->pidfd)
 		close(as->wpidfd);
-	munmap(as->mb, MB_FILE_SIZE);
-	close(as->mb_fd);
 	pthread_mutex_destroy(&as->lock);
 	ht_del(&HA, as->h, as);
 	as->magic = 0;
@@ -1797,6 +1825,12 @@ static void as_final(struct skas_as *as)
 
 static int64_t as_create_real(um_as_t *out)
 {
+	if (um_ram_files() > 1) {
+		static _Atomic int said;
+		if (!atomic_exchange(&said, 1))
+			um_log("inproc: guest RAM is in several files: a task outside the in-process mode cannot start");
+		return -12;
+	}
 	if (!G.inited || !out)
 		return -22;
 	struct skas_as *as = calloc(1, sizeof(*as));
@@ -1812,7 +1846,8 @@ static int64_t as_create_real(um_as_t *out)
 	if (as->mb_fd < 0 || ftruncate(as->mb_fd, MB_FILE_SIZE) < 0 ||
 	    fcntl(as->mb_fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) < 0)
 		goto fail_errno;
-	as->mb = mmap(NULL, MB_FILE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, as->mb_fd, 0);
+	as->mb = um_ip_on ? um_ip_mbx_map(as->mb_fd, MB_FILE_SIZE) :
+	    mmap(NULL, MB_FILE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, as->mb_fd, 0);
 	if (as->mb == MAP_FAILED) {
 		as->mb = NULL;
 		goto fail_errno;
@@ -1876,7 +1911,8 @@ fail_errno:
 	e = errno;
 fail:
 	if (pfd[0] >= 0) close(pfd[0]);
-	if (as->mb) munmap(as->mb, MB_FILE_SIZE);
+	if (as->mb && um_ip_on) um_ip_mbx_unmap(as->mb, MB_FILE_SIZE);
+	else if (as->mb) munmap(as->mb, MB_FILE_SIZE);
 	if (as->mb_fd >= 0) close(as->mb_fd);
 	free(as);
 	return -skas_e2d(e);
@@ -1886,6 +1922,7 @@ static int64_t skas_uthread_destroy(um_uthread_t h);
 static void ring_wake_all(struct skas_as *as);
 struct skas_ut;
 static int64_t skas_uthread_destroy_ptr(struct skas_ut *t);
+static void ip_down_check(struct skas_as *as);
 static void batch_barrier_wait(struct skas_as *as);  /* P-AS2 */
 
 #ifdef UM_SKAS_TEST_HOOKS
@@ -1928,9 +1965,17 @@ static int64_t skas_as_destroy(um_as_t h)
 		batch_barrier_wait(as);  /* P-AS2: no as_batch2 of this AS is still inside the host */
 	ht_del(&HA, h, as);  /* the handle is dead for the caller from here on */
 	atomic_fetch_add_explicit(&destroy_calls, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&al_as_gone, 1, memory_order_relaxed);
 	struct skas_ut *pre = atomic_exchange(&as->pre, NULL);
 	if (pre)
 		skas_uthread_destroy_ptr(pre);
+	if (as->ip) {
+		/* no user thread of it runs user code from here on; the reaper kills the process once no thread of it is in
+		   the kernel */
+		ip_down_check(as);
+		as_put_async(as);
+		return 0;
+	}
 	/* UM_BOOTEXT_STUB_GONE: XNU may free the task's pages as soon as this returns. An ordinary exit does not wait:
 	   every stub thread is parked and is never resumed (no uthread_run comes for a destroyed AS). Two abnormal cases
 	   wait for the stub's end: a uthread of the task is in user mode right now, or the task was already dead (killed
@@ -2244,7 +2289,7 @@ static int dx_lookup(uint64_t pa, uint64_t len, int *fd, uint64_t *foff, uint64_
 {
 	if (!rwl_pa(pa))
 		return DX.lookup ? DX.lookup(pa, len, fd, foff, id, left) : -1;
-	*fd = RL.fd;
+	*fd = RL.mfd;
 	*foff = pa - RWL_PA;
 	*id = ~1ull;
 	*left = RWL_WIN - *foff;
@@ -2446,6 +2491,56 @@ static int nat_encode(const struct um_as_op *op, uint64_t raw[7])
 	return 0;
 }
 
+/* ------------------------------------------------------------------ host-owned private memory (prototype, ho/DESIGN.md) */
+static _Atomic uint64_t ho_maps, ho_map_pg, ho_takes, ho_take_pg, ho_take_empty, ho_take_far, ho_take_cy;
+static inline int hosted_pa(uint64_t pa)
+{
+	return pa >= UM_HOSTED_PA && !(pa & UM_FS_PA);
+}
+
+/* ------------------------------------------------------------------ shared unsigned files (prototype, shimstudy DESIGN 23) */
+static inline int fs_pa(uint64_t pa)
+{
+	return (pa & UM_FS_PA) != 0;
+}
+static struct { int fd, known; char id[48]; } fs_slot[UM_FS_SLOTS];     /* fd 0: free (an fd here is >= 64); id: "dev ino" as in /proc/PID/maps */
+static pthread_mutex_t fs_lk = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t fs_hint;
+static _Atomic uint64_t fs_maps_n, fs_map_pg;
+int64_t um_hostfs_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied) __attribute__((weak));
+
+/* encode an op 1 on a file slot: the file itself, shared or private; read/write, never executable. The caller keeps the slot open */
+static int fs_encode(const struct skas_as *as, const struct um_as_op *op, uint64_t raw[7])
+{
+	const uint64_t c = op->pa & ~(UM_FS_PA | UM_FS_PRIV), off = c & ((1ull << UM_FS_SLOT_SHIFT) - 1), s = c >> UM_FS_SLOT_SHIFT;
+	if (!as->ip || s >= UM_FS_SLOTS || ((op->va | op->size | off) & (G.page_size - 1)) || !op->size || op->va >= STUB_BASE ||
+	    op->size > STUB_BASE - op->va || (op->prot & ~(UM_PROT_READ | UM_PROT_WRITE)) || off + op->size > 1ull << UM_FS_SLOT_SHIFT)
+		return -EINVAL;
+	const int fd = __atomic_load_n(&fs_slot[s].fd, __ATOMIC_ACQUIRE);
+	if (!fd)
+		return -EBADF;
+	memset(raw, 0, 7 * sizeof(uint64_t));
+	raw[0] = SYS_mmap; raw[1] = op->va; raw[2] = op->size; raw[3] = op->prot;
+	raw[4] = ((op->pa & UM_FS_PRIV) ? MAP_PRIVATE | MAP_NORESERVE : MAP_SHARED) | MAP_FIXED; raw[5] = (uint64_t)fd | (1ull << 40) /* IP_HFD */; raw[6] = off;
+	atomic_fetch_add_explicit(&fs_maps_n, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&fs_map_pg, op->size >> 12, memory_order_relaxed);
+	return 0;
+}
+
+/* encode an op 1 on a cookie: private anonymous memory of the in-process task itself; read/write, never executable */
+static int hosted_encode(const struct skas_as *as, const struct um_as_op *op, uint64_t raw[7])
+{
+	if (!as->ip || ((op->va | op->size | op->pa) & (G.page_size - 1)) || !op->size || op->va >= STUB_BASE ||
+	    op->size > STUB_BASE - op->va || (op->prot & ~(UM_PROT_READ | UM_PROT_WRITE)))
+		return -EINVAL;
+	memset(raw, 0, 7 * sizeof(uint64_t));
+	raw[0] = SYS_mmap; raw[1] = op->va; raw[2] = op->size; raw[3] = op->prot;
+	raw[4] = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE; raw[5] = ~0ull;
+	atomic_fetch_add_explicit(&ho_maps, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&ho_map_pg, op->size >> 12, memory_order_relaxed);
+	return 0;
+}
+
 enum { PK_RAM, PK_DAX, PK_SLIDE, PK_GPU, PK_NAT };
 static int pt_kind(uint64_t pa)
 {
@@ -2473,6 +2568,7 @@ static void pt_note(struct skas_as *as, const struct um_as_op *op)
 		atomic_fetch_add_explicit(&as->map_gen, 1, memory_order_relaxed);
 }
 
+#define IP_HFD (1ull << 40)      /* inproc: a host fd number, not a stub fd */
 /* DAX map ops (op 1 on a window pa): one mmap of the host file in the stub per extent the range lies in. P-DX3: the
    kernel's pmap queue merges map ops whose va and pa are both contiguous (umq_push), and the host lays extents out
    first-fit at 2 MiB, so the last page of one file and the first pages of another mapped right after it in the task can
@@ -2548,7 +2644,7 @@ static int dax_encode_part(struct skas_as *as, uint64_t va, uint64_t pa, int pro
 			   uint64_t raw[7])
 {
 	int fresh = 0;
-	const int sfd = dax_stub_fd_locked(as, p->id, p->fd, &fresh);
+	const int sfd = as->ip ? p->fd : dax_stub_fd_locked(as, p->id, p->fd, &fresh);
 	if (sfd < 0)
 		return sfd;
 	if (fresh) {
@@ -2566,7 +2662,7 @@ static int dax_encode_part(struct skas_as *as, uint64_t va, uint64_t pa, int pro
 	}
 	memset(raw, 0, 7 * sizeof(uint64_t));
 	raw[0] = SYS_mmap; raw[1] = va; raw[2] = p->len; raw[3] = (uint64_t)prot;
-	raw[4] = MAP_SHARED | MAP_FIXED; raw[5] = (uint64_t)sfd; raw[6] = p->foff;
+	raw[4] = MAP_SHARED | MAP_FIXED; raw[5] = (uint64_t)sfd | (as->ip ? IP_HFD : 0); raw[6] = p->foff;
 	atomic_fetch_add(&DX.maps, 1);
 	return 0;
 }
@@ -2772,7 +2868,7 @@ static int tk_open_locked(struct skas_as *as)
 	const uint64_t mk[1][7] = { { SYS_userfaultfd, UFFD_STUB_FLAGS } };   /* the only flags the mm filter allows */
 	int64_t res[1] = { 0 };
 	int r = mm_call_locked(as, mk, 1, res);
-	if (r && r != -ESRCH && !atomic_load(&as->dead) && stub_uffd_count(as->pid, -1) > 0) {
+	if (r && r != -ESRCH && !atomic_load(&as->dead) && !as->ip && stub_uffd_count(as->pid, -1) > 0) {
 		/* the stub has a userfaultfd but reported an error: forged, and the fd would stay behind */
 		fprintf(stderr, "skas: P-G7: stub %d: userfaultfd reported %d but the stub holds one: task killed\n",
 			(int)as->pid, r);
@@ -2784,12 +2880,19 @@ static int tk_open_locked(struct skas_as *as)
 	if (r)
 		return r;
 	int fd = res[0] >= 0 && res[0] < (1 << 20) ? (int)res[0] : -1;
+	int u, e;
+	if (as->ip) {   /* in-process: one descriptor table for this process and all guest processes, so it is ours already */
+		if (fd < 0 || stub_uffd_count(getpid(), fd) != 1)
+			return -EPROTO;
+		u = fd;
+		goto have;
+	}
 	int pfd = as->wpidfd >= 0 ? as->wpidfd : as->pidfd, own = -1;
 	if (pfd < 0)
 		pfd = own = (int)syscall(SYS_pidfd_open, as->pid, 0);
 	int c1 = fd >= 0 ? stub_uffd_count(as->pid, fd) : 0, ok = c1 == 1;
-	int u = pfd < 0 || !ok ? -1 : (int)syscall(SYS_pidfd_getfd, pfd, fd, 0);
-	int e = u < 0 ? (ok ? errno : EPROTO) : 0;
+	u = pfd < 0 || !ok ? -1 : (int)syscall(SYS_pidfd_getfd, pfd, fd, 0);
+	e = u < 0 ? (ok ? errno : EPROTO) : 0;
 	if (ok) {
 		const uint64_t cl[1][7] = { { SYS_close, (uint64_t)fd } };
 		int64_t cres[1];
@@ -2815,6 +2918,7 @@ static int tk_open_locked(struct skas_as *as)
 	}
 	if (u < 0)
 		return -e;
+have:;
 	struct uffdio_api api = { .api = UFFD_API,
 	                          .features = UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_HUGETLBFS_SHMEM | UFFD_FEATURE_WP_UNPOPULATED };
 	char path[48];
@@ -2835,7 +2939,7 @@ static int tk_arm(int u, const struct tk_run *r)
 {
 	struct uffdio_register reg = { .range = { r->va, r->len }, .mode = UFFDIO_REGISTER_MODE_WP };
 	struct uffdio_writeprotect wp = { .range = { r->va, r->len }, .mode = UFFDIO_WRITEPROTECT_MODE_WP };
-	if (ioctl(u, UFFDIO_REGISTER, &reg) || ioctl(u, UFFDIO_WRITEPROTECT, &wp))
+	if (UM_IP_LK(LK_UFFD, 0, ioctl(u, UFFDIO_REGISTER, &reg)) || UM_IP_LK(LK_UFFD, 0, ioctl(u, UFFDIO_WRITEPROTECT, &wp)))
 		return -errno;
 	return 0;
 }
@@ -2858,7 +2962,7 @@ static int tk_scan(int pm, const struct tk_run *r, const struct tk_out *o)
 		struct pm_scan_arg a = { .size = sizeof(a), .flags = PM_SCAN_WP_MATCHING | PM_SCAN_CHECK_WPASYNC,
 		                         .start = s, .end = e, .vec = (uintptr_t)v, .vec_len = 32,
 		                         .category_mask = PAGE_IS_WRITTEN, .return_mask = PAGE_IS_WRITTEN };
-		long n = ioctl(pm, PAGEMAP_SCAN, &a);
+		long n = UM_IP_LK(LK_SCAN, 0, ioctl(pm, PAGEMAP_SCAN, &a));
 		if (n < 0)
 			return -errno;
 		for (long i = 0; i < n; i++) {
@@ -2964,6 +3068,7 @@ int um_phys_dirty_pages(uint64_t pa, uint64_t len, void (*cb)(void *arg, uint64_
 			live++;
 			continue;
 		}
+		um_ip_lk_for = as->ip;
 		for (uint32_t k = 0; k < n; k++) {
 			int e = runs[k].armed ? tk_scan(as->tk_pm, &runs[k], &o) : -EPERM;
 			atomic_fetch_add_explicit(&TK.scans, runs[k].armed, memory_order_relaxed);
@@ -2978,6 +3083,7 @@ int um_phys_dirty_pages(uint64_t pa, uint64_t len, void (*cb)(void *arg, uint64_
 			}
 			tk_report(&o, runs[k].pa, runs[k].len);
 		}
+		um_ip_lk_for = NULL;
 		live++;
 	}
 	if (TK.off) {                            /* for good: no more runs, no references held */
@@ -3049,7 +3155,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 	int rc = 0;
 	uint32_t m = 0;
 	int split = 0;                      /* P-DX3: a DAX map of this batch became two or more mmaps */
-	const int pt = PT.on && !CK.mode;   /* P-PT1: keep the shadow */
+	const int pt = PT.on && !CK.mode && !as->ip;   /* P-PT1: keep the shadow; pt_try never works on an in-process task */
 	uint64_t ab_t0 = 0, ab_t1 = 0;
 	if (prof_on)
 		ab_t0 = mono_ns();
@@ -3092,8 +3198,10 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 			m = 0;
 			dx_gen_next(as);
 		}
-		if (ops[i].op == 1 && (gpu_pa(ops[i].pa) || nat_pa(ops[i].pa))) {
-			int r = nat_pa(ops[i].pa) ? nat_encode(&ops[i], raw[m]) : gpu_encode(&ops[i], raw[m]);
+		if (ops[i].op == 1 && (fs_pa(ops[i].pa) || hosted_pa(ops[i].pa) || gpu_pa(ops[i].pa) || nat_pa(ops[i].pa))) {
+			int r = fs_pa(ops[i].pa) ? fs_encode(as, &ops[i], raw[m]) :
+				hosted_pa(ops[i].pa) ? hosted_encode(as, &ops[i], raw[m]) :
+				nat_pa(ops[i].pa) ? nat_encode(&ops[i], raw[m]) : gpu_encode(&ops[i], raw[m]);
 			if (r) {
 				if (!rc)
 					rc = r;
@@ -3236,7 +3344,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 	   P-DX3: a batch with a split DAX map is applied here and now: the stub resumes user code after a queued batch
 	   even if one of its ops failed (the host kills the task only at its next event), and a failed second mmap of
 	   a split must kill the task before any of its threads runs user code again. Splits are rare. */
-	if (m && m <= MB_MAXOPS && G.defer && !CK.mode && (sole_stopped || mt_stopped || additive) && !split &&
+	if (m && m <= MB_MAXOPS && G.defer && !as->ip && !CK.mode && (sole_stopped || mt_stopped || additive) && !split &&
 	    !atomic_load(&as->dead)) {
 		uint32_t q = atomic_load(&as->dq_n);
 		if (q + m > MB_MAXOPS) {
@@ -3513,6 +3621,8 @@ static _Atomic uint32_t th_trim_us;
 static int pt_try(struct skas_as *as, int mode)
 {
 	uint64_t t0 = mono_ns();
+	if (as->ip)
+		return -ENOTSUP;        /* inproc: no stub fds, and its resumes do not go through run_enter */
 	pthread_mutex_lock(&as->lock);
 	atomic_store(&as->trimming, 1);
 	int r;
@@ -3649,7 +3759,7 @@ static void *pt_main(void *arg)
 		pthread_mutex_lock(&HA.lk);
 		for (uint32_t i = 0; i < hi && i < HA.fresh; i++) {
 			struct skas_as *as = atomic_load(&HA.slot[i]);
-			if (!as || as->magic != AS_MAGIC || atomic_load(&as->dead))
+			if (!as || as->magic != AS_MAGIC || atomic_load(&as->dead) || as->ip)
 				continue;
 			if (atomic_exchange_explicit(&as->ran, 0, memory_order_relaxed) || atomic_load(&as->run_n)) {
 				as->idle_passes = 0;
@@ -3706,6 +3816,7 @@ struct skas_ut {
 	uint64_t p_call, p_wake, p_resume, p_stop, p_done;  /* fine profile (XNU_UM_SKAS_STATS) */
 	struct skas_as *as;
 	pid_t tid;
+	_Atomic int cpu_fd1;             /* A2: /proc/PID/task/TID/schedstat fd + 1 (0 = not opened, -1 = open failed) */
 	pthread_t thr;
 	_Atomic uint32_t req, done;      /* futex counters vCPU -> tracer, tracer -> vCPU */
 	int cmd;
@@ -3731,7 +3842,8 @@ struct skas_ut {
 	uint32_t rw_full;                /* B5: RS_FULL of a state the parked thread has not taken yet, else 0 */
 	uint8_t ring_nm;                 /* N:M ring uthread: rs/slot/tid/uc_off/fp_off are those of the leased slot */
 	uint8_t fp_state;                /* N:M: 0 = in the frame of the slot it owns, 1 = in fpsave, 2 = fresh */
-	uint8_t *fpsave;                 /* N:M: its XSAVE image while another uthread uses its slot (64-aligned) */
+	uint8_t ip;                      /* inproc uthread: runs on its caller, a thread of the guest process */
+	uint8_t *fpsave;                 /* N:M and inproc: its XSAVE image while another uthread uses its slot (64-aligned) */
 	/* ptrace mode only (ring-mode uthreads are allocated without them) */
 	uint8_t xs[UM_XSAVE_MAX] __attribute__((aligned(64)));
 	uint8_t xbuf[UM_XSAVE_MAX] __attribute__((aligned(64)));
@@ -3786,7 +3898,7 @@ static void batch_barrier_wait(struct skas_as *as)
 		const uint32_t w = atomic_load(&as->batch_wq);
 		atomic_fetch_add(&as->batch_waiters, 1);
 		if (atomic_load(&as->batch_in))
-			sys_futex((void *)&as->batch_wq, FUTEX_WAIT_PRIVATE, w, NULL);
+			sys_futex((void *)&as->batch_wq, FUTEX_WAIT | SK_FXP, w, NULL);
 		atomic_fetch_sub(&as->batch_waiters, 1);
 		if (!atomic_load(&as->batch_in))
 			return;
@@ -4511,6 +4623,9 @@ static int ring_alive(struct skas_as *as)
 /* wait until the stub posts an event after `seen`: 0; -1 if the task is gone; -2 if the thread ignored a kick
    for RING_KICK_TIMEOUT_NS (a task can block the kick signal or move its sigaltstack with a forged
    rt_sigreturn; without the timeout it could hold this vCPU forever) */
+static __thread int t_nospin;    /* this uthread_run is a kernel half's (um_skas_uthread_run_nospin): no fault spin,
+                                    the futex wait at once */
+
 static int ring_wait_ev(struct skas_ut *t, uint32_t seen, uint32_t spin_ns)
 {
 	_Atomic uint32_t *ev = RS32(t->rs, RS_EV), *hs = RS32(t->rs, RS_HSLEEP);
@@ -4694,9 +4809,8 @@ static void ring_get(struct skas_ut *t, struct um_uregs *u)
 }
 
 static void ring_classify(struct skas_ut *t, uint32_t sig, const siginfo_t *si, const struct um_uregs *u,
-			  struct um_uevent *ev)
+			  struct um_uevent *ev, const uint64_t *g)
 {
-	const uint64_t *g = ((const struct k_ucontext *)(t->rs + t->uc_off))->gregs;
 	if (sig == SIGSYS && si->si_code == 1 /* SYS_SECCOMP */ && (uint64_t)(uintptr_t)si->si_call_addr == u->rip) {
 		/* a trapped syscall instruction; rax was rolled back to the syscall number by seccomp */
 		ev->kind = UM_UEV_SYSCALL;
@@ -4937,9 +5051,9 @@ resume:
 	}
 	if (G.defer_check)
 		defer_check_entry(as, own);
-	const int fs = FS.on != NULL && t->run_cpu < FS_V;
+	const int fs = FS.on != NULL && !t_nospin && t->run_cpu < FS_V;   /* fault spin: vCPU threads only, not kernel halves */
 	uint64_t fs_t0 = 0;
-	uint32_t spin = G.spin_ns;
+	uint32_t spin = t_nospin ? 0 : G.spin_ns;     /* a kernel half (um_skas_uthread_run_nospin): the futex at once */
 	if (fs) {
 		const uint32_t on = atomic_load_explicit(FS.on, memory_order_relaxed);
 		atomic_store_explicit(&FS.v[t->run_cpu].at, UINT64_MAX, memory_order_relaxed);
@@ -5023,7 +5137,7 @@ resume:
 			goto resume;
 		ev->kind = UM_UEV_INTERRUPT;
 	} else {
-		ring_classify(t, sig, &si, u, ev);
+		ring_classify(t, sig, &si, u, ev, ((const struct k_ucontext *)(rs + t->uc_off))->gregs);
 		if (__builtin_expect(RW.hist != NULL, 0) && ev->kind == UM_UEV_SYSCALL)
 			atomic_fetch_add_explicit(&RW.hist[(u->rax >> 24 & 3) << 10 | (u->rax & 0x3ff)], 1, memory_order_relaxed);
 	}
@@ -5294,6 +5408,8 @@ fp:
 	return 0;
 }
 
+static int64_t ip_run(struct skas_ut *t, struct um_uregs *u, struct um_uevent *ev);
+static int64_t ip_fpsync(struct skas_ut *t, struct um_uregs *u);
 static int64_t ring_run(struct skas_ut *t, struct um_uregs *u, struct um_uevent *ev)
 {
 	if (!t->ring_nm || t->dead || atomic_load(&t->as->dead))
@@ -5350,6 +5466,7 @@ static void ut_bury(struct skas_ut *t)
 	free(old);
 }
 
+static int64_t ip_ut_create(struct skas_as *as, um_uthread_t *out);
 static int64_t ut_create_real(um_as_t h, um_uthread_t *out)
 {
 	struct skas_as *as = as_get(h);
@@ -5357,6 +5474,8 @@ static int64_t ut_create_real(um_as_t h, um_uthread_t *out)
 		return -22;
 	if (atomic_load(&as->dead))
 		return -3;
+	if (as->ip)
+		return ip_ut_create(as, out);
 	struct skas_ut *t;
 	if (G.run_mode == UM_SKAS_RUN_RING) {
 		const size_t rsz = offsetof(struct skas_ut, xs);  /* no tracer, no FP buffers */
@@ -5882,8 +6001,68 @@ static void prof_dump(void)
 	}
 }
 
+static _Atomic uint64_t uc_calls, uc_opens, uc_fail, uc_live;   /* A2 uthread_cpu_ns */
+void um_skas_ucpu_stats(uint64_t out[4])
+{
+	out[0] = atomic_load(&uc_calls); out[1] = atomic_load(&uc_opens);
+	out[2] = atomic_load(&uc_fail); out[3] = atomic_load(&uc_live);
+}
+
+/* A2 (hostops_b.h uthread_cpu_ns): schedstat field 1 = ns on a CPU (Linux allows a thread CPU clock only inside
+   the thread group, so another process's thread is read here; a process clock would mix the stub's threads).
+   Callers: only the kernel pair of the XNU thread that owns t, on the host thread that runs that pair (um_kb_user_run
+   and um_kb_leave), so calls on one t never overlap, and skas_uthread_destroy_ptr runs after that thread's last
+   call (thread exit / execve go through um_kb_leave or the forced reading first). The open's compare-exchange only
+   keeps a future second caller from leaking an fd; a call that overlapped destroy could still read a closed or
+   reused fd, so a caller outside that contract needs a reference on t first. */
+uint64_t um_skas_uthread_cpu_ns(um_uthread_t h)
+{
+	struct skas_ut *t = ut_get(h);
+	if (!t || G.nm || t->ring_nm || t->tid <= 0 || !t->as || t->as->pid <= 0)
+		return UINT64_MAX;
+	atomic_fetch_add_explicit(&uc_calls, 1, memory_order_relaxed);
+	int fd = atomic_load_explicit(&t->cpu_fd1, memory_order_relaxed);
+	if (fd < 0)
+		return UINT64_MAX;
+	if (fd == 0) {
+		char p[64];
+		snprintf(p, sizeof p, "/proc/%d/task/%d/schedstat", (int)t->as->pid, (int)t->tid);
+		const int f = open(p, O_RDONLY | O_CLOEXEC);
+		if (f < 0) {
+			atomic_store(&t->cpu_fd1, -1);
+			atomic_fetch_add_explicit(&uc_fail, 1, memory_order_relaxed);
+			return UINT64_MAX;
+		}
+		/* publish from 0 only: a second caller racing here (none today, see below) closes its own fd */
+		int z = 0;
+		if (!atomic_compare_exchange_strong(&t->cpu_fd1, &z, f + 1)) {
+			close(f);
+			if (z < 0)
+				return UINT64_MAX;
+			fd = z;
+		} else {
+			atomic_fetch_add_explicit(&uc_opens, 1, memory_order_relaxed);
+			atomic_fetch_add_explicit(&uc_live, 1, memory_order_relaxed);
+			fd = f + 1;
+		}
+	}
+	char b[96];
+	const ssize_t n = pread(fd - 1, b, sizeof b - 1, 0);
+	if (n <= 0)
+		return UINT64_MAX;
+	uint64_t v = 0;
+	for (ssize_t i = 0; i < n && b[i] >= '0' && b[i] <= '9'; i++)
+		v = v * 10 + (uint64_t)(b[i] - '0');
+	return v;
+}
+
 static int64_t skas_uthread_destroy_ptr(struct skas_ut *t)
 {
+	const int cfd = atomic_exchange(&t->cpu_fd1, 0);
+	if (cfd > 0) {
+		close(cfd - 1);
+		atomic_fetch_sub_explicit(&uc_live, 1, memory_order_relaxed);
+	}
 	ht_del(&HU, t->h, t);
 	t->magic = 0;  /* the handle is dead for the caller from here on */
 	pthread_mutex_lock(&t->as->lock);
@@ -5893,9 +6072,10 @@ static int64_t skas_uthread_destroy_ptr(struct skas_ut *t)
 		t->as->sole_running = NULL;
 	}
 	pthread_mutex_unlock(&t->as->lock);
-	if (t->rs || t->ring_nm) {
+	if (t->rs || t->ring_nm || t->ip) {
 		struct skas_as *as = t->as;
-		ring_destroy(t);
+		if (!t->ip)
+			ring_destroy(t);
 		ut_bury(t);
 		as_put_async(as);
 		return 0;
@@ -5925,6 +6105,8 @@ static int64_t skas_uthread_run(um_uthread_t h, struct um_uregs *regs, struct um
 		stale_log("uthread_run", h);
 	if (!t || !regs || !ev)
 		return -22;
+	if (t->ip && (regs->flags & 1))           /* UM_UREGS_FPSYNC */
+		return ip_fpsync(t, regs);
 	if (atomic_exchange(&t->inrun, 1)) {
 		/* a caller bug: the second run would share the tracer's regs/ev pointers with the first, and
 		   one caller would get the other's registers. Refuse it. */
@@ -5953,6 +6135,11 @@ static int64_t skas_uthread_run(um_uthread_t h, struct um_uregs *regs, struct um
 	t->run_cpu = cpu;
 	if (cpu != UINT32_MAX)
 		atomic_store(&PC[cpu].cur, ((uint64_t)(uint32_t)t->as->pid << 32) | (uint32_t)t->tid);
+	if (t->ip) {
+		int64_t rc = ip_run(t, regs, ev);
+		atomic_store(&t->inrun, 0);
+		return rc;
+	}
 	/* pending kicks are consumed by the tracer after it applied regs + FP state (see tracer_run):
 	   returning early here would leave the caller's input image unapplied */
 	if (t->rs || t->ring_nm) {         /* P-S7 ring mode: this thread does it all */
@@ -5980,13 +6167,21 @@ static int64_t skas_uthread_run(um_uthread_t h, struct um_uregs *regs, struct um
 	uint32_t d = atomic_load(&t->done);
 	atomic_fetch_add(&t->req, 1);
 	futex_wake_all(&t->req);
-	futex_wait_change(&t->done, d, G.spin_ns);
+	futex_wait_change(&t->done, d, t_nospin ? 0 : G.spin_ns);
 	if (cpu != UINT32_MAX)
 		atomic_store(&PC[cpu].cur, 0);
 	int64_t rc = t->rc;
 	if (prof_on)
 		prof_vcpu_leave(t, rc == 0 ? ev->kind : 0);
 	atomic_store(&t->inrun, 0);
+	return rc;
+}
+
+int64_t um_skas_uthread_run_nospin(um_uthread_t h, struct um_uregs *regs, struct um_uevent *ev)
+{
+	t_nospin = 1;
+	int64_t rc = skas_uthread_run(h, regs, ev);
+	t_nospin = 0;
 	return rc;
 }
 
@@ -6109,8 +6304,7 @@ static int64_t skas_phys_discard(uint64_t pa, uint64_t size)
 		atomic_fetch_add(&pd_errors, 1);
 		return -EINVAL;
 	}
-	int r = fallocate(G.physmem_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)(pa - G.phys_base),
-	    (off_t)size);
+	int r = um_ram_punch(pa - G.phys_base, size);
 	if (r < 0) {
 		int e = errno;
 		atomic_fetch_add(&pd_errors, 1);
@@ -6263,10 +6457,10 @@ static void alloc_line(void)
 	const uint64_t am = atomic_load(&al_as_made), af = atomic_load(&al_as_final);
 	const uint64_t um = atomic_load(&al_ut_made), ub = atomic_load(&al_ut_buried);
 	int n = snprintf(line, sizeof(line),
-	    "skas: alloc: as live %lu (made %lu) ut handles live %u (made %lu, buried %lu, graveyard %u) | handles as fresh %u"
+	    "skas: alloc: as live %lu (made %lu, let go by the kernel %lu) ut handles live %u (made %lu, buried %lu, graveyard %u) | handles as fresh %u"
 	    " free %u, ut fresh %u free %u (16 B each, touched) | tracked %u/%u pt_v %u | heap in use %zu KiB, free in arenas"
 	    " %zu KiB, mmapped %zu KiB, arenas %zu KiB (top trimmable %zu KiB) | shadow runs %lu used of %lu (%zu B each) | %s%s\n",
-	    (unsigned long)(am - af), (unsigned long)am, HU.fresh - HU.count, (unsigned long)um, (unsigned long)ub,
+	    (unsigned long)(am - af), (unsigned long)am, (unsigned long)atomic_load(&al_as_gone), HU.fresh - HU.count, (unsigned long)um, (unsigned long)ub,
 	    GY.n < 256 ? GY.n : 256u, HA.fresh, HA.count, HU.fresh, HU.count, TK.n, TK.cap,
 	    atomic_load(&al_pt_vcap), mi.uordblks >> 10, mi.fordblks >> 10, mi.hblkhd >> 10, mi.arena >> 10, mi.keepcost >> 10,
 	    (unsigned long)atomic_load(&al_sh_used), (unsigned long)atomic_load(&al_sh_ents), sizeof(struct sh_run), hf,
@@ -6478,6 +6672,1108 @@ static void *st_thread(void *arg)
 	return NULL;
 }
 
+/* ------------------------------------------------------------------ inproc (runtime/inproc.c)
+   An address space whose process has the kernel and this program mapped. Its map ops are plain system calls: made by
+   the caller when it runs in that process, else by the process's helper thread (same mailbox layout, but completion
+   is a shared futex on MR_DONE). User code runs on the calling thread. */
+#define IP_NR_THREAD 0x7fff0001u
+#define IP_NR_HMOVE 0x7fff0002u          /* host-owned memory [1], [2] bytes: to IP_HOA, readable */
+#define IP_NR_HCOPY 0x7fff0003u          /* page [1] of IP_HOA to guest page [2]: 1 copied, 0 all zero; with [3] zeros are copied too */
+#define IP_NR_HDROP 0x7fff0004u          /* unmap [1] bytes at IP_HOA */
+#define IP_NR_HNEW  0x7fff0005u          /* [1] bytes of new private memory at IP_HOA */
+#define IP_NR_HFILL 0x7fff0006u          /* guest page [2] to page [1] of IP_HOA, unless it is all zero */
+#define IP_NR_HPUT  0x7fff0007u          /* [2] bytes at IP_HOA: to [1], with rights [3] */
+#define IP_HOA_MAX  (IP_KTMP - IP_HOA)
+/* stage 7, hand_give: pages on their way in, at IP_HOA too. A refusal is not an error: it is noted for the rest of the batch */
+#define IP_NR_GMAP  0x7fff0008u          /* fresh private read/write memory, [1] bytes, at IP_HOA: 1, 0 refused */
+#define IP_NR_GCOPY 0x7fff0009u          /* guest page [2] to page [1] of IP_HOA: 1, 0 refused */
+#define IP_NR_GMOVE 0x7fff000au          /* [2] bytes at IP_HOA to [1]: 1 moved, 0 refused; IP_HOA is unmapped afterwards */
+static __thread int ip_give_bad;
+static _Atomic uint64_t ho_gives, ho_give_pg, ho_give_no;
+/* XNU_UM_INPROC_FTRACE=1: page faults grouped by region, access and the map operations made before user code goes on
+   (letter + pages: m = mmap of RAM, n = mmap none, p = mprotect, u = munmap, o = other), dumped and reset by the stats */
+#define FT_N 2048
+static struct { _Atomic uint32_t used; char k[92]; _Atomic uint64_t n, cy; } ft_tab[FT_N];
+static int ft_on = -1;
+static __thread char ft_k[92];
+static __thread uint32_t ft_l;
+static __thread uint64_t ft_t;
+static void ft_add(const char *f, unsigned long v)
+{
+	if (ft_t && ft_l < sizeof(ft_k) - 12)
+		ft_l += (uint32_t)snprintf(ft_k + ft_l, sizeof(ft_k) - ft_l, "%s%lu", f, v);
+}
+static void ft_begin(const struct um_uevent *ev)
+{
+	if (ft_on < 0) {
+		const char *e = getenv("XNU_UM_INPROC_FTRACE");
+		ft_on = e && *e == '1';
+	}
+	if (!ft_on || ev->kind != UM_UEV_FAULT)
+		return;
+	const uint64_t a = ev->addr;
+	const char *g = a >= 0x7ff800000000ull ? "shared" : a >= 0x7ff700000000ull ? "stack" : a >= 0x600000000000ull ? "malloc" :
+	                a >= 0x100000000ull && a < 0x200000000ull ? "image" : "other";
+	ft_l = (uint32_t)snprintf(ft_k, sizeof(ft_k), "%s %s %s:", g, ev->access & UM_PROT_WRITE ? "write" : ev->access & UM_PROT_EXEC ? "exec" : "read",
+				  ev->not_present ? "absent" : "protected");
+	ft_t = __builtin_ia32_rdtsc();
+}
+static void ft_end(void)
+{
+	if (!ft_t)
+		return;
+	const uint64_t c = __builtin_ia32_rdtsc() - ft_t;
+	uint32_t h = 5381;
+	for (const char *q = ft_k; *q; q++)
+		h = h * 33 + (uint8_t)*q;
+	for (uint32_t i = 0; i < 64; i++) {
+		const uint32_t j = (h + i) % FT_N;
+		uint32_t z = 0;
+		if (atomic_compare_exchange_strong(&ft_tab[j].used, &z, 1)) {
+			memcpy(ft_tab[j].k, ft_k, sizeof(ft_k));
+			atomic_store(&ft_tab[j].used, 2);
+		}
+		while (atomic_load(&ft_tab[j].used) == 1)
+			;
+		if (!strcmp(ft_tab[j].k, ft_k)) {
+			atomic_fetch_add(&ft_tab[j].n, 1);
+			atomic_fetch_add(&ft_tab[j].cy, c);
+			break;
+		}
+	}
+	ft_t = 0;
+}
+static void ft_dump(void)
+{
+	if (ft_on != 1)
+		return;
+	for (int top = 0; top < 40; top++) {
+		uint32_t b = 0;
+		for (uint32_t i = 1; i < FT_N; i++)
+			if (atomic_load(&ft_tab[i].cy) > atomic_load(&ft_tab[b].cy))
+				b = i;
+		const uint64_t n = atomic_exchange(&ft_tab[b].n, 0), c = atomic_exchange(&ft_tab[b].cy, 0);
+		if (!n)
+			break;
+		um_log("ipfault %llu x %llu cycles %s", (unsigned long long)n, (unsigned long long)(c / n), ft_tab[b].k);
+	}
+	uint64_t n = 0, c = 0;
+	for (uint32_t i = 0; i < FT_N; i++)
+		n += atomic_exchange(&ft_tab[i].n, 0), c += atomic_exchange(&ft_tab[i].cy, 0);
+	if (n)
+		um_log("ipfault rest %llu x %llu cycles", (unsigned long long)n, (unsigned long long)(c / n));
+}
+static struct { _Atomic uint64_t n, pg, cy; } ip_ops[5];        /* mmap ram, mmap none, mprotect, munmap, other */
+static int64_t ip_exec(struct skas_as *as, const uint64_t op[7])
+{
+	uint64_t a4 = op[5];
+	if (op[0] == IP_NR_THREAD)
+		return -um_ip_thread(as->ip, (void (*)(void *))(uintptr_t)op[1], (void *)(uintptr_t)op[2]);
+	if (op[0] == IP_NR_HMOVE) {
+		if (op[1] + op[2] > UM_KWIN_BASE && op[1] < IP_END)
+			return -EFAULT;
+		if (syscall(SYS_mremap, op[1], op[2], op[2], MREMAP_MAYMOVE | MREMAP_FIXED, IP_HOA) != (long)IP_HOA)
+			return -errno;
+		return syscall(SYS_mprotect, IP_HOA, op[2], PROT_READ) ? -errno : 0;
+	}
+	if (op[0] == IP_NR_HCOPY) {
+		const uint64_t *s = (const uint64_t *)(uintptr_t)(IP_HOA + (op[1] << 12)), d = um_ip_ram_va(op[2], 4096);
+		uint32_t i = 0;
+		if (!d)
+			return -EINVAL;
+		while (!op[3] && i < 512 && !s[i])
+			i++;
+		if (i == 512)
+			return 0;
+		memcpy((void *)(uintptr_t)d, s, 4096);
+		return 1;
+	}
+	if (op[0] == IP_NR_HNEW)
+		return syscall(SYS_mmap, IP_HOA, op[1], PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) ==
+		       (long)IP_HOA ? 0 : -errno;
+	if (op[0] == IP_NR_HFILL) {
+		const uint64_t *s = (const uint64_t *)um_ip_ram_va(op[2], 4096);
+		uint32_t i = 0;
+		if (!s)
+			return -EINVAL;
+		while (i < 512 && !s[i])
+			i++;
+		if (i < 512)
+			memcpy((void *)(uintptr_t)(IP_HOA + (op[1] << 12)), s, 4096);
+		return i < 512;
+	}
+	if (op[0] == IP_NR_HPUT) {
+		if (op[1] + op[2] > UM_KWIN_BASE && op[1] < IP_END)
+			return -EFAULT;
+		if (!(op[3] & UM_PROT_WRITE) && syscall(SYS_mprotect, IP_HOA, op[2], PROT_READ))
+			return -errno;
+		return syscall(SYS_mremap, IP_HOA, op[2], op[2], MREMAP_MAYMOVE | MREMAP_FIXED, op[1]) == (long)op[1] ? 0 : -errno;
+	}
+	if (op[0] == IP_NR_HDROP)
+		return syscall(SYS_munmap, IP_HOA, op[1]) ? -errno : 0;
+	if (op[0] == IP_NR_GMAP) {
+		ip_give_bad = syscall(SYS_mmap, IP_HOA, op[1], PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE,
+				      -1, 0) != (long)IP_HOA;
+		return !ip_give_bad;
+	}
+	if (op[0] == IP_NR_GCOPY) {
+		const uint64_t s = ip_give_bad ? 0 : um_ip_ram_va(op[2], 4096);
+		if (!s) {
+			ip_give_bad = 1;
+			return 0;
+		}
+		memcpy((void *)(uintptr_t)(IP_HOA + (op[1] << 12)), (const void *)(uintptr_t)s, 4096);
+		return 1;
+	}
+	if (op[0] == IP_NR_GMOVE) {
+		if (op[1] + op[2] > UM_KWIN_BASE && op[1] < IP_END)
+			return -EFAULT;
+		if (!ip_give_bad && syscall(SYS_mremap, IP_HOA, op[2], op[2], MREMAP_MAYMOVE | MREMAP_FIXED, op[1]) == (long)op[1])
+			return 1;
+		(void)syscall(SYS_munmap, IP_HOA, op[2]);
+		ip_give_bad = 0;
+		return 0;
+	}
+	if (op[0] == SYS_mmap || op[0] == SYS_munmap || op[0] == SYS_mprotect || op[0] == SYS_madvise) {
+		if (op[1] + op[2] > UM_KWIN_BASE && op[1] < IP_END)
+			return -EFAULT;          /* user memory over the kernel or the host */
+	}
+	if (op[0] == SYS_mmap && !(op[4] & MAP_ANONYMOUS)) {
+		if (a4 & IP_HFD)
+			a4 &= ~IP_HFD;
+		else if (a4 == STUB_FD_PHYSMEM) {
+			uint64_t l;
+			a4 = (uint64_t)um_ram_fd(op[6], &l);
+			if (op[2] > l) {        /* goes on in the next file */
+				const uint64_t o1[7] = { op[0], op[1], l, op[3], op[4], op[5], op[6] };
+				const uint64_t o2[7] = { op[0], op[1] + l, op[2] - l, op[3], op[4], op[5], op[6] + l };
+				const int64_t r1 = ip_exec(as, o1);
+				if (r1 < 0 && r1 >= -4095)
+					return r1;
+				const int64_t r2 = ip_exec(as, o2);
+				return r2 < 0 && r2 >= -4095 ? r2 : r1;
+			}
+		}
+		else if (a4 == STUB_FD_GPU)
+			a4 = (uint64_t)GW.fd;
+		else if (a4 == STUB_FD_NAT)
+			a4 = (uint64_t)NW.fd;
+	}
+	const uint64_t t0 = __builtin_ia32_rdtsc();
+	const long r = UM_IP_LK(op[0] == SYS_mmap ? LK_UMMAP : op[0] == SYS_mprotect ? LK_UPROT : op[0] == SYS_munmap ? LK_UUNMAP : LK_UOTHER, op[2],
+				syscall((long)op[0], op[1], op[2], op[3], op[4], a4, op[6]));
+	const int k = op[0] == SYS_mmap ? (op[4] & MAP_ANONYMOUS ? 1 : 0) : op[0] == SYS_mprotect ? 2 : op[0] == SYS_munmap ? 3 : 4;
+	ft_add(k == 0 ? " m" : k == 1 ? " n" : k == 2 ? " p" : k == 3 ? " u" : " o", op[2] >> 12);
+	atomic_fetch_add_explicit(&ip_ops[k].n, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&ip_ops[k].pg, op[2] >> 12, memory_order_relaxed);
+	atomic_fetch_add_explicit(&ip_ops[k].cy, __builtin_ia32_rdtsc() - t0, memory_order_relaxed);
+	return r == -1 ? -errno : r;
+}
+
+static int ip_batch(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int64_t *res)
+{
+	int rc = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		/* an unmap that the next map replaces anyway */
+		const int skip = i + 1 < n && ops[i][0] == SYS_munmap && ops[i + 1][0] == SYS_mmap && (ops[i + 1][4] & MAP_FIXED) &&
+				 ops[i + 1][1] <= ops[i][1] && ops[i + 1][1] + ops[i + 1][2] >= ops[i][1] + ops[i][2];
+		const int64_t r = rc ? -EIO : skip ? 0 : ip_exec(as, ops[i]);
+		if (res)
+			res[i] = r;
+		if (r < 0 && r >= -4095 && !rc)
+			rc = (int)r;
+	}
+	return rc;
+}
+
+static _Atomic uint64_t ip_direct, ip_posted, ip_dns, ip_pns, ip_nops, ip_flt, ip_sys, ip_oth, ip_tr;
+void um_skas_ip_stats(uint64_t o[9]);
+void um_skas_ip_stats(uint64_t o[9])
+{
+	ft_dump();
+	static const char *const nm[5] = { "mmap", "mmap none", "mprotect", "munmap", "other" };
+	for (int i = 0; i < 5; i++) {
+		const uint64_t n = atomic_load(&ip_ops[i].n);
+		if (n)
+			um_log("inproc: user %s %llu, %llu pages, avg %llu cycles", nm[i], (unsigned long long)n,
+			       (unsigned long long)atomic_load(&ip_ops[i].pg), (unsigned long long)(atomic_load(&ip_ops[i].cy) / n));
+	}
+	if (atomic_load(&ho_maps))
+		um_log("inproc: host-owned memory: %llu maps, %llu pages; taken back %llu pages (%llu empty) in %llu calls, %llu from another process, avg %llu cycles",
+		       (unsigned long long)atomic_load(&ho_maps), (unsigned long long)atomic_load(&ho_map_pg), (unsigned long long)atomic_load(&ho_take_pg),
+		       (unsigned long long)atomic_load(&ho_take_empty), (unsigned long long)atomic_load(&ho_takes), (unsigned long long)atomic_load(&ho_take_far),
+		       (unsigned long long)(atomic_load(&ho_take_cy) / (atomic_load(&ho_takes) ? atomic_load(&ho_takes) : 1)));
+	if (atomic_load(&ho_gives))
+		um_log("inproc: stage 7: %llu gives, %llu pages, %llu refused", (unsigned long long)atomic_load(&ho_gives),
+		       (unsigned long long)atomic_load(&ho_give_pg), (unsigned long long)atomic_load(&ho_give_no));
+	o[0] = atomic_load(&ip_direct); o[1] = atomic_load(&ip_dns); o[2] = atomic_load(&ip_posted); o[3] = atomic_load(&ip_pns);
+	o[4] = atomic_load(&ip_nops); o[8] = atomic_load(&ip_tr); o[5] = atomic_load(&ip_flt); o[6] = atomic_load(&ip_sys); o[7] = atomic_load(&ip_oth);
+}
+static int ip_call(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int64_t *res)
+{
+	int rc;
+	const uint64_t t0 = __builtin_ia32_rdtsc();
+	atomic_fetch_add_explicit(&ip_nops, n, memory_order_relaxed);
+	if (um_ip_self == as->ip) {
+		atomic_fetch_add_explicit(&ip_direct, 1, memory_order_relaxed);
+		rc = ip_batch(as, ops, n, res);
+		atomic_fetch_add_explicit(&ip_dns, __builtin_ia32_rdtsc() - t0, memory_order_relaxed);
+	} else {
+		atomic_fetch_add_explicit(&ip_posted, 1, memory_order_relaxed);
+		uint8_t *req = as->mb, *rep = as->mb + 0x1000;
+		if (n)
+			memcpy(req + MB_OPS, ops, (size_t)n * MB_OPSZ);
+		*(volatile uint32_t *)(req + MB_N) = n;
+		const uint32_t s = ++as->seq;
+		atomic_store((_Atomic uint32_t *)(void *)(req + MB_SEQ), s);
+		um_ip_bell(as->ip);
+		_Atomic uint32_t *done = (_Atomic uint32_t *)(void *)(rep + MR_DONE);
+		uint32_t d;
+		UM_SLP_BEG;
+		while ((d = atomic_load(done)) != s)
+			sys_futex(done, FUTEX_WAIT, d, NULL);
+		UM_SLP_END(0);
+		rc = *(volatile int32_t *)(rep + MR_NEXEC);
+		if (res)
+			memcpy(res, rep + MR_RES, (size_t)n * 8);
+		atomic_fetch_add_explicit(&ip_pns, __builtin_ia32_rdtsc() - t0, memory_order_relaxed);
+	}
+	if (rc && !(n && ops[0][0] == IP_NR_THREAD)) {
+		char m[200];
+		uint32_t i = 0;
+		while (res && i + 1 < n && res[i] >= 0)
+			i++;
+		snprintf(m, sizeof(m), "inproc: a map operation failed in process %d: error %d, op %llu %#llx+%#llx", as->pid, rc,
+			 n ? (unsigned long long)ops[i][0] : 0ull, n ? (unsigned long long)ops[i][1] : 0ull,
+			 n ? (unsigned long long)ops[i][2] : 0ull);
+		um_host_abort(m);
+	}
+	return rc;
+}
+
+/* the guest process's first thread: map ops asked for by other processes, and kernel unmaps */
+static void ip_helper(void *a)
+{
+	struct skas_as *as = a;
+	uint32_t last = 0;
+	for (;;) {
+		const uint32_t b = um_ip_bell_seq(as->ip);
+		if (um_ip_asked(as->ip))        /* the address space is gone; this process is cleaned for the next one */
+			return;
+		um_ip_serve(as->ip);
+		const uint32_t s = atomic_load((_Atomic uint32_t *)(void *)(as->mb + MB_SEQ));
+		if (s != last) {
+			uint8_t *rep = as->mb + 0x1000;
+			*(volatile int32_t *)(rep + MR_NEXEC) = ip_batch(as, (const uint64_t (*)[7])(void *)(as->mb + MB_OPS),
+									 *(volatile uint32_t *)(as->mb + MB_N), (int64_t *)(void *)(rep + MR_RES));
+			last = s;
+			atomic_store((_Atomic uint32_t *)(void *)(rep + MR_DONE), s);
+			sys_futex(rep + MR_DONE, FUTEX_WAKE, INT32_MAX, NULL);
+			continue;
+		}
+		/* trylock: the holder may be waiting for this thread */
+		if (!um_ip_wait_idle(as->ip, b))
+			continue;
+		if (!um_ip_trim_old()) {
+			um_ip_trim_steps(as->ip, &as->lock, b);
+		} else if (pthread_mutex_trylock(&as->lock) == 0) {
+			um_ip_trim(as->ip);
+			pthread_mutex_unlock(&as->lock);
+		}
+	}
+}
+
+static long ip_spawn_here(struct skas_as *as) { return um_ip_spawn(as->ip, ip_helper, as); }
+
+int64_t um_skas_ip_as_create(um_as_t *out) { return um_skas_ip_as_create2(out, 0); }
+int64_t um_skas_ip_as_create2(um_as_t *out, uint32_t flags)
+{
+	um_ip_reuse_set((flags & UM_IP_AS_REUSE) != 0);
+	struct skas_as *as = calloc(1, sizeof(*as));
+	if (!as)
+		return -12;
+	as->pidfd = as->wpidfd = as->mb_fd = as->done_rd = -1;
+	as->tk_uffd = as->tk_pm = -1;
+	as->mb = memalign(4096, 8192);
+	as->ip = as->mb ? um_ip_new(as, !(flags & UM_IP_AS_REUSE) || (flags & UM_IP_AS_FRESH)) : NULL;
+	if (!as->ip) {
+		free(as->mb);
+		free(as);
+		return -12;
+	}
+	memset(as->mb, 0, 8192);
+	pthread_mutex_init(&as->lock, NULL);
+	const long pid = spawn_direct(-1, -1, -1, as);
+	if (pid < 0) {
+		fprintf(stderr, "skas: inproc: cannot make a guest process: %ld\n", pid);
+		free(as->mb);
+		free(as);
+		return -skas_e2d((int)-pid);
+	}
+	as->pid = (pid_t)pid;
+	as->magic = AS_MAGIC;
+	atomic_store(&as->refs, 1);
+	atomic_fetch_add_explicit(&al_as_made, 1, memory_order_relaxed);
+	as->h = ht_add(&HA, as);
+	pthread_mutex_lock(&as->lock);
+	(void)ip_call(as, NULL, 0, NULL);           /* returns once the process has its address space ready */
+	pthread_mutex_unlock(&as->lock);
+	*out = as->h;
+	return 0;
+}
+
+/* hostops_b.h ip_as_clone */
+int64_t um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], uint32_t n)
+{
+	struct skas_as *z = as_get(from);
+	*out = 0;
+	if (!z || !z->ip || um_ip_self != z->ip || !n || n > UM_IP_CLONE_MAX)
+		return -EINVAL;
+	struct skas_as *as = calloc(1, sizeof(*as));
+	if (!as)
+		return -ENOMEM;
+	as->pidfd = as->wpidfd = as->mb_fd = as->done_rd = -1;
+	as->tk_uffd = as->tk_pm = -1;
+	as->mb = memalign(4096, 8192);
+	as->ip = as->mb ? um_ip_new_slot(as) : NULL;
+	if (!as->ip) {
+		free(as->mb);
+		free(as);
+		return -EAGAIN;
+	}
+	memset(as->mb, 0, 8192);
+	pthread_mutex_init(&as->lock, NULL);
+	int pid = 0;
+	const int e = um_ip_fork(as->ip, ip_helper, as, r, n, &pid);
+	if (!pid) {                                  /* no process was made; the slot is free again */
+		free(as->mb);
+		free(as);
+		return -e;
+	}
+	as->pid = pid;
+	as->magic = AS_MAGIC;
+	atomic_store(&as->refs, 1);
+	atomic_fetch_add_explicit(&al_as_made, 1, memory_order_relaxed);
+	as->h = ht_add(&HA, as);
+	*out = as->h;
+	return -e;
+}
+
+/* hostops_b.h ip_as_own */
+int um_skas_ip_as_own(um_as_t h)
+{
+	struct skas_as *as = as_get(h);
+	return as && as->ip && um_ip_own(as->ip);
+}
+
+int um_skas_ip_self(um_as_t h)
+{
+	struct skas_as *as = as_get(h);
+	return as && as->ip && um_ip_self == as->ip;
+}
+
+/* hostops_b.h hand_give (stage 7): fresh memory at IP_HOA, the copies, then one move over va. A refusal leaves va as it was */
+int64_t um_skas_hand_give(um_as_t h, uint64_t va, uint64_t size, const uint64_t *pa)
+{
+	struct skas_as *as = as_get(h);
+	const uint32_t n = (uint32_t)(size >> 12);
+	uint64_t op[UM_HOSTED_TAKE + 2][7];
+	int64_t res[UM_HOSTED_TAKE + 2];
+	if (!as || !as->ip || !n || n > UM_HOSTED_TAKE || ((va | size) & 4095))
+		return -EINVAL;
+	memset(op, 0, sizeof(op));
+	memset(res, 0, sizeof(res));
+	op[0][0] = IP_NR_GMAP; op[0][1] = size;
+	for (uint32_t i = 0; i < n; i++) {
+		op[i + 1][0] = IP_NR_GCOPY; op[i + 1][1] = i; op[i + 1][2] = pa[i];
+	}
+	op[n + 1][0] = IP_NR_GMOVE; op[n + 1][1] = va; op[n + 1][2] = size;
+	pthread_mutex_lock(&as->lock);
+	if (atomic_load(&as->dead)) {
+		pthread_mutex_unlock(&as->lock);
+		return -ESRCH;
+	}
+	const int r = ip_call(as, (const uint64_t (*)[7])op, n + 2, res);
+	pthread_mutex_unlock(&as->lock);
+	if (r)
+		return r;
+	atomic_fetch_add_explicit(&ho_gives, 1, memory_order_relaxed);
+	if (res[n + 1] != 1) {
+		atomic_fetch_add_explicit(&ho_give_no, 1, memory_order_relaxed);
+		return 0;
+	}
+	atomic_fetch_add_explicit(&ho_give_pg, n, memory_order_relaxed);
+	return 1;
+}
+
+/* hostops_b.h hosted_take. A failed op stops the VM in ip_call: the memory would be neither here nor there */
+/* as->lock held: which of the n pages at IP_HOA in as's process are no longer the file's page (present or swapped, but not of a file).
+   No answer: all of them, a copy of an unchanged page has the right bytes too */
+static uint32_t ho_changed(const struct skas_as *as, uint32_t n)
+{
+	uint64_t v[UM_HOSTED_TAKE];
+	char path[48];
+	uint32_t m = 0;
+	snprintf(path, sizeof path, "/proc/%d/pagemap", (int)as->pid);
+	const int fd = open(path, O_RDONLY | O_CLOEXEC);
+	const ssize_t r = fd < 0 ? -1 : pread(fd, v, n * 8, (off_t)(IP_HOA >> 12 << 3));
+	if (fd >= 0)
+		close(fd);
+	if (r != (ssize_t)(n * 8))
+		return n >= 32 ? ~0u : (1u << n) - 1;
+	for (uint32_t i = 0; i < n; i++)
+		if ((v[i] >> 62) != 0 && !(v[i] >> 61 & 1))      /* 63 present, 62 swapped, 61 file page or shared */
+			m |= 1u << i;
+	return m;
+}
+
+int64_t um_skas_hosted_take(um_as_t h, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present)
+{
+	const int file = *present == 1;
+	struct skas_as *as = as_get(h);
+	const uint32_t n = (uint32_t)(size >> 12);
+	uint64_t op[UM_HOSTED_TAKE + 2][7];
+	int64_t res[UM_HOSTED_TAKE + 2];
+	const uint64_t t0 = __builtin_ia32_rdtsc();
+	if (!as || !as->ip || !n || n > UM_HOSTED_TAKE || ((va | size) & 4095))
+		return -EINVAL;
+	memset(op, 0, sizeof(op));
+	memset(res, 0, sizeof(res));
+	op[0][0] = IP_NR_HMOVE; op[0][1] = va; op[0][2] = size;
+	for (uint32_t i = 0; i < n; i++) {
+		op[i + 1][0] = IP_NR_HCOPY; op[i + 1][1] = i; op[i + 1][2] = pa[i];
+	}
+	op[n + 1][0] = IP_NR_HDROP; op[n + 1][1] = size;
+	pthread_mutex_lock(&as->lock);
+	if (atomic_load(&as->dead)) {
+		pthread_mutex_unlock(&as->lock);
+		return -ESRCH;
+	}
+	int r;
+	if (!file) {
+		r = ip_call(as, (const uint64_t (*)[7])op, n + 2, res);
+	} else if ((r = ip_call(as, (const uint64_t (*)[7])op, 1, res)) == 0) {
+		/* out of the program's reach now, so the answer stays true. (Slow spot: one open and two calls for each 16 pages) */
+		const uint32_t ch = ho_changed(as, n);
+		uint32_t k = 0;
+		int64_t rs[UM_HOSTED_TAKE + 2] = { 0 };
+		for (uint32_t i = 0; i < n; i++)
+			if (ch >> i & 1) {
+				memcpy(op[k + 1], op[i + 1], sizeof(op[0]));
+				op[++k][3] = 1;
+			}
+		memcpy(op[k + 1], op[n + 1], sizeof(op[0]));
+		r = ip_call(as, (const uint64_t (*)[7])(op + 1), k + 1, rs);
+		for (uint32_t i = 0, j = 0; i < n; i++)
+			res[i + 1] = ch >> i & 1 ? rs[j++] : 0;
+	}
+	pthread_mutex_unlock(&as->lock);
+	if (r)
+		return r;
+	*present = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		if (res[i + 1])
+			*present |= 1u << i;
+		else
+			atomic_fetch_add_explicit(&ho_take_empty, 1, memory_order_relaxed);
+	}
+	atomic_fetch_add_explicit(&ho_takes, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&ho_take_pg, n, memory_order_relaxed);
+	if (um_ip_self != as->ip)
+		atomic_fetch_add_explicit(&ho_take_far, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&ho_take_cy, __builtin_ia32_rdtsc() - t0, memory_order_relaxed);
+	return 0;
+}
+
+/* hostops_b.h hosted_give. As in hosted_take, an op that fails stops the VM */
+int64_t um_skas_hosted_give(um_as_t h, uint64_t va, uint64_t size, uint32_t prot, const uint64_t *pa)
+{
+	struct skas_as *as = as_get(h);
+	uint64_t op[MB_MAXOPS][7];
+	int64_t res[MB_MAXOPS];
+	uint32_t n = 0;
+	int r = 0;
+	if (!as || !as->ip || !size || size > IP_HOA_MAX || ((va | size) & 4095) || !(prot & UM_PROT_READ) ||
+	    va >= STUB_BASE || size > STUB_BASE - va || (va + size > UM_KWIN_BASE && va < IP_END))
+		return -EINVAL;
+	memset(op, 0, sizeof(op));
+	pthread_mutex_lock(&as->lock);
+	if (atomic_load(&as->dead)) {
+		pthread_mutex_unlock(&as->lock);
+		return -ESRCH;
+	}
+	op[n][0] = IP_NR_HNEW; op[n++][1] = size;
+	for (uint64_t i = 0; i < size >> 12 && !r; i++) {
+		if (!pa[i])
+			continue;
+		if (n == MB_MAXOPS) {
+			r = ip_call(as, (const uint64_t (*)[7])op, n, res);
+			n = 0;
+		}
+		op[n][0] = IP_NR_HFILL; op[n][1] = i; op[n++][2] = pa[i];
+	}
+	if (n == MB_MAXOPS && !r) {
+		r = ip_call(as, (const uint64_t (*)[7])op, n, res);
+		n = 0;
+	}
+	op[n][0] = IP_NR_HPUT; op[n][1] = va; op[n][2] = size; op[n++][3] = prot;
+	if (!r)
+		r = ip_call(as, (const uint64_t (*)[7])op, n, res);
+	pthread_mutex_unlock(&as->lock);
+	return r;
+}
+
+/* hostops_b.h fs_open, fs_close, fs_maps */
+int64_t um_skas_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied)
+{
+	const int64_t fd = um_hostfs_fs_open ? um_hostfs_fs_open(f, write, copied) : -78 /* Darwin ENOSYS */;
+	if (fd < 0)
+		return fd;
+	pthread_mutex_lock(&fs_lk);
+	for (uint32_t i = 0; i < UM_FS_SLOTS; i++) {
+		const uint32_t s = (fs_hint + i) % UM_FS_SLOTS;
+		if (!fs_slot[s].fd) {
+			fs_hint = s + 1;         /* a number is used again as late as possible */
+			fs_slot[s].known = 0;
+			__atomic_store_n(&fs_slot[s].fd, (int)fd, __ATOMIC_RELEASE);
+			pthread_mutex_unlock(&fs_lk);
+			return s;
+		}
+	}
+	pthread_mutex_unlock(&fs_lk);
+	close((int)fd);
+	return -24;                          /* Darwin EMFILE */
+}
+
+int64_t um_skas_fs_close(uint32_t s)
+{
+	if (s >= UM_FS_SLOTS)
+		return -EINVAL;
+	pthread_mutex_lock(&fs_lk);
+	const int fd = fs_slot[s].fd;
+	__atomic_store_n(&fs_slot[s].fd, 0, __ATOMIC_RELEASE);
+	pthread_mutex_unlock(&fs_lk);
+	return !fd ? -EBADF : close(fd) ? -errno : 0;
+}
+
+/* one line of a maps file: "start-end perms off dev ino ..."; id = "dev ino" */
+static int fs_line(const char *s, uint64_t v[3], char pr[5], char id[48])
+{
+	unsigned long long a, b, o, ino;
+	char dev[24];
+	if (sscanf(s, "%llx-%llx %4s %llx %23s %llu", &a, &b, pr, &o, dev, &ino) != 6)
+		return 0;
+	v[0] = a; v[1] = b; v[2] = o;
+	snprintf(id, 48, "%s %llu", dev, ino);
+	return 1;
+}
+
+/* fs_lk held: how the maps files name the slot's file. Linux shows an overlay file's own numbers, fstat may not: so look at a mapping */
+static void fs_learn(uint32_t s)
+{
+	char ln[512], id[48], pr[5];
+	uint64_t v[3];
+	void *p = mmap(NULL, 4096, PROT_NONE, MAP_SHARED, fs_slot[s].fd, 0);
+	FILE *f = p == MAP_FAILED ? NULL : fopen("/proc/self/maps", "re");
+	while (f && fgets(ln, sizeof(ln), f))
+		if (fs_line(ln, v, pr, id) && v[0] <= (uintptr_t)p && (uintptr_t)p < v[1]) {
+			memcpy(fs_slot[s].id, id, sizeof(id));
+			fs_slot[s].known = 1;
+		}
+	if (f)
+		fclose(f);
+	if (p != MAP_FAILED)
+		munmap(p, 4096);
+}
+
+int64_t um_skas_fs_maps(um_as_t h, struct um_fs_map *out, uint32_t max)
+{
+	struct skas_as *as = as_get(h);
+	char ln[512], id[48], pr[5], path[40];
+	uint64_t v[3];
+	uint32_t n = 0;
+	if (!as || !as->ip)
+		return -EINVAL;
+	snprintf(path, sizeof(path), "/proc/%d/maps", (int)as->pid);
+	FILE *f = fopen(path, "re");
+	if (!f)
+		return -errno;
+	pthread_mutex_lock(&fs_lk);
+	for (uint32_t s = 0; s < UM_FS_SLOTS; s++)
+		if (fs_slot[s].fd && !fs_slot[s].known)
+			fs_learn(s);
+	while (fgets(ln, sizeof(ln), f)) {
+		if (!fs_line(ln, v, pr, id) || v[0] >= STUB_BASE)
+			continue;
+		if (pr[3] == 'p') {
+			const char *ino = strchr(id, ' ');
+			if (v[0] >= UM_KWIN_BASE || !ino || !strcmp(ino, " 0"))
+				continue;        /* anonymous, or the kernel's and this program's own files */
+			if (n < max)
+				out[n] = (struct um_fs_map){ v[0], v[1], UM_FS_PA | UM_FS_PRIV | v[0],
+					(pr[0] == 'r' ? UM_PROT_READ : 0) | (pr[1] == 'w' ? UM_PROT_WRITE : 0) | (pr[2] == 'x' ? UM_PROT_EXEC : 0) };
+			n++;
+			continue;
+		}
+		for (uint32_t s = 0; s < UM_FS_SLOTS; s++) {
+			if (!fs_slot[s].fd || !fs_slot[s].known || strcmp(fs_slot[s].id, id))
+				continue;
+			if (n < max)
+				out[n] = (struct um_fs_map){ v[0], v[1], UM_FS_PA | (uint64_t)s << UM_FS_SLOT_SHIFT | v[2],
+					(pr[0] == 'r' ? UM_PROT_READ : 0) | (pr[1] == 'w' ? UM_PROT_WRITE : 0) | (pr[2] == 'x' ? UM_PROT_EXEC : 0) };
+			n++;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&fs_lk);
+	fclose(f);
+	return n;
+}
+
+/* hostops_b.h hosted_advise */
+int64_t um_skas_hosted_advise(um_as_t h, uint64_t va, uint64_t size, uint32_t how)
+{
+	static const int adv[] = { MADV_FREE, MADV_DONTNEED, 21 /* MADV_PAGEOUT */, 23 /* MADV_POPULATE_WRITE */ };
+	struct skas_as *as = as_get(h);
+	if (!as || !as->ip || um_ip_self != as->ip)
+		return -EPERM;
+	if (how > UM_HA_FILL || ((va | size) & 4095) || !size)
+		return -EINVAL;
+	if (how == UM_HA_FREE)
+		um_ip_lazy_mark(as->ip);
+	return syscall(SYS_madvise, va, size, adv[how]) ? -errno : 0;
+}
+
+/* hostops_b.h hosted_lazy */
+int64_t um_skas_hosted_lazy(um_as_t h)
+{
+	struct skas_as *as = as_get(h);
+	return !as || !as->ip ? -EINVAL : um_ip_lazy_of((int)as->pid);
+}
+
+/* hostops_b.h hosted_anon */
+int64_t um_skas_hosted_anon(um_as_t h)
+{
+	struct skas_as *as = as_get(h);
+	return !as || !as->ip ? -EINVAL : um_ip_anon(as->ip);
+}
+
+/* hostops_b.h hosted_pages; bits NULL: hosted_present */
+int64_t um_skas_hosted_pages(um_as_t h, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits)
+{
+	struct skas_as *as = as_get(h);
+	struct page_region v[32];
+	char path[48];
+	int64_t sum = 0;
+	if (!as || !as->ip)
+		return -EINVAL;
+	snprintf(path, sizeof path, "/proc/%d/pagemap", (int)as->pid);
+	const int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	for (uint32_t i = 0; i < n && sum >= 0; i++) {
+		uint64_t s = r[i][0];
+		while (s < r[i][1]) {
+			struct pm_scan_arg a = { .size = sizeof(a), .start = s, .end = r[i][1], .vec = (uintptr_t)v, .vec_len = 32,
+			                         .category_inverted = PAGE_IS_PFNZERO | PAGE_IS_FILE,
+			                         .category_mask = PAGE_IS_PFNZERO | PAGE_IS_FILE,
+			                         .category_anyof_mask = PAGE_IS_PRESENT | PAGE_IS_SWAPPED, .return_mask = PAGE_IS_PRESENT };
+			const int k = ioctl(fd, PAGEMAP_SCAN, &a);
+			if (k < 0) {
+				sum = -errno;
+				break;
+			}
+			for (int j = 0; j < k; j++) {
+				sum += (int64_t)(v[j].end - v[j].start);
+				for (uint64_t p = v[j].start; bits && p < v[j].end; p += 4096)
+					bits[(p - base) >> 18] |= 1ull << ((p - base) >> 12 & 63);
+			}
+			if (a.walk_end <= s) {
+				sum = -EAGAIN;         /* what was not looked at must not pass for absent */
+				break;
+			}
+			s = a.walk_end;
+		}
+	}
+	close(fd);
+	return sum;
+}
+
+int64_t um_skas_hosted_present(um_as_t h, const uint64_t (*r)[2], uint32_t n)
+{
+	return um_skas_hosted_pages(h, r, n, 0, NULL);
+}
+
+/* hostops_b.h hosted_fold. As in hosted_take, an op that fails after the first stops the VM */
+int64_t um_skas_hosted_fold(um_as_t h, uint64_t va, uint64_t size, uint32_t prot, uint64_t *bits)
+{
+	struct skas_as *as = as_get(h);
+	const uint32_t n = (uint32_t)(size >> 12);
+	const uint64_t r[1][2] = { { va, va + size } };
+	const int lp = (prot & UM_PROT_READ ? PROT_READ : 0) | (prot & UM_PROT_WRITE ? PROT_WRITE : 0);
+	uint64_t op[UM_HOSTED_FOLD + 1][7];
+	int64_t res[UM_HOSTED_FOLD + 1];
+	uint32_t k = 0;
+	if (!as || !as->ip || !n || n > UM_HOSTED_FOLD || ((va | size) & 4095) || !lp)
+		return -EINVAL;
+	memset(op, 0, sizeof(op));
+	op[0][0] = SYS_mprotect; op[0][1] = va; op[0][2] = size; op[0][3] = PROT_NONE;
+	*bits = 0;
+	pthread_mutex_lock(&as->lock);
+	if (atomic_load(&as->dead)) {
+		pthread_mutex_unlock(&as->lock);
+		return -ESRCH;
+	}
+#ifdef UM_SYCPU
+	/* TEST, breaks it: the look comes first, then time passes, then what was not there goes */
+	static int early = -1;
+	if (early < 0)
+		early = getenv("XNU_UM_INPROC_FOLDBAD") != NULL;
+	int64_t p = 0;
+	if (early) {
+		p = um_skas_hosted_pages(h, r, 1, va, bits);
+		usleep(200);
+	}
+	int e = ip_call(as, (const uint64_t (*)[7])op, 1, res);
+	if (!e && !early)
+		p = um_skas_hosted_pages(h, r, 1, va, bits);
+#else
+	int e = ip_call(as, (const uint64_t (*)[7])op, 1, res);
+	const int64_t p = e ? 0 : um_skas_hosted_pages(h, r, 1, va, bits);
+#endif
+	if (e) {
+		pthread_mutex_unlock(&as->lock);
+		return e;
+	}
+	if (p < 0)
+		*bits = ~0ull;                 /* cannot look: all of it stays */
+	for (uint32_t i = 0, j; i < n; i = j) {
+		const uint64_t in = *bits >> i & 1;
+		for (j = i + 1; j < n && (*bits >> j & 1) == in; j++)
+			;
+		op[k][0] = in ? SYS_mprotect : SYS_munmap; op[k][1] = va + ((uint64_t)i << 12); op[k][2] = (uint64_t)(j - i) << 12; op[k++][3] = in ? (uint64_t)lp : 0;
+	}
+	e = ip_call(as, (const uint64_t (*)[7])op, k, res);
+	pthread_mutex_unlock(&as->lock);
+	return e ? e : p < 0 ? p : 0;
+}
+
+/* hostops_b.h mapped_present */
+int64_t um_skas_mapped_present(um_as_t h, const uint64_t (*r)[2], uint32_t n)
+{
+	struct skas_as *as = as_get(h);
+	struct page_region v[32];
+	char path[48];
+	int64_t sum = 0;
+	if (!as || !as->ip)
+		return -EINVAL;
+	snprintf(path, sizeof path, "/proc/%d/pagemap", (int)as->pid);
+	const int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	for (uint32_t i = 0; i < n && sum >= 0; i++) {
+		for (uint64_t s = r[i][0]; s < r[i][1];) {
+			struct pm_scan_arg a = { .size = sizeof(a), .start = s, .end = r[i][1], .vec = (uintptr_t)v, .vec_len = 32,
+			                         .category_mask = PAGE_IS_PRESENT, .return_mask = PAGE_IS_PRESENT };
+			const int k = ioctl(fd, PAGEMAP_SCAN, &a);
+			if (k < 0) {
+				sum = -errno;
+				break;
+			}
+			for (int j = 0; j < k; j++)
+				sum += (int64_t)(v[j].end - v[j].start);
+			if (a.walk_end <= s)
+				break;
+			s = a.walk_end;
+		}
+	}
+	close(fd);
+	return sum;
+}
+
+int64_t um_skas_hosted_unshared(um_as_t h, const uint64_t (*r)[2], uint32_t n)
+{
+	struct skas_as *as = as_get(h);
+	uint64_t v[512];
+	char path[48];
+	int64_t sum = 0;
+	if (!as || !as->ip)
+		return -EINVAL;
+	snprintf(path, sizeof path, "/proc/%d/pagemap", (int)as->pid);
+	const int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	for (uint32_t i = 0; i < n && sum >= 0; i++) {
+		for (uint64_t a = r[i][0]; a < r[i][1];) {
+			const uint64_t k = (r[i][1] - a) >> 12 < 512 ? (r[i][1] - a) >> 12 : 512;
+			if (pread(fd, v, k * 8, (off_t)(a >> 12 << 3)) != (ssize_t)(k * 8)) {
+				sum = -EIO;
+				break;
+			}
+			/* bit 56: present and mapped once; bit 62: a swap entry, which without swap is a page being moved. Not a
+			 * file's page (bit 61): a private file mapping has those until they are written, and they are not the task's own */
+			for (uint64_t j = 0; j < k; j++)
+				sum += !(v[j] >> 61 & 1) && ((v[j] >> 56 & 1) || (v[j] >> 62 & 1)) ? 4096 : 0;
+			a += k << 12;
+		}
+	}
+	close(fd);
+	return sum;
+}
+
+int um_skas_ip_thread(um_as_t h, void (*fn)(void *), void *arg)
+{
+	struct skas_as *as = as_get(h);
+	if (!as || !as->ip)
+		return EINVAL;
+	const uint64_t op[1][7] = { { IP_NR_THREAD, (uint64_t)(uintptr_t)fn, (uint64_t)(uintptr_t)arg } };
+	int64_t r = 0;
+	pthread_mutex_lock(&as->lock);
+	(void)ip_call(as, op, 1, &r);
+	pthread_mutex_unlock(&as->lock);
+	return (int)-r;
+}
+
+static int64_t ip_ut_create(struct skas_as *as, um_uthread_t *out)
+{
+	struct skas_ut *t;
+	const size_t rsz = offsetof(struct skas_ut, xs);
+	const uint32_t hs = atomic_load(&G.xsave_size);
+	if (G.run_mode != UM_SKAS_RUN_RING)
+		return -22;                       /* the frame layout is probed for ring mode only */
+	if (posix_memalign((void **)&t, 64, rsz))
+		return -12;
+	memset(t, 0, rsz);
+	if (posix_memalign((void **)&t->fpsave, 64, hs)) {
+		free(t);
+		return -12;
+	}
+	memcpy(t->fpsave, ring_fp_init, hs);
+	t->magic = UT_MAGIC;
+	t->as = as;
+	t->ip = 1;
+	t->run_cpu = UINT32_MAX;
+	atomic_fetch_add(&as->refs, 1);
+	pthread_mutex_lock(&as->lock);
+	as->nut++;
+	pthread_mutex_unlock(&as->lock);
+	atomic_fetch_add_explicit(&al_ut_made, 1, memory_order_relaxed);
+	t->h = ht_add(&HU, t);
+	*out = t->h;
+	return 0;
+}
+
+/* XSAVEOPT leaves the areas of parts in their initial state as they were: write that state (XNU copies the areas) */
+static void ip_fp_canon(uint8_t *x)
+{
+	static uint32_t off[16], len[16];
+	uint64_t bv;
+	memcpy(&bv, x + 512, 8);
+	if (!(bv & 1)) {
+		memset(x, 0, 24);
+		x[0] = 0x7f;
+		x[1] = 0x03;
+		memset(x + 32, 0, 128);
+	}
+	if (!(bv & 2))
+		memset(x + 160, 0, 256);
+	for (unsigned i = 2; i < 16; i++) {
+		if (!(G.xfeatures >> i & 1) || (bv >> i & 1))
+			continue;
+		if (!len[i]) {
+			unsigned a, b, c, d;
+			__cpuid_count(0xd, i, a, b, c, d);
+			off[i] = b;
+			__atomic_store_n(&len[i], a, __ATOMIC_RELEASE);
+		}
+		if (off[i] + len[i] <= UM_XSAVE_MAX)
+			memset(x + off[i], 0, len[i]);
+	}
+}
+/* uthread_run with flags = UM_UREGS_FPSYNC: the vector state of a thread stopped in a trampoline call. Any process */
+static int64_t ip_fpsync(struct skas_ut *t, struct um_uregs *u)
+{
+	const uint32_t hs = atomic_load(&G.xsave_size);
+	ip_fp_canon(t->fpsave);
+	memcpy(u->xsave, t->fpsave, hs);
+	u->xsave_size = hs;
+	return 0;
+}
+/* XNU_UM_INPROC_TRF bit 2: where a trampoline call spends its time; one busy thread at a time, no atomics */
+static struct { uint64_t v[7], n; } ip_ts[8];
+static uint64_t ip_ts_last;
+void um_skas_ip_tstat(void)
+{
+	for (int k = 4; k < 8; k++) {
+		const uint64_t n = ip_ts[k].n;
+		if (n)
+		um_log("inproc: trampoline call, variant %d, cycles, %llu calls: XNU %llu, prepare %llu, xrstor %llu, to user code and back %llu, xsave %llu, "
+		       "copy registers %llu, finish %llu", k, (unsigned long long)n, (unsigned long long)(ip_ts[k].v[0] / n),
+		       (unsigned long long)(ip_ts[k].v[1] / n), (unsigned long long)(ip_ts[k].v[2] / n), (unsigned long long)(ip_ts[k].v[3] / n),
+		       (unsigned long long)(ip_ts[k].v[4] / n), (unsigned long long)(ip_ts[k].v[5] / n), (unsigned long long)(ip_ts[k].v[6] / n));
+	}
+	memset(ip_ts, 0, sizeof(ip_ts));
+}
+
+/* as_destroy of an in-process task: when this returns, none of its threads can run user code again. The kernel stops
+   them first, so normally there is nothing to do. inrun covers a whole uthread_run: a thread outside one is claimed
+   (2), which makes any later uthread_run of it fail with EBUSY; one inside is waited for, and the VM stops at the limit,
+   because the kernel is about to reuse the memory it can still write.
+   UM_BOOTEXT_STUB_GONE: set by this host (bootext.c). It has this check for in-process tasks and the complete stub exit wait
+   of ring mode (prom21, p21c) for the others; the death of a guest process stops the VM, so no death is reported while a
+   thread of it runs. A process that is used again had its user mappings dropped and checked before (inproc.c ru_try). */
+#define IP_DOWN_MAX_NS 10000000000ull
+static _Atomic uint64_t ip_dn_n, ip_dn_walk, ip_dn_claim, ip_dn_busy, ip_dn_max;
+
+static uint32_t ip_down_scan(struct skas_as *as, int *tid)
+{
+	uint32_t busy = 0;
+	pthread_mutex_lock(&HU.lk);            /* a thread leaves the table under this lock before its memory goes */
+	for (uint32_t i = 0; i < HU.fresh; i++) {
+		struct skas_ut *t = atomic_load(&HU.slot[i]);
+		if (!t || t->as != as)
+			continue;
+		uint32_t z = 0;
+		if (atomic_compare_exchange_strong(&t->inrun, &z, 2)) {
+			atomic_fetch_add_explicit(&ip_dn_claim, 1, memory_order_relaxed);
+		} else if (z == 1) {
+			busy++;
+			*tid = t->tid;
+		}
+	}
+	pthread_mutex_unlock(&HU.lk);
+	return busy;
+}
+
+static void ip_down_check(struct skas_as *as)
+{
+	atomic_fetch_add_explicit(&ip_dn_n, 1, memory_order_relaxed);
+#ifdef UM_IP_DOWN_TEST                         /* test build only: a thread that stays in uthread_run for a while, or for ever */
+	static _Atomic int tn;
+	const char *te = getenv("XNU_UM_IP_DOWN_TEST");
+	const int tk = atomic_fetch_add(&tn, 1);
+	const int64_t th = te && tk % 8 == 7 ? atoll(te) : 0;   /* ms */
+	um_uthread_t tu = 0;
+	struct skas_ut *tt = NULL;
+	if (th && !ip_ut_create(as, &tu) && (tt = ut_get(tu)))
+		atomic_store(&tt->inrun, 1);
+#endif
+	if (!atomic_load(&as->nut))
+		return;
+	atomic_fetch_add_explicit(&ip_dn_walk, 1, memory_order_relaxed);
+	int tid = 0;
+	uint32_t b = ip_down_scan(as, &tid);
+	if (b) {
+		const uint64_t t0 = mono_ns();
+		const uint64_t k = atomic_fetch_add(&ip_dn_busy, 1);
+		if (k < 20)
+			fprintf(stderr, "skas: inproc: address space of process %d destroyed with %u threads still in user mode (one is %d): waiting\n",
+				as->pid, b, tid);
+		uint64_t d;
+		do {
+			const struct timespec ts = { 0, 100000 };
+			nanosleep(&ts, NULL);
+			d = mono_ns() - t0;
+#ifdef UM_IP_DOWN_TEST
+			if (tt && th > 0 && d > (uint64_t)th * 1000000)
+				atomic_store(&tt->inrun, 0);
+#endif
+			b = ip_down_scan(as, &tid);
+		} while (b && d < IP_DOWN_MAX_NS);
+		if (b)
+			um_host_abort("inproc: a thread of a destroyed address space is still in user mode after 10 s");
+		uint64_t m = atomic_load(&ip_dn_max);
+		while (d > m && !atomic_compare_exchange_weak(&ip_dn_max, &m, d))
+			;
+	}
+#ifdef UM_IP_DOWN_TEST
+	if (tt)
+		skas_uthread_destroy_ptr(tt);
+#endif
+}
+
+void um_skas_ip_down_stat(void)
+{
+	fprintf(stderr, "skas: inproc: %llu address spaces destroyed, %llu with threads left (%llu stopped for good), %llu waited for user mode, longest %llu us\n",
+		(unsigned long long)atomic_load(&ip_dn_n), (unsigned long long)atomic_load(&ip_dn_walk), (unsigned long long)atomic_load(&ip_dn_claim),
+		(unsigned long long)atomic_load(&ip_dn_busy), (unsigned long long)(atomic_load(&ip_dn_max) / 1000));
+}
+
+static int64_t ip_run(struct skas_ut *t, struct um_uregs *u, struct um_uevent *ev)
+{
+	struct ipthr *h = um_ip_thr;
+	const uint64_t xa = h && h->trf & 4 ? __builtin_ia32_rdtsc() : 0;
+	const uint32_t hs = atomic_load(&G.xsave_size);
+	memset(ev, 0, sizeof(*ev));
+	if (!h || um_ip_self != t->as->ip)
+		um_host_abort("inproc: uthread_run outside the thread's own guest process");
+	if (!is_canon(u->rip) || !is_canon(u->fs_base) || !is_canon(u->gs_base))
+		return -22;
+	if (u->xsave_size == hs) {
+		if (ring_xsave_ok(u->xsave))
+			return -22;
+		memcpy(t->fpsave, u->xsave, hs);
+	} else if (u->xsave_size && ring_put_xsave_padded(t->fpsave, u, hs)) {
+		return -22;
+	}                                         /* 0 = keep: fpsave is the last image */
+	u->xsave_size = hs;
+	u->rflags = (u->rflags & 0x250dd5) | 0x202; /* what a user program may set, interrupts on */
+	extern uint64_t um_ip_rfbm;
+	if (!um_ip_rfbm)
+		um_ip_rfbm = G.xfeatures & ~0x200ull;
+	if (__builtin_expect((u->rflags & 0x100) && RL.on, 0) && rwl_step(t->as))
+		return -22;                       /* B5: single step runs on the original library pages */
+	h->u = u;
+	h->fpimg = t->fpsave;
+	h->kickp = &t->kick;
+	h->xt = (h->trf & 4) != 0;
+	h->fast = (h->trf & 2) && h->sig == -1 && u->rip == h->tr_va + 2 && u->rcx == u->rip && !u->fs_base && (u->rflags & ~0xd5ull) == 0x202;
+	t->tid = h->tid > 0 ? h->tid : (h->tid = (int)syscall(SYS_gettid));
+	for (;;) {
+		if (atomic_load(&t->as->batch_in))
+			batch_barrier_wait(t->as);
+		atomic_store(&t->running, 1);
+		ft_end();
+		um_ip_out();
+		const uint64_t xb = h->xt ? __builtin_ia32_rdtsc() : 0;
+		const int r = um_ip_enter(h, u, t->fpsave, G.xfeatures & ~0x200ull);
+		const uint64_t xe = h->xt ? __builtin_ia32_rdtsc() : 0;
+		um_ip_in();
+		atomic_store(&t->running, 0);
+		if (r == 0 && h->sig == -1) {
+			ev->kind = UM_UEV_SYSCALL;
+			ev->addr = h->tr_va;
+			atomic_fetch_add_explicit(&ip_tr, 1, memory_order_relaxed);
+			if (h->xt) {
+				const uint64_t xf = __builtin_ia32_rdtsc();
+				if (ip_ts_last && xa - ip_ts_last < 30000 && h->ts[1] - h->ts[0] < 30000) {
+					const uint64_t v[7] = { xa - ip_ts_last, xb - xa, h->ts[0] - xb, h->ts[1] - h->ts[0], h->ts[2] - h->ts[1], xe - h->ts[2], xf - xe };
+					for (int i = 0; i < 7; i++)
+						ip_ts[h->trf & 7].v[i] += v[i];
+					ip_ts[h->trf & 7].n++;
+				}
+				ip_ts_last = xf;
+			}
+			return 0;
+		}
+		if (r == 0 && h->sig != KICK_SIG) {
+			if (h->sig == SIGSEGV && h->si.si_code == SEGV_PKUERR)
+				um_ip_stray((uint64_t)(uintptr_t)h->si.si_addr, u->rip);
+			ring_classify(t, (uint32_t)h->sig, &h->si, u, ev, h->g);
+			atomic_fetch_add_explicit(ev->kind == UM_UEV_FAULT ? &ip_flt : ev->kind == UM_UEV_SYSCALL ? &ip_sys : &ip_oth, 1, memory_order_relaxed);
+			ft_begin(ev);
+			return 0;
+		}
+		if (atomic_exchange(&t->kick, 0)) {
+			ev->kind = UM_UEV_INTERRUPT;
+			ip_fp_canon(t->fpsave);
+			memcpy(u->xsave, t->fpsave, hs);
+			u->xsave_size = hs;
+			return 0;
+		}
+	}
+}
+
 int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_skas_config *cfg)
 {
 	if (G.inited)
@@ -6558,8 +7854,15 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 		RW.on = rwv && *rwv == '1';
 		if (RW.on && getenv("XNU_UM_SYSRW_TEST"))
 			rw_guest_table();
-		else if (RW.on && (rwv = getenv("XNU_UM_SYSRW_LIB")) && *rwv == '1')
-			fprintf(stderr, "skas: DIAGNOSTIC: syscall rewrite of libsystem_kernel (XNU_UM_SYSRW_LIB), rc %d\n", rwl_init());
+		else {
+			const char *l = getenv("XNU_UM_SYSRW_LIB"), *p = getenv("XNU_UM_INPROC_SYSRW");
+			RL.ring = RW.on && l && *l == '1';
+			RL.ip = um_ip_on && p && *p == '1';
+			if (RL.ring || RL.ip) {
+				const int r = rwl_init();
+				fprintf(stderr, "skas: DIAGNOSTIC: syscall rewrite of libsystem_kernel: ring tasks %d, in-process tasks %d, rc %d\n", RL.ring, RL.ip, r);
+			}
+		}
 		const char *rsv = getenv("XNU_UM_SYSRW_STATS");
 		pthread_t rst;
 		if (RL.on && rsv && atoi(rsv) > 0 && (RW.hist = calloc(4096, 4)) != NULL)

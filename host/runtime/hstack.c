@@ -30,6 +30,9 @@
  * XNU_UM_HSTACK=0 disables the thunks (debug); XNU_UM_HSTACK_KB=N sets the size (>= 64).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
+#ifndef _GNU_SOURCE   /* MAP_ANONYMOUS / MAP_NORESERVE under -std=c11 with older glibc (2.34, gpu's aarch64 report) */
+#define _GNU_SOURCE
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -44,7 +47,12 @@
 
 __thread uint64_t um_hst_top;   /* 16-byte aligned top of this thread's host stack, 0 = none */
 __thread uint32_t um_hst_depth; /* hostops in progress on the host stack */
-static __thread uint64_t t_hst_lo, t_hst_guard;
+static __thread uint64_t t_hst_lo, t_hst_guard, t_hst_end;
+/* the ktrap register file (cpu.c um_ktrap_dispatch): its own pages above the host stack, untouched until a trap comes,
+   so a thread that never traps pays no memory for it (thread-local storage would: fast mode clears every guest
+   thread's whole TLS block). XNU_UM_HSTACK=0 still gets the area (stack size 0). */
+__thread struct um_uregs *um_ktrap_regs;
+#define KTR_SIZE ((sizeof(struct um_uregs) + 4095) & ~4095ull)
 uint64_t um_hst_real[UM_HST_SLOTS];
 extern const char um_hst_thunk0[]; /* thunk i = um_hst_thunk0 + 16 * i */
 
@@ -58,16 +66,48 @@ _Static_assert((sizeof(struct um_hostops) - offsetof(struct um_hostops, console_
 
 void um_hstack_thread_init(void)
 {
-	if (!g_hst_on || um_hst_top)
+	if (um_ktrap_regs)
 		return;
 	long pg = sysconf(_SC_PAGESIZE);
-	uint64_t guard = (uint64_t)pg, size = (g_hst_size + guard - 1) & ~(guard - 1);
-	uint8_t *p = mmap(NULL, size + guard, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (p == MAP_FAILED || mprotect(p + guard, size, PROT_READ | PROT_WRITE))
+	uint64_t guard = (uint64_t)pg, size = g_hst_on ? (g_hst_size + guard - 1) & ~(guard - 1) : 0;
+	const uint64_t rs = (KTR_SIZE + guard - 1) & ~(guard - 1);   /* the trap register file, above the stack */
+	uint8_t *p = mmap(NULL, size + guard + rs, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (p == MAP_FAILED || mprotect(p + guard, size + rs, PROT_READ | PROT_WRITE))
 		um_host_abort("cannot allocate the hostops host stack");
 	t_hst_guard = (uint64_t)(uintptr_t)p;
 	t_hst_lo = (uint64_t)(uintptr_t)p + guard;
-	um_hst_top = (t_hst_lo + size) & ~15ull;
+	t_hst_end = t_hst_lo + size + rs;
+	um_ktrap_regs = (struct um_uregs *)(uintptr_t)(t_hst_lo + size);
+	um_hst_top = g_hst_on ? (t_hst_lo + size) & ~15ull : 0;
+}
+
+/* inproc: a thread that brings its own host stack (t_hst_end stays 0: fini leaves it alone). Its top pages become
+   the trap register file (whole pages, so that the area shares no page with the stack) */
+void um_hstack_thread_set(uint64_t lo, uint64_t top)
+{
+	const uint64_t pg = (uint64_t)sysconf(_SC_PAGESIZE), rs = (KTR_SIZE + pg - 1) & ~(pg - 1);
+	top = (top - rs) & ~(pg - 1);
+	um_ktrap_regs = (struct um_uregs *)(uintptr_t)top;
+	t_hst_guard = t_hst_lo = lo;
+	um_hst_top = g_hst_on ? top : 0;
+}
+
+/* the calling thread's host stack [lo, top), 0 / 0 if none (shape B half memory accounting) */
+void um_hstack_bounds(uint64_t *lo, uint64_t *top)
+{
+	*lo = um_hst_top ? t_hst_lo : 0;   /* XNU_UM_HSTACK=0: only the trap register file is mapped, no stack */
+	*top = um_hst_top;
+}
+
+/* a host thread that ran kernel code and is about to exit (B1 kernel halves): give its host stack back */
+void um_hstack_thread_fini(void)
+{
+	if (!t_hst_end || um_hst_depth)
+		return;
+	munmap((void *)(uintptr_t)t_hst_guard, (size_t)(t_hst_end - t_hst_guard));
+	um_hst_top = 0;
+	um_ktrap_regs = NULL;
+	t_hst_lo = t_hst_guard = t_hst_end = 0;
 }
 
 int um_hstack_describe(uint64_t addr, char *buf, size_t len)

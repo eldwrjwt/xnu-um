@@ -5,7 +5,8 @@ R      ?= ../..
 B      ?= /tmp/xnu-um-hostfs/build
 SRC     = $(R)/host/backends/hostfs.c $(R)/host/backends/hostfs_util.c \
           $(R)/include/um/hostops.h $(wildcard $(R)/host/backends/hostfs*.h)
-CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I$(R)/include -I$(R)/host/backends
+# -I host: hostfs.c includes "runtime/inproc.h" (host/runtime)
+CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I$(R)/include -I$(R)/host -I$(R)/host/backends
 CC     ?= cc
 XCC    ?= aarch64-linux-gnu-gcc
 

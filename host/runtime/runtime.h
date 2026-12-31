@@ -50,6 +50,11 @@ static inline int64_t um_err(int linux_errno) { return -(int64_t)um_errno_linux_
 #define UM_DARWIN_ENOENT 2
 
 /* ---------- guest RAM ---------- */
+/* inproc: guest RAM in several files (XNU_UM_INPROC_RAMF=n): Linux has one lock per file, and every map and unmap of any
+   process takes it. All files have the same size and layout; the page at offset off is in um_ram_fd(off) only */
+int um_ram_files(void);
+int um_ram_fd(uint64_t off, uint64_t *left);   /* left: bytes up to where the next file begins (may be NULL) */
+int um_ram_punch(uint64_t off, uint64_t len);  /* 0 or -1 with errno */
 int um_physmem_fd(void);              /* the memfd (not O_CLOEXEC: inherited by clone()d stubs) */
 void *um_physmem_map(void);           /* == boot_info.physmap */
 uint64_t um_physmem_base(void);       /* == boot_info.phys_base */
@@ -62,7 +67,8 @@ uint64_t um_phys_host_alloc(uint64_t size, uint64_t align);
 
 /* ---------- P-S4 DAX window (runtime/dax.c): host files mapped read-only right above RAM ---------- */
 #define UM_HAVE_DAX 1                                    /* host/skas/skas_module.c uses the window when set */
-struct um_dax_ref { uint64_t id, foff, len; int fd; };   /* id: unique per extent, never reused */
+struct um_dax_ref { uint64_t id, foff, len;
+	uint64_t xoff;                  /* offset of pa in its extent */ int fd; };   /* id: unique per extent, never reused */
 int um_dax_window(uint64_t *pa, uint64_t *size);         /* 1 if there is a window */
 int64_t um_dax_map_fd(int fd, uint64_t off, uint64_t size, uint64_t *pa);  /* hfs_dax_map back end (dups fd) */
 int64_t um_dax_unmap(uint64_t pa, uint64_t size);        /* hfs_dax_unmap */
@@ -130,6 +136,12 @@ void um_cpu_set_kick_hook(void (*hook)(uint32_t cpu));
 /* P-TS1: PR_SET_TIMERSLACK of the timer thread and the vCPU threads, ns (0 = Linux default). Call before the first
    cpu_start (the skas module does, for --skas tslack=). */
 void um_cpu_set_timerslack(unsigned long ns);
+/* B2 (shape B user halves): the user backend's uthread_run without the vCPU spin, for kernel halves (slot ops
+   uthread_run_b). Registered by the backend at install. */
+void um_slots_set_urun_b(int64_t (*fn)(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev));
+/* A2: the user backend's per-uthread on-CPU ns (slot ops uthread_cpu_ns) and its counters (calls, opens, open
+   failures, fds open now) */
+void um_slots_set_ucpu(uint64_t (*fn)(um_uthread_t t), void (*stats)(uint64_t out[4]));
 /* Synchronous fault hook (SIGSEGV/SIGBUS/SIGILL/SIGTRAP/SIGFPE on any thread): return 1 if handled
    (ucontext may be modified, e.g. privileged-instruction emulation), 0 to fall through to the crash dump. */
 typedef int (*um_fault_hook_t)(int sig, void *siginfo, void *ucontext);
@@ -151,6 +163,7 @@ struct um_dev_backend {
 #define UM_DEV_SHM_RAM 0u
 #define UM_DEV_SHM_GPU 1u
 int um_dev_register(const struct um_dev_backend *be);
+int um_exit_report_register(void (*fn)(void));   /* exitrep.c */
 /* raise the irq line assigned to an opened device (delivered to vCPU 0) */
 void um_dev_irq(uint32_t dev_id);
 

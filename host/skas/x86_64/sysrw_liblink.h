@@ -24,11 +24,29 @@ static int rwl_init(void)
 	RL.fd = memfd_create("um-sysrw", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	if (RL.fd < 0 || ftruncate(RL.fd, RWL_WIN) < 0)
 		return -errno;
+	RL.mfd = RL.fd;
+	if (um_ip_on) {                          /* no seal: the pages are written by whichever process needs one first */
+		char p[40];
+		snprintf(p, sizeof(p), "/proc/self/fd/%d", RL.fd);
+		RL.mfd = open(p, O_RDONLY | O_CLOEXEC);
+		if (RL.mfd < 0)
+			return -errno;
+		RL.mem = rwl_buf;
+		um_ip_rw = 1;
+		RL.on = 1;
+		return 0;
+	}
 	RL.mem = mmap(NULL, RWL_WIN, PROT_READ | PROT_WRITE, MAP_SHARED, RL.fd, 0);
 	if (RL.mem == MAP_FAILED || fcntl(RL.fd, F_ADD_SEALS, F_SEAL_FUTURE_WRITE | F_SEAL_GROW | F_SEAL_SHRINK) < 0)
 		return -errno;                   /* no other writable mapping of it can be made from here on */
 	RL.on = 1;
 	return 0;
+}
+
+/* in-process: what was written to RL.mem goes to the file that the tasks map. 0 or -1 */
+static int rwl_put_file(uint64_t off, uint64_t len)
+{
+	return !um_ip_on || pwrite(RL.fd, RL.mem + off, len, (off_t)off) == (ssize_t)len ? 0 : -1;
 }
 
 /* pg (a copy of the original page k) matches the table at every site: patch the copy and return 1 */
@@ -59,6 +77,7 @@ static int rwl_read(uint64_t pa, uint8_t *pg)
 {
 	int fd;
 	uint64_t off, id, left;
+	memset(pg, 0, 4096);                     /* in-process: Linux must find the kernel stack's pages mapped here */
 	return !DX.lookup || DX.lookup(pa, 4096, &fd, &off, &id, &left) || left < 4096 || pread(fd, pg, 4096, (off_t)off) != 4096 ? -1 : 0;
 }
 
@@ -84,7 +103,13 @@ static int rwl_learn(uint64_t va, uint64_t pa)
 			nr[i] = rwl_site[i].nr;
 			set[i] = rwl_site[i].mach;
 		}
-		const int r = um_skas_sysrw_build(RL.mem, 4096ull * RWL_TPG, RWL_TRAMP, sysc, nr, set, RWL_N);
+		int r = um_skas_sysrw_build(RL.mem, 4096ull * RWL_TPG, RWL_TRAMP, sysc, nr, set, RWL_N);
+		if (!r && um_ip_on) {
+			const uint64_t body = (uint64_t)(uintptr_t)(um_ip_upkru ? um_ip_tramp_pk : um_ip_tramp);
+			memcpy(RL.mem + RWL_IPTR, RL.mem, 4096ull * RWL_TPG);
+			memcpy(RL.mem + RWL_IPTR, &body, 8);
+			r = rwl_put_file(0, 4096ull * RWL_TPG) | rwl_put_file(RWL_IPTR, 4096ull * RWL_TPG);
+		}
 		if (r) {
 			fprintf(stderr, "skas: syscall rewrite: trampolines: error %d, off\n", r);
 			RL.tries = UINT32_MAX / 2;
@@ -109,6 +134,10 @@ static int rwl_page_ok(uint32_t k, uint64_t pa)
 	pthread_mutex_lock(&RL.lk);
 	if (!(RL.have & 1u << k)) {
 		memcpy(c, pg, 4096);             /* before its first mapping; never written again */
+		if (rwl_put_file(4096ull * (RWL_TPG + k), 4096)) {
+			pthread_mutex_unlock(&RL.lk);
+			return 0;
+		}
 		RL.have |= 1u << k;
 	}
 	pthread_mutex_unlock(&RL.lk);
@@ -150,7 +179,7 @@ static void rwl_tramp(struct skas_as *as, struct rwl_out *o)
 		if (as->ring_used[i >> 6] & 1ull << (i & 63))
 			rw_slot_range(ring_hva(as, i));
 	pthread_mutex_unlock(&as->lock);
-	rwl_put(o, 1, RX, RWL_TRAMP, RWL_PA, 4096ull * RWL_TPG);
+	rwl_put(o, 1, RX, RWL_TRAMP, RWL_PA + (as->ip ? RWL_IPTR : 0), 4096ull * RWL_TPG);
 }
 
 static void rwl_op(struct skas_as *as, struct rwl_out *o, const struct um_as_op *p)
@@ -219,7 +248,7 @@ static int64_t skas_as_batch(um_as_t h, const struct um_as_op *ops, uint32_t n)
 							   (p->va < RWL_TRAMP + 4096ull * RWL_TPG && end > RWL_TRAMP)));
 	}
 	struct skas_as *as = hit ? as_get(h) : NULL;
-	if (!as)
+	if (!as || !(as->ip ? RL.ip : RL.ring))
 		return as_batch_host(h, ops, n);
 	struct rwl_out o = { malloc((n + (size_t)hit * (RWL_PAGES + 2) + RWL_PAGES + 1) * sizeof(*o.v)), 0 };
 	if (!o.v)

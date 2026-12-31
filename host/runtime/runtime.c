@@ -6,7 +6,9 @@
 #define _GNU_SOURCE
 #include "../loader/loader.h"
 #include "runtime_int.h"
+#include "inproc.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -49,7 +51,7 @@ static void op_console_write(const char *buf, uint64_t len)
 	if (um_crash_hold_console(buf, len))   /* P-CR2: a crash report is being written; it prints this after */
 		return;
 	while (len) {
-		ssize_t w = write(1, buf, len);
+		ssize_t w = write(1, um_ip_touch(buf, len), len);
 		if (w < 0) {
 			if (errno == EINTR || errno == EAGAIN)
 				continue;
@@ -65,7 +67,7 @@ static int64_t op_console_read(char *buf, uint64_t len)
 	struct pollfd p = { .fd = 0, .events = POLLIN };
 	if (!len || poll(&p, 1, 0) <= 0 || !(p.revents & POLLIN))
 		return 0;
-	ssize_t r = read(0, buf, len);
+	ssize_t r = read(0, um_ip_touch_w(buf, len), len);
 	if (r < 0)
 		return errno == EAGAIN || errno == EINTR ? 0 : um_err(errno);
 	return r;
@@ -112,10 +114,17 @@ void um_host_exit(int32_t status)
 	um_exit_reports_run();   /* P-EX1: module one-line summaries (exitrep.c) */
 	if (um_verbose)
 		um_cpu_stats();
+	um_slots_stats();   /* shape B B0: one line, only with XNU_UM_SHAPE_B=1 */
+	if (um_ip_on)
+		um_ip_guest_ops_say();   /* P-DEVC: fast mode, always printed */
 	um_memstat_report("host exit");
 	um_memlog_sample("exit");
 	fflush(stdout);
 	fflush(stderr);
+#ifdef __x86_64__
+	extern _Atomic int um_ip_exit_status;   /* inproc.c, linked on x86_64 only */
+	atomic_store(&um_ip_exit_status, (status & 0xff) + 256);
+#endif
 	_exit(status & 0xff);
 }
 

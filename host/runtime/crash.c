@@ -129,9 +129,19 @@ void um_add_fault_hook(um_fault_hook_t h)
 	}
 }
 
+#ifdef __x86_64__
+extern __thread struct ipp *um_ip_self;   /* inproc.c, linked on x86_64 only (NULL outside fast mode) */
+#endif
 static void describe(const char *what, uint64_t a)
 {
 	char buf[512];
+#ifdef __x86_64__
+	if (um_ip_self) {                /* a guest process has no symbol tables mapped: the address only */
+		const int k = snprintf(buf, sizeof(buf), "  %s %#llx%s\n", what, (unsigned long long)a, um_addr_is_host_text(a) ? " (host code)" : "");
+		(void)!write(2, buf, (size_t)k);
+		return;
+	}
+#endif
 	struct um_image *im = um_image_for_addr(a);
 	uint64_t off = 0;
 	const char *s = im ? um_image_addr_to_sym(im, a, &off) : NULL;
@@ -176,6 +186,9 @@ static void fault_handler(int sig, siginfo_t *si, void *uc)
 	fault_handler_body(sig, si, uc);
 	t_fault_depth--;
 }
+
+void um_fault_entry(int sig, siginfo_t *si, void *uc);
+void um_fault_entry(int sig, siginfo_t *si, void *uc) { fault_handler(sig, si, uc); }
 
 static void fault_handler_body(int sig, siginfo_t *si, void *uc)
 {
@@ -417,8 +430,12 @@ static _Atomic int g_dump_ack;
 static void vcpu_dump_handler(int sig, siginfo_t *si, void *uc)
 {
 	(void)sig; (void)si;
-	char buf[96];
-	int n = snprintf(buf, sizeof(buf), "\n--- vCPU %d state ---\n", (int)um_cpu_self());
+	char buf[96], tn[20] = "?";
+	prctl(PR_GET_NAME, (unsigned long)tn, 0, 0, 0);
+	tn[sizeof(tn) - 1] = 0;
+	int n = strncmp(tn, "um-kb", 5) ? snprintf(buf, sizeof(buf), "\n--- vCPU %d state ---\n", (int)um_cpu_self())
+	        : snprintf(buf, sizeof(buf), "\n--- shape B half tid %ld (slot %d) state ---\n", (long)syscall(SYS_gettid),
+	                   (int)um_cpu_self());
 	write(2, buf, (size_t)n);
 	um_arch_dump(uc);
 	describe("pc", um_arch_uc_pc(uc));
@@ -430,6 +447,47 @@ static void vcpu_dump_handler(int sig, siginfo_t *si, void *uc)
 #endif
 	um_backtrace(fp, um_arch_uc_sp(uc), 24);
 	atomic_store(&g_dump_ack, 1);
+}
+
+/* shape B halves: every thread of this process named um-kb (at most 64 dumped), same handler as a vCPU. Raw
+   syscalls only (signal context). */
+static void dump_halves(void)
+{
+	int d = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (d < 0)
+		return;
+	static char db[4096];
+	int done = 0;
+	long nr;
+	while (done < 64 && (nr = syscall(SYS_getdents64, d, db, sizeof(db))) > 0) {
+		for (long o = 0; o < nr && done < 64;) {
+			struct { uint64_t ino; int64_t off; unsigned short len; unsigned char type; char name[]; } *e = (void *)(db + o);
+			o += e->len;
+			int tid = atoi(e->name);
+			if (tid <= 0)
+				continue;
+			char pth[64], cm[20] = { 0 };
+			snprintf(pth, sizeof(pth), "/proc/self/task/%d/comm", tid);
+			int f = open(pth, O_RDONLY | O_CLOEXEC);
+			if (f < 0)
+				continue;
+			long k = read(f, cm, sizeof(cm) - 1);
+			close(f);
+			if (k < 5 || strncmp(cm, "um-kb", 5))
+				continue;
+			done++;
+			atomic_store(&g_dump_ack, 0);
+			if (syscall(SYS_tgkill, getpid(), tid, SIGRTMIN + 4))
+				continue;
+			for (int i = 0; i < 500 && !atomic_load(&g_dump_ack); i++) { /* <= 0.5 s per half */
+				struct timespec ts = { 0, 1000000 };
+				nanosleep(&ts, NULL);
+			}
+		}
+	}
+	close(d);
+	if (done)
+		um_kb_mem_stats();
 }
 
 static void dump_all_handler(int sig, siginfo_t *si, void *uc)
@@ -454,6 +512,7 @@ static void dump_all_handler(int sig, siginfo_t *si, void *uc)
 			nanosleep(&ts, NULL);
 		}
 	}
+	dump_halves();
 	um_cpu_irq_dump();
 	um_cpu_stats();
 	um_kernel_logs_dump();

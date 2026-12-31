@@ -5,7 +5,11 @@
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "runtime_int.h"
+#include "inproc.h"
 #include <pthread.h>
 #include <string.h>
 
@@ -56,6 +60,8 @@ uint64_t um_dev_shm_need(void)
 
 static int64_t op_dev_open(const char *name, struct um_dev_info *info)
 {
+	if (um_ip_on)
+		um_ip_guest_op(0);   /* P-DEVC: counts only */
 	if (!name || !info)
 		return -UM_DARWIN_EINVAL;
 	pthread_mutex_lock(&g_lock);
@@ -115,6 +121,8 @@ static void op_dev_notify(uint32_t id, uint32_t q)
 
 static int64_t op_dev_close(uint32_t id)
 {
+	if (um_ip_on)
+		um_ip_guest_op(1);   /* P-DEVC: counts only */
 	if (id >= MAX_OPEN || !g_open[id].used)
 		return -9; /* EBADF */
 	int64_t r = g_be[g_open[id].be].close ? g_be[g_open[id].be].close(g_be[g_open[id].be].ctx) : 0;

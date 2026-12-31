@@ -56,6 +56,26 @@ $(BUILD)/iso_blob.bin: iso_blob_x86_64.S
 	objcopy -O binary -j .text $(BUILD)/iso_blob.o $@
 $(BUILD)/iso_test: iso_test.c $(BUILD)/iso_blob.bin $(LIB)
 	$(CC) $(CFLAGS) -DISOBLOB_PATH='"$(BUILD)/iso_blob.bin"' $< $(LIB) -o $@
+# RS_MMD test (P-MBX1): TEST ONLY hooks, like skas_test; built on request (make mmd), not part of all/check
+$(BUILD)/mmd_blob.bin: mmd_blob_x86_64.S
+	@mkdir -p $(BUILD)
+	$(CC) -c $< -o $(BUILD)/mmd_blob.o
+	objcopy -O binary -j .text $(BUILD)/mmd_blob.o $@
+$(BUILD)/mmd_test: mmd_test.c $(BUILD)/mmd_blob.bin $(TLIB)
+	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -DMMDBLOB_PATH='"$(BUILD)/mmd_blob.bin"' $< $(TLIB) -o $@
+mmd: $(BUILD)/mmd_test
+# forged-stop test (26 Dec): TEST ONLY hook (slot address), built on request (make fstop)
+$(BUILD)/fstop_blob.bin: fstop_blob_x86_64.S
+	@mkdir -p $(BUILD)
+	$(CC) -c $< -o $(BUILD)/fstop_blob.o
+	objcopy -O binary -j .text $(BUILD)/fstop_blob.o $@
+$(BUILD)/fstop_test: fstop_test.c $(BUILD)/fstop_blob.bin $(TLIB)
+	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -DFSBLOB_PATH='"$(BUILD)/fstop_blob.bin"' $< $(TLIB) -o $@
+fstop: $(BUILD)/fstop_test
+# row C test (26 Dec): an honest task killed while in user mode; TEST ONLY hook (fail_next), built on request
+$(BUILD)/rowc_test: rowc_test.c $(BUILD)/fstop_blob.bin $(TLIB)
+	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -DFSBLOB_PATH='"$(BUILD)/fstop_blob.bin"' $< $(TLIB) -lpthread -o $@
+rowc: $(BUILD)/rowc_test
 $(BUILD)/slide_test: slide_test.c $(LIB)
 	$(CC) $(CFLAGS) $< $(LIB) -o $@
 $(BUILD)/gpu_test: gpu_test.c $(LIB)

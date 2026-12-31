@@ -10,6 +10,12 @@
 #include <stdint.h>
 #include "../../include/um/hostops.h"
 
+/* This architecture's address-space layer has host-owned memory, the clone fork and the file window (um_skas_hosted_*, _fs_*, _ip_as_clone, _hand_give,
+   _mapped_present). arm64: not yet */
+#ifdef __x86_64__
+#define UM_SKAS_HOSTED 1
+#endif
+
 #define UM_SKAS_FAULT_PRECISE   0u  /* page-fault error code from the stub sigframe (exact R/W/X, P bit) */
 #define UM_SKAS_FAULT_HEURISTIC 1u  /* si_code + rip window + readability probe (no extra stop) */
 
@@ -76,6 +82,13 @@ int um_skas_stub_gone(void);
 /* Make whatever uthread is running on vCPU `cpu` return UM_UEV_INTERRUPT (or, if none is running,
    make the next uthread_run on that cpu return INTERRUPT immediately). Async-signal-safe. */
 void um_skas_kick_cpu(uint32_t cpu);
+/* B2 (shape B user halves, nthreads prototype): uthread_run for a caller that is not a vCPU (a kernel half): no
+   vCPU spin while the stub runs (futex wait at once), no per-vCPU kick (the caller's cpu_self is none). */
+int64_t um_skas_uthread_run_nospin(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev);
+/* B2 bounded spin: the runtime's count of vCPUs not in cpu_idle; counters (spins, slow, busy, in bound) */
+/* A2: on-CPU ns of the uthread's stub thread (UINT64_MAX = not available); counters */
+uint64_t um_skas_uthread_cpu_ns(um_uthread_t t);
+void um_skas_ucpu_stats(uint64_t out[4]);
 /* 1 if vCPU `cpu` is currently inside uthread_run. Async-signal-safe. */
 int um_skas_cpu_in_user(uint32_t cpu);
 
@@ -257,4 +270,27 @@ void um_phys_track_stats(uint64_t out[8]);
    instruction, nr = its number, r10set = its mov %rcx,%r10 comes before the patched mov) for VA lo into out; before the first uthread_create. 0 or -errno */
 int um_skas_sysrw_build(uint8_t *out, size_t len, uint64_t lo, const uint64_t *sysc, const uint32_t *nr,
 			const uint8_t *r10set, uint32_t n);
+
+/* inproc (runtime/inproc.c) */
+int64_t um_skas_ip_as_create(um_as_t *out);
+int64_t um_skas_ip_as_create2(um_as_t *out, uint32_t flags);
+int64_t um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], uint32_t n);
+int64_t um_skas_hosted_unshared(um_as_t h, const uint64_t (*r)[2], uint32_t n);
+int64_t um_skas_hosted_give(um_as_t as, uint64_t va, uint64_t size, uint32_t prot, const uint64_t *pa);   /* hostops_b.h */
+int64_t um_skas_hosted_take(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present);   /* hostops_b.h */
+int64_t um_skas_hand_give(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa);                        /* hostops_b.h, stage 7 */
+int um_skas_ip_self(um_as_t as);
+int um_skas_ip_as_own(um_as_t as);
+int64_t um_skas_hosted_advise(um_as_t as, uint64_t va, uint64_t size, uint32_t how);
+int64_t um_skas_hosted_lazy(um_as_t as);
+int64_t um_skas_hosted_present(um_as_t as, const uint64_t (*r)[2], uint32_t n);
+int64_t um_skas_hosted_fold(um_as_t as, uint64_t va, uint64_t size, uint32_t prot, uint64_t *bits);
+int64_t um_skas_mapped_present(um_as_t as, const uint64_t (*r)[2], uint32_t n);
+int64_t um_skas_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied);
+int64_t um_skas_fs_close(uint32_t slot);
+struct um_fs_map;
+int64_t um_skas_fs_maps(um_as_t as, struct um_fs_map *out, uint32_t max);
+int64_t um_skas_hosted_pages(um_as_t as, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits);
+int64_t um_skas_hosted_anon(um_as_t as);
+int     um_skas_ip_thread(um_as_t h, void (*fn)(void *), void *arg);   /* 0 or a Linux errno */
 #endif

@@ -146,6 +146,34 @@ hostfs_dax_map(um_hfd_t f, uint64_t off, uint64_t size, uint64_t *pa)
 	return r;
 }
 
+/* fs_open (hostops_b.h): an fd of f, >= 64; *copied: this made the overlay copy the file up (another real file behind it than before) */
+int64_t hostfs_dup_rwfd(um_hfd_t f);
+int64_t hostfs_new_rdfd(um_hfd_t f);
+int64_t um_hostfs_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied);
+int64_t
+um_hostfs_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied)
+{
+	struct stat a, b;
+	int64_t rd, fd;
+	int ra, rb = -1;
+	*copied = 0;
+	if (!write)
+		return hostfs_new_rdfd(f);
+	rd = hostfs_dup_rdfd(f);
+	if (rd < 0)
+		return rd;
+	ra = ovl_real_fd((int)rd);
+	fd = hostfs_dup_rwfd(f);
+	if (fd >= 0 && ra >= 0 && (rb = ovl_real_fd((int)fd)) >= 0 && !fstat(ra, &a) && !fstat(rb, &b))
+		*copied = a.st_dev != b.st_dev || a.st_ino != b.st_ino;
+	if (ra >= 0)
+		close(ra);
+	if (rb >= 0)
+		close(rb);
+	close((int)rd);
+	return fd;
+}
+
 static void
 hostfs_install(struct um_hostops *ops)
 {

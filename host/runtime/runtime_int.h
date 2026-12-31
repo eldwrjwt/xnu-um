@@ -73,6 +73,12 @@ int um_crash_hold_console(const char *buf, uint64_t len);
 void um_crash_flush_console(void);      /* async-signal-safe; once */
 void __attribute__((noreturn)) um_crash_wait(int code);
 void um_cpu_stats(void);             /* per-vCPU irq statistics to stderr */
+/* shape B B0 (P-SB0, cpu.c): slot count (0 = off), host allowance, slot ops, exit statistics */
+struct um_slot_ops;
+uint32_t um_slots_n(void);
+uint32_t um_slots_allow(void);
+const struct um_slot_ops *um_slots_ops(void);
+void um_slots_stats(void);
 void um_cpu_irq_dump(void);          /* per-vCPU IRQ delivery state + signal masks to stderr (dump) */
 /* P-BI1 boot_ext (bootext.c) */
 struct um_boot_ext_src {
@@ -118,11 +124,18 @@ void     um_arch_ktrap_refault(uint64_t *save, uint32_t trapno);  /* resume so t
 uint32_t um_arch_fault_access(void *uc, void *si);     /* UM_PROT_* from the #PF error code / ESR */
 int      um_kva_is_kernel(uint64_t va);                /* x86_64: in the window; arm64: in a kmem_reserve range */
 int      um_safe_write(uint64_t addr, const void *buf, size_t len); /* process_vm_writev; 0 = ok */
+void     um_exit_reports_run(void);         /* P-EX1 (exitrep.c): once, by um_host_exit */
 int      um_irq_dispatch(void);              /* called by the trampoline on the interrupted kernel stack;
                                                 1 = x86_64: leave through um_preempt_fn */
 int64_t  um_arch_set_cpu_base(uint64_t base);/* x86_64: gs base of the calling thread */
 /* hostops host stacks (hstack.c, BOOTLOG B17) */
+void     um_hstack_bounds(uint64_t *lo, uint64_t *top);   /* calling thread's host stack, 0/0 if none */
+void     um_kb_mem_stats(void);              /* shape B halves: resident KiB of their own stacks (cpu.c) */
+void     um_hstack_thread_set(uint64_t lo, uint64_t top);
+struct um_uregs;
 void     um_hstack_thread_init(void);        /* allocate the calling vCPU thread's host stack */
+extern __thread struct um_uregs *um_ktrap_regs;   /* this thread's register file for um_ktrap_dispatch (hstack.c) */
+void     um_hstack_thread_fini(void);        /* free it (an exiting kernel-half thread, B1) */
 void     um_hstack_wrap(struct um_hostops *kops); /* route kernel-facing table entries through the thunks */
 void     um_hstack_wrap_d(struct um_hostops_d_ops *d); /* P-D1: the same for the shape D ops */
 /* P-D1 (runtime.c): the host-side shape D ops of the main table; NULL = this table has no D area (tests). A shape D

@@ -4,6 +4,8 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
+#include <stdlib.h>
+#include <sys/auxv.h>
 #include "../runtime_int.h"
 #include <asm/prctl.h>
 #include <cpuid.h>
@@ -61,8 +63,20 @@ void um_arch_redirect_irq(void *vuc)
 
 int um_arch_iret(void *uc) { (void)uc; return -1; } /* not used on x86_64 */
 
+/* XNU_UM_GSBASE_INSN=1 and FSGSBASE (AT_HWCAP2 bit 1): wrgsbase instead of arch_prctl (557 ns -> 6 ns here) */
+static int gsb_mode = -1;   /* -1 = not decided yet, 0 = arch_prctl, 1 = wrgsbase */
 int64_t um_arch_set_cpu_base(uint64_t base)
 {
+	int m = __atomic_load_n(&gsb_mode, __ATOMIC_RELAXED);
+	if (__builtin_expect(m < 0, 0)) {
+		const char *e = getenv("XNU_UM_GSBASE_INSN");
+		m = e && e[0] == '1' && ((getauxval(AT_HWCAP2) >> 1) & 1) ? 1 : 0;
+		__atomic_store_n(&gsb_mode, m, __ATOMIC_RELAXED);
+	}
+	if (m) {
+		__asm__ volatile("wrgsbase %0" :: "r"(base) : "memory");
+		return 0;
+	}
 	return syscall(SYS_arch_prctl, ARCH_SET_GS, base) ? -UM_DARWIN_EINVAL : 0;
 }
 

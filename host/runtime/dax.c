@@ -30,6 +30,13 @@
  * nested inside a holder of g_lk. Callers: hostfs and slideshare (map), hostops (unmap, kmem_map_phys), the skas engine
  * (lookups, from thread context).
  *
+ * Fast mode (inproc, um_ip_on; joint tree): slots are 64 KiB (every guest process maps extents in its own page tables,
+ * one table per 2 MiB touched: pack them); the slot table comes from calloc, which is the shared heap there, so every
+ * process sees one table; the host maps nothing at map_fd time (each process, this one too, maps an extent when it
+ * touches it, um_dax_fault); a released extent keeps its place (refs 0, out of the inode hash, slots still pointing at
+ * it) until every other process has dropped it (um_ip_zap, waited for), and its fd stays open until then. Lock order:
+ * klk, then g_lk (um_dax_fault runs with klk held); unmap lets go of g_lk before it takes klk. P-DX2 give-back is
+ * refused there (one message at window init).
  * Env: XNU_UM_DAX_GIVEBACK=1 (P-DX2, default off) gives a released slot's VMAs and page table back.
  * XNU_UM_DAX=0 disables the window; XNU_UM_DAX_GB=<n> window size (default 64, VA only).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -47,13 +54,15 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "inproc.h"
 
-#define DAX_ALIGN (2ull << 20)
+/* inproc: every guest process maps extents in its own page tables, one table per 2 MiB touched: pack them */
+#define DAX_ALIGN (um_ip_on ? 64ull << 10 : 2ull << 20)
 
 struct dax_ext {
 	uint64_t pa, size, alloc, foff, id;
-	int fd;
-	uint32_t refs;
+	int fd;                         /* -1: released and closed (a slot kept out of use, g_dead) */
+	uint32_t refs;                  /* 0: being removed (inproc: other processes still drop it) */
 	dev_t dev;
 	ino_t ino;
 	int64_t ctime_ns;               /* overlayfs keeps st_ino across a copy-up; any mutation moves ctime */
@@ -61,8 +70,9 @@ struct dax_ext {
 	struct dax_ext *inext;          /* inode hash chain (live extents only: refs > 0) */
 };
 
-#define DAX_SLOT_SHIFT 21               /* log2(DAX_ALIGN) */
+#define DAX_SLOT_SHIFT g_slot_shift     /* log2(DAX_ALIGN): 21, inproc 16; set in um_dax_window_init */
 #define DAX_IHASH_BITS 12
+static unsigned g_slot_shift = 21;
 
 static pthread_mutex_t g_lk = PTHREAD_MUTEX_INITIALIZER;
 static struct dax_ext *g_ext;
@@ -76,6 +86,7 @@ static _Atomic uint64_t g_maps, g_unmaps, g_sigbus, g_bytes, g_refused;
 static int g_giveback;                  /* P-DX2 */
 static uint64_t g_dead, g_back_fail;    /* slots whose put-back failed: now, ever (under g_lk) */
 static uint64_t g_ext_n, g_map_limit, g_vmas, g_vmas_at;   /* under g_lk */
+static uint64_t g_ip_kept;              /* inproc: released extents whose unmap failed, kept out of use for good (g_lk) */
 
 static uint64_t count_vmas(void)
 {
@@ -204,7 +215,8 @@ static void retry_dead_locked(void)
 {
 	for (struct dax_ext *x = g_ext, *n; g_dead && x; x = n) {
 		n = x->next;
-		if (x->refs || slot_back(x->pa, x->size, x->alloc))
+		/* a dead one has fd -1; refs 0 with an open fd is an inproc release in progress (um_ip_zap): not ours */
+		if (x->refs || x->fd >= 0 || slot_back(x->pa, x->size, x->alloc))
 			continue;
 		ext_free(x);
 		g_dead--;
@@ -217,11 +229,21 @@ void um_dax_window_init(void *va, uint64_t pa, uint64_t size)
 	g_pa = pa;
 	g_hpage = (uint64_t)sysconf(_SC_PAGESIZE);
 	g_giveback = um_dax_giveback();
+	if (g_giveback && um_ip_on) {
+		um_log("dax: XNU_UM_DAX_GIVEBACK=1 (P-DX2) is refused in in-process mode: give-back off");
+		g_giveback = 0;
+	}
+	g_slot_shift = um_ip_on ? 16 : 21;
 	size &= ~(DAX_ALIGN - 1);       /* whole slots only (the window is whole GiB) */
+	if (um_ip_on)
+		um_ip_dax_base((uint64_t)(uintptr_t)va);
 	if (size) {
-		/* 8 bytes per slot of VA (256 KiB for 64 GiB); only touched pages cost memory, and slots fill from the bottom */
-		void *t = mmap(NULL, (size >> DAX_SLOT_SHIFT) * sizeof(*g_slot), PROT_READ | PROT_WRITE,
-		               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		/* 8 bytes per slot of VA (256 KiB for 64 GiB; inproc 8 MiB); only touched pages cost memory, and slots fill
+		   from the bottom. inproc: calloc is the shared heap (a big block is fresh pages), so every process sees it */
+		const size_t tb = (size >> DAX_SLOT_SHIFT) * sizeof(*g_slot);
+		void *t = um_ip_on ? calloc(1, tb) : mmap(NULL, tb, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (!t)
+			t = MAP_FAILED;
 		if (t == MAP_FAILED) {
 			um_log("dax: no memory for the window's slot table (%s): DAX off", strerror(errno));
 			return;
@@ -258,8 +280,9 @@ int64_t um_dax_map_fd(int fd, uint64_t off, uint64_t size, uint64_t *pa)
 	for (struct dax_ext *x = *ih; x; x = x->inext)
 		if (x->dev == st.st_dev && x->ino == st.st_ino && x->ctime_ns == ctime_ns && x->foff == off && x->size == size) {
 			x->refs++;
-			*pa = x->pa;
+			const uint64_t xpa = x->pa;
 			pthread_mutex_unlock(&g_lk);
+			*pa = xpa;              /* kernel memory: never written under g_lk (inproc: its fault path, um_dax_fault, takes it) */
 			return 0;
 		}
 	/* first fit; nothing below g_scan is free */
@@ -287,7 +310,8 @@ int64_t um_dax_map_fd(int fd, uint64_t off, uint64_t size, uint64_t *pa)
 		pthread_mutex_unlock(&g_lk);
 		return um_err(e);
 	}
-	if (mmap(g_va + (at - g_pa), size, PROT_READ, MAP_SHARED | MAP_FIXED, nfd, (off_t)off) == MAP_FAILED) {
+	/* inproc: every process, this one too, maps an extent when it touches it (um_dax_fault) */
+	if (!um_ip_on && mmap(g_va + (at - g_pa), size, PROT_READ, MAP_SHARED | MAP_FIXED, nfd, (off_t)off) == MAP_FAILED) {
 		int e = errno;
 		free(x);
 		close(nfd);
@@ -338,7 +362,42 @@ int64_t um_dax_unmap(uint64_t pa, uint64_t size)
 			pthread_mutex_unlock(&g_lk);
 			return -UM_DARWIN_EINVAL;
 		}
-		if (--x->refs == 0) {
+		if (--x->refs == 0 && um_ip_on) {
+			/* the extent keeps its place (refs 0: nobody finds it, its slots stay taken) until no process has it
+			   mapped; not under g_lk, which their fault path takes (klk first, then g_lk) */
+			ihash_del(x);
+			const uint64_t v = (uint64_t)(uintptr_t)g_va + (x->pa - g_pa), xs = x->size;
+			pthread_mutex_unlock(&g_lk);
+			um_ip_klock();
+			const int bad = mmap((void *)(uintptr_t)v, xs, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE,
+			                     -1, 0) == MAP_FAILED ? errno : 0;
+			um_ip_kunlock();
+			atomic_fetch_add(&g_unmaps, 1);
+			atomic_fetch_sub(&g_bytes, xs);
+			if (bad) {
+				/* the old file is still mapped in this process: a reused slot would read its bytes. Keep the extent for
+				   good (refs 0, fd open: nobody frees it, nobody gets its slots), as g_dead in normal mode */
+				pthread_mutex_lock(&g_lk);
+				const uint64_t k = ++g_ip_kept;
+				pthread_mutex_unlock(&g_lk);
+				if (!(k & (k - 1)))
+					um_log("dax: inproc: a released extent could not be unmapped (%s): %llu kept out of use for good",
+					       strerror(bad), (unsigned long long)k);
+				return 0;
+			}
+			um_ip_zap(v, xs);       /* every other process drops it, and we wait */
+			pthread_mutex_lock(&g_lk);
+			/* x is still listed and still x: only retry_dead_locked frees a refs-0 extent, and only one with fd -1. Its
+			   slot is freed and g_scan moves back only now, after every process dropped it (ext_free reads the
+			   neighbours afresh under g_lk) */
+			close(x->fd);
+			x->fd = -1;
+			g_ext_n--;
+			ext_free(x);
+			pthread_mutex_unlock(&g_lk);
+			return 0;
+		}
+		if (x->refs == 0) {
 			ihash_del(x);
 			int bad = slot_back(x->pa, x->size, x->alloc) ? errno : 0;
 			close(x->fd);
@@ -377,11 +436,41 @@ int um_dax_lookup(uint64_t pa, uint64_t len, struct um_dax_ref *r)
 		r->id = x->id;
 		r->fd = x->fd;
 		r->foff = x->foff + (pa - x->pa);
+		r->xoff = pa - x->pa;
 		r->len = x->size - (pa - x->pa);
 		rc = 0;
 	}
 	pthread_mutex_unlock(&g_lk);
 	return rc;
+}
+
+/* inproc: this process drops every extent mapping of the window (klk held) */
+void um_dax_drop(void)
+{
+	/* lockcut: a failed drop would leave old files mapped at addresses that are given out again (wrong data) */
+	if (um_ip_on && g_size && mmap(g_va, g_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED)
+		um_host_abort("inproc: dropping the file window failed: stale file mappings would stay");
+}
+
+/* inproc, klk held: a first touch of an extent through the RAM window in this process maps all of it. 1 = done */
+int um_dax_fault(uint64_t addr)
+{
+	const uint64_t w = (uint64_t)(uintptr_t)g_va;
+	struct um_dax_ref r;
+	if (!um_ip_on || !g_size || addr < w || addr >= w + g_size)
+		return 0;
+	const uint64_t pa = g_pa + ((addr - w) & ~(g_hpage - 1));
+	if (um_dax_lookup(pa, g_hpage, &r))
+		return 0;
+	const uint64_t o = r.xoff;
+	/* marked, then looked up again: a release after the mark finds this process, one before it is seen here */
+	um_ip_dax_see(w + (pa - g_pa) - o, r.len + o);
+	if (um_dax_lookup(pa, g_hpage, &r) || r.xoff != o)
+		return 0;
+	if (um_ip_kmmap(w + (pa - g_pa) - o, r.len + o, PROT_READ, r.fd, r.foff - o))
+		return 0;
+	um_ip_hot(addr);
+	return 1;
 }
 
 /* P-DX3: [pa, pa+len) -> the extents it runs through, in order, each one starting where the one before ends (the host
@@ -429,8 +518,13 @@ int64_t um_dax_map_at(void *va, uint64_t pa, uint64_t size, int prot)
 		if (um_dax_lookup(pa, g_hpage, &r))
 			return -UM_DARWIN_EINVAL;
 		uint64_t n = r.len < size ? r.len : size;
-		if (mmap(v, n, prot & ~PROT_WRITE, MAP_SHARED | MAP_FIXED, r.fd, (off_t)r.foff) == MAP_FAILED)
+		if (um_ip_on) {
+			const int e = um_ip_kmmap((uint64_t)(uintptr_t)v, n, prot & ~PROT_WRITE, r.fd, r.foff);
+			if (e)
+				return um_err(e);
+		} else if (mmap(v, n, prot & ~PROT_WRITE, MAP_SHARED | MAP_FIXED, r.fd, (off_t)r.foff) == MAP_FAILED) {
 			return um_err(errno);
+		}
 		v += n;
 		pa += n;
 		size -= n;

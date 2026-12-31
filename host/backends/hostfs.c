@@ -1,7 +1,8 @@
 /*
  * xnu-um hostfs: host-directory filesystem backend (Linux host side).
  *
- * - Handles are O_PATH file descriptors plus cached identity (dev, ino, host type).
+ * - Handles are O_PATH file descriptors plus cached identity (dev, ino, host type). A regular file's handle
+ *   becomes its data fd once it has one and no op holds it (P-FD2, hnode_settle): one host fd per open file.
  * - Every guest lookup is ONE path component resolved relative to a directory handle with
  *   openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS [| RESOLVE_NO_XDEV]) and
  *   O_NOFOLLOW, so the host never follows a guest symlink; XNU's namei resolves symlinks itself
@@ -37,9 +38,33 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "runtime/inproc.h"
 #include "hostfs.h"
 #include "hostfs_darwin.h"
 #include "hostfs_internal.h"
+
+#ifdef UM_EFSAY
+/* test builds: a Linux call that did not find its buffer mapped. No addresses are printed */
+extern void um_log(const char *fmt, ...);
+static ssize_t ef_say(const char *what, ssize_t r, size_t want, int fd, uint64_t off)
+{
+	static _Atomic uint64_t calls, bad, part;
+	const int e = errno;
+	struct stat st;
+	const uint64_t c = atomic_fetch_add(&calls, 1) + 1;
+	if (r < 0 && e == EFAULT)
+		um_log("hostfs: @@EF %s of %zu bytes: EFAULT, number %llu in %llu calls", what, want, (unsigned long long)atomic_fetch_add(&bad, 1) + 1, (unsigned long long)c);
+	else if (fd >= 0 && r > 0 && (size_t)r < want && !fstat(fd, &st) && S_ISREG(st.st_mode) && (what[0] == 'w' || off + (uint64_t)r < (uint64_t)st.st_size))
+		um_log("hostfs: @@EF %s of %zu bytes: only %zd, not at the end of the file, number %llu in %llu calls", what, want, r,
+		       (unsigned long long)atomic_fetch_add(&part, 1) + 1, (unsigned long long)c);
+	if (c % 20000 == 0)
+		um_log("hostfs: @@EF after %llu calls: EFAULT %llu, short %llu", (unsigned long long)c, (unsigned long long)atomic_load(&bad), (unsigned long long)atomic_load(&part));
+	errno = e;
+	return r;
+}
+#else
+#define ef_say(what, r, want, fd, off) (r)
+#endif
 
 #ifndef SYS_openat2
 #define SYS_openat2 437
@@ -98,14 +123,14 @@ trace_lookup_flush(void)
 }
 
 /*
- * Pre-size the process fd table once (XNU_UM_HOSTFS_FDTABLE=<slots>, default 32768, 0 = off). Every vnode holds an
+ * Pre-size the process fd table once (XNU_UM_HOSTFS_FDTABLE=<slots>, default 32768, in-process mode 65536, 0 = off). Every vnode holds an
  * O_PATH fd, so a boot grows the table through 128, 256, ..., 16384 slots. In a multithreaded process each Linux
  * expand_fdtable() waits for an RCU grace period (synchronize_rcu), and the lookup that triggers it stalls for
  * that long: 74-117 ms at each power of two on this host, 7 stalls (~0.65 s) before the shell on a text boot.
  * Opening one fd at slot N-1 and closing it grows the table once; a table never shrinks, and fork copies only up to
  * the highest open fd. Costs about 8 bytes of kernel memory per slot (256 KiB at 32768). It runs from a constructor,
  * before main() starts any thread, so this one expansion needs no grace period either (from hostfs_export_add it
- * took 90 ms: the host is multithreaded by then). hostfs_export_add calls it again as a fallback (a no-op once done).
+ * took 90 ms: the host is multithreaded by then). In-process mode: a desktop has 42,000 descriptors, and all guest processes share this table. hostfs_export_add calls it again as a fallback (a no-op once done).
  */
 static uint64_t mono_ns(void);
 
@@ -114,7 +139,8 @@ fdtable_presize(void)
 {
 	static int done;
 	const char *s = getenv("XNU_UM_HOSTFS_FDTABLE");
-	long want = s ? strtol(s, NULL, 0) : 32768;
+	const char *ip = getenv("XNU_UM_INPROC");       /* as um_ip_init: um_ip_on is not set yet */
+	long want = s ? strtol(s, NULL, 0) : ip && *ip == '1' ? 65536 : 32768;
 	struct rlimit rl;
 	int fd, hi;
 	uint64_t t0;
@@ -137,6 +163,8 @@ fdtable_presize(void)
 	hi = fcntl(fd, F_DUPFD_CLOEXEC, (int)(want - 1));
 	if (hi >= 0) {
 		close(hi);
+	} else {
+		fprintf(stderr, "hostfs: fd table not pre-sized to %ld slots: errno %d\n", want, errno);
 	}
 	close(fd);
 	if (getenv("XNU_UM_HOSTFS_FDTABLE_LOG")) {
@@ -261,7 +289,9 @@ hostfs_fd_refusals(void)
 
 struct hnode {
 	int      refs;             /* 1 for "open" + 1 per in-flight op */
-	int      fd;               /* O_PATH (or a real fd for files we created; or fd_rd) */
+	int      fd;               /* O_PATH (or a real fd for files we created; or fd_rd; or fd_io) */
+	int      fd_io;            /* P-FD2, regular files: fd is the data fd, 1 O_RDONLY, 2 O_RDWR (0: it is not) */
+	int      closed;           /* hostfs_close took the "open" reference (under g_tab_lock) */
 	int      fd_rd;            /* fd is an O_RDONLY directory fd (lookup with UM_HFS_LOOKUP_DIRHINT): it is also
 	                              the listing fd (no iofd) and xattrs are read through it, not /proc/self/fd */
 	int      iofd;             /* real fd for data / getdents, -1 until needed */
@@ -408,13 +438,50 @@ hget(um_hfd_t h)
 	return n;
 }
 
+/*
+ * P-FD2: called under g_tab_lock when only the "open" reference is left, so no op holds the node and none can start
+ * (hget takes the same lock). A regular file's data fd becomes its handle fd and the old handle (the O_PATH fd, or
+ * the read-only data fd after a write opened a read-write one) is closed, and so is a retired read-only fd: one host
+ * fd per open file instead of two or three. Any fd of the file serves as the handle: for a regular file the rest of
+ * this file uses n->fd only through /proc/self/fd paths, AT_EMPTY_PATH calls and statx, which work the same on an
+ * O_PATH fd and on an opened one (an open through /proc/self/fd checks the file's permissions, never the fd's mode,
+ * and works on an unlinked or renamed file). DAX dups share the open file, so they are unaffected. hostfs has no
+ * POSIX record locks that a close could drop. Returns the number of fds in out[] the caller closes after unlocking.
+ */
+static int
+hnode_settle(struct hnode *n, int out[2])
+{
+	int k = 0;
+	if (n->retired_fd >= 0) {
+		out[k++] = n->retired_fd;
+		n->retired_fd = -1;
+	}
+	if (n->iofd >= 0 && S_ISREG(n->hmode)) {
+		out[k++] = n->fd;
+		n->fd = n->iofd;
+		n->fd_io = n->iofd_rw ? 2 : 1;
+		n->iofd = -1;
+		n->iofd_rw = 0;
+	}
+	return k;
+}
+
 static void
 hput(struct hnode *n)
 {
-	int last;
+	int last, k = 0, cl[2];
 	pthread_mutex_lock(&g_tab_lock);
 	last = (--n->refs == 0);
+	if (n->refs == 1 && !n->closed && (n->retired_fd >= 0 || (n->iofd >= 0 && S_ISREG(n->hmode)))) {
+		k = hnode_settle(n, cl);
+	}
 	pthread_mutex_unlock(&g_tab_lock);
+	if (k) {
+		for (int i = 0; i < k; i++) {
+			close(cl[i]);
+		}
+		hfd_drop(k);
+	}
 	if (last) {
 		hnode_free(n);
 	}
@@ -435,6 +502,7 @@ hostfs_close(um_hfd_t h)
 		n = g_tab[idx - 1];
 		g_tab[idx - 1] = NULL;
 		g_open--;
+		n->closed = 1;
 		last = (--n->refs == 0);
 	}
 	pthread_mutex_unlock(&g_tab_lock);
@@ -795,6 +863,11 @@ get_iofd(struct hnode *n, int want_rw)
 	pthread_mutex_lock(&n->lk);
 	if (n->iofd >= 0 && (!want_rw || n->iofd_rw)) {
 		fd = n->iofd;
+		pthread_mutex_unlock(&n->lk);
+		return fd;
+	}
+	if (n->fd_io && (!want_rw || n->fd_io == 2)) {
+		fd = n->fd;                 /* P-FD2: the handle is the data fd (hnode_settle) */
 		pthread_mutex_unlock(&n->lk);
 		return fd;
 	}
@@ -2111,7 +2184,7 @@ hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 		int iofd = -1;
 		if (S_ISREG(n->hmode)) {
 			pthread_mutex_lock(&n->lk);
-			iofd = n->iofd;
+			iofd = n->iofd >= 0 ? n->iofd : n->fd_io ? n->fd : -1;
 			pthread_mutex_unlock(&n->lk);
 		}
 		if (xstatx(n->fd, &st) < 0) {
@@ -2220,7 +2293,7 @@ hostfs_read(um_hfd_t f, uint64_t off, void *buf, uint64_t len)
 	}
 	while (done < len) {
 		size_t chunk = (len - done) > (1u << 30) ? (1u << 30) : (size_t)(len - done);
-		ssize_t r = HFS_TEST_PREAD(fd, (char *)buf + done, chunk, (off_t)(off + done));
+		ssize_t r = ef_say("read", HFS_TEST_PREAD(fd, um_ip_touch_w((char *)buf + done, chunk), chunk, (off_t)(off + done)), chunk, fd, off + done);
 		if (r < 0) {
 			if (errno == EINTR) {
 				continue;
@@ -2259,7 +2332,7 @@ hostfs_write(um_hfd_t f, uint64_t off, const void *buf, uint64_t len)
 	}
 	while (done < len) {
 		size_t chunk = (len - done) > (1u << 30) ? (1u << 30) : (size_t)(len - done);
-		ssize_t r = pwrite(fd, (const char *)buf + done, chunk, (off_t)(off + done));
+		ssize_t r = ef_say("write", pwrite(fd, um_ip_touch((const char *)buf + done, chunk), chunk, (off_t)(off + done)), chunk, fd, off + done);
 		if (r < 0) {
 			if (errno == EINTR) {
 				continue;
@@ -2389,17 +2462,11 @@ hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, cons
 		}
 		rr = handle_new(fd, n->exp, st.stx_mode, makedev(st.stx_dev_major, st.stx_dev_minor), st.stx_ino, 1, 0, out);
 		if (rr == 0 && fmt == D_S_IFREG) {
-			/* the creating fd is O_RDWR: reuse it for data I/O */
+			/* the creating fd is O_RDWR: it is also the data fd (P-FD2; it was a dup of it, a second fd) */
 			struct hnode *c = hget(*out);
 			if (c) {
 				pthread_mutex_lock(&c->lk);
-				if (hfd_take() == 0) {           /* at the cap: no iofd now, get_iofd opens one later */
-					c->iofd = dup(c->fd);
-					if (c->iofd < 0) {
-						hfd_drop(1);
-					}
-				}
-				c->iofd_rw = c->iofd >= 0;
+				c->fd_io = 2;
 				pthread_mutex_unlock(&c->lk);
 				hput(c);
 			}
@@ -2651,7 +2718,7 @@ hostfs_readlink(um_hfd_t f, char *buf, uint64_t len)
 	if (!S_ISLNK(n->hmode)) {
 		RET(n, -D_EINVAL);
 	}
-	r = readlinkat(n->fd, "", buf, len > SSIZE_MAX ? SSIZE_MAX : (size_t)len);
+	r = ef_say("link read", readlinkat(n->fd, "", um_ip_touch_w(buf, (size_t)len), len > SSIZE_MAX ? SSIZE_MAX : (size_t)len), (size_t)len, -1, 0);
 	RET(n, r < 0 ? derr(errno) : (int64_t)r);
 }
 
@@ -3098,7 +3165,7 @@ xa_get_pp(struct hexport *e, const char *pp, const char *name, void *buf, uint64
 	    (rr = xa_name(HOSTFS_XA_SIDECAR, name, rn, sizeof(rn))) < 0) {
 		return rr;
 	}
-	r = getxattr(pp, xn, buf, (buf && len) ? (size_t)len : 0);
+	r = ef_say("attribute read", getxattr(pp, xn, um_ip_touch_w(buf, (size_t)len), (buf && len) ? (size_t)len : 0), (size_t)len, -1, 0);
 	if (r >= 0) {
 		return r;
 	}
@@ -3129,7 +3196,7 @@ xa_get_pp(struct hexport *e, const char *pp, const char *name, void *buf, uint64
 			uint64_t done = 0;
 			int er = 0;
 			while (done < (uint64_t)st.st_size) {
-				ssize_t k = pread(sfd, (char *)buf + done, (size_t)st.st_size - done, (off_t)done);
+				ssize_t k = pread(sfd, um_ip_touch_w((char *)buf + done, (size_t)st.st_size - done), (size_t)st.st_size - done, (off_t)done);
 				if (k <= 0) {
 					er = k < 0 ? errno : 0;
 					break;
@@ -3202,7 +3269,7 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 	}
 	rr = -1;
 	if (len <= e->o.xattr_inline_max) {
-		rr = setxattr(pp, xn, len ? buf : "", (size_t)len, 0);
+		rr = setxattr(pp, xn, len ? um_ip_touch(buf, (size_t)len) : "", (size_t)len, 0);
 		if (rr < 0 && errno != E2BIG && errno != ENOSPC && errno != ERANGE) {
 			int er = errno;
 			pthread_mutex_unlock(&g_xattr_lock);
@@ -3224,7 +3291,8 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 			pthread_mutex_unlock(&g_xattr_lock);
 			RET(n, derr(-s));
 		}
-		if (getrandom(rnd, sizeof(rnd), 0) != (ssize_t)sizeof(rnd)) {
+		/* the system call: glibc's vdso path keeps its state behind a private lock, in memory only one process has */
+		if (syscall(SYS_getrandom, rnd, sizeof(rnd), 0) != (long)sizeof(rnd)) {
 			pthread_mutex_unlock(&g_xattr_lock);
 			RET(n, -D_EIO);
 		}
@@ -3238,7 +3306,7 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 			RET(n, derr(er));
 		}
 		while (done < len) {
-			ssize_t k = pwrite(sfd, (const char *)buf + done, (size_t)(len - done), (off_t)done);
+			ssize_t k = pwrite(sfd, um_ip_touch((const char *)buf + done, (size_t)(len - done)), (size_t)(len - done), (off_t)done);
 			if (k < 0) {
 				int er = errno;
 				close(sfd);
@@ -3477,6 +3545,45 @@ hostfs_dup_rdfd(um_hfd_t f)
 		RET(n, derr(-fd));
 	}
 	fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+	RET(n, fd < 0 ? derr(errno) : fd);
+}
+
+/* fs_open (hostops_b.h), for reading: a newly opened fd, not a dup of the node's own. That one may be from before a copy-up, and overlayfs maps the
+   real file an fd was opened on, although it reads the new one (lockcut, F1) */
+int64_t
+hostfs_new_rdfd(um_hfd_t f)
+{
+	char pp[40];
+	int fd, hi;
+	GET(n, f);
+	if (!S_ISREG(n->hmode)) {
+		RET(n, -D_ENOTSUP);
+	}
+	procpath(n->fd, pp);
+	fd = open(pp, O_RDONLY | O_CLOEXEC | O_NOCTTY);
+	if (fd < 0) {
+		RET(n, derr(errno));
+	}
+	hi = fcntl(fd, F_DUPFD_CLOEXEC, 64);
+	const int64_t r = hi < 0 ? derr(errno) : hi;
+	close(fd);
+	RET(n, r);
+}
+
+/* fs_open (hostops_b.h): the same for reading and writing. On an overlay root the first such open copies the file up */
+int64_t
+hostfs_dup_rwfd(um_hfd_t f)
+{
+	int fd;
+	GET(n, f);
+	if (!S_ISREG(n->hmode)) {
+		RET(n, -D_ENOTSUP);
+	}
+	fd = get_iofd(n, 1);
+	if (fd < 0) {
+		RET(n, derr(-fd));
+	}
+	fd = fcntl(fd, F_DUPFD_CLOEXEC, 64);
 	RET(n, fd < 0 ? derr(errno) : fd);
 }
 

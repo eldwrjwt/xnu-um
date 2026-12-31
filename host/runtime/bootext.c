@@ -10,6 +10,11 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include "runtime_int.h"
+#include <um/hostops_b.h>
+/* cpu.c; weak: unit tests link bootext.c without it (no slots) */
+extern uint32_t um_slots_n(void) __attribute__((weak));
+extern uint32_t um_slots_allow(void) __attribute__((weak));
+extern const struct um_slot_ops *um_slots_ops(void) __attribute__((weak));
 #include <string.h>
 
 static int is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
@@ -29,9 +34,7 @@ static int has_key(const char *t, size_t used, const char *w, size_t klen)
 int um_boot_ext_build(struct um_boot_ext *e, const struct um_boot_ext_src *s, unsigned *dropped)
 {
 	memset(e, 0, sizeof(*e));
-	/* the base only: this host has no shape B slots, so nslots/allow_cpus/slot_ops are not offered
-	   (UM_BOOTEXT_SLOTS_SIZE once the host implements struct um_slot_ops) */
-	e->size = UM_BOOTEXT_BASE_SIZE;
+	e->size = UM_BOOTEXT_BASE_SIZE;   /* P-SB0: the slot fields only when shape B is on */
 	e->kext_info = s->kext_info;
 	if (s->dax_size) {
 		e->dax_base = s->dax_base;
@@ -83,6 +86,7 @@ int um_boot_ext_build(struct um_boot_ext *e, const struct um_boot_ext_src *s, un
 	return (int)n;
 }
 
+/* P-SB0 (shape B B0, XNU_UM_SHAPE_B=1): the slot fields after the base; off, size stays UM_BOOTEXT_BASE_SIZE */
 static struct um_boot_ext g_ext;
 
 /* host/skas/um_skas.h; weak: hosts and tests linked without the engine (aarch64 too) never set the bit */
@@ -94,6 +98,12 @@ int um_boot_ext_init(const struct um_boot_ext_src *s)
 {
 	unsigned drop = 0;
 	int n = um_boot_ext_build(&g_ext, s, &drop);
+	if (um_slots_n && um_slots_n()) {
+		g_ext.nslots = um_slots_n();
+		g_ext.allow_cpus = um_slots_allow();
+		g_ext.slot_ops = um_slots_ops();
+		g_ext.size = UM_BOOTEXT_SLOTS_SIZE;
+	}
 #if defined(UM_BOOTEXT_AS_ADDITIVE) && defined(__x86_64__)
 	/* P-AS1b: the x86_64 skas as_batch masks every op with UM_AS_OP_MASK before validating it, so it accepts
 	   UM_AS_OP_ADDITIVE (whether it uses it depends on XNU_UM_AS_DEFER) */
@@ -101,8 +111,7 @@ int um_boot_ext_init(const struct um_boot_ext_src *s)
 #endif
 #ifdef UM_BOOTEXT_STUB_GONE
 	/* P-ZG2: only the backend that runs the uthreads can promise it; the x86_64 skas engine does (um_skas.h).
-	   NOTE: a build with an in-process uthread backend must not set this bit until that backend's teardown abort
-	   (inproc) is in the same build: the kernel cannot tell the backends apart and trusts the bit for both. */
+	   The in-process backend keeps it too in this build: ip_down_check in skas_x86_64.c. */
 	if (um_skas_stub_gone && um_skas_stub_gone()) {
 		g_ext.flags |= UM_BOOTEXT_STUB_GONE;
 		um_log("boot_ext: STUB_GONE set (no thread of a task reported dead or destroyed can run user code)");

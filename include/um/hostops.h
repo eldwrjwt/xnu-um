@@ -226,6 +226,35 @@ _Static_assert(__builtin_offsetof(struct um_boot_ext, nslots) == 1152 &&
                                         VM. Absent: a dead task may still write pages XNU has freed, and the kernel
                                         re-punches marked pages (um_zero_mode 1). */
 
+/* P-PCI1 (gpu, 2026-12-29): one generic PCI slot, as pci_slot_info reports it. Fields are only ever appended: the kernel
+   reads a field only below out->size. The kernel sets out->size to its buffer size before the call; the host fills
+   at most that many bytes and sets out->size to what it filled. Addresses are guest-physical. The host backs [memfd_pa, memfd_pa + memfd_len) with
+   the device process's own memfd (never guest RAM), as an ordinary mirrorable phys range like the DAX window. The
+   register windows are the BARs flagged UM_PCI_BAR_TRAP: no host page, every access goes through pci_mmio. */
+#define UM_PCI_BARS        6u
+#define UM_PCI_MAX_VECTORS 64u      /* one bit each in pci_msi_take's mask */
+#define UM_PCI_BAR_TRAP    1u       /* registers: kernel accesses trap to pci_mmio; user mappings get EXC_BAD_ACCESS */
+#define UM_PCI_BAR_MEMORY  2u       /* backed by the device's memfd at memfd_pa */
+#define UM_PCI_BAR_PREF    4u       /* prefetchable */
+#define UM_PCI_BAR_64      8u       /* a 64-bit BAR (may lie above 4 GiB) */
+#define UM_PCI_BAR_WAIT    16u      /* every write waits for the device's acknowledgement (BAR0) */
+struct um_pci_slot_info {
+	uint32_t size;                   /* in: the kernel's buffer size; out: bytes the host filled */
+	uint32_t flags;                  /* 0 */
+	uint64_t mem32_base, mem32_len;  /* the bridge's memory window, below 4 GiB */
+	uint64_t pref_base, pref_len;    /* the bridge's prefetchable window, below 16 TiB; it may lie above 4 GiB */
+	uint64_t memfd_pa, memfd_len;    /* the memfd-backed BAR's window (inside pref), 0/0 for none */
+	uint32_t irq_line;               /* UM_IRQ_DEVICE + n */
+	uint32_t vectors;                /* MSI-X vectors, <= UM_PCI_MAX_VECTORS; 0 = one plain MSI vector */
+	uint16_t vendor, device;
+	uint32_t class_rev;              /* class << 8 | revision */
+	uint64_t bar_size[UM_PCI_BARS];  /* 0 = no BAR */
+	uint32_t bar_flags[UM_PCI_BARS]; /* UM_PCI_BAR_* */
+};
+#ifndef __cplusplus
+_Static_assert(sizeof(struct um_pci_slot_info) == 144, "um_pci_slot_info has no padding");
+#endif
+
 /* ---------- the table ---------- */
 struct um_hostops {
 	uint32_t version, size;        /* UM_HOSTOPS_VERSION, sizeof(struct um_hostops) */
@@ -402,8 +431,17 @@ struct um_hostops {
 	   (entry gone, EXDEV under RESOLVE_NO_XDEV, ...) attr_err holds the negative Darwin errno and attr is zero.
 	   "." and ".." carry attr_err = -EINVAL (callers that need them use hfs_lookup). Returns bytes, 0 at the end. */
 	int64_t (*hfs_readdirplus)(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len);
-	uint64_t reserved[1];
-	/* ===== Appended ops (after reserved[]): the struct grows. RULE: every op from here on is optional on both sides.
+	/* --- v6 extension (P-M12, coordinator 2026-12-29): the last reserved[] slot; version and size unchanged. NULL
+	   (older hosts leave it zero) = the host only knows set_kfault_entry. --- */
+	/* Like set_kfault_entry, but kfault also gets the faulting context's register file (struct um_uregs GPR part;
+	   xsave_size = 0) and may change it. Only the fields before xsave[] (arm64: before v[]) exist: never touch
+	   later fields or copy the whole struct. x86_64: a changed rsp is refused (crash path). regs points into the saved state on the interrupted
+	   kernel stack and stays valid until kfault returns, also across a block / context switch inside kfault.
+	   Return 0 = resume with *regs: an unchanged regs retries the faulting instruction. Nonzero = fatal (crash dump),
+	   as before. When both entries are registered the host calls only this one, in-process mode included. Same
+	   context rules as set_kfault_entry. */
+	void    (*set_kfault_entry_regs)(int (*kfault)(uint32_t cpu, uint64_t addr, uint32_t access, struct um_uregs *regs));
+	/* ===== Appended ops (after reserved[], now used up): the struct grows. RULE: every op from here on is optional on both sides.
 	   The kernel reads them only through um_hostop_sz(field), which is NULL when the field lies beyond ops->size; neither
 	   side may require size >= sizeof(struct um_hostops) (minimum = offsetof(first appended op)). ===== */
 	/* --- P-PERF5 (b) (coordinator 2026-12-23; optional: NULL, or ops->size too small = absent). Shared slid shared-region
@@ -482,7 +520,55 @@ struct um_hostops {
 	   files read and no host swap -> 0; else -UM_DARWIN_EIO. Evaluated once at host start (known limit: swap
 	   turned on later is not noticed; the effect is uncharged pages, no data loss). O(1), never blocks. --- */
 	int64_t (*nat_swap_state)(void);
+	/* --- P-PCI1 (gpu, 2026-12-29; lockcut rev 3; optional: NULL, or ops->size too small, = no slot; an empty slot
+	   changes nothing in the boot layout or any fault path). A generic PCI slot backed by a separate device process
+	   over a SOCK_SEQPACKET socket (no TCP, no listening socket); the device never gets guest RAM. --- */
+	/* Fills *out for slot (0-based). 0, or -ENOENT (Darwin errno, as every op) for no such slot (the bridge then publishes nothing).
+	   Never blocks. */
+	int64_t (*pci_slot_info)(uint32_t slot, struct um_pci_slot_info *out);
+	/* One register access to a UM_PCI_BAR_TRAP BAR: size 1, 2, 4 or 8, off aligned to size and inside the BAR. A read
+	   fills *val; a write to a UM_PCI_BAR_WAIT BAR waits for the device's acknowledgement, other writes are posted
+	   but never dropped on a live slot. Accesses take turns in arrival
+	   order. From the moment an access has its turn it has one absolute deadline (EINTR does not restart it) covering
+	   the send and the answer: 250 ms by default, the host option limit_ms, fixed for the boot. Waiting for the turn
+	   has no deadline of its own; it ends when the slot dies. The host refuses a slot with vCPUs * limit > 2000 ms
+	   (arm64 XNU panics after about 2.3 s with interrupts masked; x86_64 lock timeouts are 4 s or more). Past it, or on a closed
+	   socket, a malformed message or an exited device, the slot is dead for the boot: this access and every later one
+	   read all-ones for its size and drop writes, and the host logs one line. The host kills and reaps the device on
+	   a host thread, never on the calling vCPU. Returns 0, or -ENXIO (dead slot; *val all-ones for a read).
+	   Callable with kernel interrupts off and spin locks held (it stops the vCPU for its turn wait plus at most the limit). Before the send
+	   the host issues a full fence, so the vCPU's earlier stores (BAR2 among them) reach the device first. Accesses
+	   of one slot reach the device in the order they were made. */
+	int64_t (*pci_mmio)(uint32_t slot, uint32_t bar, uint64_t off, uint32_t size, uint64_t *val, uint32_t write);
+	/* The slot's raised MSI/MSI-X vectors since the last take, cleared in the same step: one atomic exchange of the
+	   host's per-slot mask, never a message to the device. The host sets a vector's bit before it kicks irq_line, so
+	   a vector raised after a take brings its own interrupt; repeats before a take merge. The kernel takes once per
+	   interrupt on irq_line, and once right after it registers the line's handler (a kick before that is dropped).
+	   Never blocks; callable with interrupts off. */
+	uint64_t (*pci_msi_take)(uint32_t slot);
 };
+/* Appended ops never move: a kernel and a host built from different headers must agree on every slot. */
+#ifndef __cplusplus
+_Static_assert(__builtin_offsetof(struct um_hostops, slide_share) == 536, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, slide_share_commit) == 544, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, hfs_setattr2) == 552, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, hfs_write2) == 560, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, hfs_readdirplusx) == 568, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, hfs_fsync2) == 576, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, nat_alloc) == 584, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, nat_free) == 592, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, nat_mincore) == 600, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, as_batch2) == 608, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, cpu_wake) == 616, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, lock_park) == 624, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, nat_resident) == 632, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, nat_swap_state) == 640, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, pci_slot_info) == 648, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, pci_mmio) == 656, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, pci_msi_take) == 664, "hostops slot moved");
+#endif
+#define UM_HOSTOPS_PCI_SLOT 1u      /* struct um_hostops has pci_slot_info / pci_mmio / pci_msi_take (P-PCI1) */
+#define UM_HOSTOPS_KFAULT_REGS 1u   /* struct um_hostops has set_kfault_entry_regs (P-M12) */
 #define UM_HOSTOPS_LOCK_PARK 1u     /* struct um_hostops has lock_park (P-PVL H2) */
 #define UM_HOSTOPS_CPU_WAKE 1u      /* struct um_hostops has cpu_wake (P-PVL H1) */
 #define UM_HOSTOPS_NATIVE 1u        /* struct um_hostops has nat_alloc / nat_free / nat_mincore (P-G1) */
