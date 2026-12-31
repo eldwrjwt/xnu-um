@@ -310,7 +310,7 @@ uint64_t mem_shortened(void) { return g_shortened; }
 
 /* How much of [lo, lo + n) a free passes on: free_end() in place.c. Asked once, before the lists change; lists and call then use the answer.
  * Asked also when the list says that the last block is all the program's own: the kernel can have put other memory there since, on a way that is not
- * seen here (B19, two programs ended by the guard). Such a block is taken off the list. */
+ * seen here, and the kernel's guard ends a program that frees over a hole. Such a block is taken off the list. */
 static bool stale(uint64_t last)
 {
 	pthread_rwlock_rdlock(&g_lock);
