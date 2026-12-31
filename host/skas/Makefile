@@ -5,11 +5,12 @@ ARCH  ?= $(shell uname -m)
 BUILD ?= $(CURDIR)/build/$(ARCH)
 CC    ?= cc
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -fPIC -pthread
+CFLAGS += -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -fPIC -pthread -I../../include -I.. -I../runtime
 LIB = $(BUILD)/libumskas.a
 
 ifeq ($(ARCH),x86_64)
-SRCS = x86_64/skas_x86_64.c
+# alone.c: stand-ins for the rest of the host; module.mk does not name it, so it never gets into xnu-um
+SRCS = x86_64/skas_x86_64.c alone.c
 ASMS = x86_64/stub.S
 else
 $(error SKAS backend for $(ARCH) is not implemented yet (see arm64/NOTES.md))
