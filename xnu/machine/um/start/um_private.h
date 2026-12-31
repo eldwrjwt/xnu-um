@@ -113,9 +113,10 @@ uint64_t um_pmap_user_pa(struct pmap *pmap, uint64_t va, uint32_t access);
 /* kernel VA of physical address (physmap) (driver KPI, above) */
 void    *um_phystokv(uint64_t pa);
 /*
- * P-G6.1 / P-G8 GPU memory (x86_64/um_gpumem.c): runs of the host's GPU window (its own memfd, never guest RAM;
- * the Metal helper sees only that memfd). Pages read as zero when allocated; free punches them on the host.
- *   um_gpumem_alloc: size rounded up to pages; align 0 or a power of two >= PAGE_SIZE (UMGPU: 2 MiB).
+ * P-G6.1 / P-G8 GPU memory (um_gpumem.c): runs of the host's GPU window (its own memfd, never guest RAM). The kernel's
+ * GPU driver that used it was removed on 31 Dec 2026; only um_copypv_selftest calls it now.
+ * Pages read as zero when allocated; free punches them on the host.
+ *   um_gpumem_alloc: size rounded up to pages; align 0 or a power of two >= PAGE_SIZE.
  *     KERN_SUCCESS (*pa set), KERN_RESOURCE_SHORTAGE, KERN_INVALID_ARGUMENT, KERN_NOT_SUPPORTED (no window).
  *   um_gpumem_free: exactly a run (or part of one) that was allocated; panics on anything else.
  *   Both may block (mutex): thread context only. Kernel access through um_phystokv(pa); user mappings via pmap

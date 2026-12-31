@@ -1,18 +1,19 @@
 /*
  * xnu-um x86_64: the GPU memory window allocator (P-G6.1 / P-G8, include/um/PROPOSALS.md).
  *
- * The host gives the GPU path its own memfd behind its own guest-physical window, after the slide window:
- * boot_ext.gpu_base / gpu_size (P-BI1, UM_BOOTEXT_HAVE_GPU), the kernel-allocatable part only. The sandboxed Metal
- * helper gets that memfd and never the guest RAM memfd. The window is sparse on the host (memory only for pages
- * written) and is mapped linearly in the physmap, so phystokv(pa) works for it.
+ * The host has a memfd of its own behind its own guest-physical window, after the slide window:
+ * boot_ext.gpu_base / gpu_size (P-BI1, UM_BOOTEXT_HAVE_GPU), the kernel-allocatable part only. The part after it is the
+ * host's: the display's shared memory lives there. The window is sparse on the host (memory only for pages written)
+ * and is mapped linearly in the physmap, so phystokv(pa) works for it.
  *
  * Window pages are not vm_page-managed: no vm_page_t, not on any free list, never paged or compressed. User
  * mappings (as_map of window pa) are unmanaged in the pmap (no pv heads, no ref/mod emulation), like device memory
  * that the host can mirror (um_pa_is_mirrorable).
  *
- * KPI for UMGPU (and later the Metal slots), declared in um_private.h:
+ * The GPU driver this allocator was written for was removed on 31 Dec 2026. Its only user now is um_copypv_selftest
+ * (um_copyio.c). Declared in um_private.h:
  *   kern_return_t um_gpumem_alloc(uint64_t size, uint64_t align, uint64_t *pa);
- *       size: bytes, rounded up to pages; align: 0 or a power of two >= PAGE_SIZE (2 MiB for UMGPU chunks).
+ *       size: bytes, rounded up to pages; align: 0 or a power of two >= PAGE_SIZE.
  *       Returns KERN_SUCCESS and *pa, KERN_RESOURCE_SHORTAGE (no run free), KERN_INVALID_ARGUMENT, or
  *       KERN_NOT_SUPPORTED (no window). The pages read as zero (the window starts as one host hole and every free
  *       punches its pages). May block (mutex); not from interrupt context.
