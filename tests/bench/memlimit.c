@@ -6,7 +6,8 @@
  *                      all programs) must fall back each time.
  *   endless THREADS ROUNDS   each round a child takes memory without end with THREADS threads. XNU must end it
  *                      (SIGKILL); a second program works on meanwhile, with memory of its own, and must neither end nor
- *                      see a wrong byte; "used" must fall back.
+ *                      see a wrong byte; "used" must fall back. In the first round programs of the guest's start may
+ *                      still come; so the later rounds are compared with the end of the first.
  *   twice THREADS ROUNDS     endless, and at the moment XNU ends the first child another one starts to take memory as
  *                      fast, while the first one's comes back. Both must be ended, and nothing else: a third program
  *                      with 1 GiB that only waits must find its memory whole at the end.
@@ -199,6 +200,7 @@ static void take(long threads)
 static int endless(long threads, long rounds, int twice)
 {
 	int bad = 0;
+	long base = -1;                         /* used after the first round */
 
 	settle();
 	for (long r = 0; r < rounds; r++) {
@@ -249,8 +251,9 @@ static int endless(long threads, long rounds, int twice)
 			return bad + 1;
 		const long u1 = used_mb(), e1 = figure("machdep.um.hosted_room", " ended:");
 		const long least = figure("machdep.um.hosted_room", " shortlow_mb:");
+		const long most = base >= 0 ? base + 32 : rounds == 1 ? u0 + 32 : __LONG_MAX__;
 		const int f = (st & 0177) != 9 || (s3 & 0177) != 9 || s2 != 0 || g->bad != 0 || before == 0 ||
-		    after == before || u1 > u0 + 32 || (e0 >= 0 && e1 - e0 != 1 + twice) || s4 != 0 ||
+		    after == before || u1 > most || (e0 >= 0 && e1 - e0 != 1 + twice) || s4 != 0 ||
 		    (least >= 0 && least < LEAST_MB);
 
 		if (twice)
@@ -265,6 +268,7 @@ static int endless(long threads, long rounds, int twice)
 		    "used_mb %ld then %ld, least room %ld: %s\n",
 		    r, threads, st, (t1 - t0) / 1000, g->pages / 256, e1 - e0, s2, before, after - before, g->bad,
 		    g->late, u0, u1, least, f ? "FAIL" : "ok");
+		base = base >= 0 ? base : u1;
 		bad += f;
 	}
 	return bad;
