@@ -1,10 +1,10 @@
-xnu-um: register UMHostFS right after vfsinit() (drivers/UMHostFS/INTEGRATION.md option B).
+xnu-um: register UMHostFS right after vfsinit().
 
 Weak reference: an image linked without drivers/UMHostFS (link.sh UM_DRIVERS="") boots without it.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 
---- a/bsd/kern/bsd_init.c	2026-12-21 18:01:58.113114156 +0000
-+++ b/bsd/kern/bsd_init.c	2026-12-21 18:01:58.133114410 +0000
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
 @@ -700,6 +700,15 @@
  	/* Initialize the file systems. */
  	bsd_init_kprintf("calling vfsinit\n");

@@ -5,7 +5,7 @@ size. __kalloc_array_encode_vm() keeps bit 47 from the address, which is 1 for 0
 the um window [0x010000000000, 0x018000000000). Every kalloc array above KHEAP_MAX_SIZE (16 KiB) then decoded as a
 zone array of <page count> bytes: an IPC space growing past 682 names (16 KiB -> 20 KiB table) ran
 ipc_space_rand_freelist(..., 682, 0), whose top = size - 1 wrapped, and wrote far past the table
-(fatal kernel SIGSEGV at _ipc_space_rand_freelist+0x94; machine agent, round 11).
+(fatal kernel SIGSEGV at _ipc_space_rand_freelist+0x94).
 Under XNU_UM the bit is set explicitly; the decoder's sign extension from bit 46 gives the low address back.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 

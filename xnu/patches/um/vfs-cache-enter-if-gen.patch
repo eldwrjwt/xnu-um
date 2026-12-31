@@ -1,6 +1,6 @@
-xnu-um (UMHostFS name-cache guard, k126c): cache_enter_if_gen(dvp, vp, cnp, genp, gen), cache_enter_with_gen
+xnu-um (UMHostFS name-cache guard): cache_enter_if_gen(dvp, vp, cnp, genp, gen), cache_enter_with_gen
 against a file system counter, compared under the name cache lock (covers negative entries, which
-cache_purge_negatives purges without bumping v_nc_generation). Machine agent, 2026-12-26 (coordinator design).
+cache_purge_negatives purges without bumping v_nc_generation).
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/bsd/sys/vnode_internal.h
@@ -23,7 +23,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
 +#if XNU_UM
 +/*
-+ * xnu-um (UMHostFS name-cache guard, k126c): as cache_enter_with_gen, but against a file system's own counter.
++ * xnu-um (UMHostFS name-cache guard): as cache_enter_with_gen, but against a file system's own counter.
 + * Enters only if *genp still equals gen, compared while holding the name cache lock. A file system that bumps
 + * *genp before it takes the name cache lock to purge (cache_purge, cache_purge_negatives) gets either a skipped
 + * enter or an entry its purge removes, never a stale entry that outlives the purge. Unlike v_nc_generation this

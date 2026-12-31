@@ -1,4 +1,4 @@
-xnu-um (P-PERF18): run-ahead window fills for sequential growth of large anonymous mappings, and the COW split of the
+xnu-um: run-ahead window fills for sequential growth of large anonymous mappings, and the COW split of the
 fault watch (XNU_UM).
  - vm_fault.c vm_um_uchunk_ahead(): a 64 KiB zero-fill window filled from a chunk because the window below is
    populated, in a map entry of at least 1 MiB, also fills up to um_uc_ahead more windows above it, each only from
@@ -11,12 +11,11 @@ fault watch (XNU_UM).
    um_fwatch_cow() (machdep.um.fwstat "cow(...)").
  - vm_fault.c vm_fault_cs_handle_violation(): right before the stock panic for a rejected shared-cache page
    (panic_on_cs_killed), um_dax_cs_diag() prints the page's object chain and DAX pager state (diagnostic only; the
-   validation and the decision are unchanged). k120, runtime desk-ac0-3.
+   validation and the decision are unchanged).
  - vm_fault.c vm_fault_um_loc(): bits 8..15 of the result carry the map entry's VM tag, for the per-task table of
-   machdep.um.fwatch=* (um_fwatch.c machdep.um.fwtasks; P1 G1 fault attribution); bit 16 marks an entry NATIVE-VM
-   G1.1 would make native (private anon, not shared/JIT/exec/wired/purgeable, sole owner of an unshadowed object),
-   else bits 17..20 name the first rule that fails (machdep.um.fwstat "g1(...)").
-Machine agent, round 14, under the coordinator grant for XNU_UM VM patches.
+   machdep.um.fwatch=* (um_fwatch.c machdep.um.fwtasks, fault attribution); bit 16 marks an entry that the native
+   anonymous memory rules would make native (private anon, not shared/JIT/exec/wired/purgeable, sole owner of an
+   unshadowed object), else bits 17..20 name the first rule that fails (machdep.um.fwstat "g1(...)").
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/vm_fault.c
@@ -80,7 +79,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  			}
 +		} else {
 +			/*
-+			 * NATIVE-VM G1.1 dry-run classifier (k121): bit 16 = this entry would be native; else bits 17..20 =
++			 * Dry-run classifier for native anonymous memory: bit 16 = this entry would be native; else bits 17..20 =
 +			 * the first rule that fails (um_fwatch.c names them).
 +			 */
 +			int why = map != original_map ? 1 : entry->is_shared ? 2 : entry->used_for_jit ? 3 :
@@ -152,7 +151,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +}
 +
 +/*
-+ * P-PERF18 run-ahead (boot-arg um_uc_ahead=N, default 0 = off): a window filled because the one below is populated
++ * Run-ahead (boot-arg um_uc_ahead=N, default 0 = off): a window filled because the one below is populated
 + * (sequential growth) in a map entry of at least 1 MiB also fills up to N more windows above it, each only from the
 + * chunk pa-next to the previous one (vm_um_uchunk_take_next: one host VMA keeps growing) and only if the whole
 + * window is absent and inside the entry and the object. Saves the zero-fill faults of those windows; the
@@ -286,7 +285,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  }
  
 +/*
-+ * P-PERF18 (vm_um_uchunk_fill run-ahead): the chunk starting at page prefer only, if it is unowned, all free and the
++ * For the vm_um_uchunk_fill run-ahead: the chunk starting at page prefer only, if it is unowned, all free and the
 + * free-memory floor allows it (discarded or not: the caller zeroes pages that are not). Free page lock taken here.
 + */
 +unsigned vm_um_uchunk_take_next(vm_page_t *pages, ppnum_t prefer);

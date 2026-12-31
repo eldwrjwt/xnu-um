@@ -1,8 +1,7 @@
-xnu-um (P-PERF16): vm_fault_internal reports each finished fault of the process named by machdep.um.fwatch
+xnu-um: vm_fault_internal reports each finished fault of the process named by machdep.um.fwatch
 to the machine layer (x86_64/um_fwatch.c): its type (type_of_fault), result, user/kernel mode and what backs
 the address (vm_fault_um_loc: anonymous, vnode, DAX, shared-region pager, dyld pager; in the shared region
 submap or not). Off (one predicted-false branch) unless machdep.um.fwatch is set.
-Machine agent, round 13.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/vm_fault.c

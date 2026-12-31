@@ -1,4 +1,4 @@
-xnu-um: vm_page_free_queue_grab() hands pages out in ascending order, so host mappings of consecutive user pages merge (XNU_UM; boot-arg um_grab_ascending=0 = stock order; P-S4 step 0, machine agent one-off grant, round 11).
+xnu-um: vm_page_free_queue_grab() hands pages out in ascending order, so host mappings of consecutive user pages merge (XNU_UM; boot-arg um_grab_ascending=0 = stock order).
 
 --- a/osfmk/vm/vm_resident.c
 +++ b/osfmk/vm/vm_resident.c

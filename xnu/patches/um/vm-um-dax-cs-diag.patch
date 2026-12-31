@@ -1,11 +1,10 @@
-xnu-um (k122s, DAX code-signing bit diagnostics; slide-window fill race fix).
+xnu-um (DAX code-signing bit diagnostics; slide-window fill race fix).
 Diagnostic only: the four places that clear a resident page's vmp_cs_validated (upl commit with UPL_IO_WIRE and
 CLEAR_DIRTY, upl commit otherwise, memory_object_control_uiomove, vm_fault_cs_clear) call um_dax_cs_reset_note() for
 private pages (DAX window pages and slide-window pages) before the stock reset; it counts and prints the first ones
 with a backtrace (machdep.um.dax_cs_reset*). The reset itself, and every code-signing decision, is stock.
 Slide window: um_srp_window fills now make the private page and set its cs bits (copied from the validated source
-page) in one object lock hold, as um_dax_fill_page does since k122f1 (machdep.um.srp_fill_pages / srp_fill_raced).
-Machine agent, 2026-12-24.
+page) in one object lock hold, as um_dax_fill_page does (machdep.um.srp_fill_pages / srp_fill_raced).
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/bsd_vm.c
@@ -15,7 +14,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  #include <vm/vm_ubc.h>
  #include <vm/vm_page_internal.h>
 +#if XNU_UM
-+extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (k122s, diagnostic only) */
++extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (diagnostic only) */
 +#endif
  #include <vm/vm_object_internal.h>
  
@@ -39,7 +38,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  /* um_dax.c (k120 diagnostic): the object chain of a shared-cache page about to be rejected for code signing */
  extern void um_dax_cs_diag(vm_page_t m, vm_object_t object);
 +#if XNU_UM
-+extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (k122s, diagnostic only) */
++extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (diagnostic only) */
 +#endif
  #define UM_FW_COW_T0() (__improbable(um_fwatch_on) ? mach_absolute_time() : 0)
  extern const struct memory_object_pager_ops um_dax_pager_ops, vnode_pager_ops, shared_region_pager_ops,
@@ -111,7 +110,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  #include <vm/vm_object_internal.h>
  #include <vm/vm_ubc.h>
 +#if XNU_UM
-+extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (k122s, diagnostic only) */
++extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (diagnostic only) */
 +#endif
  #include <sys/kdebug.h>
  #include <sys/kdebug_kernel.h>

@@ -1,11 +1,11 @@
-xnu-um P-M10 follow-up: the kernel-chunk spare thread backs off after a failed cpm_allocate (XNU_UM).
+xnu-um: the kernel-chunk spare thread of vm-kernel-chunks.patch backs off after a failed cpm_allocate (XNU_UM).
 
 vm_um_kchunk_thread retried cpm_allocate every 100 ms while no aligned run could be made. Each failure scans every
 page twice, and vm_page_find_contiguous runs zone_gc (TRIM, then DRAIN) and the buffer-cache collect between the
-scans, so a fragmented VM spent CPU on that and kept depopulating zones (scratch/smc/boot4.log: ten failures in a
+scans, so a fragmented VM spent CPU on that and kept depopulating zones (for example many failures in a
 row during shutdown). Now: the spare thread's own failures skip the zone_gc retry, and after a failure it waits
 100 ms, doubling up to 30 s, before trying again (reset on success).
-Machine agent (P-M10 owner). Depends on vm-kernel-chunks.patch and vm-user-chunks.patch.
+Depends on vm-kernel-chunks.patch and vm-user-chunks.patch.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 
 --- a/osfmk/vm/vm_resident.c
@@ -35,7 +35,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
 +		/*
 +		 * A failed cpm_allocate scans every page (twice: it retries after zone_gc, except for this thread, see
 +		 * vm_page_find_contiguous). Retrying that every 100 ms while memory is fragmented cost a lot of CPU and,
-+		 * with zone_gc(ZONE_GC_DRAIN), kept depopulating zones (scratch/smc/boot4.log). So back off.
++		 * with zone_gc(ZONE_GC_DRAIN), kept depopulating zones. So back off.
 +		 */
 +		if (want && mach_absolute_time() < next_try) {
 +			want = false;

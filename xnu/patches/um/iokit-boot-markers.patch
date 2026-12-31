@@ -1,15 +1,15 @@
-xnu-um P-PERF6: boot markers on the console: "IOKit: iokit daemon launched" in IOService::iokitDaemonLaunched()
+xnu-um: boot markers on the console: "IOKit: iokit daemon launched" in IOService::iokitDaemonLaunched()
 and "IOKit: registry quiet" on every quiet transition of the service root (tools/bench/monitor.py stamps them).
 No behaviour change. SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 
---- a/iokit/Kernel/IOService.cpp	2026-12-23 08:54:21.598189447 +0000
-+++ b/iokit/Kernel/IOService.cpp	2026-12-23 08:54:21.618189704 +0000
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
 @@ -1234,6 +1234,9 @@
  	}
  	IOServiceTrace(IOSERVICE_KEXTD_READY, 0, 0, 0, 0);
  	startDeferredMatches();
 +#if XNU_UM
-+	IOLog("IOKit: iokit daemon launched\n");     /* P-PERF6 boot marker */
++	IOLog("IOKit: iokit daemon launched\n");     /* boot marker */
 +#endif /* XNU_UM */
  	getServiceRoot()->adjustBusy(-1);
  	IOService::publishUserResource(gIOResourceIOKitKey);
@@ -19,7 +19,7 @@ No behaviour change. SPDX-License-Identifier: BSD-2-Clause-Patent (this change);
  					OSKext::considerUnloads();
  					IOServiceTrace(IOSERVICE_REGISTRY_QUIET, 0, 0, 0, 0);
 +#if XNU_UM
-+					/* P-PERF6 boot marker: every quiet transition of the root (there are few) */
++					/* boot marker: every quiet transition of the root (there are few) */
 +					IOLog("IOKit: registry quiet\n");
 +#endif /* XNU_UM */
  				}

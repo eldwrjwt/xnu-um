@@ -1,11 +1,11 @@
---- a/osfmk/vm/vm_object_xnu.h	2026-12-26 11:00:44.687860726 +0000
-+++ b/osfmk/vm/vm_object_xnu.h	2026-12-26 11:00:44.717861110 +0000
+--- a/osfmk/vm/vm_object_xnu.h
++++ b/osfmk/vm/vm_object_xnu.h
 @@ -128,6 +128,15 @@
  #if XNU_UM
  	/* xnu-um (P-M10): page-aligned kernel VA of a kernel_pmap fault, else 0 (vm-fault-kernel-chunks.patch) */
  	vm_map_offset_t um_kva;
 +	/*
-+	 * xnu-um (P-COWPRIV, vm-fault-um-cow-private-2.patch): set by vm_fault_internal only around its slow-path
++	 * xnu-um (vm-fault-um-cow-private-2.patch): set by vm_fault_internal only around its slow-path
 +	 * vm_fault_page call, when the top object is the object of an entry of the task's own map; else NULL.
 +	 * um_cow_pmap/um_cow_va: the faulting pmap and page; um_cow_skipped: a disconnect was skipped.
 +	 */
@@ -16,8 +16,8 @@
  #endif /* XNU_UM */
  };
  
---- a/osfmk/vm/vm_fault.c	2026-12-26 11:00:44.677860597 +0000
-+++ b/osfmk/vm/vm_fault.c	2026-12-26 11:00:44.747861497 +0000
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
 @@ -192,51 +192,29 @@
   */
  static TUNABLE(bool, vm_um_cow_priv, "um_cow_priv", false);

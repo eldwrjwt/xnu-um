@@ -1,6 +1,6 @@
 xnu-um: mark the REF clear of vm_page_balance_inactive as ageing only (PMAP_OPTIONS_UM_AGE), so the um pmap can skip it
 while memory is plentiful. On xnu-um each REF clear revokes the host mirrors, and the next access to the page costs a
-ref-emulation fault where x86 hardware would only set the A bit again (um_pmap.c, um_reflazy). Machine agent, round 13.
+ref-emulation fault where x86 hardware would only set the A bit again (um_pmap.c, um_reflazy).
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/pmap.h

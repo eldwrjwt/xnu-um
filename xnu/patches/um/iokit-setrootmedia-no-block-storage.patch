@@ -12,8 +12,8 @@ other uses are by-name matching dictionaries, which are safe without the classes
 Follow-up: IOStorageFamily from open source (UMBlock/APFS roots).
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 
---- a/iokit/Kernel/IOService.cpp	2026-12-21 19:20:56.013581424 +0000
-+++ b/iokit/Kernel/IOService.cpp	2026-12-21 19:21:23.543932498 +0000
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
 @@ -5396,7 +5396,9 @@
  	bool                wasHiding;
  

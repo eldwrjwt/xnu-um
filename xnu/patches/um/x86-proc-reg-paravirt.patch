@@ -1,14 +1,14 @@
 xnu-um: route osfmk/i386/proc_reg.h privileged inlines to the machine layer (XNU_UM).
 
 Under XNU_UM the inline section of proc_reg.h (stock lines 204-550, "#ifndef ASSEMBLER" .. "#endif") is
-replaced by <um_proc_reg.h> from xnu/machine/um/x86_64 (owned by the xnu-machine agent; the same splice its
+replaced by <um_proc_reg.h> from xnu/machine/um/x86_64 (the machine layer's header; the same splice its
 generated um_pv_proc_reg.h uses). compile.sh adds -I xnu/machine/um/x86_64 for every XNU object.
 Removes the mov %cr3 in vm_map.c / bsd_kern.c and rdmsr64(MSR_IA32_GS_BASE)+hlt in prng_random.c
 (and in every other stock object that inlines these helpers).
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 
---- a/osfmk/i386/proc_reg.h	2026-12-21 18:12:16.271003380 +0000
-+++ b/osfmk/i386/proc_reg.h	2026-12-21 18:12:16.301003775 +0000
+--- a/osfmk/i386/proc_reg.h
++++ b/osfmk/i386/proc_reg.h
 @@ -201,6 +201,14 @@
  #define MAX_CPUS 64
  #define MAX_PSETS 64

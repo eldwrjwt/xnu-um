@@ -1,12 +1,11 @@
-xnu-um P-S9 step 1: slide window for shared-region pagers (XNU_UM).
+xnu-um: slide window for shared-region pagers (XNU_UM).
 
 A shared_region_pager gets a contiguous run of the host slide window (machine/um/x86_64/um_slide.c) at creation.
 Its object is private; data_request slides each page into window page run + offset and enters it with
 vm_object_populate_with_private(), 16-page clusters, so every task sees the slid pages pa-contiguous (one SKAS stub
 VMA per slid mapping instead of one per page). No run (window absent or full): the stock UPL path. The run is freed
-with the pager. Design: include/um/PROPOSALS.md P-S8 option A, P-S9 step 1. Machine agent; coordinator approval
-of the P-S9 kernel pieces (2026-12-23).
-P-PERF5 (b) strict variant, opt-in um_slide_fixed: the run keyed by sha256 over the backing cache file's dyld uuid, the
+with the pager.
+Host-shared slid pages, opt-in um_slide_fixed: the run keyed by sha256 over the backing cache file's dyld uuid, the
 mapping's file offset and size, the slide and the page size (machine/um/x86_64/um_slide_key.h) is looked up in the
 host's slid runs (hostop slide_share; the host computes them itself, read-only). A hit maps those read-only DAX pages
 instead of sliding; a miss slides into the pager's own window run as without sharing. The guest never commits a run.
@@ -45,7 +44,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
  	uint64_t                srp_jop_key;        /* zero if used for arm64 */
  #endif /* __has_feature(ptrauth_calls) */
 +#if XNU_UM
-+	/* xnu-um P-S9: run of the slide window holding this pager's slid pages (0: stock path) */
++	/* xnu-um: run of the slide window holding this pager's slid pages (0: stock path) */
 +	uint64_t                srp_um_pa;
 +	uint64_t                srp_um_size;
 +	/* P-PERF5 (b), um_slide_fixed: srp_um_pa is a host-shared DAX run the host already slid (lookup only) */
@@ -76,7 +75,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
  
 +#if XNU_UM
 +/*
-+ * xnu-um P-S9 step 1 (machine/um/x86_64/um_slide.c): data_request of a pager with a slide-window run. The page at
++ * xnu-um (machine/um/x86_64/um_slide.c): data_request of a pager with a slide-window run. The page at
 + * offset off is slid into the window page srp_um_pa + off and entered as a private page, so that every task's
 + * mapping of this slid mapping shows the window pages in order (one host VMA in each SKAS stub). A cluster of
 + * UM_SRP_CLUSTER pages around the fault is populated at once; neighbours that fail are left for their own fault.
@@ -362,7 +361,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
  	uint32_t                si_slide;           /* the distance that the file data is relocated */
  	bool                    si_slid;
 +#if XNU_UM
-+	/* xnu-um P-PERF5 (b): the slid mapping may be executable (prot, protection or max_protection), or that is not
++	/* xnu-um, um_slide_fixed: the slid mapping may be executable (prot, protection or max_protection), or that is not
 +	   known: its pager never takes host-slid pages (machine/um/x86_64/um_slide.c um_slide_share_lookup) */
 +	bool                    si_um_exec;
 +#endif /* XNU_UM */

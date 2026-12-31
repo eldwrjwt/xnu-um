@@ -1,4 +1,4 @@
-xnu-um P-M10: identity chunks for wired kernel memory, so the host maps kernel memory in chunk-sized VMAs (XNU_UM).
+xnu-um: identity chunks for wired kernel memory, so the host maps kernel memory in chunk-sized VMAs (XNU_UM).
 
 The host maps each kernel VA page as a slice of the guest RAM memfd at offset pa; Linux merges neighbouring slices
 only when the offsets follow the VAs. Wired kernel VA is cut into aligned chunks of um_kchunk KiB (default 64; 0 = off).
@@ -20,18 +20,17 @@ for VA v in C is then always P + (v - C), so a chunk's pages merge into one host
    a lost slot whose page is still free is taken back.
  - vm_page_is_relocatable() refuses identity pages in use, so contiguous allocations (cpm_allocate, the spare
    thread) do not move pageable identity pages to arbitrary pa.
-State under the free page lock; counters in sysctl machdep.um.kchunk_*. Design: include/um/PROPOSALS.md P-M10.
-Machine agent, coordinator grant for the P-M10 VM patches.
+State under the free page lock; counters in sysctl machdep.um.kchunk_*.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
---- a/osfmk/vm/vm_resident.c	2026-12-22 19:28:34.960508176 +0000
-+++ b/osfmk/vm/vm_resident.c	2026-12-23 04:26:16.782427537 +0000
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
 @@ -1374,6 +1374,9 @@
   * with that too.
   */
  #endif /* HAS_MTE */
 +#if XNU_UM
-+bool vm_um_kchunk_absorb_locked(vm_page_t mem, ppnum_t pnum, uint32_t *released);   /* P-M10, below */
++bool vm_um_kchunk_absorb_locked(vm_page_t mem, ppnum_t pnum, uint32_t *released);   /* below */
 +#endif /* XNU_UM */
  static void
  vm_page_free_queue_enter_list(vm_page_list_t list, vmp_release_options_t opts)
@@ -61,7 +60,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
 +#if XNU_UM
 +/*
-+ * xnu-um P-M10: identity chunks for wired kernel memory (include/um/PROPOSALS.md P-M10).
++ * xnu-um: identity chunks for wired kernel memory.
 + *
 + * The host maps a kernel VA page as a slice of the guest RAM memfd at offset pa, and merges neighbouring slices
 + * into one host VMA only when their offsets follow the VAs. So wired kernel VA is cut into aligned chunks of
@@ -640,8 +639,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
  	if (VM_PAGE_WIRED(m) || m->vmp_gobbled || m->vmp_laundry || m->vmp_wanted ||
  	    m->vmp_cleaning || m->vmp_overwriting || m->vmp_free_when_done) {
---- a/osfmk/vm/vm_kern.c	2026-12-22 19:28:34.970508304 +0000
-+++ b/osfmk/vm/vm_kern.c	2026-12-23 04:26:16.782427537 +0000
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
 @@ -75,6 +75,7 @@
  #include <vm/vm_page_internal.h>
  #if XNU_UM
@@ -655,7 +654,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	bool             gobbled_list = page_list && page_list->vmp_gobbled;
  	struct vmpi_acct delayed_acct = { };
 +#if XNU_UM
-+	vm_page_t        um_spares = VM_PAGE_NULL;       /* pages replaced by identity pages (P-M10) */
++	vm_page_t        um_spares = VM_PAGE_NULL;       /* pages replaced by identity pages */
 +#endif /* XNU_UM */
  
  	assert(((flags & KMA_KOBJECT) != 0) == (is_kernel_object(object) != 0));
@@ -666,7 +665,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  		mem->vmp_snext = NULL;
 +#if XNU_UM
 +		if (!gobbled_list) {
-+			/* P-M10: map the identity page of va's chunk instead, so the host VMA can merge */
++			/* xnu-um: map the identity page of va's chunk instead, so the host VMA can merge */
 +			vm_page_t ident = vm_um_kchunk_page(addr + (vm_offset_t)pg_offset, flags);
 +
 +			if (ident != VM_PAGE_NULL) {

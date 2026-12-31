@@ -1,6 +1,6 @@
 xnu-um: default the costly DEVELOPMENT validation off (validation_disables default UM_KF_DEFAULT: proc-ref tracking,
 compressor validation, madvise free check, trap/IO tracing, IO timeouts, scheduler-hygiene timers). MACH_ASSERT
-stays on; validation_disables=0 restores stock DEVELOPMENT behaviour. Machine agent, round 13.
+stays on; validation_disables=0 restores stock DEVELOPMENT behaviour.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/kern/debug.c
@@ -13,7 +13,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +#if XNU_UM
 +/*
 + * xnu-um: the kernel is a DEVELOPMENT build, and some of its validation costs time on every boot: proc-ref
-+ * backtrace tracking (record_procref/btref, ~6% of open/close, SMC agent profile), compressor validation, the madvise
++ * backtrace tracking (record_procref/btref, a visible share of every open/close), compressor validation, the madvise
 + * free check, trap/IO tracing, IO timeouts and the scheduler-hygiene timers. Off by default here; MACH_ASSERT and
 + * lock asserts stay on. validation_disables=0 on the boot-args (run-macos DEBUG=1) gives the stock DEVELOPMENT
 + * behaviour, any other value is used as is.

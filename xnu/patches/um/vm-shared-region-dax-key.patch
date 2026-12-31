@@ -1,10 +1,10 @@
-P-PERF5 (b) strict (runtime test 3 on k123e: nokey 14/14): a UMHostFS shared cache file mapped through
-DAX (P-S4) has a DAX pager, not a vnode pager, at the bottom of the slide pager's backing chain, so the
+xnu-um, host-shared slid pages (um_slide_fixed), strict variant: a UMHostFS shared cache file mapped through
+DAX has a DAX pager, not a vnode pager, at the bottom of the slide pager's backing chain, so the
 lookup found no vnode. Pass the referenced bottom pager to um_slide_share_lookup, which takes its vnode
-(um_dax_pager_vnode_get, outside the object lock). After um/vm-shared-region-hit-cs.patch. machine, 25 Dec.
+(um_dax_pager_vnode_get, outside the object lock). After um/vm-shared-region-hit-cs.patch.
 
---- a/osfmk/vm/vm_shared_region_pager.c	2026-12-25 16:06:49.575442923 +0000
-+++ b/osfmk/vm/vm_shared_region_pager.c	2026-12-25 16:06:49.585443052 +0000
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
 @@ -1479,8 +1479,8 @@
  #if XNU_UM
  	{
@@ -22,7 +22,7 @@ lookup found no vnode. Pass the referenced bottom pager to um_slide_share_lookup
  		} else if (slide_info->si_start == backing_offset) {
 -			/* P-PERF5 (b): the cache file's vnode at the bottom of the backing chain (its dyld uuid keys the run) */
 +			/* P-PERF5 (b): the cache file at the bottom of the backing chain (its dyld uuid keys the run): a vnode
-+			   pager's vnode, or (UMHostFS file mapped through DAX, P-S4) the pager itself, referenced across the
++			   pager's vnode, or (UMHostFS file mapped through DAX) the pager itself, referenced across the
 +			   lookup, which takes its vnode outside the object lock */
  			vm_object_t o = backing_object, next;
  			void *vp = NULL;

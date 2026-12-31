@@ -1,7 +1,7 @@
-xnu-um P-PERF5 (b) strict variant: a hit keeps the source page's hash check (coordinator 25 Dec).
+xnu-um, host-shared slid pages (um_slide_fixed), strict variant: a hit keeps the source page's hash check.
 Code-signing policy stays stock. A shared-region pager whose run the host already slid (srp_um_shared) now pages in
 through um_srp_window_page like a miss: the source cache page is faulted in with the same vm_fault_page call, checked
-by vm_page_validate_cs_mapped exactly as today when its object is code_signed, a vm_fault_page failure returns the same
+by vm_page_validate_cs_mapped exactly as without sharing when its object is code_signed, a vm_fault_page failure returns the same
 fault error, and the private page gets the cs_validated / cs_tainted / cs_nx bits of that real check and nothing else.
 Only the slide (bcopy, vm_shared_region_slide_page, copy into the window page) is skipped, and the host's read-only
 slid DAX page is entered instead. um_srp_shared_data_request (which entered the host pages without the check) is gone.
@@ -12,7 +12,6 @@ freed with the pager). No room for that run: the host page is entered as above (
 Counters (machine/um/x86_64/um_slide.c): machdep.um.srp_page_ns (pages and time per page, slid vs host-slid),
 machdep.um.srp_src (their source pages, DAX-backed vs guest RAM; fallback / fbfail).
 Applies after um/vm-um-dax-cs-diag.patch (its hunks overlap that patch's slide-window fill change).
-Machine agent, 2026-12-25.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 --- a/osfmk/vm/vm_shared_region_pager.c
 +++ b/osfmk/vm/vm_shared_region_pager.c

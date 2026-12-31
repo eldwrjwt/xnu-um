@@ -1,7 +1,7 @@
-xnu-um P-S9 step 3: pa-contiguous pages for user anonymous memory, so a stub's host mappings merge (XNU_UM).
+xnu-um: pa-contiguous pages for user anonymous memory, so a stub's host mappings merge (XNU_UM).
 
 A user stub maps each guest page as a slice of the RAM memfd at offset pa; Linux merges neighbouring slices into one
-VMA only when the offsets follow the VAs (k64: about 12.6k single-page user rw- VMAs per VM).
+VMA only when the offsets follow the VAs (else thousands of single-page user rw- VMAs per VM).
  - vm_resident.c: vm_um_uchunk_take() steals a whole free aligned physical chunk (the um_kchunk size, 16 pages at
    64 KiB) whose host copies are all discarded (free-page reporting, so untouched pages cost no host memory; first
    the chunk pa-next to the window below, else at most 64 candidates) while free memory is above
@@ -13,8 +13,7 @@ VMA only when the offsets follow the VAs (k64: about 12.6k single-page user rw- 
    (referenced + modified) and queued like zero-fill pages. Other user zero-fill, COW-copy and decompression grabs
    take the pa after the page mapped just below (or before the one above) when it is free (vm_um_fault_near).
  - boot-args um_uchunk=0, um_unear=0; counters: sysctl machdep.um.uchunk (machine/um/x86_64/um_sysctl.c).
-Machine agent, coordinator approval of the P-S9 kernel pieces. Depends on vm-kernel-chunks.patch and
-vm-fault-kernel-chunks.patch.
+Depends on vm-kernel-chunks.patch and vm-fault-kernel-chunks.patch.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/vm_fault.c
@@ -25,9 +24,9 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
 +#if XNU_UM
 +/*
-+ * xnu-um P-S9 step 3 (vm-user-chunks.patch): user anonymous pages with consecutive pa at consecutive VAs. A user stub
++ * xnu-um (vm-user-chunks.patch): user anonymous pages with consecutive pa at consecutive VAs. A user stub
 + * maps each guest page as a slice of the RAM memfd at offset pa, and Linux merges neighbouring slices into one VMA
-+ * only when the offsets follow the VAs (k64: about 12.6k single-page user rw- VMAs per VM).
++ * only when the offsets follow the VAs (else thousands of single-page user rw- VMAs per VM).
 + *  - vm_um_uchunk_fill(): a write zero-fill fault in a plain anonymous object (internal, no shadow, no pager, no copy
 + *    object, not purgeable, no owner), whose aligned window of vm_um_uchunk_pages() pages (64 KiB) lies inside the
 + *    map entry and has no resident page, takes a whole free aligned physical chunk (vm_um_uchunk_take; only while
@@ -214,7 +213,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  }
  
 +/*
-+ * xnu-um P-S9 step 3 (vm-user-chunks.patch): pa-contiguous pages for user anonymous memory. A user stub maps each
++ * xnu-um (vm-user-chunks.patch): pa-contiguous pages for user anonymous memory. A user stub maps each
 + * page as a slice of the RAM memfd at offset pa, so user pages at consecutive VAs merge into one host VMA only when
 + * their pa are consecutive too.
 + *  - vm_um_uchunk_take(): a whole aligned free physical chunk (um_kchunk size, 16 pages at 64 KiB) whose host

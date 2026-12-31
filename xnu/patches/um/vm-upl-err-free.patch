@@ -1,9 +1,9 @@
-xnu-um (slimxnu, k135c lost-page fix): vm_object_upl_request meets a page left in error by a failed page-in
+xnu-um (lost-page fix): vm_object_upl_request meets a page left in error by a failed page-in
 (not busy, not cleaning): the faulting thread would look it up again, see the error and free it, and with it a
 writer's new data. The page has no valid content, so it is freed here and the request sets up a new absent page.
 Internal, wired, dirty/precious, laundry or otherwise unusual pages stay as stock. Counters vm_um_upl_err[6]
 (read-only sysctl machdep.um.upl_err, machine/um um_sysctl.c).
-XNU_UM only. 2026-12-28.
+XNU_UM only.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/vm_pageout.c

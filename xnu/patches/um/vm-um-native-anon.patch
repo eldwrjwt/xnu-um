@@ -1,10 +1,9 @@
-xnu-um (P-G1, NATIVE-VM.md G1.8 step 3): native anonymous objects, the fault hook. vm_object gets an um_native
+xnu-um: native anonymous objects, the fault hook. vm_object gets an um_native
 bit (from __object4_unused_bits). vm_fault_page: when the object is native and no page is resident at the offset,
 um_native_fault_fill() inserts an alias private page of the native window page, so the stock path maps the host's
 page with no copy and no zero fill. The vm_fault_internal fast path leaves such a miss to the slow path (exclusive
-object lock). Nothing sets the bit yet (step 4); um_native_fault_fill() is inert unless um_native_anon=1 and the
-host has the P-G1 window.
-Machine agent, 2026-12-24.
+object lock). Nothing sets the bit yet (vm-um-native-anon-grant.patch does); um_native_fault_fill() is inert unless
+um_native_anon=1 and the host has the native window.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/vm_object_xnu.h
@@ -14,7 +13,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	                                    * policy decisions */
  	    has_been_clipped:1,            /* true if it's ever been clipped */
 -	    __object4_unused_bits:5;
-+	    um_native:1,                   /* xnu-um P-G1: pages come from the native window (um_native.c) */
++	    um_native:1,                   /* xnu-um: pages come from the native window (um_native.c) */
 +	    __object4_unused_bits:4;
  
  #if VM_OBJECT_ACCESS_TRACKING

@@ -1,8 +1,8 @@
-xnu-um P-S9 step 3 follow-up: zero fallback for user anonymous chunks (XNU_UM).
+xnu-um: zero fallback for user anonymous chunks, a follow-up to vm-user-chunks.patch (XNU_UM).
 
 vm_um_uchunk_take() (vm-user-chunks.patch) used only free chunks whose host copies were all discarded by free-page
 reporting, so a page freed less than one reporting pass ago (5 s) could not be reused for a 64 KiB zero-fill window:
-in a mmap/touch/munmap loop 29.5k of 45.8k eligible faults found no chunk (norun) and fell back to one page per fault.
+in a mmap/touch/munmap loop most eligible faults found no chunk (norun) and fell back to one page per fault.
 Now, for a window that continues a populated neighbour (the page just below or just above the window is mapped:
 heap growth, a stack, a buffer being filled; vm_fault.c passes it as resident_ok), when none of the candidates (the
 pa-next chunk, then up to 64 by cursor) is entirely discarded, the pa-next chunk or the first free one seen is taken
@@ -10,11 +10,10 @@ anyway; vm_um_uchunk_fill() already zeroes every page that is not discarded. Cos
 up to 16 page clears per window, and the window pages the task never touches keep their (already resident) host copy
 until they are freed and reported again. Boot-arg um_uchunk_zero=0 restores discarded-only chunks. Counter: zfall in
 sysctl machdep.um.uchunk.
-Machine agent, under the coordinator grant for XNU_UM VM patches.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
---- a/osfmk/vm/vm_resident.c	2026-12-23 06:20:01.809712366 +0000
-+++ b/osfmk/vm/vm_resident.c	2026-12-23 06:20:01.819712495 +0000
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
 @@ -5984,8 +5984,18 @@
   */
  uint64_t vm_um_uc_st_runs, vm_um_uc_st_adjacent, vm_um_uc_st_norun, vm_um_uc_st_lowmem, vm_um_uc_st_near_hit,
@@ -97,8 +96,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	}
  	if (pc == UINT32_MAX) {
  		vm_um_uc_st_norun++;
---- a/osfmk/vm/vm_fault.c	2026-12-23 06:20:01.809712366 +0000
-+++ b/osfmk/vm/vm_fault.c	2026-12-23 06:20:01.819712495 +0000
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
 @@ -4864,7 +4864,7 @@
   * Boot-args um_uchunk=0 / um_unear=0 turn either off. Counters: sysctl machdep.um.uchunk.
   */

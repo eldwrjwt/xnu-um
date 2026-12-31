@@ -1,7 +1,7 @@
 xnu-um: room for the translator in memory limits (um_a64_memadd).
 
 The limits launchd sets are meant for native code. um_a64_memadd=N adds N MiB to each limit of a translated program.
-Default 0: nothing changes. The right number was not measured; 64 was used.
+Default 0: nothing changes. 64 is a guess, not a measured value.
 XNU_UM on x86_64 only.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 

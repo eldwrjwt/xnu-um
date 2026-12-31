@@ -1,12 +1,12 @@
-xnu-um (P-G1, NATIVE-VM.md G1.8 step 4): native anonymous objects, the grant and the copy-out fill.
+xnu-um: native anonymous objects, the grant and the copy-out fill.
 vm_map_enter offers every new plain anonymous entry to um_native_grant() (native on, or the anon census), which may give it a native object (a native
 window range mapped on the host by one pmap range). vm_fault_page's um_native hook now copies the window page into a
-RAM page of the object (and returns VM_FAULT_MEMORY_SHORTAGE when no page is free), replacing step 3's alias page.
+RAM page of the object (and returns VM_FAULT_MEMORY_SHORTAGE when no page is free), replacing the alias page of
+vm-um-native-anon.patch.
 vm_object_terminate gives the range back; vm_object_zero punches it; vm_object_mark_shared and VM_OBJECT_SET_TRUE_SHARE
 demote it (its range leaves the grant pmap, later accesses fault and copy out); vm_object_collapse never collapses a native
 backing object (its absent pages are not zero) and vm_object_coalesce never extends one. Everything is inert unless
-um_native_anon=1 and the host has the P-G1 window.
-Machine agent, 2026-12-24.
+um_native_anon=1 and the host has the native window.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/vm_fault.c
@@ -29,7 +29,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 -			/* xnu-um P-G1: an alias page of the native window page (no copy, no zero fill) */
 -			m = vm_page_lookup(object, vm_object_trunc_page(offset));
 +		if (__improbable(m == VM_PAGE_NULL && object->um_native)) {
-+			/* xnu-um P-G1 (G1.8 step 4): the native window page, copied into a RAM page of the object */
++			/* xnu-um: the native window page, copied into a RAM page of the object */
 +			int um_nf = um_native_fault_fill(object, vm_object_trunc_page(offset));
 +			if (um_nf < 0) {
 +				vm_fault_cleanup(object, first_m);
@@ -47,7 +47,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  		m_object = NULL;
  		if (__improbable(m == VM_PAGE_NULL && cur_object->um_native)) {
 -			/* xnu-um P-G1: the slow path (object locked exclusive) inserts the alias page */
-+			/* xnu-um P-G1: the slow path (object locked exclusive) copies the window page in */
++			/* xnu-um: the slow path (object locked exclusive) copies the window page in */
  			break;
  		}
  
@@ -71,7 +71,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  			}
  
 +#if XNU_UM
-+			/* xnu-um P-G1: a plain anonymous entry may get a native object (um_native_grant decides) */
++			/* xnu-um: a plain anonymous entry may get a native object (um_native_grant decides) */
 +			if (__improbable(um_native_hook) && !is_submap && object == VM_OBJECT_NULL && superpage_size == 0 &&
 +			    VME_OBJECT(new_entry) == VM_OBJECT_NULL && !new_entry->needs_copy && new_entry->use_pmap &&
 +			    !new_entry->iokit_acct && !new_entry->vme_permanent && !new_entry->used_for_jit &&
@@ -96,7 +96,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
   *		object will cease to exist.
   */
 +#if XNU_UM
-+/* xnu-um P-G1 (docs/NATIVE-VM.md G1.8 step 4): machine/um um_native.c */
++/* xnu-um: machine/um um_native.c */
 +extern void um_native_terminate(vm_object_t object);
 +extern void um_native_zero(vm_object_t object, vm_object_offset_t start, vm_object_offset_t end);
 +#endif /* XNU_UM */
@@ -110,7 +110,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	VM_OBJECT_SET_ALIVE(object, FALSE);
 +#if XNU_UM
 +	if (__improbable(object->um_native)) {
-+		um_native_terminate(object);    /* xnu-um P-G1: the native range goes back to the host */
++		um_native_terminate(object);    /* xnu-um: the native range goes back to the host */
 +	}
 +#endif /* XNU_UM */
  
@@ -122,7 +122,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	}
 +#if XNU_UM
 +	if (__improbable(object->um_native)) {
-+		um_native_zero(object, *cur_offset_p, end_offset);     /* xnu-um P-G1: window pages read zero */
++		um_native_zero(object, *cur_offset_p, end_offset);     /* xnu-um: window pages read zero */
 +	}
 +#endif /* XNU_UM */
  
@@ -140,7 +140,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	 */
  
  	if ((os_ref_get_count_raw(&prev_object->ref_count) > 1) ||
-+	    prev_object->um_native ||          /* xnu-um P-G1: a native object never grows */
++	    prev_object->um_native ||          /* xnu-um: a native object never grows */
  	    prev_object->pager_created ||
  	    prev_object->phys_contiguous ||
  	    (prev_object->shadow != VM_OBJECT_NULL) ||
@@ -164,7 +164,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	vm_object_lock_assert_exclusive(object);
 +#if XNU_UM
 +	if (__improbable(value && object->um_native)) {
-+		um_native_demote(object);       /* xnu-um P-G1: shared from now on, so no grant pmap maps its window */
++		um_native_demote(object);       /* xnu-um: shared from now on, so no grant pmap maps its window */
 +	}
 +#endif /* XNU_UM */
  	object->true_share = value;
@@ -176,7 +176,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	vm_object_lock_assert_exclusive(object);
 +#if XNU_UM
 +	if (__improbable(object->um_native)) {
-+		um_native_demote(object);       /* xnu-um P-G1: shared from now on, so no grant pmap maps its window */
++		um_native_demote(object);       /* xnu-um: shared from now on, so no grant pmap maps its window */
 +	}
 +#endif /* XNU_UM */
  	if (share_type == VM_SHARE_TYPE_PERMANENT) {
