@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * The three functions behind the start string "pfz=": put into and take from a queue, set the upper bits of TPIDR_EL0.
  * Takes the place of the dynamic linker, as reg.c. No Apple code. run: last line PFZ PASS; null: a queue at address 8, must end by SIGSEGV. */
 #include "sv.h"

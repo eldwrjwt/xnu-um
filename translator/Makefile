@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Makefile: a64run. Output: the current directory (a64run, map, o/). Normally started by build.sh, inside the build container.
 #   T=static  the product: one static x86_64 macOS program without dyld, libSystem and libc++.dylib (default)
 #   T=linux   the same translator as a Linux program, with src/host_linux.c in the kernel's place: for tests/ only

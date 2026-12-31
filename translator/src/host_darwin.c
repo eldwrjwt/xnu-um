@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * The way to XNU: arm64 and x86_64 use the same call numbers and argument order, only the registers differ. */
 #include "run.h"
 #include "um_a64sr.h"

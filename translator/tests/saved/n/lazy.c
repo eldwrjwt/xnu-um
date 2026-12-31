@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * lazy FILE1 FILE2 [make]: of a unit of saved code one block is used, then its page changes, then another block of the same unit is called for the first time. It must
  * be the new code. Started by gonel. make: calls everything once, for the files. The libraries: dlazy.c. */
 #include "sv.h"

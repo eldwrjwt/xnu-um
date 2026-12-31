@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * slibc.c: the C library of the static a64run: only the functions that a64run and its engine use, under their own names and with Apple's types. System calls go to the
  * kernel directly. Threads, locks and signals are in ../thr/st.c. */
 #include "as.h"

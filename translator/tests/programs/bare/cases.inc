@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* name, instruction. Included twice by insn.c. */
 G(adds_x, "adds x0, x0, x1")
 G(subs_w, "subs w0, w0, w1")

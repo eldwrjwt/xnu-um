@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * as.h: between the parts of the static a64run that take libSystem's place: slibc.c (C library), scxx.cc (C++ library), shost.c (the way to XNU). */
 #pragma once
 #include "../thr/st.h"

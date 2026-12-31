@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # build.sh OUT [programs|linux|help]...: what run.sh needs. OUT/programs: our arm64 test programs. OUT/linux: a64run for Linux, with the engine's assertions. OUT/help: that build with our own
 # user number as root and helper, and one folder for each test build; only what differs is compiled again (needs linux). All three unless named. Each folder must not exist yet.
 # One container after the other, no network. EXT, CPUS, DRUN, IMAGE: as for ../build.sh.

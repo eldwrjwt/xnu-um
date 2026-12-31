@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Two libraries of the same form for drop.c, TAG 1 and 2: every instruction at the same place. In the first, spin1 and spin2 never come back; whoever
  * is in them when the second one is mapped over the first returns from there. entry table, then the code. */
 #if TAG == 1

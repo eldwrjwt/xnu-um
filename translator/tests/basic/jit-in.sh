@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part jit: programs that make their own code (-G), a small code cache that fills up, and what stays refused.
 TC=/opt/unixnu-linux/CommandLineTools/usr/bin
 /opt/unixnu-linux/llvm/bin/clang -target arm64-apple-macos26.0 -O2 -ffreestanding -fno-builtin -fno-stack-protector -Wall -Wextra -Werror -fno-pic -static -c /g/jit.c -o /tmp/jit.o &&

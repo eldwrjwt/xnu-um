@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * entry.c: programs whose entitlements ask for the app sandbox (static a64run only; takes the place of sbox.c). The arm64 libSystem's initializer enters the sandbox, as natively;
  * nothing here enters, answers or hides anything. The rule is only: no code of the program runs unless the process is in its sandbox.
  * - app-sandbox: the program's own entry call must have returned 0. That it was in some sandbox before is not enough.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * st.h: what a static x86_64 program for XNU needs in place of dyld and libSystem's threads. The names a64run uses (pthread_mutex_lock, sigaction,
  * fork ...) are kept, with Apple's types from the system headers; what has no public name begins with st_.
  * The kernel's side: UMPthread/src/kern/kern_support.c, bsd/pthread/pthread_workqueue.c, bsd/dev/i386/unix_signal.c, bsd/kern/sys_ulock.c. */

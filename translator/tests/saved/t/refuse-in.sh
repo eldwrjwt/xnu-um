@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part refuse: a refused open is the last one, and what programs with marks get. Our own programs only. The refusals here are
 # those of file modes (EACCES); a real sandbox is not tested.
 r=0

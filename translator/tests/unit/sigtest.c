@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * sigtest FILE OFFSET SIZE CDHASH40: src/sig.c as a plain function on one of our own correctly signed programs. The "kernel's" record is
  * made up here: equal, one byte different, other hash type. No file is changed. */
 #include "/src/sig.c"

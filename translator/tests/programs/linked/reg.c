@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Test of -R with the Linux stand-in (host_linux.c, A64SR_FAKE). Takes the place of the dynamic linker: a64run -R -d reg program TEST.
  * run | second | leave | mainend | facts | again | box: pass; over: must be stopped by a64run. No Apple code. */
 #include "sv.h"

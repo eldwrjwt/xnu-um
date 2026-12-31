@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * a64run: shared parts of the program. run.c = threads, signals, main loop; mem.c = guest mappings and the signature rule;
  * macho.c = loader; arm.c = commpage and machine facts;
  * host_darwin.c = the product's way to XNU; host_linux.c = a test stand-in that knows only the calls of our own tests. */

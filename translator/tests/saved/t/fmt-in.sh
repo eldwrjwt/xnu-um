@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part fmt: format 2 by the way it is really used: a program leaves a hint, the keeper writes, the next start reads.
 # All with one user number, so giving up root is not tested here. Our own programs only.
 r=0

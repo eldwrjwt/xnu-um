@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Two libraries of the same form for lazy.c, TAG 1 and 2. In one 16 KiB page: a table, 200 functions of one block each that nothing leads to but a call, and a chain of
  * 200 blocks that lead to each other and leave for _far, in another page, after every fortieth. FILL: a page of ret and nothing else, at offset 0x4000 of the file. */
 #ifdef FILL

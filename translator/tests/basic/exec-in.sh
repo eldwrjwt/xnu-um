@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part exec: a64run as exec starts it for an arm64 program; the stand-in plays the kernel (host_linux.c, A64SR_FAKE=exec).
 r=0
 # run NAME RC FAKE TEXT PROGRAM WORDS...: the words are all the program's, its own name first

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * As dyld does: the linker (GONE_LINKER) works, starts the program, and the program unmaps the linker's code. The program's argument: stay = it does not;
  * part = only its last page; fork = and then a child that ends as well;
  * lib FILE = and then a signed library is mapped and called. */

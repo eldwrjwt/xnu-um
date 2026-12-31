@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * All but single make a second thread first, which waits for ever: hints of a running program begin with that (XNU has calls that only a program with one thread may use).
  * stays child: forks at its start; the child makes the second thread, runs for 4 seconds and is killed by itself.
  * stays fork: for 3 seconds fork, each child runs code and is killed by itself (so it leaves no hint), then it waits for ever.

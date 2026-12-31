@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * unmap WORD FILE...: signed files of one form (dfile.c, TAG 2 to 9) come and go while other threads run. Started by gonel, whose code stays.
  * first: each file is mapped, called and unmapped once.
  * loopN: one thread maps the files in turn, N times in all, runs each and hands it on; another one runs it again and unmaps it; a third stays in this program's own

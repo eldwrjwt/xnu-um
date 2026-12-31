@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # pushed.py ST_C SHOST_C OUT_C: takes the functions that call a64r_call out of the static form's files, byte for byte, and puts a small Linux program around them.
 # Its a64r_call says "pushed out" (2, r untouched) as often as the test wants and then answers. The program prints what each function gave and how often a call was made.
 import sys

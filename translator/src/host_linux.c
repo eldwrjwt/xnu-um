@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Test stand-in for XNU on Linux: only the calls our own test programs make. Not part of the product. */
 #define _GNU_SOURCE
 #include "run.h"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 // scxx.cc: what the static a64run needs of the C++ library beside string.cpp, memory.cpp, hash.cpp and algorithm.cpp: new and delete, the two kinds of mutex, and the ends.
 #include <chrono>
 #include <cstdarg>

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* For the test build "own" only (owntime.py puts the calls in): each hold of the engine's lock by the clock, in the thread's own processor time, and how often the thread
  * lost its processor in it (involuntary) or waited for something (voluntary). Called with the engine's lock held, so nothing here needs another. */
 #pragma once

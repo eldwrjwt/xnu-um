@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Measuring, off unless asked for (-U, or the measuring build): places the kernel chose for this process which are not on a 16 KiB page, and
  * requests to free or protect memory whose 16 KiB pages hold somebody else's memory too. It only looks; no call and no memory changes.
  *

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # mkbig.py OUT: the stand-in for a large shared cache: 60 stretches of 4 MiB, in each 40 pages of 16 KiB, in each 126 blocks. 302,400 blocks.
 # Each function adds 125 to x0. The last page of a stretch goes on in the last page of the next one instead of coming back.
 import struct,sys

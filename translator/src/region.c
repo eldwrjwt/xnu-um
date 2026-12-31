@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * -R: the arm64 shared cache lies in the kernel's second shared region, one for all arm64 programs (um_a64sr.h). The program's own calls 294 and
  * 536 go there, and every error comes back to it unchanged. Without -R, or with a kernel that has it switched off, dyld gets a private cache as before. */
 #include "run.h"

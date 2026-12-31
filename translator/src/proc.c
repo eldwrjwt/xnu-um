@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Starting another program: execve and posix_spawn. A file with arm64 code is started as "a64run -p FILE arguments", everything else
  * goes to the kernel as it is. Whether a file may be started is always the kernel's answer; what the new program may do is looked at
  * again by the new a64run (rights_missing), so there is one place for the refusals. */

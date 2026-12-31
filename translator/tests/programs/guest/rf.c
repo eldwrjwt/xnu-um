@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * fork, exec and spawn from inside the shared arm64 region: an ordinary arm64 program with libSystem through Apple's dyld, started with a64run -R.
  * Each process checks that its libSystem lies in the shared cache's addresses and uses it. Expected last line: RF PASS, exit code 0. */
 typedef unsigned long size_t;

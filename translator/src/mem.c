@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Guest mappings: 16 KiB rules over a 4 KiB kernel, the list of ranges the guest may run code from, and the rule which
  * code that may be: only file pages inside what XNU accepted and covers with the file's signature. */
 #define _GNU_SOURCE	/* for the fair lock below */

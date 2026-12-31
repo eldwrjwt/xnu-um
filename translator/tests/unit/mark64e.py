@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # mark64e.py: /d/d0, our own arm64 test program, as an arm64e program /o/pe for the Linux region test (Apple's linker makes no arm64e program without
 # Apple's libSystem). Changes the cpu subtype and computes the ad-hoc hash of the first page again, so every hash is right. Only these two paths.
 import hashlib, os, struct

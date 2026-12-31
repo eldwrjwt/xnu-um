@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Saved translations: which files of translated code this process uses (AOT.md). Off without -A. The folder is root's, for every program; only the
  * root helper (help.c) writes there. A saved file is protected by the rights of folder and file and by checksums, not by a signature.
  * Whatever is wrong with a file: it is not used, and the code is translated as always.

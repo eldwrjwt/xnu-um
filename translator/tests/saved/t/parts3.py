@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # parts3.py FILE...: what the saved files (a64_saved.h version 4) are made of, in bytes, and how many entries. Read only.
 import struct, sys
 U = struct.Struct('<q8I8s8s')

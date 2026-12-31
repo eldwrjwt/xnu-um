@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # run.sh PART BUILD OUT [x]: one test on BUILD (build.sh's OUT) -> OUT/PART and OUT/PART.log. rc 0 only if the test's own last word is PASS.
 # Basic, on BUILD/linux: dyn jit reg exec maps pq moves push fp unit.
 # Saved translations, on BUILD/help: map unmap own exechint later big lazy grow help byexec pages; sums drop fmt refuse load leave mem, these seven also with x: files are mapped, -X (then PARTx).

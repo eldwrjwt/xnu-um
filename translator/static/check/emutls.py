@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # emutls.py FILE MAP: the bytes of every start value of a thread variable (__emutls_t.*), read from the linked program. rc 1 when one is not all zeros, or none is found.
 import re
 import struct

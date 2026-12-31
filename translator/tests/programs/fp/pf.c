@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * pf: exact guest registers at a faulting load or store in the middle of a translated block (arm64 Darwin, under a64run).
  * Each case is one straight run of instructions: registers are written before the access, some of them again after it.
  * The signal handler must see the values from before the access, the pc of the access and the flags set before it (read

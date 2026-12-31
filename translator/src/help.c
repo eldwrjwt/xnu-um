@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * The root helper for saved translations (AOT.md section 10), step 1. Programs leave hints: which file, where blocks start. Here:
  *   hint_write  in every program at its end, and when a file's code is unmapped: one hint for each of its files that has enough blocks which root's folder does not have;
  *   keeper      a64run -F, root, started by launchd: takes hints, opens the files, writes what a worker gives it;

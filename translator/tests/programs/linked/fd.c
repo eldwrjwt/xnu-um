@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Our own stand-in for a dynamic linker (a64run -d fd program): checks what the kernel side owes dyld at its start (stack,
  * commpage, Mach memory traps, sysctl, shared region calls), then starts the program's main. No Apple code.
  * With the arguments "rwx" or "codewrite" it asks for writable code, with "unsigned FILE" it maps FILE as code without registering a signature: a64run must stop.

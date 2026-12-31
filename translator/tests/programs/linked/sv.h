@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Raw system calls and output for the milestone 2 test programs. */
 #include <stddef.h>
 #include <stdint.h>

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * A signal that is blocked and only let through by the mask of sigsuspend or pselect, as /usr/bin/time and every shell wait for a child. The handler must
  * run once, see the wait's mask, and the old mask must be back afterwards. Takes the place of the dynamic linker, as reg.c. No Apple code. Last line SIGW PASS. */
 #include "sv.h"

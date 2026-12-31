@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # lc.py FILE: header flags and load commands of a thin 64-bit Mach-O file (reads only)
 import struct
 import sys

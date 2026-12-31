@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # memlog.py A64RUN NAME LOG [NAME LOG ...]: reads what memlog.c wrote; private memory in KiB by kind, at the peak and at the end, one column for each log.
 # Mapping rows are exact page counts. Heap rows are live bytes (with malloc's 8 bytes each) by the function that asked for them; "heap, rest" is the
 # difference to the heap's pages: free pieces, malloc's own, less what was asked for and never touched.

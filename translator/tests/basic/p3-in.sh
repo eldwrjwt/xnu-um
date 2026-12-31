@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Read into dyn-in.sh: fork, exec and spawn. Everything is written below /o.
 printf '#! /d/p3\tscript one  two \nnothing\n' > /o/s.sh && chmod 755 /o/s.sh
 cp /d/p3 /o/plain && chmod 644 /o/plain

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part sums: two units of the same page (two pieces of one file), and the page is replaced by mmap between and under them (n/drop.c). The sum of a page is
 # kept for its next unit and must be made again after every replacement. $M: empty or -X. Our own programs only.
 r=0 M=${M:-} S=/o/sys H=/o/hints

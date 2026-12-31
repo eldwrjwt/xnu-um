@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # sigargs.py THIN_MACHO: prints the arguments of sigtest: file, offset and size of the signature, code directory hash.
 import hashlib, struct, sys
 b = open(sys.argv[1], 'rb').read()

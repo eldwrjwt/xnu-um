@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part pages: a build to compare with (/x, REF) and ours without files (/e), and ours from files: how often the kernel is asked about a page, blocks, and private memory.
 # It fails only when a program's output or exit code differs; the figures are for reading. Our own programs only.
 r=0 P="python3 -I /t/fmt3.py" S=/o/sys H=/o/hints

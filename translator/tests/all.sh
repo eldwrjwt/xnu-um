@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # all.sh BUILD OUT: every part of run.sh, one after the other. One line with the rc for each; goes on after a failure; rc 1 if one failed. A part that is left out says so (rc 3).
 # PARTS="unmap big ..." for some of them only (dropx = drop with x).
 set -uo pipefail

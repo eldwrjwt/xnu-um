@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * More code than the translator's code memory holds: it must be emptied and used again, many times, with several threads inside.
  * Takes the place of the dynamic linker, as reg.c. No Apple code.
  * run | one | fork: four threads, one thread, parent and child at once; long: 240000 instructions without a branch; heavy: long blocks of the largest loads and stores;

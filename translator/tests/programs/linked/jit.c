@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Test program for generated code (JIT.md): static plain arm64, raw calls, no Apple code.
  * jit all | jit fill (with a64run -S: the code cache fills up several times) | jit plain, protect, anon, inherit (each must be stopped by a64run) */
 #include "sv.h"

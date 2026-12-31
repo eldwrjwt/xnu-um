@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * drop FILE1 FILE2 [fork|first|forkbusy[N]|swapbusy[N]]: code from a signed file is replaced while threads run in it. Started by gonel, whose code stays.
  * 1. Four threads loop without end in FILE1's code; FILE2 is mapped over it, and all four come back. The caller itself gets the new code at once.
  * first: each file is mapped once and only its first function called, so that a run without it has more to tell about the same page: a second unit.

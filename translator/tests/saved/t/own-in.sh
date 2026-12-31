@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # Part own: the runs of part unmap in a build that measures each hold of the engine's lock both ways (owntime.h): by the clock and in the thread's own time,
 # with how often the thread lost its processor or waited in it. Each run on two processors and on all four of the container: the test has up to four threads that want to run.
 # FAIL: closing or giving back took more than 1 ms of own time, or the thread waited for something in a hold of more than 1 ms. Opening a file and a unit's first use are only printed.

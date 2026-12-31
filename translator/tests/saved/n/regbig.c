@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * In the place of the dynamic linker: calls code in a large stand-in for the shared region, made by mkbig.py (A64SR_FAKE=large). No Apple code.
  * regbig FIRST COUNT PAGE PAGES THREADS [pause]: in COUNT stretches of 4 MiB from FIRST on, the functions of PAGES pages from PAGE on; each of THREADS threads
  * calls all of them. change FILE (dlazy.c with FILL): of two pages of the first stretch the start is called, then FILE's page of ret is mapped over the first one, then

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Guest memory accesses that may be refused. Each function is a leaf that changes no stack and no saved register before
  * its access, so the fault handler can send it to its end with "refused". Return: 0 done, 1 refused; the compare and
  * exchange functions return 0 stored, 2 value differs (current value written back), 1 refused.

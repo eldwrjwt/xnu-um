@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # basesec.py FILE: reads only. Sections of a thin x86_64 Mach-O, the words of the data sections, and every rip-relative lea/mov/cmp that points at the
 # header or at a word of a __got: how the code gets the file's own base address.
 import struct, sys

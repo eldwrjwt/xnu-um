@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent
+/* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * wqflags.h with made-up priorities: the flags the kernel would have given. */
 #include "../src/wqflags.h"
 #include <stdio.h>
