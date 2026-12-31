@@ -27,8 +27,11 @@ the points below are open.
   shows it. The fix is not in this tree.
 - **Our counters may show addresses to ordinary users.** `machdep.um.fault_log` needs root, and `machdep.um.native`
   leaves its addresses out for others. The other counters under `sysctl machdep.um` were not checked one by one.
-- **One page rewrite skips a check.** Pages with an instruction that reads the CPU number are copied and patched. The
-  copy is made also when the page did not pass the signature check. A fix is in progress.
+- **The rewrite of the CPU number instruction has two gaps.** Code that reads the CPU number with the SIDT instruction
+  is patched in memory. A page mapped straight from a host file is patched only if it passed the signature check.
+  Unsigned code in such a page stays as it is and reads the host's CPU number (`machdep.um.dax_sidt_left_code` counts
+  such pages, among the first 64 left unpatched). And the patch looks for a byte pattern, so a page that holds the same
+  bytes by chance is still changed if it passed the check, or if it is not such a file page and is mapped executable.
 
 ### Fast mode
 
