@@ -176,11 +176,16 @@ um_hofk_unprepared(vm_map_entry_t e)      /* the preflight: pass 1 has no use fo
 	} \
 	vm_object_deactivate_pages(o, off, sz, kill, reusable, nowrite, pm, pva); \
 } while (0)
+/* a delayed copy sees later writes only when they fault: a file that Linux maps goes off first (all callers are in this file) */
+#include "um_fs.h"
+#define vm_object_copy_strategically(o, ...) \
+	((void)(__improbable(um_fs_on) ? um_fs_object_off(o, UM_FW_COPY) : (void)0), vm_object_copy_strategically(o, __VA_ARGS__))
 /* one reader: vm_map_preflight_global_wire_space, whose size is in scope (um_native.c um_nb_wire_count) */
 extern unsigned int um_nb_wire_count(uint64_t size);
 #define vm_page_wire_count um_nb_wire_count(size)
 #include "src/osfmk/vm/vm_map.c"
 #undef vm_page_wire_count
+#undef vm_object_copy_strategically
 #undef um_pmap_prepare
 #undef vm_object_deactivate_pages
 #undef vm_map_range_stream_next
@@ -653,10 +658,20 @@ H_PROTO(kern_return_t, vm_map_copyin_internal, vm_map_t src_map, vm_map_address_
 	    um_real_vm_map_copyin_internal(src_map, src_addr, len, flags, copy_result));
 }
 
+/* a shared mapping by or for another task: a file that Linux maps goes off first */
+static inline void
+um_fs_far(vm_map_t dst, vm_map_t src, uint64_t start, uint64_t size)
+{
+	if (__improbable(um_fs_on) && (dst != current_map() || src != current_map())) {
+		um_fs_range_off(src, start, start + size, UM_FW_REMAP);
+	}
+}
+
 H_PROTO(kern_return_t, vm_map_remap, vm_map_t target_map, vm_map_address_ut *address, vm_map_size_ut size, vm_map_offset_ut mask,
     vm_map_kernel_flags_t vmk_flags, vm_map_t src_map, vm_map_offset_ut memory_address, boolean_t copy, vm_prot_ut *cur, vm_prot_ut *max,
     vm_inherit_ut inheritance)
 {
+	um_fs_far(target_map, src_map, H_U(memory_address), H_U(size));
 	H_AROUND(src_map, H_U(memory_address), H_U(size), UM_HO_REMAP, h_extract(vmk_flags, copy, H_U(*cur), H_U(*max)),
 	    um_real_vm_map_remap(target_map, address, size, mask, vmk_flags, src_map, memory_address, copy, cur, max, inheritance));
 }
@@ -664,6 +679,7 @@ H_PROTO(kern_return_t, vm_map_remap, vm_map_t target_map, vm_map_address_ut *add
 H_PROTO(kern_return_t, vm_map_copy_extract, vm_map_t src_map, vm_map_address_t src_addr, vm_map_size_t len, boolean_t do_copy,
     vm_map_copy_t *copy_result, vm_prot_t *cur, vm_prot_t *max, vm_inherit_t inheritance, vm_map_kernel_flags_t vmk_flags)
 {
+	um_fs_far(src_map, src_map, src_addr, len);
 	H_AROUND(src_map, src_addr, len, UM_HO_EXTRACT, h_extract(vmk_flags, do_copy, *cur, *max),
 	    um_real_vm_map_copy_extract(src_map, src_addr, len, do_copy, copy_result, cur, max, inheritance, vmk_flags));
 }
@@ -693,6 +709,9 @@ H_PROTO(kern_return_t, vm_map_protect, vm_map_t map, vm_map_offset_ut start, vm_
 {
 	if (!(H_U(prot) & ~(VM_PROT_READ | VM_PROT_WRITE))) {
 		return um_real_vm_map_protect(map, start, end, set_max, prot);
+	}
+	if (__improbable(um_fs_on) && (H_U(prot) & VM_PROT_EXECUTE)) {
+		um_fs_range_off(map, H_U(start), H_U(end), UM_FW_EXEC);
 	}
 	H_AROUND(map, H_U(start), H_U(end) - H_U(start), UM_HO_PROTECT, h_protect(H_U(prot), set_max),
 	    um_real_vm_map_protect(map, start, end, set_max, prot));

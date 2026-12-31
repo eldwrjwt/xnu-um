@@ -4120,6 +4120,9 @@ pmap_destroy(pmap_t p)
 	if (x->nr_ever) {
 		extern void um_native_pmap_gone(pmap_t pmap);
 		um_pmap_pins_end(p);            /* before the host address space goes; may sleep */
+		if (__improbable(um_fs_on)) {
+			um_fs_pmap_gone(p);     /* no new pin, no thread left: the files forget p */
+		}
 		um_native_pmap_gone(p);         /* um_native.c forgets p before it is freed */
 	}
 

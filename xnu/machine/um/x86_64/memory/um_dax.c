@@ -737,6 +737,9 @@ um_dax_pager_last_unmap(memory_object_t mo)
 		vm_object_t o = memory_object_control_to_vm_object(p->hdr.mo_control);
 		um_dax_ev(p, "last_unmap", o != VM_OBJECT_NULL ? os_ref_get_count_raw(&o->ref_count) : 0, vref);
 	}
+	if (vref && __improbable(um_fs_on)) {
+		um_fs_dax_unmapped(vref_vp, p->vid);
+	}
 	if (vref) {
 		/* not p->vp: a forced unmount reclaims a mapped vnode (vp is NULL then); our usecount keeps its memory */
 		(void)vnode_rele(vref_vp);
@@ -1422,9 +1425,16 @@ uint64_t um_dax_st_race_short, um_dax_st_race_repl;
 uint64_t um_dax_st_push_refused, um_dax_st_push_again, um_dax_st_wr_older;
 #define UM_DAX_RACE_TRIES 4
 
-/* the DAX pager of vnode vp with a reference for the caller, made on first use; NULL: not eligible */
+/* stores of a writable mapping that reach the host only at pageout. Not when Linux maps the file: for a private mapping (priv) the window is right */
+static inline bool
+um_dax_unpushed(struct vnode *vp, bool priv)
+{
+	return ubc_is_mapped_writable(vp) && !(priv && __improbable(um_fs_on) && um_fs_dax_ok(vp));
+}
+
+/* the DAX pager of vnode vp with a reference for the caller, made on first use; NULL: not eligible. priv: for a private mapping */
 static um_dax_pager_t
-um_dax_get(struct vnode *vp)
+um_dax_get(struct vnode *vp, bool priv)
 {
 	um_hfd_t hfd;
 	uint64_t fsize;
@@ -1435,7 +1445,7 @@ um_dax_get(struct vnode *vp)
 again:
 	old = NULL;
 	if (!um_dax_on || vp == NULL || umhfs_dax_info(vp, &hfd, &fsize) != 0 || fsize == 0 ||
-	    ubc_is_mapped_writable(vp)) {
+	    um_dax_unpushed(vp, priv)) {
 		/* not UMHostFS, empty, or mapped MAP_SHARED writable: its stores reach the host only at pageout */
 		return NULL;
 	}
@@ -1448,7 +1458,7 @@ again:
 	 */
 	for (int tries = 0;; tries++) {
 		const uint32_t w0 = umhfs_dax_wmaps(vp);
-		if (tries == 2 || umhfs_dax_push(vp) != 0 || ubc_is_mapped_writable(vp)) {
+		if (tries == 2 || umhfs_dax_push(vp) != 0 || um_dax_unpushed(vp, priv)) {
 			os_atomic_inc(&um_dax_st_push_refused, relaxed);
 			return NULL;
 		}
@@ -1620,9 +1630,12 @@ vm_map_enter_mem_object_control(vm_map_t target_map, vm_map_offset_ut *address_u
     vm_object_offset_ut offset_u, boolean_t needs_copy, vm_prot_ut cur_protection_u, vm_prot_ut max_protection_u,
     vm_inherit_ut inheritance_u)
 {
+	if (__improbable(um_fs_on) && control != MEMORY_OBJECT_CONTROL_NULL && (VM_SANITIZE_UNSAFE_UNWRAP(cur_protection_u) & VM_PROT_EXECUTE)) {
+		um_fs_object_off(memory_object_control_to_vm_object(control), UM_FW_EXEC);
+	}
 	if (um_dax_on && target_map != kernel_map && control != MEMORY_OBJECT_CONTROL_NULL &&
 	    (needs_copy || !(VM_SANITIZE_UNSAFE_UNWRAP(max_protection_u) & VM_PROT_WRITE))) {
-		um_dax_pager_t p = um_dax_get(um_dax_object_vnode(memory_object_control_to_vm_object(control)));
+		um_dax_pager_t p = um_dax_get(um_dax_object_vnode(memory_object_control_to_vm_object(control)), needs_copy);
 		if (p != NULL) {
 			kern_return_t kr = um_real_vm_map_enter_mem_object_control(target_map, address_u, initial_size_u,
 			    mask_u, vmk_flags, p->hdr.mo_control, offset_u, needs_copy, cur_protection_u, max_protection_u,
@@ -1648,7 +1661,7 @@ vm_object_t
 um_dax_sr_control_to_object(memory_object_control_t control)
 {
 	vm_object_t o = memory_object_control_to_vm_object(control);
-	um_dax_pager_t p = um_dax_get(um_dax_object_vnode(o));
+	um_dax_pager_t p = um_dax_get(um_dax_object_vnode(o), false);
 	if (p != NULL) {
 		vm_object_t d = memory_object_control_to_vm_object(p->hdr.mo_control);
 		/*
@@ -1692,7 +1705,7 @@ vm_object_t
 um_dax_link_control_to_object(memory_object_control_t control)
 {
 	vm_object_t o = memory_object_control_to_vm_object(control);
-	um_dax_pager_t p = um_dax_get(um_dax_object_vnode(o));
+	um_dax_pager_t p = um_dax_get(um_dax_object_vnode(o), false);
 	if (p != NULL) {
 		vm_object_t d = memory_object_control_to_vm_object(p->hdr.mo_control);
 		um_dax_ev(p, "link", os_ref_get_count_raw(&d->ref_count), p->is_mapped);
