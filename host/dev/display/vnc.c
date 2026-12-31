@@ -18,7 +18,8 @@
  * Protocol: RFB 3.8 (3.3 and 3.7 clients are accepted too). Encodings: Raw (0); Hextile (5) with solid and raw
  * tiles only (cheap, and flat UI areas shrink ~250x); ZRLE (16, for remote links: 64x64 tiles as solid, packed
  * palette, palette RLE, plain RLE or raw, whichever is smallest, through one zlib stream per connection; the system
- * libz.so.1 is dlopen'ed at the first ZRLE client, without it the client gets its next encoding); pseudo-encodings Cursor (-239: the guest's hardware cursor
+ * libz.so.1 is dlopen'ed at the first ZRLE client; the fast-mode host has zlib linked in or not at all; without zlib
+ * the client gets its next encoding); pseudo-encodings Cursor (-239: the guest's hardware cursor
  * image, drawn by the client at its own pointer, so pointer motion costs no frame updates), DesktopSize (-223) and
  * ExtendedDesktopSize (-308, with SetDesktopSize: see "Resize" below).
  * Without Cursor support the cursor is blended into the pixels. Updates are damage-only, from display.c's tiles,
@@ -75,7 +76,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
-#include <zlib.h>     /* types only: libz is dlopen'ed (no link-time dependency) */
+#include <zlib.h>     /* types only: libz is dlopen'ed (no link-time dependency), but see zlib_load */
 
 enum { ST_NONE, ST_VERSION, ST_SECTYPE, ST_CLIENTINIT, ST_NORMAL };
 enum { ENC_RAW = 0, ENC_HEXTILE = 5, ENC_ZRLE = 16, ENC_CURSOR = -239, ENC_DESKTOPSIZE = -223, ENC_EXTDESK = -308 };
@@ -324,6 +325,23 @@ static struct {
 	int iok;
 } ZL = { .once = PTHREAD_ONCE_INIT };
 
+#ifdef UM_FAST
+/* The fast-mode host loads no shared library (host/Makefile, "fast"). UM_ZLIB: the build found a static zlib. */
+static void zlib_load(void)
+{
+#ifdef UM_ZLIB
+	ZL.init2 = deflateInit2_;
+	ZL.deflate = deflate;
+	ZL.end = deflateEnd;
+	ZL.iinit = inflateInit_;
+	ZL.inflate = inflate;
+	ZL.iend = inflateEnd;
+	ZL.ok = ZL.iok = 1;
+#else
+	fprintf(stderr, "umdisplay: vnc: this fast-mode host was built without a static zlib: ZRLE off (Hextile/Raw only)\n");
+#endif
+}
+#else
 static void zlib_load(void)
 {
 	void *h = dlopen("libz.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -340,6 +358,7 @@ static void zlib_load(void)
 	if (!ZL.ok)
 		fprintf(stderr, "umdisplay: vnc: libz.so.1 not available: ZRLE off (Hextile/Raw only)\n");
 }
+#endif
 
 static int zlib_ready(void)
 {
@@ -1566,7 +1585,7 @@ static long parse(struct umdisp_vnc *v, const uint8_t *b, size_t n)
 						if (!v->ext_desk) v->ext_desk_sent = 0;   /* (re)announced: the layout again */
 						v->ext_desk = 1;
 					}
-					else if ((e == ENC_HEXTILE || e == ENC_RAW || (e == ENC_ZRLE && zlib_ready())) && first < 0) first = e;
+					else if (first < 0 && (e == ENC_HEXTILE || e == ENC_RAW || (e == ENC_ZRLE && zlib_ready()))) first = e;
 				}
 				v->enc = first < 0 ? ENC_RAW : first;   /* the ZRLE zlib stream lives as long as the connection */
 				if (v->ext_clip && !v->caps_sent) {

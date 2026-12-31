@@ -58,6 +58,25 @@ struct umdisp_sdl {
 	int failed;
 };
 
+#ifdef UM_FAST
+/* The fast-mode host loads no shared library (host/Makefile, "fast"). display_module.c refuses sink=sdl there. */
+struct umdisp_sdl *umdisp_sdl_open(uint32_t w, uint32_t h, struct umin_dev *input)
+{
+	(void)w;
+	(void)h;
+	(void)input;
+	return NULL;
+}
+void umdisp_sdl_present(struct umdisp_sdl *s, const uint32_t *xrgb, uint32_t w, uint32_t h)
+{
+	(void)s;
+	(void)xrgb;
+	(void)w;
+	(void)h;
+}
+void umdisp_sdl_close(struct umdisp_sdl *s) { (void)s; }
+void umdisp_sdl_set_input(struct umdisp_sdl *s, struct umin_dev *input) { (void)s; (void)input; }
+#else
 struct umdisp_sdl *umdisp_sdl_open(uint32_t w, uint32_t h, struct umin_dev *input)
 {
 	void *lib = dlopen("libSDL2-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
@@ -178,3 +197,4 @@ void umdisp_sdl_set_input(struct umdisp_sdl *s, struct umin_dev *input)
 {
 	__atomic_store_n(&s->input, input, __ATOMIC_RELEASE);
 }
+#endif

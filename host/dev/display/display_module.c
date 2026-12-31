@@ -264,8 +264,13 @@ static void display_install(struct um_hostops *ops)
 	if (o) {
 		if (um_opt_kv(o, "off", v, sizeof(v)) && atoi(v))
 			return;
-		if (um_opt_kv(o, "sink", v, sizeof(v)) && !strcmp(v, "sdl"))
+		if (um_opt_kv(o, "sink", v, sizeof(v)) && !strcmp(v, "sdl")) {
+#ifdef UM_FAST
+			fprintf(stderr, "umdisplay: sink=sdl is not possible in the fast mode; use the viewer socket (vnc=PATH)\n");
+			exit(2);
+#endif
 			g_cfg.sink = UMDISP_SINK_SDL;
+		}
 		if (um_opt_kv(o, "png", g_png_dir, sizeof(g_png_dir)))
 			g_cfg.png_dir = g_png_dir;
 		if (um_opt_kv(o, "pngmax", v, sizeof(v)))
