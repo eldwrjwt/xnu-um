@@ -54,6 +54,7 @@ static bool     um_slot_live;             /* entry registered */
    slot gets its own callout thread (a thread is never current on two CPUs), and UM_SLOT_KIND_STRESS is accepted */
 static uint32_t um_slot_stress;
 static thread_t um_slot_threads[UM_MAX_CPUS];
+static thread_t um_slot_parked[UM_MAX_CPUS];     /* never run: a slot's current_thread() once its thread has left it */
 static uint64_t um_slot_kind[2];          /* entries by kind, under um_slot_lock */
 static volatile uint64_t um_slot_pc[UM_MAX_CPUS];   /* per slot, updated without a lock: a second owner loses updates */
 
@@ -410,6 +411,49 @@ um_slot_lq_note(uint32_t slot)
 	}
 }
 
+/* the slot's thread is about to be handed to someone who may run or free it (terminate queue, run queue). What the
+   slot still does in the kernel (the wakeup, the release) must have a live current_thread(), as after a stock context
+   switch: thread_unblock's current_proc() on a freed thread is a zone_require_ro panic */
+void um_slot_kb_park(uint32_t slot);
+void
+um_slot_kb_park(uint32_t slot)
+{
+	if (um_slot_parked[slot] != THREAD_NULL) {
+		cpu_datap((int)slot)->cpu_active_thread = um_slot_parked[slot];
+	}
+}
+
+/* machdep.um.slot "parked N bad M": how many placeholders are not what they must be: a kernel task thread that waits for
+   ever, on no queue, bound to nothing, without locks, stack or CPU time (racy read: all fields are constant when M is 0) */
+extern void *get_bsdtask_info(task_t t);
+uint32_t um_slot_parked_bad(uint32_t *n);
+uint32_t
+um_slot_parked_bad(uint32_t *n)
+{
+	uint32_t bad = 0;
+
+	*n = 0;
+	for (uint32_t i = um_ncpus; i < um_nslots; i++) {
+		thread_t th = um_slot_parked[i];
+		if (th == THREAD_NULL) {
+			continue;
+		}
+		++*n;
+		thread_ro_t ro = get_thread_ro(th);
+		uint32_t w = (ro->tro_task != kernel_task) << 0 | (ro->tro_proc != get_bsdtask_info(kernel_task)) << 1 |
+		    (th->state != (TH_WAIT | TH_UNINT)) << 2 | (th->__runq.runq != PROCESSOR_NULL) << 3 |
+		    (th->bound_processor != PROCESSOR_NULL) << 4 | (th->rwlock_count != 0) << 5 |
+		    (th->kernel_stack != 0) << 6 | (recount_thread_time_mach(th) != 0) << 7 |
+		    (th->started != 0) << 8 | (th->map != kernel_map) << 9 | (th->wait_timer_armed != 0) << 10;
+		if (w != 0) {
+			if (bad++ == 0) {
+				printf("xnu-um: slot %u: placeholder thread not as expected: 0x%x\n", i, w);
+			}
+		}
+	}
+	return bad;
+}
+
 /* the half's thread has left the slot (parked, terminated or moved to a vCPU); interrupts masked */
 void
 um_slot_kb_release(uint32_t slot)
@@ -697,6 +741,14 @@ um_slot_cpus_registered(void)
 		if (kb != 0 || PE_parse_boot_arg_str("um_kb_user", kbu, sizeof(kbu))) {
 			if (UM_SLOT_OPS_HAS(um_slot_ops, kb_thread_create) && UM_SLOT_OPS_HAS(um_slot_ops, kb_futex_wait) &&
 			    UM_SLOT_OPS_HAS(um_slot_ops, kb_futex_wake)) {
+				for (uint32_t i = um_ncpus; i < um_nslots; i++) {
+					if (kernel_thread_create(um_slot_thread_never, NULL, MAXPRI_KERNEL, &um_slot_parked[i]) != KERN_SUCCESS) {
+						panic("xnu-um: no placeholder thread for slot %u", i);
+					}
+					thread_set_thread_name(um_slot_parked[i], "um_slot_parked");
+					um_slot_parked[i]->reserved_stack = 0;  /* it never runs: give the stack back */
+					stack_free(um_slot_parked[i]);
+				}
 				um_kb_enable(kb, um_slot_ops);
 				uint32_t smrt = 0;      /* boot-arg um_kb_smrt=SECONDS: the SMR test on halves (um_w_smr.c) */
 				(void)PE_parse_boot_argn("um_kb_smrt", &smrt, sizeof(smrt));

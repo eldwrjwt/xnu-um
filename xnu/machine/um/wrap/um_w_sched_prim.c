@@ -180,7 +180,7 @@ decl_simple_lock_data(static, um_kb_lock);       /* pair table writers; leaf (ta
 enum { KB_PAIRS, KB_RUNS, KB_PARKS, KB_WAKES, KB_FWAKES, KB_YIELDS, KB_UNPAIRS, KB_TERMS, KB_CFAIL, KB_NOSTACK,
        KB_FULL, KB_INTR, KB_HANDOFF, KB_STAY, KB_EXPIRED, KB_LATE, KB_SMRSTALL, KB_P_TC, KB_P_IOWL, KB_P_MPSC,
        KB_EXPWORK, KB_P_USER, KB_URUNS, KB_UABORT, KB_UKICKS, KB_UERR, KB_ADOPT_TRY, KB_ADOPTED, KB_ADOPT_MISS,
-       KB_ADOPT_NOTC, KB_IDLE, KB_IDLE_KEEP, KB_IDLE_RACE, KB_REPAIR, KB_NST };
+       KB_ADOPT_NOTC, KB_IDLE, KB_IDLE_KEEP, KB_IDLE_RACE, KB_REPAIR, KB_ADOPT_LATE, KB_NST };
 /* a parked host thread re-checks every UM_KB_BACKSTOP_NS (KB_EXPIRED: word unchanged, waits again). LATE: a wake
    (word bumped) that took more than UM_KB_LATE_NS to resume T: only a lost futex wake rescued by the backstop can
    take that long. Must stay 0. Wake-to-run latency histogram: um_kb_wlat (log2 ns). */
@@ -390,6 +390,8 @@ um_kb_unbind(struct um_kb_pair *p)
 }
 
 static void um_kb_go_home(void *arg);
+extern void     um_slot_kb_park(uint32_t slot);        /* x86_64/um_slot.c */
+extern uint32_t um_slot_parked_bad(uint32_t *n);
 extern void um_trap_kb_idle_detached(thread_t th);     /* x86_64/um_trap.c: re-adopt at the next return to user */
 
 /* um_kb_idle: the half (unbound, interrupts masked) saw no work for idle_lim backstops. 0: a wake came meanwhile
@@ -656,6 +658,7 @@ um_kb_leave(struct um_kb_pair *p)
 	um_kb_slot_pair[slot] = NULL;
 	cdp->cpu_processor->active_thread = THREAD_NULL;
 	um_kb_pair_free(p);
+	um_slot_kb_park(slot);      /* th may be freed or run elsewhere from here on */
 	if (why == UM_KB_EXIT_TERM) {
 		KB_INC(KB_TERMS);
 		thread_terminate_enqueue(th);
@@ -742,14 +745,35 @@ um_kb_user_match(thread_t th)
  * it. The wakeup's thread_setrun finds T off its vCPU at that continuation and pairs it (um_kb_try_pair); its half
  * calls the continuation, which returns to user through um_user_loop on the half. If the wakeup comes before the block
  * (T still on the vCPU), T just continues there (ADOPT_MISS); the caller does not retry for that address space.
+ * T also has a wait timeout: a delayed call that is late (KB_ADOPT_LATE) must not keep its slot and T for good. T then
+ * takes the call back and goes on where it is, and later adoptions use the other thread-call group.
  */
 #define UM_KB_ADOPT_N 16u
-static thread_call_t um_kb_adopt_tc[UM_KB_ADOPT_N];
+#define UM_KB_ADOPT_LATE_MS 1000u
+static thread_call_t um_kb_adopt_tc[2][UM_KB_ADOPT_N];           /* [0] high, [1] kernel priority group */
+static uint32_t um_kb_adopt_grp;
+static thread_t um_kb_adopt_own[UM_KB_ADOPT_N];  /* who waits in slot i (compared only) */
 static uint32_t um_kb_adopt_busy;               /* bit i: um_kb_adopt_tc[i] (and its event) in use */
 
 static void __attribute__((noreturn))
-um_kb_adopt_cont(__unused void *param, __unused wait_result_t wr)
+um_kb_adopt_cont(void *param, wait_result_t wr)
 {
+	if (__improbable(wr == THREAD_TIMED_OUT)) {
+		uint32_t i = ((uint32_t)(uintptr_t)param >> 8) & 0xff, g = ((uint32_t)(uintptr_t)param >> 16) & 1;
+		/* another owner: the call ran after the timeout and the slot was given away. Cancel false: the call runs
+		   now and frees the slot. Test and cancel are two steps: if the call runs in between and another thread takes
+		   slot i, that thread's call is cancelled. Its own timeout repairs it, as one more late adoption */
+		if (os_atomic_load(&um_kb_adopt_own[i], relaxed) == current_thread() &&
+		    thread_call_cancel(um_kb_adopt_tc[g][i])) {
+			os_atomic_andnot(&um_kb_adopt_busy, 1u << i, release);
+		}
+		os_atomic_store(&um_kb_adopt_grp, !g, relaxed);
+		uint64_t l = KB_INC(KB_ADOPT_LATE);
+		if ((l & (l - 1)) == 0) {
+			printf("xnu-um: B2 WARNING: %llu adoption calls late by %u ms, now using thread-call group %u\n", l,
+			    UM_KB_ADOPT_LATE_MS, !g);
+		}
+	}
 	boolean_t ie = ml_set_interrupts_enabled(FALSE);
 	bool got = um_kb_user_cur() >= 0;
 	KB_INC(got ? KB_ADOPTED : KB_ADOPT_MISS);
@@ -759,8 +783,9 @@ um_kb_adopt_cont(__unused void *param, __unused wait_result_t wr)
 		/* the thread runs on vCPUs (ring path): say so at 1, 2, 4, 8 ... misses (thread context, interrupts on) */
 		uint64_t m = um_kb_st[KB_ADOPT_MISS];
 		if ((m & (m - 1)) == 0) {
-			printf("xnu-um: B2 adoption miss %llu (pair table full %llu, pairs %u, live %u)\n", m,
-			    um_kb_st[KB_FULL], um_kb_cap, um_kb_live);
+			printf("xnu-um: B2 adoption miss %llu (no free pair %llu, pairs %u, live %u, host gave no thread %llu, "
+			    "no kernel stack %llu, interrupt %llu, no timer slot %llu)\n", m, um_kb_st[KB_FULL], um_kb_cap,
+			    um_kb_live, um_kb_st[KB_CFAIL], um_kb_st[KB_NOSTACK], um_kb_st[KB_INTR], um_kb_st[KB_ADOPT_NOTC]);
 		}
 	}
 	thread_exception_return();
@@ -770,7 +795,7 @@ static void
 um_kb_adopt_fire(thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	uint32_t i = (uint32_t)(uintptr_t)p0;
-	thread_wakeup_one((event_t)&um_kb_adopt_tc[i]);
+	thread_wakeup_one((event_t)&um_kb_adopt_tc[0][i]);
 	os_atomic_andnot(&um_kb_adopt_busy, 1u << i, release);
 }
 
@@ -798,16 +823,22 @@ um_kb_user_adopt(uint32_t shift)
 		KB_INC(KB_ADOPT_NOTC);
 		return;
 	}
-	if (um_kb_adopt_tc[i] == NULL) {
-		um_kb_adopt_tc[i] = thread_call_allocate(um_kb_adopt_fire, (thread_call_param_t)(uintptr_t)i);
+	uint32_t g = os_atomic_load(&um_kb_adopt_grp, relaxed);
+	if (um_kb_adopt_tc[g][i] == NULL) {
+		um_kb_adopt_tc[g][i] = thread_call_allocate_with_priority(um_kb_adopt_fire, (thread_call_param_t)(uintptr_t)i,
+		    g ? THREAD_CALL_PRIORITY_KERNEL : THREAD_CALL_PRIORITY_HIGH);
 	}
 	KB_INC(KB_ADOPT_TRY);
 	KB_DBG("um_kb dbg: adopt try tid %llu %s tc %u\n", thread_tid(current_thread()), um_kb_tname(current_thread()), i);
-	uint64_t dl;
+	uint64_t dl, late;
 	clock_interval_to_deadline(50, NSEC_PER_USEC, &dl);
-	assert_wait((event_t)&um_kb_adopt_tc[i], THREAD_UNINT);
-	thread_call_enter1_delayed(um_kb_adopt_tc[i], NULL, dl);
-	thread_block_parameter((thread_continue_t)um_kb_adopt_cont, (void *)(uintptr_t)shift);  /* try_pair reads it */
+	nanoseconds_to_absolutetime(UM_KB_ADOPT_LATE_MS * NSEC_PER_MSEC, &late);
+	assert_wait_deadline((event_t)&um_kb_adopt_tc[0][i], THREAD_UNINT, dl + late);
+	os_atomic_store(&um_kb_adopt_own[i], current_thread(), relaxed);
+	thread_call_enter1_delayed(um_kb_adopt_tc[g][i], NULL, dl);
+	/* try_pair reads the low byte */
+	thread_block_parameter((thread_continue_t)um_kb_adopt_cont,
+	    (void *)(uintptr_t)(MIN(shift, 255u) | i << 8 | g << 16));
 	/* NOTREACHED */
 }
 
@@ -944,7 +975,7 @@ um_kb_try_pair(thread_t th)
 		}
 		return false;
 	}
-	uint32_t shift = th->continuation == (thread_continue_t)um_kb_adopt_cont ? (uint32_t)(uintptr_t)th->parameter : 0;
+	uint32_t shift = th->continuation == (thread_continue_t)um_kb_adopt_cont ? (uint32_t)(uintptr_t)th->parameter & 0xff : 0;
 	struct um_kb_pair *p = um_kb_pair_new(th, kind == KB_P_USER);
 	if (p == NULL) {
 		return false;
@@ -1083,18 +1114,19 @@ um_kb_snapshot(char *buf, int len)
 	if (!um_kb_on) {
 		return snprintf(buf, len, "kb off ");
 	}
-	int n = snprintf(buf, len, "kb mask 0x%x live %u pairs %llu runs %llu parks %llu wakes %llu fwakes %llu stay %llu "
+	uint32_t pn, pb = um_slot_parked_bad(&pn);
+	int n = snprintf(buf, len, "parked %u bad %u kb mask 0x%x live %u pairs %llu runs %llu parks %llu wakes %llu fwakes %llu stay %llu "
 	    "yields %llu unpairs %llu terms %llu cfail %llu nostack %llu full %llu intr %llu handoff %llu expired %llu "
 	    "expwork %llu LATE %llu smrstall %llu kinds %llu/%llu/%llu user %llu uruns %llu uabort %llu ukicks %llu "
-	    "uerr %llu adopt %llu/%llu/%llu/%llu idle %llu/%llu/%llu repair %llu cap %u growfail %llu clat_us %llu/%llu wlat",
-	    um_kb_mask, um_kb_live, um_kb_st[KB_PAIRS], um_kb_st[KB_RUNS], um_kb_st[KB_PARKS], um_kb_st[KB_WAKES],
+	    "uerr %llu adopt %llu/%llu/%llu/%llu idle %llu/%llu/%llu repair %llu alate %llu cap %u growfail %llu clat_us %llu/%llu wlat",
+	    pn, pb, um_kb_mask, um_kb_live, um_kb_st[KB_PAIRS], um_kb_st[KB_RUNS], um_kb_st[KB_PARKS], um_kb_st[KB_WAKES],
 	    um_kb_st[KB_FWAKES], um_kb_st[KB_STAY], um_kb_st[KB_YIELDS], um_kb_st[KB_UNPAIRS], um_kb_st[KB_TERMS],
 	    um_kb_st[KB_CFAIL], um_kb_st[KB_NOSTACK], um_kb_st[KB_FULL], um_kb_st[KB_INTR], um_kb_st[KB_HANDOFF],
 	    um_kb_st[KB_EXPIRED], um_kb_st[KB_EXPWORK], um_kb_st[KB_LATE], um_kb_st[KB_SMRSTALL], um_kb_st[KB_P_TC],
 	    um_kb_st[KB_P_IOWL], um_kb_st[KB_P_MPSC], um_kb_st[KB_P_USER], um_kb_st[KB_URUNS], um_kb_st[KB_UABORT],
 	    um_kb_st[KB_UKICKS], um_kb_st[KB_UERR], um_kb_st[KB_ADOPT_TRY], um_kb_st[KB_ADOPTED], um_kb_st[KB_ADOPT_MISS],
 	    um_kb_st[KB_ADOPT_NOTC], um_kb_st[KB_IDLE], um_kb_st[KB_IDLE_KEEP], um_kb_st[KB_IDLE_RACE],
-	    um_kb_st[KB_REPAIR], um_kb_cap, um_kb_grow_fail, um_kb_clat_n ? um_kb_clat_sum / um_kb_clat_n / 1000 : 0, um_kb_clat_max / 1000);
+	    um_kb_st[KB_REPAIR], um_kb_st[KB_ADOPT_LATE], um_kb_cap, um_kb_grow_fail, um_kb_clat_n ? um_kb_clat_sum / um_kb_clat_n / 1000 : 0, um_kb_clat_max / 1000);
 	if (n > 0 && n < len) {
 		n += um_kb_hist(buf, len);
 	}
