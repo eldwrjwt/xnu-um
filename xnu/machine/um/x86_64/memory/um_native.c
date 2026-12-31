@@ -1396,8 +1396,12 @@ um_nb_thread(void *arg __unused, wait_result_t wr __unused)
 static void
 um_nb_start(void)
 {
+	static bool started;
 	thread_t th;
 
+	if (os_atomic_xchg(&started, true, relaxed)) {
+		return;                 /* um_native_start for host-owned memory, then um_native_use for um_shm.c */
+	}
 	if (!um_native_balloon) {
 		printf("xnu-um native: balloon off (um_native_balloon=0)\n");
 		return;
