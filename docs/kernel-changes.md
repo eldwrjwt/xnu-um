@@ -69,7 +69,8 @@ free pages from anywhere. The patches keep neighbours together, so that one call
 
 - free pages are taken in rising order;
 - kernel memory and anonymous user memory are filled from 64 KiB chunks (`um_kchunk`, `um_uchunk`);
-- a fault on a file maps the present neighbours as well (`um_dax_fault_around`);
+- a fault on a file maps the present neighbours as well (`um_dax_fault_around`), in the in-process mode only those that
+  no signature check could object to;
 - when a program writes to a page it shares after a fork, the shared page stays mapped in the other processes if that is
   safe (`um_cow_priv`, set by the launcher). XNU normally unmaps it everywhere, which costs one host call per process.
 

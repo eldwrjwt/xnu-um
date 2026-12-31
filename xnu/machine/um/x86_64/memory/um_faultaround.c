@@ -34,6 +34,11 @@
  * entry is entered by vm_fault_um_around() (xnu/patches/um/vm-fault-around-onepass.patch: one map lookup and one
  * object lock for the block, vm_fault_enter() per resident page); only the rest of the block (other entries, or the
  * pages after one that needed a retry) goes through the range query and one vm_fault() per page as before.
+ *
+ * In-process mode (um_ip_on) takes a neighbour only when mapping it needs no signature check and can have no consequence
+ * for the process: a page's first check and what follows from it belong to the process's own touch. So only
+ * vm_fault_um_around() is used there; what it leaves out faults on its own. Never vm_fault() for a neighbour then: it runs
+ * whatever check is due.
  */
 #include <mach/mach_types.h>
 #include <mach/vm_param.h>
@@ -103,7 +108,7 @@ um_fault_around(vm_map_t map, pmap_t pmap, uint64_t va, uint32_t write)
 	if (end <= start + PAGE_SIZE) {
 		return 0;
 	}
-	if (um_fa_onepass) {
+	if (um_fa_onepass || __improbable(um_ip_on != 0)) {
 		vm_map_offset_t lo, hi;
 		uint32_t n = vm_fault_um_around(map, va, start, end, &lo, &hi);
 
@@ -111,6 +116,9 @@ um_fault_around(vm_map_t map, pmap_t pmap, uint64_t va, uint32_t write)
 		if (n != 0) {
 			__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fa_st[1], n, __ATOMIC_RELAXED);
 			__c11_atomic_fetch_add((_Atomic uint64_t *)&um_stat_fault_around, n, __ATOMIC_RELAXED);
+		}
+		if (__improbable(um_ip_on != 0)) {
+			return n;
 		}
 		if (lo < hi) {
 			if (start < lo) {

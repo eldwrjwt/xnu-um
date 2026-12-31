@@ -13,6 +13,7 @@ const struct um_hostops *um_host;
 const struct um_boot_info *um_boot;
 struct um_boot_info      um_bi;
 uint32_t                 um_ncpus;
+uint32_t                 um_ip_on;      /* 1: in-process mode, guest processes have this kernel mapped (set once at start) */
 struct um_vcpu           um_vcpus[UM_MAX_CPUS];
 
 static size_t

@@ -38,6 +38,8 @@
  *    and stub SIGBUS on DAX pages into EXC_BAD_ACCESS / KERN_MEMORY_ERROR (um_trap.c, um_dax_user_sigbus).
  *
  * Boot-args: um_dax=0 off; um_dax_cluster=<pages> populate cluster (default 64, P-S9 step 2); um_dax_log=1.
+ * In-process mode populates only the page asked for: a page that is populated is also checked, and a page's first check
+ * belongs to its own touch.
  */
 #define VM_UNSAFE_TYPES 1
 #include <mach/mach_types.h>
@@ -1114,7 +1116,7 @@ um_dax_pager_data_request(memory_object_t mo, memory_object_offset_t offset, mem
 	um_dax_pager_t p = um_dax_lookup_pager(mo);
 	vm_object_t object = memory_object_control_to_vm_object(p->hdr.mo_control);
 	memory_object_offset_t lo, hi, end;
-	uint32_t cl = um_dax_cluster ? um_dax_cluster : 1;
+	uint32_t cl = um_dax_cluster && __probable(um_ip_on == 0) ? um_dax_cluster : 1;
 	struct vnode *vp = os_atomic_load(&p->vp, relaxed);     /* once: reclaim may clear it at any time */
 	uint64_t base, first = 0, last;
 	uint64_t *used = &p->used;

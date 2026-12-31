@@ -47,6 +47,7 @@ extern const struct um_boot_ext *um_bext;
 char *um_boot_ext_args(void);
 extern struct um_boot_info        um_bi;          /* copy taken at entry */
 extern uint32_t                   um_ncpus;
+extern uint32_t                   um_ip_on;     /* in-process mode, 0 or 1; read it with __improbable on hot paths */
 
 /* Validates the table (version/size, mandatory entries) and stores it. Never returns on error. */
 void um_hostops_attach(const struct um_hostops *ops, const struct um_boot_info *bi);
