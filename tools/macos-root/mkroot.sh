@@ -6,9 +6,12 @@
 #
 #   tools/macos-root/mkroot.sh [STEP...]       (default: all steps, each skipped once its stamp exists)
 #
-# Steps: image catalog download pkg dmg zip system cryptex apfs mtree verify import   (the default set)
+# Steps: image catalog download pkg dmg zip system cryptex apfs mtree verify import   (the default set, and layout)
+#        image must come first: every other step, also the download, runs in xnu-um-rootfs, which is built from
+#        xnu-um-dev. Disk: about 130 GB in one go; docs/macos-root.md "Disk space" says what can go between the steps
 #        linkcheck [root|run/NAME]: hard-link metadata vs the payload (also run by import and layout)
-#        layout   writable run root $M/run/$RUN for tools/run-macos.sh (RUN=default, DYLD=symlink|copy, FRESH=1 moves the old one aside)
+#        layout   needs reflinks (XFS, btrfs); overlay runs do not use it.
+#                 writable run root $M/run/$RUN for tools/run-macos.sh (RUN=default, DYLD=symlink|copy, FRESH=1 moves the old one aside)
 #        layer    overlay layer for tools/run-macos.sh OVL=<name>: no clone at all. Includes mount_hostfs, built
 #                 from the live tree. Versioned: each build goes
 #                 into a new $M/layer/$LAYER-<stamp> (LAYER=xnu-um), then the symlink $M/layer/$LAYER is switched to

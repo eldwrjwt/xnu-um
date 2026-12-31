@@ -11,23 +11,58 @@ first setup are in [QUICKSTART.md](../QUICKSTART.md).
 
 | step | what it does |
 |---|---|
-| `image` | builds the container with the unpacking tools |
-| `catalog`, `download` | fetches Apple's catalogue and `InstallAssistant.pkg` over HTTPS; the only steps with network. The package is checked against Apple's list of checksums. |
+| `image` | builds the image `xnu-um-rootfs` with the unpacking tools, from `xnu-um-dev`. Every other step runs in it, also the download. |
+| `catalog`, `download` | fetches Apple's catalogue and `InstallAssistant.pkg` over HTTPS; the only steps with network besides `image`. The package is checked against Apple's list of checksums. |
 | `pkg`, `dmg`, `zip` | unpacks one container after the other |
 | `system`, `cryptex`, `apfs`, `mtree` | rebuilds the system volume and the cryptexes in `stage/`, with owners, modes and attributes |
 | `verify` | checks the code signature hashes of every signed program and library, so a wrong byte is found here |
 | `import` | copies `stage/` to `root/` in the form that [hostfs.md](hostfs.md) describes |
 | `linkcheck` | compares the metadata of hard links with the installer's |
 
-| folder in `$WORK/macos26` | size, about |
-|---|---|
-| `dl` | 18 GB |
-| `zip` | 13 GB |
-| `cryptex` | 5.8 GB |
-| `stage` | 25 GB |
-| `root` | 26 GB |
+Name the steps, as QUICKSTART.md does. Without names `mkroot.sh` also runs `layout`, a separate writable copy of the
+root. The layers below do not need it, and it works only on a file system that can share blocks between files (XFS,
+btrfs).
 
-`mkroot.sh clean` lists what can be made again and how to move it to the trash. It removes nothing itself.
+### Disk space
+
+| folder in `$WORK/macos26` | size, about | made by | needed by |
+|---|---|---|---|
+| `dl` | 18.4 GB | `download` | `pkg` |
+| `pkg` | 18.4 GB | `pkg` | `dmg` |
+| `dmg` | 18.4 GB | `dmg` | `zip` |
+| `zip` | 14 GB | `zip` | `system`, `cryptex`; one file of it by `linkcheck` |
+| `cryptex` | 6 GB | `cryptex` | `apfs` |
+| `stage` | 27 GB | `system`, `apfs`, `mtree` | `verify`, `import`; `all.mtree` by `linkcheck` |
+| `root` | 27 GB | `import` | every guest |
+
+Together that is about 130 GB. With less space run the steps one by one, in this order, and remove each input when the
+steps that need it are done. The largest need is then about 55 GB, for `stage` and `root` during `import`.
+
+| after step | no longer needed |
+|---|---|
+| `pkg` | `dl/InstallAssistant.pkg` |
+| `dmg` | `pkg` |
+| `zip` | `dmg` |
+| `system` and `cryptex` | `zip`, **except** `zip/AssetData/payloadv2/fixup.manifest` |
+| `apfs` | `cryptex` |
+| `import` | `stage/root`; keep `stage/all.mtree` |
+
+- One step: `XNU_UM_JOB_MB=4000 tools/bootslot.sh tools/macos-root/mkroot.sh pkg`.
+- Keep the files in `.stamps`. They tell the script that a step is done.
+- `fixup.manifest` holds the owners and modes of all files. `import` ends with `linkcheck`, which compares the root with
+  it. Without the file that check is skipped with one line, and a wrong mode is not found. To keep only this file:
+
+      mv "$WORK/macos26/zip" "$WORK/macos26/zip.done"
+      mkdir -p "$WORK/macos26/zip/AssetData/payloadv2"
+      mv "$WORK/macos26/zip.done/AssetData/payloadv2/fixup.manifest" "$WORK/macos26/zip/AssetData/payloadv2/"
+
+  Then remove `zip.done`.
+- `tools/trash.sh` only moves things to `$WORK/scratch/.trash`, on the same disk. The space is free when you empty that
+  folder yourself.
+- To repeat a step whose input is gone, start again from the last step that made it, or from the download.
+
+`mkroot.sh clean` lists the folders that can be made again and how to move them to the trash. It removes nothing itself.
+It names the whole folder `zip`, so save `fixup.manifest` first when you still want to run `linkcheck`.
 
 ## Layers
 

@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Run in unixnu-linux (has git/cmake/ninja/clang/lld), e.g.:
-#   docker run --rm -v xnu-um-xnubuild-llvm:/v -v $PWD/xnu/build/llvm:/s:ro -v <UniXNU>/scripts/linux:/p:ro unixnu-linux bash /s/build-llvm.sh
-# then copy /v/install into the build context as ./llvm and: docker build -t xnu-um-xnubuild -f xnu/build/llvm/Dockerfile <ctx>
+# Run in unixnu-linux (has git/cmake/ninja/clang/lld) with /v = a work folder, /s = this folder and /p = UniXNU's
+# scripts/linux. QUICKSTART.md section 2 has the commands. Fetch and patch the source on the host first, in
+# /v/llvm-project: with HEAD at COMMIT nothing is fetched here, and the container needs no network.
+# Then copy /v/install into the build context as ./llvm and: docker build -t xnu-um-xnubuild -f xnu/build/llvm/Dockerfile <ctx>
 # Build clang (X86 target) at the UniXNU toolchain commit with UniXNU's llvm-xnu-builtin-type.patch.
 set -euxo pipefail
 S=/v/llvm-project; B=/v/build; I=/v/install

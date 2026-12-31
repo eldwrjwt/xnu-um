@@ -39,6 +39,7 @@ mem() { awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {print int(t/1024),
 # grow_mb: for every running container, what it is expected to add: 55% of its cap (memory a guest cannot give back at
 # its peak) minus what it holds now (anon + shmem). resv_mb: jobs admitted in the last 30 s, whose container may not
 # exist yet. Both are added to "used"; the check and the note are one atomic step.
+# grow_mb sees only docker-*.scope folders with a memory controller (Docker's systemd cgroup driver); elsewhere it is 0.
 RSV="$LOCKDIR/resv"; mkdir -p "$RSV"
 CGD=${XNU_UM_CGROUP_DIR:-/sys/fs/cgroup/system.slice}
 grow_mb() {
@@ -128,6 +129,7 @@ lane_idle() { [ "$(lq_read "$LQ/$1.next")" -le "$(lq_read "$LQ/$1.serving")" ]; 
 # across lanes. Lane 0 = cores 0-1, lane 1 = cores 2-3. They don't wait for the general slots. Everything else runs
 # pinned to the general cores. Pinning: taskset for direct children,
 # and XNU_UM_CPUSET, which run-macos.sh passes to docker --cpuset-cpus. The memory rule applies to both.
+# XNU_UM_CPUSET is always set here, a value from outside is overwritten: XNU_UM_GEN_CPUS chooses the general cpus.
 # Lane 2 = cores 4-5, also for timing runs; general jobs get cores 6-7. Wide means lanes 0+1.
 LANES=("${XNU_UM_LANE0_CPUS:-0,1,8,9}" "${XNU_UM_LANE1_CPUS:-2,3,10,11}" "${XNU_UM_LANE2_CPUS:-4,5,12,13}")
 GEN_CPUS=${XNU_UM_GEN_CPUS:-6,7,14,15}
