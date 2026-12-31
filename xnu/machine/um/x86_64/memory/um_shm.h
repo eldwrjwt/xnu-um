@@ -15,6 +15,10 @@ bool um_shm_fault(vm_map_t map, uint64_t va, uint32_t access);
 /* the calling task has just mapped [start, end), no lock held: all of it that is this kind's is the host's from now on,
    and no first touch faults */
 void um_shm_open(vm_map_t map, uint64_t start, uint64_t end);
+/* bytes of this memory that the program of pmap has present, as of the last settling (about a second ago at most). A page that
+   several programs have counts for each. A plain read of a counter: any lock may be held. The caller keeps pmap */
+uint64_t um_shm_held(pmap_t pmap);
+void um_pmap_shm_count(pmap_t pmap, int64_t bytes);     /* um_shm.c only: changes that counter */
 /* free advice: stock has checked that the pages may go (object locked exclusive) */
 void um_shm_free(vm_object_t object, vm_object_offset_t start, vm_object_size_t size);
 /* pmap_destroy, after the host address space is gone */

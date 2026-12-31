@@ -205,6 +205,7 @@ struct um_pmap_ext {
 	bool                  nr_many;             /* too many pieces: its program is to be ended (um_nr_room_n) */
 	/* changes of host-owned memory under way without the lock (um_ho_apply) */
 	uint32_t              ho_out;
+	uint64_t              shm_held;            /* bytes of window memory its program has (um_shm_held) */
 	/* file mappings that belong to Linux (um_fs_pmap.h) */
 	_Atomic uint32_t      fs_around;           /* fault-arounds under way (um_pmap_fs_around) */
 	uint64_t              fs_gen;              /* file ranges ever made here, for the checker (pmap lock) */
@@ -3404,6 +3405,18 @@ um_pmap_shm_present(pmap_t pmap, uint64_t pa, uint64_t size, const uint64_t *owe
 			}
 		}
 	}
+}
+
+uint64_t
+um_shm_held(pmap_t pmap)
+{
+	return pmap == kernel_pmap ? 0 : __atomic_load_n(&um_ext(pmap)->shm_held, __ATOMIC_RELAXED);
+}
+
+void
+um_pmap_shm_count(pmap_t pmap, int64_t bytes)
+{
+	__atomic_fetch_add(&um_ext(pmap)->shm_held, (uint64_t)bytes, __ATOMIC_RELAXED);
 }
 
 /* its last reference is gone: nothing more is sent to its host address space, and pmap_destroy tells um_shm_pmap_gone. The caller has a record of

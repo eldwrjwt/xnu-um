@@ -74,6 +74,7 @@ struct um_shm_map {
 	struct um_shm_chg  c;
 	uint64_t          *owed;        /* pages it had mapped when the object was taken: charged while it has them mapped, present or
 	                                 * not: the host can drop its page table entries later. Stays as long as the record. NULL: none */
+	uint64_t           held;        /* what of this object is in um_shm_held of pmap */
 	bool               alt;
 	int64_t            asked;       /* um_shm_ask only: the answer, -1: none, SHM_NOT_ASKED: not a question of this one */
 	uint32_t           nrun;
@@ -240,6 +241,25 @@ um_shm_owner(struct um_shm *r, vm_object_t object)
 	um_shm_charge(&r->own, l, id, um_shm_slot_bytes(r, r->own.bytes));
 }
 
+static void
+um_shm_held_set(struct um_shm_map *m, uint64_t bytes)
+{
+	if (m->held != bytes) {
+		um_pmap_shm_count(m->pmap, (int64_t)(bytes - m->held));
+		m->held = bytes;
+	}
+}
+
+/* um_shm_held after a settling: what a page map is charged for, or its task as the owner */
+static void
+um_shm_held_all(struct um_shm *r)
+{
+	for (struct um_shm_map *m = r->maps; m != NULL; m = m->next) {
+		const bool own = r->own.l != LEDGER_NULL && r->own.l == m->pmap->ledger;
+		um_shm_held_set(m, m->c.bytes + (own ? r->own.bytes : 0));
+	}
+}
+
 /* the amounts, as the host has them now */
 static void
 um_shm_settle(struct um_shm *r)
@@ -260,6 +280,7 @@ um_shm_settle(struct um_shm *r)
 		}
 		um_shm_charge(&m->c, m->c.l, m->c.id, (uint64_t)(b + o));
 	}
+	um_shm_held_all(r);
 }
 
 /* um_shm_lock held, and let go while somebody asks for r: after this r may be gone, unless the caller has something that keeps it */
@@ -324,6 +345,7 @@ um_shm_ask(struct um_shm *r, ledger_t who)
 			um_shm_charge(&m->c, m->c.l, m->c.id, cap ? MIN((uint64_t)m->asked, m->c.bytes) : (uint64_t)m->asked);
 		}
 	}
+	um_shm_held_all(r);
 	r->asking = false;
 	if (r->waiting) {
 		r->waiting = false;
@@ -586,6 +608,7 @@ um_shm_drop(struct um_nobj *e, vm_object_t object)
 	um_shm_uncharge(&r->own);
 	for (struct um_shm_map **pp = &r->maps, *m; (m = *pp) != NULL;) {
 		um_shm_uncharge(&m->c);
+		um_shm_held_set(m, 0);
 		if (um_pmap_dying(m->pmap)) {
 			pp = &m->next;
 			continue;
@@ -635,6 +658,7 @@ um_shm_pmap_gone(pmap_t pmap)
 		}
 		*pp = m->next;
 		um_shm_uncharge(&m->c);
+		um_shm_held_set(m, 0);
 		if (m->owed != NULL) {
 			kfree_data(m->owed, SHM_HOWMANY(r->npages, 64) * sizeof(uint64_t));
 			m->owed = NULL;
