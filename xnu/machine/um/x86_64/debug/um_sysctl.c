@@ -121,6 +121,9 @@ um_sysctl_fault_log SYSCTL_HANDLER_ARGS
 		um_fault_log = n > 32 ? 32 : n;
 		return 0;
 	}
+	if (!kauth_cred_issuser(kauth_cred_get())) {           /* other programs' addresses */
+		return EPERM;
+	}
 	return SYSCTL_OUT(req, um_fault_rec, (size_t)um_fault_nrec * sizeof(um_fault_rec[0]));
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, fault_log, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_MASKED,
@@ -377,13 +380,13 @@ um_sysctl_daxpv SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_machdep_um, OID_AUTO, daxpv, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_daxpv, "A", "P-PERF20 2b: DAX pv-head chunks, live 64-head sub-chunks, their bytes and the chunk directory bytes");
 /* P-G1 (um_native.c): native anonymous window state and counters */
-int um_native_report(char *buf, size_t len);
+int um_native_report(char *buf, size_t len, bool addrs);
 static int
 um_sysctl_native SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
 	char buf[1024];
-	int n = um_native_report(buf, sizeof(buf));
+	int n = um_native_report(buf, sizeof(buf), kauth_cred_issuser(kauth_cred_get()));
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, native, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,

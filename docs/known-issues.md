@@ -25,8 +25,8 @@ the points below are open.
   away from it that it can still use. In the test such a program read a page that already belonged to another process
   (20 of 20 rounds), and changed the memory of its child after a fork (at least 19 of 20). `tests/skas/fstop_test.c`
   shows it. The fix is not in this tree.
-- **Kernel addresses are visible to ordinary users.** Some of our counters under `sysctl machdep.um` (for example
-  `machdep.um.fault_log`) print them. A fix is in progress.
+- **Our counters may show addresses to ordinary users.** `machdep.um.fault_log` needs root, and `machdep.um.native`
+  leaves its addresses out for others. The other counters under `sysctl machdep.um` were not checked one by one.
 - **One page rewrite skips a check.** Pages with an instruction that reads the CPU number are copied and patched. The
   copy is made also when the page did not pass the signature check. A fix is in progress.
 

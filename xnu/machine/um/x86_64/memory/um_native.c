@@ -243,20 +243,25 @@ um_native_register(const void *object, uint64_t pa, uint64_t size, pmap_t pmap)
 
 /* machdep.um.native (um_sysctl.c); um_nr_st: um_pmap.c native ranges */
 extern uint64_t um_nr_st[4];
-int um_native_report(char *buf, size_t len);
+int um_native_report(char *buf, size_t len, bool addrs);
 int
-um_native_report(char *buf, size_t len)
+um_native_report(char *buf, size_t len, bool addrs)
 {
-	return scnprintf(buf, len, "%s window:%#llx+%#llx alloc:%llu/%llu free:%llu/%llu fail:%llu mincore:%llu "
+	char win[48] = "", hw[32] = "";
+
+	if (addrs) {            /* root only: guest-physical addresses */
+		(void)scnprintf(win, sizeof(win), " window:%#llx+%#llx", um_nat_base, um_nat_size);
+		(void)scnprintf(hw, sizeof(hw), " hw:%#llx", um_nat_hw);
+	}
+	return scnprintf(buf, len, "%s%s alloc:%llu/%llu free:%llu/%llu fail:%llu mincore:%llu "
 	           "bad:%llu grant:%llu capped:%llu mapfail:%llu live:%llu objs:%u fill:%llu fillzero:%llu fillshort:%llu "
-	           "term:%llu zero:%llu ranges:%llu clip:%llu psplit:%llu dropped:%llu hw:%#llx balloon:%llu btarget:%llu bres:%llu "
+	           "term:%llu zero:%llu ranges:%llu clip:%llu psplit:%llu dropped:%llu%s balloon:%llu btarget:%llu bres:%llu "
 	           "bgrab:%llu brel:%llu bshort:%llu bgap:%llu bpass:%llu bpeak:%llu bpunch:%llu bfail:%llu demote:%llu "
 	           "tgrant:%llu tgrantkb:%llu tcapped:%llu", um_native_why,
-	           um_nat_base,
-	           um_nat_size, um_native_st[0], um_native_st[1], um_native_st[2], um_native_st[3], um_native_st[4],
+	           win, um_native_st[0], um_native_st[1], um_native_st[2], um_native_st[3], um_native_st[4],
 	           um_native_st[5], um_native_st[7], um_native_st[9], um_native_st[10], um_native_st[15], um_native_live,
 	           um_nreg_n, um_native_st[8], um_native_st[11], um_native_st[12], um_native_st[13], um_native_st[14],
-	           um_nr_st[0], um_nr_st[1], um_nr_st[2], um_nr_st[3], um_nat_hw, um_nb_st[0], um_nb_st[1], um_nb_st[2],
+	           um_nr_st[0], um_nr_st[1], um_nr_st[2], um_nr_st[3], hw, um_nb_st[0], um_nb_st[1], um_nb_st[2],
 	           um_nb_st[3], um_nb_st[4], um_nb_st[5], um_nb_st[9], um_nb_st[6], um_nb_st[7], um_nb_st[8], um_nb_st[10],
 	           um_native_st[6], um_native_tst[0], um_native_tst[1], um_native_tst[2]);
 }
