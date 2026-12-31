@@ -197,6 +197,9 @@ struct um_pmap_ext {
 	uint64_t              ho_due_t;            /* mach time of the last one */
 	uint64_t              ho_spur_va;          /* the last fault on a host-owned piece that had the rights (racy, as spur_va) */
 	void                 *ho_spur_thr;
+	/* file mappings that belong to Linux (um_fs_pmap.h) */
+	_Atomic uint32_t      fs_around;           /* fault-arounds under way (um_pmap_fs_around) */
+	uint64_t              fs_gen;              /* file ranges ever made here, for the checker (pmap lock) */
 };
 
 static struct um_pmap_ext um_kernel_ext;
@@ -3104,6 +3107,8 @@ int (*um_ip_self)(um_as_t as);
 #define um_hosted_tfar 1          /* a thread on a vCPU: the process's helper takes the piece */
 int um_hosted_other = 1;    /* 0: another task's host-owned memory is refused */
 uint64_t um_hosted_far;     /* pieces the helper took for a thread on a vCPU */
+
+#include "um_fs_pmap.h"         /* file mappings that belong to Linux: records with UMNR_FILE */
 
 /* map [va, va + size) to fresh private memory of the pmap's host process. The caller holds the map lock exclusive and
  * guarantees that the va range has no leaves. pa: the object's cookie range, never used before. zero: a zero piece (UMNR_ZERO), for prot without write */

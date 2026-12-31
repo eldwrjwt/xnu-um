@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <mach/mach_types.h>
 #include <vm/pmap.h>
+#include <um/hostops_b.h>
 
 /* um_fs_map.c: the entry at va, when it maps a file */
 enum um_fs_kind {
@@ -56,4 +57,26 @@ int um_fs_locked_ex(vm_map_t map, uint64_t start, uint64_t end, int (*fn)(void *
 /* um_dax.c: some pager of the DAX window for vp is mapped; the file of such a pager */
 bool um_dax_vp_mapped(struct vnode *vp);
 struct vnode *um_dax_pager_file(memory_object_t mo, uint32_t *vid);
+
+/* um_fs_pmap.h (in um_pmap.c) */
+bool um_pmap_fs_possible(void);
+bool um_pmap_fs_ok(pmap_t pmap);
+kern_return_t um_pmap_fs_map(pmap_t pmap, uint64_t va, uint64_t end, uint64_t pa, vm_prot_t prot);
+kern_return_t um_pmap_fs_private(pmap_t pmap, uint64_t va, uint64_t size, uint64_t cookie, uint64_t fpa, vm_prot_t prot);
+void um_pmap_fs_unmap(pmap_t pmap, uint64_t pa, uint64_t size);
+uint32_t um_pmap_fs_at(pmap_t pmap, uint64_t va, bool *priv);
+bool um_pmap_fs_inside(pmap_t pmap);
+void um_pmap_fs_around(pmap_t pmap, int d);
+bool um_pmap_fs_around_busy(pmap_t pmap);
+void um_pmap_fs_around_wait(pmap_t pmap);
+
+/* um_fs_hosted.h (in um_hosted.c): e's object becomes host-owned, its memory a private mapping of the file range fpa. The entry is locked exclusive */
+bool um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa);
+#define UM_FS_REF_N 8
+extern uint64_t um_fs_ref[UM_FS_REF_N];         /* why not, by number */
+/* all private mappings of vp are taken back; how many could not be. No lock held */
+uint32_t um_fs_take_back(struct vnode *vp);
+/* the maps of all programs, at most max, each with a reference; how many */
+#define UM_FS_MAPS 1024
+uint32_t um_fs_maps(vm_map_t *maps, uint32_t max);
 #endif
