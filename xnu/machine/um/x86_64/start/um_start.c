@@ -30,11 +30,13 @@
 #include "um_private.h"
 #include "um_slot.h"
 #include "um_x86.h"
+#include "um_pcislot.h"
 
 __attribute__((noreturn, visibility("default")))
 void um_kernel_entry(const struct um_hostops *ops, const struct um_boot_info *bi);
 void um_secondary_entry(uint32_t cpu, void *arg) __attribute__((noreturn));
 int  um_kfault_entry(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc);   /* um_kfault.c */
+int  um_kfault_entry_regs(uint32_t cpu, uint64_t addr, uint32_t access, struct um_uregs *regs);   /* with the registers */
 int  um_ktrap_entry(uint32_t cpu, uint32_t trapno, void *regs);                     /* um_ktrap.c */
 extern bool um_kfault_registered;
 vm_offset_t um_x86_ml_static_ptovirt(vm_offset_t paddr);
@@ -334,7 +336,18 @@ um_kernel_entry(const struct um_hostops *ops, const struct um_boot_info *bi)
 
 	ops->set_irq_entry(um_irq_entry);
 	ops->set_preempt_trampoline(um_preempt_trampoline);
-	if (ops->set_kfault_entry != NULL) {      /* v4, P-M6: kernel-mode faults -> vm_fault(kernel_map) */
+	uint32_t pcs = 0;                         /* boot-arg um_pcislot=1 (default 0); off = no slot */
+
+	(void)um_early_bootarg_u32("um_pcislot", &pcs);
+	if (pcs == 1 && um_hostop_sz(set_kfault_entry_regs) != NULL) {
+		/* the same entry with the registers, which the slot's register windows need; only with the slot */
+		ops->set_kfault_entry_regs(um_kfault_entry_regs);
+		um_kfault_registered = true;
+		um_pcislot_init();                /* no slot on the host = nothing changes */
+	} else if (ops->set_kfault_entry != NULL) {   /* v4: kernel-mode faults -> vm_fault(kernel_map) */
+		if (pcs == 1) {
+			um_early_puts("xnu-um pcislot: um_pcislot=1 refused: the host has no set_kfault_entry_regs\n");
+		}
 		ops->set_kfault_entry(um_kfault_entry);
 		um_kfault_registered = true;
 	}

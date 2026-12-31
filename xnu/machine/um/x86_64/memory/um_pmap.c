@@ -2112,6 +2112,53 @@ um_translate(pmap_t pmap, uint64_t va)
 	return umpt_pa(e) | (va & PAGE_MASK);
 }
 
+/*
+ * For the PCI slot's register-window fault hook (um_pcislot.c): pa of kernel va and the mapping's rights as
+ * UM_PROT_READ / UM_PROT_WRITE, from the kernel table's leaf only, without a lock. 0 = no valid leaf. Nothing else
+ * can hold a window pa in kernel space: um_translate's other answers there are the image and the physmap (RAM).
+ */
+uint64_t um_pmap_kpa_prot(uint64_t va, uint32_t *prot);
+uint64_t
+um_pmap_kpa_prot(uint64_t va, uint32_t *prot)
+{
+	const umpt_entry_t e = um_kernel_ext.pt.root != NULL ? umpt_get(&um_kernel_ext.pt, va) : 0;
+
+	if (!(e & UMPT_VALID)) {
+		*prot = 0;
+		return 0;
+	}
+	const uint32_t p = umpt_prot(e);
+	*prot = ((p & UMP_R) ? UM_PROT_READ : 0u) | ((p & UMP_W) ? UM_PROT_WRITE : 0u);
+	return umpt_pa(e) | (va & PAGE_MASK);
+}
+
+/*
+ * up to n bytes of kernel code at va into buf, page by page through RAM only (the kernel image and
+ * boot-loaded kexts lie in RAM below phys_free, which ml_nofault_copy refuses as not managed). Stops at the first
+ * page that is unmapped or not RAM, never reads through a device pa. No lock. Returns the bytes read.
+ */
+uint32_t um_pmap_kcode_read(uint64_t va, uint8_t *buf, uint32_t n);
+uint32_t
+um_pmap_kcode_read(uint64_t va, uint8_t *buf, uint32_t n)
+{
+	uint32_t done = 0;
+
+	while (done < n) {
+		const uint64_t a = va + done;
+		const uint64_t pa = um_translate(kernel_pmap, a);
+		uint32_t k = (uint32_t)(PAGE_SIZE - (a & PAGE_MASK));
+		if (k > n - done) {
+			k = n - done;
+		}
+		if (pa == 0 || !um_pa_is_ram(pa) || !um_pa_is_ram(pa + k - 1)) {
+			break;
+		}
+		memcpy(buf + done, um_phystokv(pa), k);
+		done += k;
+	}
+	return done;
+}
+
 /* ======================================================================================
  * mapping removal (shared by pmap_remove, pmap_destroy, pv-based removal)
  * ====================================================================================== */
