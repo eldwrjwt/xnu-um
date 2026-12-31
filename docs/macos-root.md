@@ -61,5 +61,5 @@ shows the stack a guest would get.
 ## Another macOS version
 
 `PROD` and `URL` at the top of `mkroot.sh` name the installer, and `ZIP` the archive in it. Only 26.6.2 has been
-used with this tree. The kernel source and the kexts must fit the version. Work on macOS 27 is in progress and not in
-this tree.
+used with this tree. The kernel source and the kexts must fit the version. For macOS 27 only the
+kernel's part is in this tree, see [macos27.md](macos27.md).

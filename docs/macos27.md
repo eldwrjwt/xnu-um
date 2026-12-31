@@ -1,0 +1,75 @@
+# macOS 27 (arm64 programs) on the x86_64 kernel
+
+macOS 27 exists for arm64 only. The kernel here stays the native x86_64 XNU 12377. The translator
+[a64run](../translator/README.md) runs the arm64 programs, and the kernel starts it for them. This page describes the
+kernel's part. **It is for test guests only.** Everything is off by default. A macOS 26 guest does not use it.
+
+## State
+
+- On an earlier base of this tree, with the fast mode on, macOS 27 test guests started `launchd`, its services and
+  WindowServer. The desktop did not appear: the screen stayed black after three pictures.
+- On this tree the parts were compiled, not booted. Without the fast mode they were never tested.
+- The launcher, the kexts and the root for macOS 27 are not in this tree yet.
+
+## How a program starts
+
+1. `launchd` or a shell calls exec for an arm64 file. Without `um_a64exec` the answer is "bad CPU type", as on any Intel
+   Mac.
+2. XNU loads the program and its arm64 dyld with its normal code. The process has the program's identity, signature,
+   entitlements and flags.
+3. The loader adds a64run from `/usr/libexec/xnu-um/a64run` high in the address space. The first instruction is a64run's.
+4. The arm64 shared library cache lies in a second shared region at 0x180000000. The first root process fills it once
+   after the start; until then no arm64 program runs. The native region stays beside it.
+
+## Switches
+
+| switch | default | effect |
+|---|---|---|
+| `um_cs16k` | 0 | check page hashes made over 16 KiB, as arm64 files have them |
+| `um_a64sr` | 0 | the second shared region |
+| `um_a64exec` | 0 | 1: a file runs as arm64 if it has no native half, or if an arm64 program starts it. 2: the arm64 half first. Needs the two switches above. |
+| `um_a64ent` | 0 | also programs with entitlements |
+| `um_a64lv` | 0 | also programs that ask for library validation |
+| `um_os27` | 0 | system calls and records of macOS 27 |
+| `um_a64hw` | as `um_os27` | the machine names itself as a macOS virtual machine on Apple silicon |
+| `um_dtdisp` | 0 | a display node in the device tree, which the framebuffer library of macOS 27 counts |
+| `um_a64_memadd` | 0 | MiB added to each memory limit of an arm64 program, for the translator's own memory |
+
+Logs: `um_nofilelog`, `um_iokitlog`, `um_pslog_cpu` and `um_pslog_who`, see [debugging.md](debugging.md).
+
+## Exceptions from macOS's rules
+
+The checks of XNU stay on: page hashes, enforcement of signed code, write-xor-execute. The arm64 pages are never executed by this CPU,
+so exec and the page check test them explicitly. With the switches on there are three exceptions. All three concern
+arm64 programs only:
+
+1. **a64run is not signed by Apple** and runs with the rights of the program. It has one fixed path. The file and each
+   folder above it must belong to root, and nobody else may be able to write to them.
+2. **In a program that must run signed code only,** two things pass the page check without a signature: a64run's own
+   code, and one region of fixed size for translated code. Exec makes both; no call can ask for them. The program's own
+   memory keeps the strict rule.
+3. **With `um_a64lv=1`** the kernel tells AMFI "no untrusted helper was loaded" although a64run is one. The libraries of
+   the program are validated as usual.
+
+The arm64 cache holds plain pointers where Apple's file asks for signed ones, because translated programs run without
+pointer signing.
+
+## Stand-ins
+
+Where Apple's Sandbox or quarantine kext is absent, our stand-ins (`xnu/machine/um/policy`) answer for them. No sandbox and
+no quarantine is in force then. The Sandbox stand-in answers "allowed" to a check (call 2; with
+`um_os27=1` it also writes the result word) and pretends success for "set profile" (0), "init" (1), "note" (3) and
+"builtin profile exists" (0x16). The quarantine stand-in
+(`um_quarantine_stub=1`) pretends success for "apply to process" (0x57). Every other call gets "no such policy". The log
+names each new pair of program and call.
+
+The guests that reached WindowServer had further test answers. They are not in this tree, so more services of macOS 27
+will fail with it.
+
+## Open points
+
+- It is not shown that no x86_64 code has a signature over 16 KiB blocks. If one has, its CPU number instruction is not
+  rewritten.
+- The right value of `um_a64_memadd` was not measured; 64 was used.
+- `um_a64exec_k.h` exists twice, in `bsd/kern` (by patch) and in `xnu/machine/um/x86_64/a64`. Change both together.
+- `um_a64sr.h` is shared with `translator/src`. Change both together.

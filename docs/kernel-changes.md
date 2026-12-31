@@ -5,7 +5,7 @@ change it in three ways:
 
 | way | where | size |
 |---|---|---|
-| patches to Apple's files | `xnu/patches/um`, `xnu/patches/unixnu`, and a few edits in `xnu/build/prepare-src.sh` | about 65 files; almost only added lines |
+| patches to Apple's files | `xnu/patches/um`, `xnu/patches/unixnu`, and a few edits in `xnu/build/prepare-src.sh` | about 76 files; almost only added lines |
 | replaced files: our version takes the place of an Apple object | `xnu/machine/um` | the machine layer |
 | added code | `xnu/machine/um`, `drivers`, `xnu/stubs` | drivers, stand-ins, stubs |
 
@@ -51,6 +51,7 @@ file. `compile.sh` compares them.
 | `x86_64/memory`, `memory` | physical map, file window, slide window, giving memory back |
 | `x86_64/locks` | locks that let a waiting virtual CPU sleep |
 | `x86_64/cpu`, `cpu` | CPU data, CPUID and registers, start of more CPUs, clock |
+| `x86_64/a64` | arm64 programs run by the translator: start, second shared region, names of the machine; see [macos27.md](macos27.md) |
 | `devices`, `x86_64/devices` | console and serial port |
 | `policy` | stand-ins for AMFI, Sandbox, quarantine, message filter; software AES and hashes |
 | `debug`, `x86_64/debug` | sysctls and logs |
@@ -106,6 +107,16 @@ change the kernel's address range and the places that pack a pointer into fewer 
 | `vnode-cap` | at most 24576 files in memory, because each can cost a file descriptor on the host |
 | `osserialize-kalloc` | cheaper memory for property lists; buffers grow by doubling |
 | `vm-page-range-info-resident` | a cheap way to ask which neighbour pages are present |
+
+### macOS 27 and arm64 programs
+
+`cs-16k-hash`, `a64-shared-region`, `a64-exec`, `a64-16k-addresses`, `a64-exec-static`, `a64-memadd`, `os27-syscalls`,
+`os27-spawn-lockdown` and `os27-kevent-pager`. They are the calls into `x86_64/a64` and what has to stand inside XNU's own functions.
+All are off by default; see [macos27.md](macos27.md).
+
+### Logs
+
+`log-missing-files` and `log-iokit`: see [debugging.md](debugging.md). Off by default.
 
 ### Build on Linux
 

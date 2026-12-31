@@ -76,7 +76,7 @@ With macOS 26.6.2 (25G83):
 | ✅ | Outgoing network through NAT, no incoming connections |
 | 🚧 | **Fast mode:** programs and kernel in one address space. Boots to a shell and runs programs; off by default, some parts still to be merged |
 | 🚧 | **arm64 programs** on an x86_64 host through a [translator](translator/README.md). In the tree, for test guests only |
-| 🚧 | **macOS 27.** Not in this tree yet |
+| 🚧 | **macOS 27.** The [kernel's part](docs/macos27.md) is in this tree, off by default; launcher and kexts are not |
 | ❌ | GPU and Metal: macOS draws in software, and programs that need Metal fail |
 | ❌ | Audio, camera, Bluetooth, USB, sleep; iMessage, FaceTime and phone features |
 
@@ -131,7 +131,7 @@ docs/         the documents below
 | [Drivers](docs/drivers.md), [HostFS](docs/hostfs.md), [Display](docs/display.md) | devices and files |
 | [macOS root](docs/macos-root.md) | how the macOS folder is made |
 | [Performance](docs/performance.md), [Debugging](docs/debugging.md) | measuring and finding faults |
-| [arm64](docs/arm64.md), [Translator](translator/README.md) | arm64 hosts and arm64 programs |
+| [arm64](docs/arm64.md), [Translator](translator/README.md), [macOS 27](docs/macos27.md) | arm64 hosts and arm64 programs |
 | [Known issues](docs/known-issues.md) | what is broken or weak |
 | [AGENTS.md](AGENTS.md) | rules for everyone who changes the code |
 

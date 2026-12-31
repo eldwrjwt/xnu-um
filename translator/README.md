@@ -33,6 +33,6 @@ On Linux `src/host_linux.c` stands in for the kernel. So these tests show the tr
 
 - The test build (`TEST=1`) is the program that the macOS 27 test VMs run.
 - The product build (without `TEST=1`) does not link yet: the helper that writes saved translations needs functions that the static program does not have. `docs/AOT.md` lists what is missing.
-- The kernel's part (starting a64run at exec, the second shared region, 16 KiB signature pages) is not in this repository yet.
+- The kernel's part (starting a64run at exec, the second shared region, 16 KiB signature pages) is described in [docs/macos27.md](../docs/macos27.md).
 - `src/host_darwin.c` belongs to an older form that used the native libSystem. No target here builds it.
 - The bridge for arm64 kexts is not here: it is for test VMs only.
