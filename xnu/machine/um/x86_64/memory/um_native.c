@@ -23,6 +23,7 @@
 #include <mach/vm_param.h>
 #include <mach/vm_statistics.h>
 #include <vm/pmap.h>
+#include <pexpert/pexpert.h>
 #include <kern/thread.h>
 #include <kern/sched.h>
 #include <kern/sched_prim.h>
@@ -116,6 +117,14 @@ um_pa_is_native(uint64_t pa)
 static void
 um_native_start(void)
 {
+	uint32_t ip = 0;
+	bool anon = um_native_anon;
+
+	if (anon && PE_parse_boot_argn("um_inproc", &ip, sizeof(ip)) && ip != 0) {
+		/* um_nw_drop frees window memory while its unmap can still be queued: harmless only where every thread enters through um_pmap_user_enter */
+		anon = false;
+		printf("xnu-um native: um_native_anon=1 has no effect together with um_inproc=1\n");
+	}
 	if (um_nat_size == 0) {
 		printf("xnu-um native: off (%s)\n", um_native_why);
 		um_native_hook = um_anon_census;
@@ -127,8 +136,8 @@ um_native_start(void)
 	um_nat_mincore_op = um_hostop_sz(nat_mincore);
 	if (um_nat_alloc_op == NULL || um_nat_free_op == NULL || um_nat_mincore_op == NULL) {
 		um_native_why = "host has no nat_alloc/nat_free/nat_mincore";
-	} else if (!um_native_anon) {
-		um_native_why = "um_native_anon=0";
+	} else if (!anon) {
+		um_native_why = ip != 0 ? "um_inproc=1" : "um_native_anon=0";
 	} else {
 		um_native_why = "on";
 		um_native_on = true;
