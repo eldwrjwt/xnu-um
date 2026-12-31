@@ -37,6 +37,8 @@
 #include "um_private.h"
 #include "um_pmap_core.h"
 #include "um_shm.h"
+#include "um_hosted.h"
+#include "um_ho_adopt.h"
 
 #undef copyin
 #undef copyout
@@ -231,6 +233,14 @@ um_cio_fault(vm_map_t map, vm_map_offset_t va, vm_prot_t prot, uint32_t round, b
 			return EFAULT;
 		}
 		mutex_pause(0);
+	}
+	/* private memory that Linux comes to own on the first touch (um_ho_adopt_map.h); 0: stock's fault */
+	const int ht = kmap || __probable(!um_hosted_on) ? 0 : um_hosted_touch(map, va, prot);
+	if (ht == 1) {
+		return 0;
+	}
+	if (ht == 2 && thread_should_abort(current_thread())) {
+		return EFAULT;                  /* the task is being ended, and waits for memory no longer. An ordinary signal: stock's fault below */
 	}
 	if (vm_fault(map, va, prot, FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0) != KERN_SUCCESS) {
 		os_atomic_inc(&um_cio_ef_st[2], relaxed);

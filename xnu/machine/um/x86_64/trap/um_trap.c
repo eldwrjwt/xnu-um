@@ -60,6 +60,8 @@ typedef x86_saved_state64_t um_x86_ss64_t;
 #include "um_urel.h"
 #include "um_kb.h"
 #include "um_shm.h"
+#include "um_hosted.h"
+#include "um_ho_adopt.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -1050,6 +1052,14 @@ kb_ran:
 					(void)um_irq_set_enabled(true);
 					if (um_shm_fault(th->map, fva, facc)) {
 						continue;
+					}
+					(void)um_irq_set_enabled(false);
+				}
+				if (__improbable(um_hosted_on)) {
+					/* private memory that Linux comes to own on the first touch (um_ho_adopt_map.h). May sleep */
+					(void)um_irq_set_enabled(true);
+					if (um_hosted_touch(th->map, fva, VM_PROT_READ | (facc & (UM_PROT_WRITE | UM_PROT_EXEC))) != 0) {
+						continue;       /* 1: touch it again; 2: the thread is being ended, as stock's KERN_ABORTED */
 					}
 					(void)um_irq_set_enabled(false);
 				}
