@@ -8,7 +8,7 @@
 #include "um_pv.h"
 /* xnu-um: add the UMPlatformExpert personality (um_platform.cpp) before IOService matching starts */
 #define StartIOKitMatching um_StartIOKitMatching
-#include "../../../src/pexpert/i386/pe_init.c"
+#include "src/pexpert/i386/pe_init.c"
 #undef StartIOKitMatching
 extern void StartIOKitMatching(void);
 extern void um_platform_add_personality(void);

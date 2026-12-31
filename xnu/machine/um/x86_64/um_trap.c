@@ -49,16 +49,16 @@
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <i386/eflags.h>
-#include "../um_private.h"
+#include "um_private.h"
 #include "um_x86.h"
 
 typedef x86_saved_state64_t um_x86_ss64_t;
 #define UM_REGCONV_HAVE_SS64 1
 #include "um_regconv.h"
 #include "um_trap_core.h"
-#include "../um_hostops_d.h"
-#include "../um_urel.h"
-#include "../um_kb.h"
+#include "um_hostops_d.h"
+#include "um_urel.h"
+#include "um_kb.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22

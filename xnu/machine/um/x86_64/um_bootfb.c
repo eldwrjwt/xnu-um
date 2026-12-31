@@ -12,7 +12,7 @@
 #include <pexpert/i386/boot.h>
 #include <stdbool.h>
 #include <um/dev_display.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 static struct um_dev_info um_bootfb_info;   /* valid when shm_size != 0 */
 

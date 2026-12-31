@@ -36,7 +36,7 @@
 #include <vm/vm_page.h>
 #include <vm/vm_page_internal.h>
 #include <pexpert/pexpert.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 bool um_pmap_discard_mark(ppnum_t pn);                     /* <arch>/um_pmap.c */
 bool um_pmap_discarded(ppnum_t pn);

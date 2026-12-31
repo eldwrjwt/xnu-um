@@ -26,7 +26,7 @@
 #include <i386/thread.h>
 #include <i386/trap.h>
 #include <i386/trap_internal.h>
-#include "../um_private.h"
+#include "um_private.h"
 #include "um_x86.h"
 
 uint64_t um_ktrap_count[UM_MAX_CPUS];

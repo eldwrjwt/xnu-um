@@ -73,7 +73,7 @@ extern int vsnprintf(char *, size_t, const char *, va_list) __printflike(3, 0);
 #include <vm/vm_map_xnu.h>
 #include <architecture/i386/pio.h>
 #include <i386/cpu_data.h>
-#include "../um_slot.h"
+#include "um_slot.h"
 #include <machine/machine_cpc.h>
 #if DEBUG
 #define DBG(x...)       kprintf("DBG: " x)

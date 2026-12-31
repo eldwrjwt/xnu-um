@@ -26,7 +26,7 @@ fi
 B=$OBJROOT/$XNU_OBJDIR
 # scratch links (testing a change to another agent's files without touching them or the shared product):
 # UM_LINK_WORK (work dir), UM_LINK_IMAGE (output image), UM_MACHINE_DIR (a copy of xnu/machine/um; its ../../src must
-# resolve to xnu/src, e.g. via a symlink, because machine TUs include XNU sources relatively)
+# resolve to xnu/src, e.g. via a symlink, because machine TUs include XNU sources as "src/...")
 W=${UM_LINK_WORK:-$OUT/link}
 MD=${UM_MACHINE_DIR:-$X/machine/um}
 mkdir -p "$W/um" "$LOGS"
@@ -112,8 +112,8 @@ compile_dir() {   # dir tag [folder to leave out]  -- parallel (JOBS), increment
 	[ -z "$dup" ] || { say "ERROR: $tag: two sources of one name would write one object:" $dup; exit 1; }
 	[ ${#srcs[@]} -gt 0 ] || { say "$tag: no sources ($d)"; return 0; }
 	for s in "${srcs[@]}"; do printf '%s\0%s\0' "$s" "$W/um/$tag-$(basename "$s").o"; done \
-		| B="$B" UMCC="$X/build/um-cc.py" xargs -0 -n2 -P "${JOBS:-8}" sh -c \
-			'if python3 "$UMCC" "$B" "$0" "$1" > "$1.log" 2>&1; then
+		| B="$B" UMCC="$X/build/um-cc.py" INC="$inc" xargs -0 -n2 -P "${JOBS:-8}" sh -c \
+			'if python3 "$UMCC" "$B" "$0" "$1" $INC > "$1.log" 2>&1; then
 				if grep -q "^um-cc: up to date" "$1.log"; then echo "CACHED $0 $1"; else echo "OK $0 $1"; fi
 			 else echo "FAIL $0 $1"; fi' > "$W/$tag.results"
 	awk '{print $2}' "$W/$tag.results" >> "$W/um.compiled"
@@ -123,14 +123,22 @@ compile_dir() {   # dir tag [folder to leave out]  -- parallel (JOBS), increment
 	done
 	say "$tag: $(grep -c '^OK' "$W/$tag.results" || true) compiled, $(grep -c '^CACHED' "$W/$tag.results" || true) up to date, $(grep -c '^FAIL' "$W/$tag.results" || true) failed ($d)"
 }
-: > "$W/um.objs"; : > "$W/um.failed"; : > "$W/um.compiled"; roots=("$X/stubs")
+: > "$W/um.objs"; : > "$W/um.failed"; : > "$W/um.compiled"; roots=("$X/stubs"); inc=
 compile_dir "$X/stubs/common" stubs-common
 compile_dir "$X/stubs/$UM_ARCH" stubs-$UM_ARCH
 if [ "$UM_USE_MACHINE" = 1 ]; then
 	: > "$W/machine.objs.start"
 	n0=$(wc -l < "$W/um.objs")
+	# quoted includes of the machine layer: its own headers by name, Apple's sources as "src/...", drivers as "drivers/..."
+	other=arm64; [ "$UM_ARCH" = arm64 ] && other=x86_64
+	find "$MD" \( -path "$MD/tests" -o -path "$MD/$other" \) -prune -o -name '*.h' -print | sort > "$W/machine.headers"
+	dup=$(sed 's|.*/||' "$W/machine.headers" | sort | uniq -d)
+	[ -z "$dup" ] || { say "ERROR: two headers of one name below machine/um:" $dup; exit 1; }
+	inc="$(sed 's|/[^/]*$||' "$W/machine.headers" | sort -u | sed 's/^/-iquote/' | tr '\n' ' ')"
+	inc="$inc-iquote$(cd "$MD/../.." && pwd) -iquote$R"
 	compile_dir "$MD" machine "$MD/$UM_ARCH"
 	compile_dir "$MD/$UM_ARCH" machine-$UM_ARCH
+	inc=
 	roots+=("$MD")
 fi
 # corecrypto (com.apple.kec.corecrypto equivalent): built from a LOCAL source that is never copied into xnu-um (Apple

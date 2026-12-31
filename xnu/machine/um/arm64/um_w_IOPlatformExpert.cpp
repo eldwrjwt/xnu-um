@@ -11,4 +11,4 @@
 #include <kern/assert.h>
 #include <arm64/tlb.h>
 #define flush_mmu_tlb_entries_async(...) ((void)0)
-#include "../../../src/iokit/Kernel/IOPlatformExpert.cpp"
+#include "src/iokit/Kernel/IOPlatformExpert.cpp"

@@ -10,7 +10,7 @@
 #define machine_read_clidr um_stock_machine_read_clidr
 #define machine_read_ccsidr um_stock_machine_read_ccsidr
 #define machine_write_csselr um_stock_machine_write_csselr
-#include "../../../src/osfmk/arm/machine_cpuid.c"
+#include "src/osfmk/arm/machine_cpuid.c"
 #undef machine_read_clidr
 #undef machine_read_ccsidr
 #undef machine_write_csselr

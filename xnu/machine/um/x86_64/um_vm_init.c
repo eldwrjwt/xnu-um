@@ -33,7 +33,7 @@
 #include <mach-o/loader.h>
 #include <libkern/kernel_mach_header.h>
 
-#include "../um_private.h"
+#include "um_private.h"
 
 #define P2ROUNDUP(x, align)             (-(-(x) & -(align)))
 

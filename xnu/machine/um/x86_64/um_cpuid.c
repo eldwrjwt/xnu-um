@@ -5,8 +5,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <i386/cpu_number.h>
-#include "../um_private.h"
-#include "../um_slot.h"
+#include "um_private.h"
+#include "um_slot.h"
 #include "um_x86.h"
 #include "um_cpuid_core.h"
 

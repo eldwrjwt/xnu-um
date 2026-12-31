@@ -18,7 +18,7 @@
 #include <i386/thread.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 extern queue_head_t threads;
 extern int snprintf(char *, size_t, const char *, ...) __printflike(3, 4);

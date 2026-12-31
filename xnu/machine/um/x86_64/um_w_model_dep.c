@@ -8,7 +8,7 @@
 #include "um_pv.h"
 /* xnu-um: the RSDP comes from the synthesized ACPI tables (um_firmware.c), not EFI config tables */
 #define efi_get_rsdp_physaddr um_stock_efi_get_rsdp_physaddr
-#include "../../../src/osfmk/i386/AT386/model_dep.c"
+#include "src/osfmk/i386/AT386/model_dep.c"
 #undef efi_get_rsdp_physaddr
 extern uint64_t um_x86_acpi_rsdp_pa;
 uint64_t efi_get_rsdp_physaddr(void);

@@ -41,7 +41,7 @@
 #include <i386/cpu_data.h>
 #include <i386/pmap.h>
 #include <i386/bit_routines.h>
-#include "../um_private.h"
+#include "um_private.h"
 #include "um_x86.h"
 
 void i386_cpu_IPI(int cpu);

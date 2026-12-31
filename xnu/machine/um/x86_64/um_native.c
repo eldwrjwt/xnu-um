@@ -27,7 +27,7 @@
 #include <kern/sched.h>
 #include <kern/sched_prim.h>
 #include <um/hostops.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 static TUNABLE(uint32_t, um_native_anon, "um_native_anon", 0);
 

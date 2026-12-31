@@ -12,7 +12,7 @@
 #include <mach/mach_types.h>
 #include <kern/clock.h>
 #include <i386/cpu_number.h>
-#include "../um_private.h"
+#include "um_private.h"
 #include "um_x86.h"
 
 extern uint64_t tscFreq;        /* osfmk/i386/tsc.c */

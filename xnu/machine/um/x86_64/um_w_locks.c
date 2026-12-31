@@ -14,7 +14,7 @@
 #include "um_pv.h"
 #include <kern/locks_internal.h>   /* its inlines keep the stock lock_get_timebase (mutex spin contexts) */
 #include <kern/locks.h>
-#include "../um_slot.h"
+#include "um_slot.h"
 #undef lock_get_timebase
 #define lock_get_timebase() um_lock_spin_timebase()
 /* the progress check runs every LOCK_SNOOP_SPINS pauses: 1000 (stock, ~50 us on the host) unless level >= 2 sets
@@ -23,5 +23,5 @@
 #undef LOCK_SNOOP_SPINS_MCS
 #define LOCK_SNOOP_SPINS um_lock_snoop_spins
 #define LOCK_SNOOP_SPINS_MCS um_lock_snoop_spins
-#include "../../../src/osfmk/kern/locks.c"
+#include "src/osfmk/kern/locks.c"
 #undef lock_get_timebase

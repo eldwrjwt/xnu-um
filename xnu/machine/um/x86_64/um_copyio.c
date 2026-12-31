@@ -34,8 +34,8 @@
 #include <kern/copyout_shim.h>
 #include <kern/zalloc_internal.h>
 
-#include "../um_private.h"
-#include "../um_pmap_core.h"
+#include "um_private.h"
+#include "um_pmap_core.h"
 
 #undef copyin
 #undef copyout

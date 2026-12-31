@@ -216,7 +216,7 @@ sub('''	simple_lock(&ml_timer_evaluation_slock, LCK_GRP_NULL);
 # shape B (scratch nthreads, P-SB0 / DESIGN-B 4.1, B1 entry criterion 1): slot counts, slot registration
 sub('''#include <i386/cpu_data.h>
 ''', '''#include <i386/cpu_data.h>
-#include "../um_slot.h"
+#include "um_slot.h"
 ''')
 sub('''	 * of this, the cluster_type parameter is ignored.
 	 */

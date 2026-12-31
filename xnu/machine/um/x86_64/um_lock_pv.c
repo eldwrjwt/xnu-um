@@ -23,8 +23,8 @@
 #include <os/atomic_private.h>
 #include <i386/mp.h>
 #include <um/hostops.h>
-#include "../um_private.h"
-#include "../um_slot.h"
+#include "um_private.h"
+#include "um_slot.h"
 
 extern bool um_irq_set_enabled(bool enable);
 extern bool has_lock_pv;

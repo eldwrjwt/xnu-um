@@ -20,7 +20,7 @@ extern void um_lapic_timer_swi(void);
  * i386 hook is empty. Histogram by user / kernel task, read as sysctl machdep.um.schedlat (um_sysctl.c).
  */
 #define machine_thread_going_on_core um_pm_going_on_core_stock
-#include "../../../src/osfmk/i386/pmCPU.c"
+#include "src/osfmk/i386/pmCPU.c"
 #undef machine_thread_going_on_core
 #include <kern/task.h>
 #include <os/atomic_private.h>

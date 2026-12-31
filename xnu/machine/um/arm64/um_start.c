@@ -35,7 +35,7 @@
 #include <arm/misc_protos.h>
 #include <arm/rtclock.h>
 #include <vm/vm_protos.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 __attribute__((noreturn, visibility("default")))
 void um_kernel_entry(const struct um_hostops *ops, const struct um_boot_info *bi);

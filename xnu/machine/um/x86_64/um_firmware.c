@@ -20,9 +20,9 @@
 #include <pexpert/i386/efi.h>
 #include <libkern/crc.h>
 #include <string.h>
-#include "../um_private.h"
-#include "../um_identity.h"
-#include "../um_slot.h"
+#include "um_private.h"
+#include "um_identity.h"
+#include "um_slot.h"
 
 uint64_t um_x86_acpi_rsdp_pa;
 void um_x86_firmware_init(boot_args *args, void *efi_st_va, uint32_t efi_st_pa);

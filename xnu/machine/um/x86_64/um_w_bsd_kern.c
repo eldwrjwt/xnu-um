@@ -6,4 +6,4 @@
  * UM-COMPONENT: osfmk
  */
 #include "um_pv.h"
-#include "../../../src/osfmk/kern/bsd_kern.c"
+#include "src/osfmk/kern/bsd_kern.c"

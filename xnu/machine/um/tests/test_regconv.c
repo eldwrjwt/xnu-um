@@ -25,7 +25,7 @@ typedef struct {
 	struct mirror_isf isf;
 } um_x86_ss64_t;
 #define UM_REGCONV_HAVE_SS64 1
-#include "../x86_64/um_regconv.h"
+#include "um_regconv.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)

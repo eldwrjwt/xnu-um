@@ -10,9 +10,9 @@
  */
 #include "um_pv_a64.h"
 #define serial_init um_stock_serial_init
-#include "../../../src/pexpert/arm/pe_serial.c"
+#include "src/pexpert/arm/pe_serial.c"
 #undef serial_init
-#include "../um_private.h"
+#include "um_private.h"
 
 int serial_init(void);
 

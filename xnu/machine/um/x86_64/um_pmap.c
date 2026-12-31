@@ -72,8 +72,8 @@
 #include <machine/pal_hibernate.h>
 #include <pexpert/pexpert.h>
 
-#include "../um_private.h"
-#include "../um_pmap_core.h"
+#include "um_private.h"
+#include "um_pmap_core.h"
 #include "um_pmap_x86.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */

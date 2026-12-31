@@ -30,8 +30,8 @@
 #include <vm/pmap.h>
 #include <pexpert/pexpert.h>
 #include <libkern/OSAtomic.h>
-#include "../um_private.h"
-#include "../um_pmap_core.h"
+#include "um_private.h"
+#include "um_pmap_core.h"
 
 uint64_t um_slide_base, um_slide_size;
 uint32_t um_slide_pn0, um_slide_npn;

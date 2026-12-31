@@ -7,4 +7,4 @@
  * (the included file keeps its APSL header)
  * UM-COMPONENT: iokit
  */
-#include "../../src/iokit/Families/IONVRAM/IONVRAMController.cpp"
+#include "src/iokit/Families/IONVRAM/IONVRAMController.cpp"

@@ -14,9 +14,9 @@
 #define LOCK_PRIVATE 1          /* as locks_i386.c does before its own includes */
 #include <i386/mp.h>            /* declares real_ncpus before the macro below exists */
 #include <i386/cpu_data.h>
-#include "../um_slot.h"
+#include "um_slot.h"
 extern uint32_t um_ncpus;
 /* self-referential macro: the inner real_ncpus is the variable */
 #define real_ncpus (um_shape_b != 0 ? (unsigned int)um_ncpus : real_ncpus)
-#include "../../../src/osfmk/i386/locks_i386.c"
+#include "src/osfmk/i386/locks_i386.c"
 #undef real_ncpus

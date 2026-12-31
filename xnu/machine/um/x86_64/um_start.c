@@ -22,13 +22,13 @@
 /* i386_init.c's dyn_dblmap() builds non-executable pmap aliases above dblmap_max; under xnu-um the
  * "double map" is the identity (see um_doublemap_init), so the stock body is renamed and replaced. */
 #define dyn_dblmap um_stock_dyn_dblmap
-#include "../../../src/osfmk/i386/i386_init.c"
+#include "src/osfmk/i386/i386_init.c"
 #undef dyn_dblmap
 
 #include <pexpert/i386/boot.h>
 #include <sys/csr.h>
-#include "../um_private.h"
-#include "../um_slot.h"
+#include "um_private.h"
+#include "um_slot.h"
 #include "um_x86.h"
 
 __attribute__((noreturn, visibility("default")))

@@ -21,7 +21,7 @@
 #include <vm/vm_fault.h>
 #include <vm/vm_map.h>
 #include <i386/cpu_data.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 bool um_kfault_registered;
 uint64_t um_kfault_count[UM_MAX_CPUS];

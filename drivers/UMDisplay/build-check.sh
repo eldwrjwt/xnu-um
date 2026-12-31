@@ -46,7 +46,7 @@ if [ "${SKIP_CLANG19:-0}" != 1 ] && command -v "$CLANG19" > /dev/null; then
 			-Wno-missing-designated-field-initializers -DKERNEL=1 -DKERNEL_PRIVATE=1 -DAPPLE -D__MACHO__=1 -DXNU_UM=1 \
 			'-D__builtin_xnu_type_signature(...)=""' '-D__builtin_xnu_type_summary(...)=0U' \
 			'-D__builtin_xnu_types_compatible(...)=1' \
-			-Wno-framework-include-private-from-public -I "$R/xnu/machine/um/x86_64" \
+			-Wno-framework-include-private-from-public -I "$(dirname "$(find "$R/xnu/machine/um/x86_64" -name um_proc_reg.h)")" \
 			-I "$R/drivers/UMDisplay/third_party/IOGraphics/include" -I "$KF/PrivateHeaders" -I "$KF/Headers" \
 			-idirafter "$R/xnu/out/x86_64/fakeroot/usr/include" -I "$R/include" -I "$(dirname "$R/$s")" \
 			-c "$R/$s" -o "$o" > "$log" 2>&1

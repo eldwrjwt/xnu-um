@@ -21,7 +21,7 @@
 #include <pexpert/pexpert.h>
 #include <kern/misc_protos.h>
 #include <string.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 #define UM_A64_SOC_PHYS 0x200000000ull     /* outside RAM (checked below), never mapped */
 

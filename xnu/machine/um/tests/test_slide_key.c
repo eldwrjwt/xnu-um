@@ -5,7 +5,7 @@
  */
 #include <stdio.h>
 #include <string.h>
-#include "../x86_64/um_slide_key.h"
+#include "um_slide_key.h"
 #include "../../../../host/slidegen/sha256.h"
 
 static int fails;

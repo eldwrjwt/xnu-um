@@ -6,4 +6,4 @@
  * UM-COMPONENT: osfmk
  */
 #include "um_pv.h"
-#include "../../../src/osfmk/i386/vmx/vmx_cpu.c"
+#include "src/osfmk/i386/vmx/vmx_cpu.c"

@@ -6,4 +6,4 @@
  * UM-COMPONENT: osfmk
  */
 #include "um_pv.h"
-#include "../../../src/osfmk/i386/acpi.c"
+#include "src/osfmk/i386/acpi.c"

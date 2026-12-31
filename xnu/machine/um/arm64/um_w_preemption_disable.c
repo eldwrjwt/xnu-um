@@ -6,4 +6,4 @@
  * UM-COMPONENT: osfmk
  */
 #include "um_pv_a64.h"
-#include "../../../src/osfmk/arm/preemption_disable.c"
+#include "src/osfmk/arm/preemption_disable.c"

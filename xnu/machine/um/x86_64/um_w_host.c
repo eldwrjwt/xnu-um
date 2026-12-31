@@ -13,15 +13,15 @@
 #pragma clang diagnostic ignored "-Wsign-conversion"
 #include "um_pv.h"
 #include <kern/processor.h>     /* declares processor_count before the macro below exists */
-#include "../um_slot.h"
+#include "um_slot.h"
 /* B1 (level >= 2): host_processors / host_processor_info / HOST_CPU_LOAD_INFO cover the started processors only;
    the slots' processor_t exist (criterion 1) but userland's per-CPU views match hw.ncpu's world */
 #define processor_count um_slot_host_processor_count()
 #define host_info um_host_info_stock
-#include "../../../src/osfmk/kern/host.c"
+#include "src/osfmk/kern/host.c"
 #undef processor_count
 #undef host_info
-#include "../um_slot.h"
+#include "um_slot.h"
 
 kern_return_t host_info(host_t host, host_flavor_t flavor, host_info_t info, mach_msg_type_number_t *count);
 

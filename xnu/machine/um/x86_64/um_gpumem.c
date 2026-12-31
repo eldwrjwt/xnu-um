@@ -33,7 +33,7 @@
 #include <kern/startup.h>
 #include <sys/errno.h>
 #include <pexpert/pexpert.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 uint64_t um_gpumem_base, um_gpumem_size;
 uint64_t um_gpumem_st_inuse, um_gpumem_st_peak, um_gpumem_st_allocs, um_gpumem_st_frees, um_gpumem_st_fails;

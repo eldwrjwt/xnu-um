@@ -8,9 +8,9 @@
  * UM-COMPONENT: bsd
  */
 #define cpuid_info um_sysctl_cpuid_info
-#include "../../../src/bsd/dev/i386/sysctl.c"
+#include "src/bsd/dev/i386/sysctl.c"
 #undef cpuid_info
-#include "../um_slot.h"
+#include "um_slot.h"
 extern i386_cpu_info_t *cpuid_info(void);
 
 i386_cpu_info_t *

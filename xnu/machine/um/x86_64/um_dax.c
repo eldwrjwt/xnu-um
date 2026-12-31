@@ -64,7 +64,7 @@
 #include <vm/pmap.h>
 #include <pexpert/pexpert.h>
 #include <libkern/OSAtomic.h>
-#include "../um_private.h"
+#include "um_private.h"
 extern boolean_t ubc_is_mapped_writable(const struct vnode *);
 typedef struct vnode *vnode_t;          /* bsd/sys/kernel_types.h (not visible to osfmk code) */
 
@@ -84,7 +84,7 @@ extern uint32_t umhfs_dax_wmaps(vnode_t vp) __attribute__((weak));
 static void um_dax_zap(vnode_t vp, off_t start, off_t end);
 static void um_dax_vnode_reclaim(vnode_t vp);
 static const struct umhfs_dax_hooks um_dax_hooks = { .zap = um_dax_zap, .reclaim = um_dax_vnode_reclaim };
-#include "../um_pmap_core.h"
+#include "um_pmap_core.h"
 
 /* bsd KPI (no bsd headers in an osfmk TU) */
 struct vnode;

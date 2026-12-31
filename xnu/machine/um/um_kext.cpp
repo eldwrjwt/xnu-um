@@ -35,7 +35,7 @@
 #include <kern/kext_alloc.h>
 #include <mach/mach_vm.h>
 #include <vm/vm_kern_xnu.h>
-#include "../../../drivers/UMBuiltinKexts/um_builtin_kexts.h"
+#include "drivers/UMBuiltinKexts/um_builtin_kexts.h"
 #include "um_private.h"                 /* um_ops, um_hostop_v6() */
 
 extern "C" {

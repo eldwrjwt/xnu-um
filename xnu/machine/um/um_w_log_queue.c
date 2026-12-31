@@ -12,7 +12,7 @@
 /* libkern view of the headers, as XNU builds log_queue.o */
 #undef MACH_KERNEL_PRIVATE
 #undef MACH_KERNEL
-#include "../../src/libkern/os/log_queue.c"
+#include "src/libkern/os/log_queue.c"
 
 size_t um_lq_trim_cpu(int cpu);
 

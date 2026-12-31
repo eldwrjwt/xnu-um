@@ -7,7 +7,7 @@
  * UM-COMPONENT: bsd
  */
 #include <machine/machine_routines.h>   /* declares ml_wait_max_cpus before the macro below exists */
-#include "../um_slot.h"
+#include "um_slot.h"
 #define ml_wait_max_cpus() um_slot_wait_user_cpus()
-#include "../../../src/bsd/pthread/pthread_workqueue.c"
+#include "src/bsd/pthread/pthread_workqueue.c"
 #undef ml_wait_max_cpus

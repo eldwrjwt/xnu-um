@@ -11,4 +11,4 @@
 #include <i386/fpu.h>
 #undef xsetbv
 #define xsetbv(hi, lo) um_x86_xsetbv((hi), (lo))
-#include "../../../src/osfmk/i386/ucode.c"
+#include "src/osfmk/i386/ucode.c"

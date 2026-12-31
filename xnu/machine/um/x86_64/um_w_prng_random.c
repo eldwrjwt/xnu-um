@@ -6,4 +6,4 @@
  * UM-COMPONENT: osfmk
  */
 #include "um_pv.h"
-#include "../../../src/osfmk/prng/prng_random.c"
+#include "src/osfmk/prng/prng_random.c"

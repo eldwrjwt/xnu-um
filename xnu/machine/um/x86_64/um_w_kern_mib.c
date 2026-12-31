@@ -9,8 +9,8 @@
 /* bsd/conf/Makefile.template: kern_mib.o_CWARNFLAGS_ADD += -Wno-sign-conversion */
 #pragma clang diagnostic ignored "-Wsign-conversion"
 #include <machine/machine_routines.h>   /* declares ml_cpu_cache_sharing before the macro below exists */
-#include "../um_slot.h"
+#include "um_slot.h"
 /* self-referential macro: the inner name is the function */
 #define ml_cpu_cache_sharing(level, type, inc) um_slot_cap_user(ml_cpu_cache_sharing(level, type, inc))
-#include "../../../src/bsd/kern/kern_mib.c"
+#include "src/bsd/kern/kern_mib.c"
 #undef ml_cpu_cache_sharing

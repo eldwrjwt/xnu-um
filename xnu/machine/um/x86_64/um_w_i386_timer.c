@@ -12,9 +12,9 @@
 #pragma clang diagnostic ignored "-Wsign-conversion"
 #include "um_pv.h"
 #define timer_queue_assign um_timer_queue_assign_stock
-#include "../../../src/osfmk/i386/i386_timer.c"
+#include "src/osfmk/i386/i386_timer.c"
 #undef timer_queue_assign
-#include "../um_slot.h"
+#include "um_slot.h"
 
 mpqueue_head_t *timer_queue_assign(uint64_t deadline);
 

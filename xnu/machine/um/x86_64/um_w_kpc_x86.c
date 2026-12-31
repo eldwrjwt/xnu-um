@@ -6,4 +6,4 @@
  * UM-COMPONENT: osfmk
  */
 #include "um_pv.h"
-#include "../../../src/osfmk/x86_64/kpc_x86.c"
+#include "src/osfmk/x86_64/kpc_x86.c"

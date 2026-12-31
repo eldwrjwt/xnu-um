@@ -6,4 +6,4 @@
  * UM-COMPONENT: osfmk
  */
 #include "um_pv_a64.h"
-#include "../../../src/osfmk/arm/machine_routines_common.c"
+#include "src/osfmk/arm/machine_routines_common.c"

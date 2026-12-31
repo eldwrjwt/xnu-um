@@ -23,7 +23,7 @@ static kern_return_t um_commpage_vm_protect(vm_map_t map, vm_offset_t addr, vm_s
  * _cpu_capabilities, _COMM_PAGE_PHYSICAL_CPUS / _LOGICAL_CPUS / _ACTIVE_CPUS) report the allowance like hw.ncpu.
  * Off (um_allow_cpus == 0): the stock functions, unchanged values.
  */
-#include "../um_slot.h"
+#include "um_slot.h"
 extern unsigned int ml_wait_max_cpus(void);
 static unsigned int
 um_commpage_max_cpus(void)
@@ -35,7 +35,7 @@ um_commpage_max_cpus(void)
 #define commpage_update_active_cpus um_commpage_update_active_cpus_stock
 void um_commpage_populate_stock(void);
 void um_commpage_update_active_cpus_stock(void);
-#include "../../../src/osfmk/i386/commpage/commpage.c"
+#include "src/osfmk/i386/commpage/commpage.c"
 #undef vm_protect
 #undef ml_wait_max_cpus
 #undef commpage_populate

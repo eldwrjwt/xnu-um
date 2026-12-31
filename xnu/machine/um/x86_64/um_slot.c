@@ -34,10 +34,10 @@
 #include <i386/cpu_number.h>
 #include <i386/mp.h>
 #include <i386/cpuid.h>
-#include "../um_private.h"
-#include "../um_hostops_b.h"   /* B1 additions to the P-SB0 interface (P-SB1, not landed) */
-#include "../um_slot.h"
-#include "../um_kb.h"
+#include "um_private.h"
+#include "um_hostops_b.h"   /* B1 additions to the P-SB0 interface (P-SB1, not landed) */
+#include "um_slot.h"
+#include "um_kb.h"
 #include <kern/thread_call.h>
 #include <vm/vm_page_internal.h>
 #include <kern/ast.h>

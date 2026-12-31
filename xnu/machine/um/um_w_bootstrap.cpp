@@ -7,7 +7,7 @@
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: libkern
- * UM-CFLAGS: -DLIBSA_KERNEL_PRIVATE -DLIBKERNCPP -DCRYPTO -DHIBERNATION -DIOTRACKING -DNETWORKING -DZLIB -I../../src/libsa
+ * UM-CFLAGS: -DLIBSA_KERNEL_PRIVATE -DLIBKERNCPP -DCRYPTO -DHIBERNATION -DIOTRACKING -DNETWORKING -DZLIB
  */
 #include <libkern/kernel_mach_header.h>
 
@@ -25,4 +25,4 @@ extern "C" void um_kext_protect_host_segments(void);
 #define sendAllKextPersonalitiesToCatalog(arg) \
 	sendAllKextPersonalitiesToCatalog((um_kext_protect_host_segments(), (arg)))
 
-#include "../../src/libsa/bootstrap.cpp"
+#include "src/libsa/bootstrap.cpp"

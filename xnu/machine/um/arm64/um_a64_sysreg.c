@@ -17,7 +17,7 @@
 #include <arm/cpu_data.h>
 #include <arm/cpu_data_internal.h>
 #include <arm64/proc_reg.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 static struct {
 	uint64_t cntv_ctl, cntv_cval;    /* cval: absolute CNTVCT deadline of the last TVAL write */

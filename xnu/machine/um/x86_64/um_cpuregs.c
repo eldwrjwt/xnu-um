@@ -19,8 +19,8 @@
 #include <i386/cpu_data.h>
 #include <i386/eflags.h>
 #include <i386/cpuid.h>
-#include "../um_private.h"
-#include "../um_slot.h"
+#include "um_private.h"
+#include "um_slot.h"
 #include "um_x86.h"
 #include "um_x2apic_core.h"
 

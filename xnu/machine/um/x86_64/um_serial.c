@@ -25,7 +25,7 @@
 #include <pexpert/protos.h>
 #include <pexpert/pexpert.h>
 #include <kern/debug.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 int serial_init(void);
 void serial_putc(char c);

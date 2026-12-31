@@ -22,7 +22,7 @@
 #include <kern/thread.h>
 #include <arm/cpu_data.h>
 #include <arm/cpu_data_internal.h>
-#include "../um_private.h"
+#include "um_private.h"
 
 void
 machine_set_current_thread(thread_t thread)

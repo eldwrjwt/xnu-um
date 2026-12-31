@@ -6,4 +6,4 @@
  * UM-COMPONENT: pexpert
  */
 #include "um_pv.h"
-#include "../../../src/pexpert/i386/pe_kprintf.c"
+#include "src/pexpert/i386/pe_kprintf.c"

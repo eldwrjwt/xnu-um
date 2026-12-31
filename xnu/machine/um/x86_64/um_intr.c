@@ -24,7 +24,7 @@
 #include <kern/processor.h>
 #include <kern/bits.h>
 #include <os/atomic_private.h>
-#include "../um_private.h"
+#include "um_private.h"
 #include "um_x86.h"
 
 static inline struct um_cpu_shared *

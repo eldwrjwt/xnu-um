@@ -8,7 +8,7 @@
 #include "um_pv.h"
 /* xnu-um: machine_thread_destroy also frees the thread's host uthread (um_trap.c) */
 #define machine_thread_destroy um_stock_machine_thread_destroy
-#include "../../../src/osfmk/i386/pcb_native.c"
+#include "src/osfmk/i386/pcb_native.c"
 #undef machine_thread_destroy
 void um_trap_thread_gone(thread_t thread);
 void machine_thread_destroy(thread_t thread);

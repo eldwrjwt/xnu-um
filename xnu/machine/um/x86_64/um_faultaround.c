@@ -47,7 +47,7 @@
 #include <vm/vm_fault.h>
 #include <vm/vm_fault_xnu.h>
 
-#include "../um_private.h"
+#include "um_private.h"
 
 #define UM_FA_MAX 64
 
