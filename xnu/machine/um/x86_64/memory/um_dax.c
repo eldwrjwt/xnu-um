@@ -1301,7 +1301,6 @@ um_dax_pager_create(struct vnode *vp, um_hfd_t hfd, uint64_t fsize, bool inode_o
 /* two first mappings of a growing file at once: the later one found the other's pager, made for a shorter file */
 uint64_t um_dax_st_race_short, um_dax_st_race_repl;
 uint64_t um_dax_st_push_refused, um_dax_st_push_again, um_dax_st_wr_older;
-static TUNABLE(bool, um_dax_race_redo, "um_dax_race_redo", true);       /* 0: before the fix, for diagnosis only */
 #define UM_DAX_RACE_TRIES 4
 
 /* the DAX pager of vnode vp with a reference for the caller, made on first use; NULL: not eligible */
@@ -1379,7 +1378,7 @@ again:
 	if (n == NULL && alias != NULL) {
 		/* another vnode of the same host file: its pager (k121); its eof may be from before a truncation */
 		lck_mtx_lock(&alias->lock);
-		if (fsize > alias->eof && um_dax_race_redo) {
+		if (fsize > alias->eof) {
 			alias->eof = MAX(alias->eof, MIN(fsize, alias->fend));  /* its own vnode's faults and mappings follow further */
 		}
 		lck_mtx_unlock(&alias->lock);
@@ -1410,17 +1409,15 @@ again:
 		 * its eof up or replaces it. After a few such losses ours takes its place here, as for a file that grew.
 		 */
 		os_atomic_inc(&um_dax_st_race_short, relaxed);
-		if (um_dax_race_redo && ++tries < UM_DAX_RACE_TRIES) {
+		if (++tries < UM_DAX_RACE_TRIES) {
 			lck_mtx_unlock(&um_dax_reg_lock);
 			um_dax_pager_deallocate((memory_object_t)n);
 			goto again;
 		}
-		if (um_dax_race_redo) {
-			os_atomic_inc(&um_dax_st_race_repl, relaxed);
-			um_dax_detach_locked(p);
-			old = p;
-			p = NULL;
-		}
+		os_atomic_inc(&um_dax_st_race_repl, relaxed);
+		um_dax_detach_locked(p);
+		old = p;
+		p = NULL;
 	}
 	if (p == NULL) {
 		n->next = um_dax_reg[um_dax_bucket(vp)];
