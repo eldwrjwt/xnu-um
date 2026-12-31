@@ -4,7 +4,7 @@
 #   tools/trash.sh <path>...
 # Scripts and helpers never delete anything: they mv it here, and the owner of the host empties the trash with one
 # standalone command. Only paths under the folder that holds this repo are accepted. Root-owned paths (overlay work/
-# dirs) need the owner too.
+# dirs) are renamed as root through a throwaway container.
 set -eu
 BASE=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 [ -d "$BASE/scratch/.trash" ] || { echo "trash: no $BASE/scratch/.trash: run the main repo's tools/trash.sh" >&2; exit 2; }

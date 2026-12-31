@@ -288,7 +288,7 @@ static int image_has_pc(uint64_t pc) { return pc >= bi->kernel_va && pc < bi->ke
 
 static void test_kfault(uint64_t *pa_next)
 {
-	kprintf("[kfault] P-M6 kernel page-fault upcall (set_kfault_entry)\n");
+	kprintf("[kfault] kernel page-fault upcall (set_kfault_entry)\n");
 	g_kf_va = ops->kmem_reserve(KF_N * KF_PG, KF_PG);
 	check(g_kf_va != 0, "kmem_reserve for kfault region");
 	if (!g_kf_va)
@@ -530,7 +530,7 @@ static int ktrap(uint32_t cpu, uint32_t trapno, void *vr)
 
 static void test_ktrap(void)
 {
-	kprintf("[ktrap] P-M9 kernel exception upcall (set_ktrap_entry)\n");
+	kprintf("[ktrap] kernel exception upcall (set_ktrap_entry)\n");
 	ops->set_ktrap_entry(ktrap);
 	if (parse_hex_arg("smoke_ktrap_fatal") == 1) {
 		kprintf("  ud2 with ktrap refusing: expect the host crash dump\n");
@@ -730,9 +730,9 @@ static void test_kext_info(void)
 		return;
 	}
 	const struct kinfo_hdr *h = (const struct kinfo_hdr *)(uintptr_t)a;
-	kprintf("[kext-info] P-K1 table at %p: %u entries, prelink XML %llu bytes\n", (void *)h, h->count,
+	kprintf("[kext-info] table at %p: %u entries, prelink XML %llu bytes\n", (void *)h, h->count,
 	        (unsigned long long)h->prelink_len);
-	check(h->magic == 0x314b4d55u && h->version == 1 && h->entry_size == sizeof(struct kinfo), "P-K1 header");
+	check(h->magic == 0x314b4d55u && h->version == 1 && h->entry_size == sizeof(struct kinfo), "kext-info header");
 	if (h->magic != 0x314b4d55u || h->entry_size != sizeof(struct kinfo))
 		return;
 	const struct kinfo *e = (const struct kinfo *)(h + 1);

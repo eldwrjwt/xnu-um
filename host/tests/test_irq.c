@@ -457,7 +457,7 @@ int main(void)
 		_exit(child());
 	int st = 0;
 	waitpid(p, &st, 0);
-	CHECK(WIFEXITED(st), "the flood child was killed by signal %d (P-IRQ1: kicks nested on the altstack)",
+	CHECK(WIFEXITED(st), "the flood child was killed by signal %d (kicks nested on the altstack)",
 	      WIFSIGNALED(st) ? WTERMSIG(st) : 0);
 	int cf = WIFEXITED(st) ? WEXITSTATUS(st) : 0;
 	CHECK(cf == 0, "child checks: %d failed", cf);

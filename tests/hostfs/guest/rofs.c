@@ -796,7 +796,7 @@ static void step_dslocal(void)
 		say("dslocal", slash && !strcmp(slash + 1, "hostfs2"), "strrchr(from, '/') + 1 is hostfs2", 0);
 		say("dslocal", !strcmp(sfs_on(sfs), "/private/var/db/dslocal"), "dslocal f_mntonname", 0);
 		say("dslocal", sys2(SYS_stat64, "/private/var/db/dslocal", &st) == 0 && st.st_ino == 2,
-		    "dslocal root st_ino == 2 (P-PERF11)", (long)st.st_ino);
+		    "dslocal root st_ino == 2", (long)st.st_ino);
 		fd = openr("/private/var/db/dslocal/probe.txt", O_RDONLY);
 		memset(buf, 0, sizeof(buf));
 		r = fd >= 0 ? sys3(SYS_read, fd, buf, sizeof(buf) - 1) : fd;

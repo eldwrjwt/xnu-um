@@ -27,7 +27,7 @@ MODE=${MODE:-ring}; PROFILE=${PROFILE:-full}; MEMSZ=${MEM:-1G}; NCPU=${CPUS:-2}
 # run-macos's GUI default 2G; at 1G a desktop session is short of memory and slower.
 # The size stays as it is; this only says so.
 if [ -z "${MEM:-}" ]; then
-	case " ${EXTRA_ENV:-} " in *" GUI=1 "*) echo "bench: note: GUI=1 with MEM unset runs at MEM=1G (bench default), not run-macos's GUI default 2G (PROPOSALS P-PERF27); set MEM= explicitly" >&2 ;; esac
+	case " ${EXTRA_ENV:-} " in *" GUI=1 "*) echo "bench: note: GUI=1 with MEM unset runs at MEM=1G (bench default), not run-macos's GUI default 2G; set MEM= explicitly" >&2 ;; esac
 fi
 T1=${T1:-30}; T2=${T2:-120}
 RUNNAME=${RUNNAME:-perf}

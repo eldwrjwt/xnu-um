@@ -1622,7 +1622,7 @@ main(int argc, char **argv)
 #ifdef UM_HOSTOPS_HFS_ATTR2
 	test_attr2();
 #else
-	printf("  P-H6 (hfs_setattr2 / hfs_write2): not in this hostops.h, skipped\n");
+	printf("  hfs_setattr2 / hfs_write2: not in this hostops.h, skipped\n");
 #endif
 	printf("  lookups via %s\n", hostfs_uses_openat2() ? "openat2(RESOLVE_BENEATH|NO_MAGICLINKS|NO_SYMLINKS|NO_XDEV)" : "openat(O_NOFOLLOW) fallback");
 	sh("rm -rf %s", base);

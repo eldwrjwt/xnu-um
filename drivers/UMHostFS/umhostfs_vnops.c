@@ -148,7 +148,7 @@ umhfs_cache_init(void)
 	(void)PE_parse_boot_argn("hostfs_strat_phys", &umhfs_strat_phys, sizeof(umhfs_strat_phys));
 	(void)PE_parse_boot_argn("hostfs_wthru", &umhfs_wthru, sizeof(umhfs_wthru));
 	(void)PE_parse_boot_argn("hostfs_pgin_wait", &umhfs_pgin_wait, sizeof(umhfs_pgin_wait));
-	printf("hostfs: direct read/write only for ranges without UBC pages (P-C1), strategy physmap path %s "
+	printf("hostfs: direct read/write only for ranges without UBC pages, strategy physmap path %s "
 	    "(hostfs_strat_phys=%d)\n", umhfs_strat_phys ? "always" : "on mapping failure", umhfs_strat_phys);
 }
 
@@ -1821,7 +1821,7 @@ umhfs_sysctl_coh SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_debug, OID_AUTO, umhfs_coh_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
-    umhfs_sysctl_coh, "A", "UMHostFS P-C1: read/write calls by path, write path switches, strategy guard waits, "
+    umhfs_sysctl_coh, "A", "UMHostFS coherence with UBC pages: read/write calls by path, write path switches, strategy guard waits, "
     "strategy physmap copies, kernel mapping failures, direct calls that waited for page writes and the total wait");
 
 /* 1 if [off, off + len) of vp has no UBC page at all (vm_object_range_op counts busy pages as present) */

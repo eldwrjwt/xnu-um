@@ -108,7 +108,7 @@ int main(void)
 		/* native window: zero-sum against RAM, only a cap above RAM is charged */
 		const uint64_t R2 = 2 * G, used = R2 + 512 * M + 512 * M + 32 * M + 512 * M;   /* RAM, slide, gpu, reserve */
 		CHECK(um_native_clamp(R2, 3 * G, used, R2, R2 / 4) == R2,
-		      "machine's prom7 case (memory.max 3072, RAM 2048): native keeps its 2 GiB VA (was clamped to 0)");
+		      "memory.max 3072, RAM 2048: native keeps its 2 GiB VA (not clamped to 0)");
 		CHECK(um_native_clamp(R2, 0, used, R2, R2 / 4) == R2, "no memory.max: unchanged");
 		CHECK(um_native_clamp(R2, 3 * G, used, 0, R2 / 4) == 0, "no native window requested: stays off");
 		CHECK(um_native_clamp(R2, 8 * G, used, R2, 3 * G) == R2, "cap 1 GiB over RAM, fits: unchanged");

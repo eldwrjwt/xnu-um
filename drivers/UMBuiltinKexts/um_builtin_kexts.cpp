@@ -140,7 +140,7 @@ um_builtin_kexts_verify(void)
 	}
 	if (ours == 0) {   /* um_builtin_kexts_append() not called (yet): machine's own pseudo-kexts, or nothing */
 		printf("xnu-um builtin kexts: not registered with OSKext; machine um_kext.cpp must call "
-		    "um_builtin_kexts_append() first (proposal P-B2)\n");
+		    "um_builtin_kexts_append() first\n");
 		return;
 	}
 	for (unsigned i = 0; i < um_builtin_kexts_count; i++) {

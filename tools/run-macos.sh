@@ -332,7 +332,7 @@ SHELL_BIN=${SHELL_BIN:-/bin/zsh}
 # GUI=1: the display stack. Named GUI, not DISPLAY: X11 exports DISPLAY in many shells
 [ "${DISPLAY:-}" = 1 ] && GUI=1   # DISPLAY=1 = GUI=1; X11's DISPLAY (":0", "host:0.0") never equals "1"
 GPUO=
-case "${GPU_PAIR:-off}" in off) ;; *) echo "run-macos: GPU_PAIR is gone (the UMMetal line ended 29 Dec), ignored: GPU_PAIR=$GPU_PAIR" >&2 ;; esac
+case "${GPU_PAIR:-off}" in off) ;; *) echo "run-macos: GPU_PAIR is gone, ignored: GPU_PAIR=$GPU_PAIR" >&2 ;; esac
 if [ "${GUI:-0}" = 1 ]; then
 	KC_SYS=${KC_SYS:-1}
 	KEXTS_ADD="${KEXTS_ADD:+$KEXTS_ADD }com.apple.iokit.IOGraphicsFamily com.apple.iokit.IOSurface com.apple.AppleGraphicsDeviceControl com.apple.AppleGPUWrangler"
@@ -345,7 +345,7 @@ if [ "${GUI:-0}" = 1 ]; then
 	GK=
 	for b in UMPlatform UMDisplay UMHID; do
 		[ -f "$GKD/$b.kext/Contents/Info.plist" ] ||
-			{ echo "run-macos: GUI=1: no $GKD/$b.kext (GPU agent: tools/kext-publish.sh)"; exit 1; }
+			{ echo "run-macos: GUI=1: no $GKD/$b.kext (publish it with tools/kext-publish.sh)"; exit 1; }
 		GK="$GK $b"
 	done
 	for p in "$GKD"/UM*.kext; do
@@ -406,7 +406,7 @@ if [ "${OSK:-0}" = 1 ]; then
 	case "$(stat -c %a "$OSKF")" in ?00) ;; *) echo "run-macos: OSK=1: warning: $OSKF is readable by group/others (chmod 600)" >&2 ;; esac
 	[ "${KC:-1}" = 1 ] || { echo "run-macos: OSK=1 needs KC=1 (com.apple.Dont_Steal_Mac_OS_X comes from the boot KC)"; exit 1; }
 	[ -f "$R/build/kexts/UMSMC.kext/Contents/Info.plist" ] ||
-		{ echo "run-macos: OSK=1: no $R/build/kexts/UMSMC.kext (smc agent: tools/kext-publish.sh)"; exit 1; }
+		{ echo "run-macos: OSK=1: no $R/build/kexts/UMSMC.kext (publish it with tools/kext-publish.sh)"; exit 1; }
 	KEXT_BUNDLES="${KEXT_BUNDLES:+$KEXT_BUNDLES }$R/build/kexts/UMSMC.kext"
 	KEXTS_ADD="${KEXTS_ADD:+$KEXTS_ADD }com.apple.Dont_Steal_Mac_OS_X"
 	# the host must have the smc module, or DSMOS just waits ("Waiting for DSMOS"); a wrapper script is trusted
@@ -473,7 +473,7 @@ if [ -n "${OVL:-}" ]; then
 	case "$OVL" in */*|.*|"") echo "run-macos: OVL must be a plain name"; exit 1 ;; esac
 	OD=$M/ovl/$OVL
 	if [ "${OVL_FRESH:-0}" = 1 ] && [ -e "$OD" ]; then
-		mv "$OD" "$OD.old-$(date +%Y%m%d-%H%M%S)"; echo "run-macos: moved the old $OD aside; clean up with: tools/trash.sh $OD.old-<time> (root-owned work/: coordinator)" >&2
+		mv "$OD" "$OD.old-$(date +%Y%m%d-%H%M%S)"; echo "run-macos: moved the old $OD aside; clean up with: tools/trash.sh $OD.old-<time>" >&2
 	fi
 	# an upper is only valid over the lower layers it was made on (overlayfs records their origins): $OD/lowers
 	# pins them. An existing run takes its whole stack from there, before any current layer symlink or .base pairing
@@ -567,7 +567,7 @@ if [ -n "${OVL:-}" ]; then
 			# an older pin may lack the cryptex links: loginwindow aborts ("Library not loaded:
 			# /usr/lib/libLaunchServicesSupport.dylib") and launchd respawns it every 10 s
 			[ -L "$LAYERD/usr/lib/libLaunchServicesSupport.dylib" ] ||
-				echo "run-macos: WARNING: $OD is pinned to $(basename "$LAYERD"), which lacks the P-CS3 cryptex links" \
+				echo "run-macos: WARNING: $OD is pinned to $(basename "$LAYERD"), which lacks the cryptex links" \
 				    "(usr/lib/libLaunchServicesSupport.dylib ...): GUI boots crash loginwindow; use OVL_FRESH=1" >&2
 		fi
 	fi

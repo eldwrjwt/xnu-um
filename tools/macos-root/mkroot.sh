@@ -447,7 +447,7 @@ EOF2
 			r1=$(sed -n 's/^iconseed: isa CPU .* settled after [0-9]* s; \([0-9]*\) records$/\1/p' "$M/build/$v.seed.log" | tail -n 1)
 			while [ "${r1:-0}" -lt "${AL_SEED1_MIN:-100}" ]; do
 				[ $tries -ge 2 ] && { echo "mkroot: repeated seed boot also ended with ${r1:-no} icon records (< ${AL_SEED1_MIN:-100}; logs $M/build/$v.seed.try1.log, $M/build/$v.seed.log); not switched"; exit 1; }
-				echo "mkroot: seed boot ended with ${r1:-no} icon records (< ${AL_SEED1_MIN:-100}: store wiped, P-PERF19); repeating it once on a fresh seed root"
+				echo "mkroot: seed boot ended with ${r1:-no} icon records (< ${AL_SEED1_MIN:-100}: store wiped); repeating it once on a fresh seed root"
 				mv "$M/build/$v.seed.log" "$M/build/$v.seed.try1.log"
 				tries=2
 				(cd "$R" && OVL_LAYER=$M/layer/$base OVL_WARM_LAYER=$M/layer/$warm OVL_LEAN_LAYER=$M/layer/${LEAN_VERSION:-${BUILT_LEAN:-lean}} OVL_AUTOLOGIN_LAYER=$M/layer/$v AUTOLOGIN=1 \
@@ -488,7 +488,7 @@ EOF2
 		fi
 		if [ "${AL_ICON_SEED:-1}" = 1 ]; then
 			dk "python3 -I -B $T/autologin.py iconseed /m/layer/$v /m/ovl/$n-seed/upper /m/layer/$v /m/layer/$warm /m/layer/$base /m/root" ||
-				echo "mkroot: AL_ICON_SEED: no icon records copied (the seed boot's store was empty: iconservicesd wipes it at times, P-PERF19); the layer ships without them"
+				echo "mkroot: AL_ICON_SEED: no icon records copied (the seed boot's store was empty: iconservicesd wipes it at times); the layer ships without them"
 		fi
 		if [ "${AL_WEBKIT_SEED:-1}" = 1 ]; then
 			dk "python3 -I -B $T/autologin.py webkitseed /m/layer/$v /m/ovl/$n-seed/upper${AL_WEBKIT_FROM:+,$AL_WEBKIT_FROM} /m/layer/$v /m/layer/$warm /m/layer/$base /m/root" ||
@@ -520,7 +520,7 @@ EOF2
 	fi
 	# LAYER_SWITCH=0: build only, as in the layer step (switch later with LAYER=autologin TO=$v mkroot.sh switch)
 	if [ "${LAYER_SWITCH:-1}" = 1 ]; then vswap autologin "$v"; else echo "mkroot: built $M/layer/$v"; echo "mkroot: pointer unchanged (LAYER_SWITCH=0): $M/layer/autologin -> $(readlink "$M/layer/autologin")"; fi
-	echo "mkroot: the build runs $M/ovl/$n and $M/ovl/$n-seed are not needed any more: tools/trash.sh $M/ovl/$n $M/ovl/$n-seed (root-owned work/: coordinator)"
+	echo "mkroot: the build runs $M/ovl/$n and $M/ovl/$n-seed are not needed any more: tools/trash.sh $M/ovl/$n $M/ovl/$n-seed"
 }
 s_lean() {  # the LEAN=1 layer: overlayfs whiteouts for tools/macos-root/lean-hide.txt (mklean.py) on the
 	# current warm stack: $M/layer/lean-<stamp> + lean-<stamp>.base (the warm and xnu-um versions, which run-macos.sh

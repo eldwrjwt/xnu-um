@@ -243,9 +243,9 @@ def main():
         out.append("")
         out.append("Load average and other VMs come from the monitor's samples during each run (every 30 s, plus the "
                    "memory samples). A high load or another perf guest means the row's times are inflated: rows marked "
-                   "CONTENDED (load1 above 4) are not valid for comparisons; since 2026-12-23 13:15 bench.sh boots run "
-                   "alone (XNU_UM_BOOT_EXCLUSIVE=1), and from about 17:00 on the pinned timing lane (4 cpus, rows marked "
-                   "\"(lane)\"): lane rows are a new baseline, not comparable with the unpinned rows above them. "
+                   "CONTENDED (load1 above 4) are not valid for comparisons; bench.sh boots run "
+                   "alone (XNU_UM_BOOT_EXCLUSIVE=1) on the pinned timing lane (4 cpus, rows marked "
+                   "\"(lane)\"): lane rows are not comparable with the older unpinned rows above them. "
                    "private = memory.current - (file - shmem) - slab_reclaimable: without the shared host page cache "
                    "and dentry/inode slab, which are charged to whichever VM touched the files first.")
         out.append("")
@@ -295,10 +295,10 @@ def main():
         out.append("")
         out.append("App times: `open -a` to the first on-screen layer-0 window >= 50x50 of the app or of a process "
                    "started after the open (appwin polls every 20 ms); warm = median of the relaunches after a quit; paused = "
-                   "warm relaunches with iconservicesagent, ReportCrash and coresymbolicationd SIGSTOPped (runs from "
-                   "2026-12-23 20:45 on; before that only ReportCrash was stopped). "
+                   "warm relaunches with iconservicesagent, ReportCrash and coresymbolicationd SIGSTOPped (older "
+                   "runs stopped only ReportCrash). "
                    "Desktop ready / login complete: loginwindow KeyMilestones ContinueAfterDesktopReady / LoginComplete in guest "
-                   "uptime s (AUTOLOGIN has no LoginwindowUIShown; desktop.sh from 2026-12-23 21:30). "
+                   "uptime s (AUTOLOGIN has no LoginwindowUIShown; older runs have none of these). "
                    "Idle: 300 s from 60 s after the Dock runs; guest CPU = all guest processes (proc_taskinfo) in % of "
                    "one CPU; host CPU = the VM container's cgroup, sampled each second (perfrec cpu-idle.json).")
         out.append("")

@@ -83,33 +83,33 @@ int main(void)
 	      sizeof(struct um_hostops) >= offsetof(struct um_hostops, nat_mincore) + 8, "nat ops appended after hfs_fsync2");
 	/* later appends, in order, each right after the previous one; the table ends with the newest */
 	size_t o_last = offsetof(struct um_hostops, nat_mincore);
-	CHECK(offsetof(struct um_hostops, as_batch2) == o_last + 8, "as_batch2 (P-AS2) appended after nat_mincore");
+	CHECK(offsetof(struct um_hostops, as_batch2) == o_last + 8, "as_batch2 appended after nat_mincore");
 	o_last = offsetof(struct um_hostops, as_batch2);
 #ifdef UM_HOSTOPS_CPU_WAKE
-	CHECK(offsetof(struct um_hostops, cpu_wake) == o_last + 8, "cpu_wake (P-PVL H1) appended after as_batch2");
+	CHECK(offsetof(struct um_hostops, cpu_wake) == o_last + 8, "cpu_wake appended after as_batch2");
 	o_last = offsetof(struct um_hostops, cpu_wake);
 #endif
 #ifdef UM_HOSTOPS_LOCK_PARK
-	CHECK(offsetof(struct um_hostops, lock_park) == o_last + 8, "lock_park (P-PVL H2) appended after cpu_wake");
+	CHECK(offsetof(struct um_hostops, lock_park) == o_last + 8, "lock_park appended after cpu_wake");
 	o_last = offsetof(struct um_hostops, lock_park);
 #endif
 #ifdef UM_HOSTOPS_NAT_RESIDENT
-	CHECK(offsetof(struct um_hostops, nat_resident) == o_last + 8, "nat_resident (P-G1R) appended after lock_park");
+	CHECK(offsetof(struct um_hostops, nat_resident) == o_last + 8, "nat_resident appended after lock_park");
 	o_last = offsetof(struct um_hostops, nat_resident);
 #endif
 #ifdef UM_HOSTOPS_NAT_SWAP
-	CHECK(offsetof(struct um_hostops, nat_swap_state) == o_last + 8, "nat_swap_state (P-G1S) appended after nat_resident");
+	CHECK(offsetof(struct um_hostops, nat_swap_state) == o_last + 8, "nat_swap_state appended after nat_resident");
 	o_last = offsetof(struct um_hostops, nat_swap_state);
 #endif
 #ifdef UM_HOSTOPS_PCI_SLOT
 	CHECK(offsetof(struct um_hostops, pci_slot_info) == o_last + 8 && offsetof(struct um_hostops, pci_mmio) == o_last + 16 &&
-	      offsetof(struct um_hostops, pci_msi_take) == o_last + 24, "P-PCI1 ops appended after nat_swap_state");
+	      offsetof(struct um_hostops, pci_msi_take) == o_last + 24, "pci ops appended after nat_swap_state");
 	o_last = offsetof(struct um_hostops, pci_msi_take);
 #endif
 #ifdef UM_HOSTOPS_KFAULT_REGS
 	/* in the last reserved slot, right before the first appended op; the table does not grow for it */
 	CHECK(offsetof(struct um_hostops, set_kfault_entry_regs) == offsetof(struct um_hostops, hfs_readdirplus) + 8,
-	      "set_kfault_entry_regs (P-M12) in the former reserved slot after hfs_readdirplus");
+	      "set_kfault_entry_regs in the former reserved slot after hfs_readdirplus");
 #endif
 	CHECK(sizeof(struct um_hostops) == o_last + 8, "the table ends with the newest op");
 	CHECK(offsetof(struct um_boot_ext, nat_base) == offsetof(struct um_boot_ext, gpu_size) + 8 &&
