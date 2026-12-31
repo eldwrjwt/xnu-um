@@ -11,22 +11,17 @@ mkdir -p "$LOGS" "$OUT"
 #    x86_64/um_machine_routines.c by hand only, so regenerating would have dropped them). Change the generator, then
 #    regenerate; never edit the generated file.
 if [ "$UM_ARCH" = x86_64 ]; then
-	md_routines=$(um_md um_machine_routines.c); md_trap=$(um_md um_w_trap.c); md_proc_reg=$(um_md um_proc_reg.h)
-	gen_out="$OUT/.um-gen-machine-routines.c"
-	python3 -I "$X/machine/um/tools/gen-machine-routines.py" "$X/src" "$gen_out"
-	if ! cmp -s "$gen_out" "$md_routines"; then
-		echo "compile: ${md_routines#"$X"/} differs from tools/gen-machine-routines.py output:" >&2
-		diff "$gen_out" "$md_routines" >&2 || true
-		exit 1
-	fi
-	gen_out="$OUT/.um-gen-trap.c"
-	python3 -I "$X/machine/um/tools/gen-trap.py" "$X/src" "$gen_out"
-	if ! cmp -s "$gen_out" "$md_trap"; then
-		echo "compile: ${md_trap#"$X"/} differs from tools/gen-trap.py output:" >&2
-		diff "$gen_out" "$md_trap" >&2 || true
-		exit 1
-	fi
-	echo "[compile] generated sources match their generators (um_machine_routines.c, um_w_trap.c)"
+	md_proc_reg=$(um_md um_proc_reg.h)
+	for g in machine-routines:um_machine_routines.c trap:um_w_trap.c fpu:um_fpu.c; do
+		gen=gen-${g%%:*}; have=$(um_md "${g#*:}"); gen_out="$OUT/.um-$gen.c"
+		python3 -I "$X/machine/um/tools/$gen.py" "$X/src" "$gen_out"
+		if ! cmp -s "$gen_out" "$have"; then
+			echo "compile: ${have#"$X"/} differs from tools/$gen.py output:" >&2
+			diff "$gen_out" "$have" >&2 || true
+			exit 1
+		fi
+	done
+	echo "[compile] generated sources match their generators (um_machine_routines.c, um_w_trap.c, um_fpu.c)"
 fi
 
 # 1. fakeroot: non-xnu kernel SDK parts (availability.pl, libplatform + libdispatch os/ headers, TargetConditionals.h)
