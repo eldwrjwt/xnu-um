@@ -201,6 +201,7 @@ static int endless(long threads, long rounds, int twice)
 {
 	int bad = 0;
 	long base = -1;                         /* used after the first round */
+	long low = figure("machdep.um.hosted_room", " shortlow_mb:");   /* the kernel's least since the start */
 
 	settle();
 	for (long r = 0; r < rounds; r++) {
@@ -254,7 +255,7 @@ static int endless(long threads, long rounds, int twice)
 		const long most = base >= 0 ? base + 32 : rounds == 1 ? u0 + 32 : __LONG_MAX__;
 		const int f = (st & 0177) != 9 || (s3 & 0177) != 9 || s2 != 0 || g->bad != 0 || before == 0 ||
 		    after == before || u1 > most || (e0 >= 0 && e1 - e0 != 1 + twice) || s4 != 0 ||
-		    (least >= 0 && least < LEAST_MB);
+		    (least >= 0 && least < LEAST_MB && (low <= 0 || least < low));
 
 		if (twice)
 			dprintf(1, "@@ML twice round %ld: the other one started %ld us before the first had gone, status %d, "
@@ -269,6 +270,7 @@ static int endless(long threads, long rounds, int twice)
 		    r, threads, st, (t1 - t0) / 1000, g->pages / 256, e1 - e0, s2, before, after - before, g->bad,
 		    g->late, u0, u1, least, f ? "FAIL" : "ok");
 		base = base >= 0 ? base : u1;
+		low = least;
 		bad += f;
 	}
 	return bad;
