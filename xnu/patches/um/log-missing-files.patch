@@ -1,0 +1,105 @@
+xnu-um: files a program asked for and did not find (um_nofilelog).
+
+For finding what a new root lacks. Changes no answer. Off by default; with the switch off nothing changes.
+XNU_UM on x86_64 only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -94,8 +94,12 @@
+ #include <security/mac_framework.h>
+ #endif
+ #include <os/atomic_private.h>
++#include <os/hash.h>
+ 
+ #include <sys/paths.h>
++#include <kern/startup.h>
++#include <kern/locks.h>
++#include <libkern/libkern.h>
+ 
+ #if NAMEDRSRCFORK
+ #include <sys/xattr.h>
+@@ -227,6 +231,73 @@
+ __typed_allocators_ignore_pop
+ 
+ /*
++ * xnu-um: boot-arg um_nofilelog, default 0. 1: the first time a program looks up a path below /System, /usr or /Library and namei
++ * finds nothing, one line says so, with the program and the path. It changes no answer. The path is the one namei was working on:
++ * behind a symbolic link it is the rest from the link's target on. Not seen: relative paths, lookups that do not go through namei,
++ * and a new file whose folder is there. A program may well expect that a file is missing: a line is no fault by itself.
++ * Lines are told apart by a hash of 64 bits, so a line may in theory be left out.
++ */
++static TUNABLE(bool, um_nofilelog, "um_nofilelog", false);
++static LCK_GRP_DECLARE(um_nofilelog_grp, "um_nofilelog");
++static LCK_SPIN_DECLARE(um_nofilelog_lock, &um_nofilelog_grp);
++
++#define UM_NOFILELOG_MAX  4096          /* lines at most; the table has twice as many places, so a search ends soon */
++static uint64_t um_nofilelog_table[2 * UM_NOFILELOG_MAX];       /* 0: free */
++static uint32_t um_nofilelog_used;
++
++static __attribute__((noinline)) void
++um_nofilelog_seen(const char *path)
++{
++	char     program[33], shown[256];
++	bool     fresh = false, full = false;
++	uint64_t key;
++	uint32_t i;
++	size_t   len;
++
++	if (strncmp(path, "/System/", 8) != 0 && strncmp(path, "/usr/", 5) != 0 && strncmp(path, "/Library/", 9) != 0) {
++		return;
++	}
++	proc_selfname(program, sizeof(program));
++	len = strnlen(path, MAXPATHLEN);
++	/* the hash of the program's name is the seed for the path's, once each for the two halves */
++	key = os_hash_jenkins(path, len, os_hash_jenkins(program, strlen(program), 0));
++	key = key << 32 | os_hash_jenkins(path, len, os_hash_jenkins(program, strlen(program), 1));
++	key = key ? key : 1;
++	i = (uint32_t)(key % (2 * UM_NOFILELOG_MAX));
++
++	lck_spin_lock(&um_nofilelog_lock);
++	while (um_nofilelog_table[i] != 0 && um_nofilelog_table[i] != key) {
++		i = (i + 1) % (2 * UM_NOFILELOG_MAX);
++	}
++	if (um_nofilelog_table[i] == 0) {
++		if (um_nofilelog_used < UM_NOFILELOG_MAX) {
++			um_nofilelog_table[i] = key;
++			um_nofilelog_used++;
++			fresh = true;
++		} else if (um_nofilelog_used == UM_NOFILELOG_MAX) {
++			um_nofilelog_used++;
++			full = true;
++		}
++	}
++	lck_spin_unlock(&um_nofilelog_lock);
++
++	if (fresh) {
++		strlcpy(shown, path, sizeof(shown));
++		/* both names can come from user space */
++		for (char *c = program; *c; c++) {
++			*c = (*c < ' ' || *c > '~') ? '?' : *c;
++		}
++		for (char *c = shown; *c; c++) {
++			*c = (*c < ' ' || *c > '~') ? '?' : *c;
++		}
++		printf("xnu-um nofilelog: %s finds no %s%s\n", program, shown, len >= sizeof(shown) ? "..." : "");
++	}
++	if (full) {
++		printf("xnu-um nofilelog: table full, further paths are not listed\n");
++	}
++}
++
++/*
+  * Convert a pathname into a pointer to a locked inode.
+  *
+  * The FOLLOW flag is set when symbolic links are to be followed
+@@ -831,6 +902,9 @@
+ 		volfs_vp = NULLVP;
+ 	}
+ 
++	if (__improbable(um_nofilelog) && error == ENOENT && cnp->cn_pnbuf != NULL) {
++		um_nofilelog_seen(cnp->cn_pnbuf);       /* before the buffer goes */
++	}
+ 	if ((cnp->cn_flags & HASBUF)) {
+ 		cnp->cn_flags &= ~HASBUF;
+ 		namei_free(cnp->cn_pnbuf, cnp->cn_pnlen);
