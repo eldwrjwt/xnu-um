@@ -317,7 +317,7 @@
 set -euo pipefail
 {   # the whole script is parsed before it runs: editing it while a boot is in progress cannot break that boot
 PREP_T0=$EPOCHREALTIME                              # prep time (printed before the guest container starts)
-R=$(cd "$(dirname "$0")/.." && pwd)
+R=$(cd "$(dirname "$0")/.." && pwd -P)              # -P: the masks and binds below compare resolved paths
 K=$(dirname "$R")                                   # mounted as /k; $R and $M both live under it
 M=${M:-$K/macos26}
 # RUN/OVL (overlay, the default) or an explicit RUNROOT (classic root directory)
@@ -1142,6 +1142,9 @@ fi
 [ "${OSK:-0}" = 1 ] && [ "$OSKF" = "$(realpath -e "$K/osk.txt" 2>/dev/null)" ] || kmask "$K/osk.txt"
 [ "${OSK:-0}" = 1 ] || [ -z "${XNU_UM_OSK_FILE:-}" ] || kmask "$XNU_UM_OSK_FILE"
 for f in "$K"/scratch/rootfs/slide-seed.*; do [ -f "$f" ] && kmask "$f"; done
+if [ -e "$K/osk.txt" ] && ! { [ "${OSK:-0}" = 1 ] && [ "$OSKF" = "$(realpath -e "$K/osk.txt")" ]; }; then
+	case "$KROL " in *" mask:osk.txt "*) ;; *) echo "run-macos: the key file $K/osk.txt could not be hidden from the container" >&2; exit 1 ;; esac
+fi
 if [ "${K_RO:-0}" = 1 ]; then echo "run-macos: K_RO=1: /k read-only;$KROL" >&2; else echo "run-macos: hidden in /k:$KROL" >&2; fi
 # The guest dies when the host refuses another mapping (peaks of ~76k at 1G with the GUI; the Linux default is 65530).
 # A GUI start is refused below 262144; XNU_UM_LOW_MAPS=1 starts it anyway.
