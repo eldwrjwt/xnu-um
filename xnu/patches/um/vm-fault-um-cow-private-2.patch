@@ -1,8 +1,14 @@
+xnu-um, after vm-fault-um-cow-private.patch: the faulting top object, pmap and page travel in struct
+vm_object_fault_info (um_cow_top, um_cow_pmap, um_cow_va, um_cow_skipped) instead of a per-CPU record table. Test
+builds (XNU_UM_TESTS) add boot-args um_cow_test, um_cow_test_va and um_cow_test_len, which force the slow path and a
+retry for faults in one VA range.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
 --- a/osfmk/vm/vm_object_xnu.h
 +++ b/osfmk/vm/vm_object_xnu.h
 @@ -128,6 +128,15 @@
  #if XNU_UM
- 	/* xnu-um (P-M10): page-aligned kernel VA of a kernel_pmap fault, else 0 (vm-fault-kernel-chunks.patch) */
+ 	/* xnu-um: page-aligned kernel VA of a kernel_pmap fault, else 0 (vm-fault-kernel-chunks.patch) */
  	vm_map_offset_t um_kva;
 +	/*
 +	 * xnu-um (vm-fault-um-cow-private-2.patch): set by vm_fault_internal only around its slow-path
@@ -145,7 +151,7 @@
 @@ -7351,9 +7350,12 @@
  handle_copy_delay:
  #if XNU_UM
- 	/* P-COWPRIV: the entry is still valid here (map locked); vm_um_cow_keep rechecks the object under its lock */
+ 	/* the entry is still valid here (map locked); vm_um_cow_keep rechecks the object under its lock */
 -	vm_um_cow_record((entry != VM_MAP_ENTRY_NULL && map == original_map && real_map == map &&
 +	fault_info->um_cow_top = (entry != VM_MAP_ENTRY_NULL && map == original_map && real_map == map &&
  	    caller_pmap == PMAP_NULL && !entry->is_sub_map && !entry->is_shared && VME_OBJECT(entry) == object &&

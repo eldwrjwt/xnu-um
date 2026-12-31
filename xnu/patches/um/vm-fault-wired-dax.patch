@@ -1,3 +1,9 @@
+xnu-um: a wired entry of a file mapped from the host (DAX pager, um_dax.c) asks vm_fault_internal only for the access
+the fault asked for. Stock adds write on every wired entry, which the lookup after vm_fault_page() refuses on a
+read-only one; stock never gets there because a wired page is always resident, but a page of a host file leaves its
+object when the file changes, wired or not. Such an object is never written through a mapping. Other objects: stock.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
 --- a/osfmk/vm/vm_fault.c
 +++ b/osfmk/vm/vm_fault.c
 @@ -5505,6 +5505,7 @@

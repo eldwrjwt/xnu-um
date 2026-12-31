@@ -272,4 +272,4 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +		if (slide_info->si_start == backing_offset && (!um_slide_share_on() || um_srp_v5(pager))) {
  			pager->srp_um_pa = um_slide_alloc(pager->srp_um_size);
  		} else if (slide_info->si_start == backing_offset) {
- 			/* P-PERF5 (b): the cache file at the bottom of the backing chain (its dyld uuid keys the run): a vnode
+ 			/* host-slid pages: the cache file at the bottom of the backing chain (its dyld uuid keys the run): a vnode

@@ -125,7 +125,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +#if XNU_UM && XNU_UM_TESTS
 +#include <libkern/c++/OSUnserialize.h>
 +/*
-+ * xnu-um selftest (sysctl machdep.um.osser_selftest, machine/um/x86_64/um_sysctl.c): a dictionary with one
++ * xnu-um selftest (sysctl machdep.um.osser_selftest, machine/um/x86_64/debug/um_sysctl.c): a dictionary with one
 + * OSData of each size below, serialized as XML and as binary into a buffer that starts at 4 KiB (so growth crosses
 + * the kalloc / kmem limit at KHEAP_MAX_SIZE), unserialized again and compared byte for byte. Returns the number of
 + * failures; msg gets a one-line summary.

@@ -35,7 +35,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +++ b/osfmk/vm/vm_fault.c
 @@ -140,6 +140,9 @@
  extern bool um_pa_is_dax(uint64_t pa);
- /* um_dax.c (k120 diagnostic): the object chain of a shared-cache page about to be rejected for code signing */
+ /* um_dax.c (diagnostic): the object chain of a shared-cache page about to be rejected for code signing */
  extern void um_dax_cs_diag(vm_page_t m, vm_object_t object);
 +#if XNU_UM
 +extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (diagnostic only) */
@@ -61,7 +61,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
   * The source page handling and the slide loop are those of the stock path below.
   */
  extern void um_slide_count_page(void);
-+extern uint64_t um_srp_fill_raced, um_srp_fill_pages;     /* machine/um um_dax.c (k122s) */
++extern uint64_t um_srp_fill_raced, um_srp_fill_pages;     /* machine/um x86_64/memory/um_dax.c */
  extern void *um_phystokv(uint64_t pa);
  #define UM_SRP_CLUSTER 16u
  
@@ -72,8 +72,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 -	if (vm_object_populate_with_private(dst_object, off, (ppnum_t)atop_64(pa), PAGE_SIZE) != KERN_SUCCESS) {
 -		return KERN_SUCCESS;    /* raced with another fault that entered it */
 +	/*
-+	 * k122s: make the private page and attach the source page's validation result in one object lock hold, as
-+	 * um_dax_fill_page does since k122f1. vm_object_populate_with_private inserted it not busy and dropped the lock
++	 * Make the private page and attach the source page's validation result in one object lock hold, as
++	 * um_dax_fill_page does. vm_object_populate_with_private inserted it not busy and dropped the lock
 +	 * before the bits were set, so a concurrent fault could find the page resident with cs_validated 0.
 +	 */
 +	if (!dst_object->private) {

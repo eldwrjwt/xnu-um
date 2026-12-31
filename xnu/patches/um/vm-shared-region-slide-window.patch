@@ -1,12 +1,12 @@
 xnu-um: slide window for shared-region pagers (XNU_UM).
 
-A shared_region_pager gets a contiguous run of the host slide window (machine/um/x86_64/um_slide.c) at creation.
+A shared_region_pager gets a contiguous run of the host slide window (machine/um/x86_64/memory/um_slide.c) at creation.
 Its object is private; data_request slides each page into window page run + offset and enters it with
 vm_object_populate_with_private(), 16-page clusters, so every task sees the slid pages pa-contiguous (one SKAS stub
 VMA per slid mapping instead of one per page). No run (window absent or full): the stock UPL path. The run is freed
 with the pager.
 Host-shared slid pages, opt-in um_slide_fixed: the run keyed by sha256 over the backing cache file's dyld uuid, the
-mapping's file offset and size, the slide and the page size (machine/um/x86_64/um_slide_key.h) is looked up in the
+mapping's file offset and size, the slide and the page size (machine/um/x86_64/memory/um_slide_key.h) is looked up in the
 host's slid runs (hostop slide_share; the host computes them itself, read-only). A hit maps those read-only DAX pages
 instead of sliding; a miss slides into the pager's own window run as without sharing. The guest never commits a run.
 Hit path here: host pages entered without the source page's check; um/vm-shared-region-hit-cs.patch (after
@@ -47,7 +47,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
 +	/* xnu-um: run of the slide window holding this pager's slid pages (0: stock path) */
 +	uint64_t                srp_um_pa;
 +	uint64_t                srp_um_size;
-+	/* P-PERF5 (b), um_slide_fixed: srp_um_pa is a host-shared DAX run the host already slid (lookup only) */
++	/* um_slide_fixed: srp_um_pa is a host-shared DAX run the host already slid (lookup only) */
 +	bool                    srp_um_shared;
 +#endif /* XNU_UM */
  } *shared_region_pager_t;
@@ -75,7 +75,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
  
 +#if XNU_UM
 +/*
-+ * xnu-um (machine/um/x86_64/um_slide.c): data_request of a pager with a slide-window run. The page at
++ * xnu-um (machine/um/x86_64/memory/um_slide.c): data_request of a pager with a slide-window run. The page at
 + * offset off is slid into the window page srp_um_pa + off and entered as a private page, so that every task's
 + * mapping of this slid mapping shows the window pages in order (one host VMA in each SKAS stub). A cluster of
 + * UM_SRP_CLUSTER pages around the fault is populated at once; neighbours that fail are left for their own fault.
@@ -213,7 +213,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
 +}
 +
 +/*
-+ * P-PERF5 (b) hit: the run's pages are already slid in a read-only DAX range the host shares between VMs; enter
++ * Host-slid page hit: the run's pages are already slid in a read-only DAX range the host shares between VMs; enter
 + * them as private pages (the slid mapping is copy-on-write, so they are never written).
 + */
 +static kern_return_t
@@ -329,7 +329,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
 +		if (slide_info->si_start == backing_offset && !um_slide_share_on()) {
 +			pager->srp_um_pa = um_slide_alloc(pager->srp_um_size);
 +		} else if (slide_info->si_start == backing_offset) {
-+			/* P-PERF5 (b): the cache file's vnode at the bottom of the backing chain (its dyld uuid keys the run) */
++			/* host-slid pages: the cache file's vnode at the bottom of the backing chain (its dyld uuid keys the run) */
 +			vm_object_t o = backing_object, next;
 +			void *vp = NULL;
 +			vm_object_lock_shared(o);
@@ -362,7 +362,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
  	bool                    si_slid;
 +#if XNU_UM
 +	/* xnu-um, um_slide_fixed: the slid mapping may be executable (prot, protection or max_protection), or that is not
-+	   known: its pager never takes host-slid pages (machine/um/x86_64/um_slide.c um_slide_share_lookup) */
++	   known: its pager never takes host-slid pages (machine/um/x86_64/memory/um_slide.c um_slide_share_lookup) */
 +	bool                    si_um_exec;
 +#endif /* XNU_UM */
  #if __has_feature(ptrauth_calls)

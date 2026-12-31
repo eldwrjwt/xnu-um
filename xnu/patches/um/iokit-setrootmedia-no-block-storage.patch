@@ -1,15 +1,15 @@
 xnu-um: IOService::setRootMedia()/publishHiddenMedia() tolerate missing IOStorageFamily metaclasses (XNU_UM).
 
-IOStorageFamily is not in the xnu-um image, and the UMHostFS root nub is not a block device. IOFindBSDRoot
-(IOKitBSDInit.cpp:1001) -> setRootMedia -> publishHiddenMedia then trips the DEVELOPMENT asserts on the
-IOBlockStorageDriver and IOMedia metaclasses (getMetaClassWithName). Under XNU_UM:
+An image built without IOStorageFamily (UM_DRIVERS without UMStorageFamily; drivers/UMStorageFamily links it into
+the default image) has no IOBlockStorageDriver and IOMedia metaclasses, and the UMHostFS root nub is not a block
+device. IOFindBSDRoot (IOKitBSDInit.cpp:1001) -> setRootMedia -> publishHiddenMedia would then trip the DEVELOPMENT
+asserts on those metaclasses (getMetaClassWithName). Under XNU_UM:
 - setRootMedia: no IOBlockStorageDriver class means "no block storage root" (root = NULL), as a release kernel does;
 - publishHiddenMedia: no IOMedia class means no IOMedia instances, so applyToInstances is skipped (the hide flag is
   still cleared).
 No change when the classes exist. These are the only getMetaClassWithName lookups of IOStorageFamily classes
 (IOBlockStorageDriver, IOMedia, IOPartitionScheme, IOBlockStorageDevice) in iokit/, libkern/, bsd/, osfmk/;
 other uses are by-name matching dictionaries, which are safe without the classes.
-Follow-up: IOStorageFamily from open source (UMBlock/APFS roots).
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 
 --- a/iokit/Kernel/IOService.cpp
@@ -42,7 +42,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
  	ioblockstoragedriverClass = OSMetaClass::getMetaClassWithName(gIOBlockStorageDriverKey);
 +#if XNU_UM
 +	/*
-+	 * xnu-um: IOStorageFamily is not part of the image (yet), so there is no IOBlockStorageDriver metaclass, and the
++	 * xnu-um: an image without IOStorageFamily (UMStorageFamily) has no IOBlockStorageDriver metaclass, and the
 +	 * root (the UMHostFS nub) is not a block device anyway. Treat it as "not booting from a block device", which is
 +	 * what a release kernel (assert compiled out, metaCast(NULL) never matches) already does. Unchanged when the
 +	 * class exists.

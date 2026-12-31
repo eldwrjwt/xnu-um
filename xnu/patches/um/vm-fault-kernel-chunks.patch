@@ -8,7 +8,7 @@ each page got an unrelated pa and its own host VMA (the kext submap alone then n
    (pmap, vaddr). The grab sites that place a page at that VA in the top object (vm_fault_page: placeholder,
    internal-object placeholder, zero fill, COW push; vm_fault_internal fast paths: COW copy, decompression, zero fill) swap the grabbed page for vm_um_kchunk_page(um_kva) when it has
    one (zeroed) and release the grabbed page, so grab accounting is unchanged. User faults are unaffected.
- - counters per site: sysctl machdep.um.kchunk_fault (machine/um/x86_64/um_sysctl.c).
+ - counters per site: sysctl machdep.um.kchunk_fault (machine/um/x86_64/debug/um_sysctl.c).
 Depends on vm-kernel-chunks.patch.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
@@ -19,7 +19,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	    __vm_object_fault_info_unused_bits:19;
  	int             pmap_options;
 +#if XNU_UM
-+	/* xnu-um (P-M10): page-aligned kernel VA of a kernel_pmap fault, else 0 (vm-fault-kernel-chunks.patch) */
++	/* xnu-um: page-aligned kernel VA of a kernel_pmap fault, else 0 (vm-fault-kernel-chunks.patch) */
 +	vm_map_offset_t um_kva;
 +#endif /* XNU_UM */
  };
@@ -33,7 +33,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
 +#if XNU_UM
 +/*
-+ * xnu-um (P-M10, vm-fault-kernel-chunks.patch): pageable kernel memory (kexts, IOKit pageable buffers, ...) is
++ * xnu-um (vm-fault-kernel-chunks.patch): pageable kernel memory (kexts, IOKit pageable buffers, ...) is
 + * filled here one page at a time, so kernel_memory_populate's identity-chunk hook (vm-kernel-chunks.patch) never sees
 + * it. For a kernel_pmap fault, swap the freshly grabbed page for the identity page of its kernel VA (zeroed), so its
 + * host mapping merges with its neighbours. The grabbed page goes back; grab accounting is unchanged.

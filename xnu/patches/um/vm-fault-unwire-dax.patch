@@ -1,3 +1,8 @@
+xnu-um: vm_fault_unwire() on a page of a file mapped from the host (DAX pager) after the file shrank. um_dax_zap()
+has freed such pages, which ends their wiring; vm_fault_page() returns VM_FAULT_SUCCESS_NO_VM_PAGE for them and
+vm_fault_unwire_find_page() returns NULL, so nothing is unwired and nothing is put in their place. Other objects: stock.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
 --- a/osfmk/vm/vm_fault.c
 +++ b/osfmk/vm/vm_fault.c
 @@ -1778,6 +1778,21 @@

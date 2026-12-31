@@ -6,7 +6,7 @@
 K=${K:-/k}
 R=${R:-$K/xnu-um}
 X=$R/xnu
-UM_ARCH=${UM_ARCH:-x86_64}           # x86_64 (primary) | arm64 (secondary, not wired yet)
+UM_ARCH=${UM_ARCH:-x86_64}           # x86_64 (primary) | arm64 (secondary: links xnu-um-arm64.kernel)
 
 # shellcheck disable=SC1091
 . "$X/config/um.conf"
@@ -59,10 +59,11 @@ x86_64)
 	XNU_OBJDIR=DEVELOPMENT_X86_64
 	;;
 arm64)
-	# Secondary target, prep only. UniXNU's xnu-builtin clang-24 (same LLVM 58c46bae, AArch64 target) is already in the
+	# Secondary target. UniXNU's xnu-builtin clang-24 (same LLVM 58c46bae, AArch64 target) is already in the
 	# image at $TC/llvm: no extra toolchain build is needed. macOS flavour (arm64e-apple-macos), like the x86_64
 	# image, so that macOS arm64e kexts (BootKernelExtensions.kc) are the matching ABI. Machine config: XNU has no
-	# "UM" one; VMAPPLE (Apple's virtual machine board) is the discovery stand-in until machine/um/arm64 exists.
+	# "UM" one, so Apple's sources are configured for VMAPPLE (Apple's virtual machine board); machine/um/arm64 holds
+	# the first pieces of the own machine layer.
 	export CROSS_CLANG=${CROSS_CLANG:-$TC/llvm/bin/clang}
 	export DARWIN_TRIPLE=arm64e-apple-macos$UM_MACOS_VERSION
 	export CROSS_EXTRA_FLAGS='-fptrauth-function-pointer-type-discrimination -mllvm -disable-atexit-based-global-dtor-lowering'

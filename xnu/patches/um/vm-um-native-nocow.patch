@@ -2,6 +2,7 @@ vm_map_enter: MALLOC_* ranges that get a no-cow object can be offered to um_nati
 the entry exists. When um_native_nocow_defer() says that a grant is possible, the entry is made without an object; it is then
 granted, or gets the same no-cow object. Without um_native_policy bit 2 that answer is
 always no, and the stock branch runs.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 --- a/osfmk/vm/vm_map.c
 +++ b/osfmk/vm/vm_map.c
 @@ -3031,6 +3031,7 @@

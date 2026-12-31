@@ -27,7 +27,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +/* um_fwatch.c: one COW copy of the watched process: abs-time in vm_page_copy and pmap_disconnect, source in DAX */
 +extern void um_fwatch_cow(uint64_t copy_t, uint64_t disc_t, bool disc, bool src_dax);
 +extern bool um_pa_is_dax(uint64_t pa);
-+/* um_dax.c (k120 diagnostic): the object chain of a shared-cache page about to be rejected for code signing */
++/* um_dax.c (diagnostic): the object chain of a shared-cache page about to be rejected for code signing */
 +extern void um_dax_cs_diag(vm_page_t m, vm_object_t object);
 +#define UM_FW_COW_T0() (__improbable(um_fwatch_on) ? mach_absolute_time() : 0)
  extern const struct memory_object_pager_ops um_dax_pager_ops, vnode_pager_ops, shared_region_pager_ops,

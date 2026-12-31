@@ -27,7 +27,7 @@ changed afterwards by `um/trustcache-mutable-runtime-pad.patch`):
 | `overlay/EXTERNAL_HEADERS/TrustCache/TypesConfig.h` | `bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3` |
 
 **Ours:** everything in `um/`. The changes are under BSD-2-Clause-Patent; the changed files stay under Apple's licence
-(APSL). Each patch says at its top what it does, except `vm-fault-um-cow-private*.patch`, which say it in the code.
+(APSL). Each patch says at its top what it does, with its SPDX line.
 Overview by subject: [docs/kernel-changes.md](../../docs/kernel-changes.md).
 
 **Changed from UniXNU:** parts of `um/os27-kevent-pager.patch` (https://github.com/UniXNU/UniXNU, commit `bd69c18a676cbd106c6b0ec2ca0903cbbac884a1`),

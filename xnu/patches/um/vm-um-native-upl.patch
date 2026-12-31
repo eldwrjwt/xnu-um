@@ -1,5 +1,6 @@
 vm_object_upl_request and the zero-page shortcut of vm_object_iopl_request: a page that a native object does not have resident is
 not empty, its data is in the window. Bring it into the object (um_native_fault_fill), as vm_fault_page does.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 --- a/osfmk/vm/vm_pageout.c
 +++ b/osfmk/vm/vm_pageout.c
 @@ -7023,6 +7023,23 @@

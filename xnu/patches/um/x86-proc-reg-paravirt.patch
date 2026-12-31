@@ -1,7 +1,7 @@
 xnu-um: route osfmk/i386/proc_reg.h privileged inlines to the machine layer (XNU_UM).
 
 Under XNU_UM the inline section of proc_reg.h (stock lines 204-550, "#ifndef ASSEMBLER" .. "#endif") is
-replaced by <um_proc_reg.h> from xnu/machine/um/x86_64 (the machine layer's header; the same splice its
+replaced by <um_proc_reg.h> from xnu/machine/um/x86_64/cpu (the machine layer's header; the same splice its
 generated um_pv_proc_reg.h uses). compile.sh adds -I xnu/machine/um/x86_64 for every XNU object.
 Removes the mov %cr3 in vm_map.c / bsd_kern.c and rdmsr64(MSR_IA32_GS_BASE)+hlt in prng_random.c
 (and in every other stock object that inlines these helpers).
@@ -16,7 +16,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
 +#if XNU_UM
 +/*
 + * xnu-um: the privileged inline helpers (CR/MSR access, hlt, lgdt/lidt/ltr, swapgs, wbinvd, invlpg, ...)
-+ * come from the machine layer's paravirtual header xnu/machine/um/x86_64/um_proc_reg.h (virtual register
++ * come from the machine layer's paravirtual header xnu/machine/um/x86_64/cpu/um_proc_reg.h (virtual register
 + * file, soft interrupt mask), so no XNU object executes them at CPL3. Same names and signatures.
 + */
 +#include <um_proc_reg.h>

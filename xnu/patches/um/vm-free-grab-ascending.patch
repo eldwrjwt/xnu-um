@@ -1,4 +1,5 @@
 xnu-um: vm_page_free_queue_grab() hands pages out in ascending order, so host mappings of consecutive user pages merge (XNU_UM; boot-arg um_grab_ascending=0 = stock order).
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 
 --- a/osfmk/vm/vm_resident.c
 +++ b/osfmk/vm/vm_resident.c

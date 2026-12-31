@@ -9,7 +9,7 @@ Sharing decision only: if that unchanged check leaves any tainted or nx bit on a
 the source page is released and the page is redone on the no-sharing path (same fault, same check, same bits, same
 stock policy after it), slid in the guest into a fallback window run the pager allocates on first need (srp_um_fb_pa,
 freed with the pager). No room for that run: the host page is entered as above (counted).
-Counters (machine/um/x86_64/um_slide.c): machdep.um.srp_page_ns (pages and time per page, slid vs host-slid),
+Counters (machine/um/x86_64/memory/um_slide.c): machdep.um.srp_page_ns (pages and time per page, slid vs host-slid),
 machdep.um.srp_src (their source pages, DAX-backed vs guest RAM; fallback / fbfail).
 Applies after um/vm-um-dax-cs-diag.patch (its hunks overlap that patch's slide-window fill change).
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
@@ -17,7 +17,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
 +++ b/osfmk/vm/vm_shared_region_pager.c
 @@ -326,6 +326,9 @@
  	uint64_t                srp_um_size;
- 	/* P-PERF5 (b), um_slide_fixed: srp_um_pa is a host-shared DAX run the host already slid (lookup only) */
+ 	/* um_slide_fixed: srp_um_pa is a host-shared DAX run the host already slid (lookup only) */
  	bool                    srp_um_shared;
 +	/* hit pager: window run for the pages whose stock check came back tainted / nx (slid in the guest, not
 +	   shared); 0 until one does */
@@ -29,17 +29,17 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
   * mapping of this slid mapping shows the window pages in order (one host VMA in each SKAS stub). A cluster of
   * UM_SRP_CLUSTER pages around the fault is populated at once; neighbours that fail are left for their own fault.
   * The source page handling and the slide loop are those of the stock path below.
-+ * P-PERF5 (b) hit (srp_um_shared: srp_um_pa is a read-only DAX run the host already slid): the source page is
++ * Host-slid page hit (srp_um_shared: srp_um_pa is a read-only DAX run the host already slid): the source page is
 + * still faulted in and validated exactly as above, a failure is handled the same way, and the private page gets
 + * the bits of that check; only the slide into the window is skipped, the host's slid page is entered instead.
   */
  extern void um_slide_count_page(void);
-+extern void um_srp_note_page(bool shared, uint64_t t0, bool src_dax);   /* machine/um/x86_64/um_slide.c */
++extern void um_srp_note_page(bool shared, uint64_t t0, bool src_dax);   /* machine/um/x86_64/memory/um_slide.c */
 +extern void um_srp_note_fallback(bool ok);
 +extern bool um_pa_is_dax(uint64_t pa);
 +extern uint64_t um_slide_alloc(uint64_t size);
 +extern void um_slide_free(uint64_t pa, uint64_t size);
- extern uint64_t um_srp_fill_raced, um_srp_fill_pages;     /* machine/um um_dax.c (k122s) */
+ extern uint64_t um_srp_fill_raced, um_srp_fill_pages;     /* machine/um x86_64/memory/um_dax.c */
  extern void *um_phystokv(uint64_t pa);
  #define UM_SRP_CLUSTER 16u
 +/* um_srp_window_page mode, for a hit pager (srp_um_shared); a no-sharing pager always slides into srp_um_pa */
@@ -96,8 +96,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
 +		memcpy(um_phystokv(pa), buf, PAGE_SIZE);
 +	}
  	/*
- 	 * k122s: make the private page and attach the source page's validation result in one object lock hold, as
- 	 * um_dax_fill_page does since k122f1. vm_object_populate_with_private inserted it not busy and dropped the lock
+ 	 * Make the private page and attach the source page's validation result in one object lock hold, as
+ 	 * um_dax_fill_page does. vm_object_populate_with_private inserted it not busy and dropped the lock
 @@ -638,36 +664,46 @@
  	vm_page_insert(m, dst_object, off + dst_object->paging_offset);
  	vm_object_unlock(dst_object);
@@ -111,7 +111,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
  }
  
 -/*
-- * P-PERF5 (b) hit: the run's pages are already slid in a read-only DAX range the host shares between VMs; enter
+- * Host-slid page hit: the run's pages are already slid in a read-only DAX range the host shares between VMs; enter
 - * them as private pages (the slid mapping is copy-on-write, so they are never written).
 - */
 +/* the hit pager's fallback run (allocated once, freed with the pager); false if the window has no room */
