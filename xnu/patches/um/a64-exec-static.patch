@@ -1,0 +1,325 @@
+xnu-um: a64run as one static file.
+
+a64run may come without the native dyld. It is always taken from the root of the system, and it is told whether the
+signature asks for the app sandbox. Children of an arm64 program prefer arm64 halves. Under the switches of
+um_a64exec.
+XNU_UM on x86_64 only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2325,6 +2325,17 @@
+ 		OSBitAndAtomic(~P_TRANSLATED, &p->p_flag);
+ 	}
+ #endif
++#if XNU_UM && defined(__x86_64__)
++	/*
++	 * An arm64 program and what it starts prefer arm64 halves: fork copies this stock flag, exec_fat_imgact hands it to fatfile_getbestarch,
++	 * and a posix_spawn preference comes before it. A native program gives it up.
++	 */
++	if (UM_A64_IMG(imgp)) {
++		OSBitOrAtomic(P_AFFINITY, &p->p_flag);
++	} else if (__improbable((p->p_flag & P_AFFINITY) != 0)) {
++		OSBitAndAtomic(~P_AFFINITY, &p->p_flag);
++	}
++#endif /* XNU_UM */
+ 
+ 	int cputype = cpu_type();
+ 
+@@ -2543,8 +2554,8 @@
+ 		 */
+ 		ap = p->user_stack;
+ #if XNU_UM && defined(__x86_64__)
+-		if (UM_A64_IMG(imgp)) {
+-			um_a64exec_env(imgp->ip_endargv, imgp->ip_envc);        /* DYLD_ variables are for the arm64 dyld */
++		if (UM_A64_IMG(imgp) && !load_result.um_a64run_static) {
++			um_a64exec_env(imgp->ip_endargv, imgp->ip_envc);        /* DYLD_ variables are for the arm64 dyld, not for the native one */
+ 		}
+ #endif /* XNU_UM */
+ 		error = exec_copyout_strings(imgp, &ap);
+@@ -2573,7 +2584,7 @@
+ 		ap = thread_adjuserstack(thread, -new_ptr_size);
+ #if XNU_UM && defined(__x86_64__)
+ 		if (UM_A64_IMG(imgp)) {
+-			error = copyoutptr(load_result.um_a64run_header, ap, new_ptr_size);     /* what the native dyld starts */
++			error = copyoutptr(load_result.um_a64run_header, ap, new_ptr_size);     /* what the native dyld starts; a static a64run finds itself by it */
+ 		} else
+ #endif /* XNU_UM */
+ 		error = copyoutptr(load_result.mach_header, ap, new_ptr_size);
+--- a/bsd/kern/mach_fat.c
++++ b/bsd/kern/mach_fat.c
+@@ -166,18 +166,20 @@
+ 	vm_size_t               data_size,
+ 	struct image_params     *imgp,
+ 	struct fat_arch *archret,
+-	__unused bool affinity)
++	bool affinity)
+ {
+ 	int primary_type = cpu_type();
+ 
+ 
+ #if XNU_UM && defined(__x86_64__)
+-	/* xnu-um: exec only (imgp). um_a64exec 2: the arm64 half first; 1: only when there is no native half */
++	/* xnu-um: exec only (imgp). The arm64 half first: um_a64exec 2, or an arm64 program asks (affinity). Else only when there is no native half */
+ 	extern uint32_t um_a64exec_on;
+-	if (__improbable(um_a64exec_on == 2) && imgp != NULL &&
++	if (__improbable(um_a64exec_on == 2 || (um_a64exec_on == 1 && affinity)) && imgp != NULL &&
+ 	    fatfile_getarch(data_ptr, data_size, CPU_TYPE_ARM64, 0, CPU_SUBTYPE_ANY, imgp, archret) == LOAD_SUCCESS) {
+ 		return LOAD_SUCCESS;
+ 	}
++#else
++	(void)affinity;
+ #endif /* XNU_UM */
+ 	/*
+ 	 * Ignore all architectural bits when determining if an image
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -214,6 +214,7 @@
+ #include "um_a64exec_k.h"
+ #define UM_A64(cputype)         __improbable(um_a64exec_on != 0 && (cputype) == CPU_TYPE_ARM64)
+ static load_return_t um_load_a64run(vm_map_t map, thread_t thread, load_result_t *result, struct image_params *imgp);
++static const char um_a64run_path[] = UM_A64RUN_PATH;    /* get_macho_vnode knows it by its address */
+ #else
+ #define UM_A64(cputype)         false
+ #endif /* XNU_UM */
+@@ -1809,6 +1810,9 @@
+ 				}
+ #if XNU_UM && defined(__x86_64__)
+ 				if (result->um_is_a64run) {
++					if (!result->needs_dynlinker) {
++						ret = LOAD_FAILURE;     /* static by its header, but names a dyld */
++					}
+ 					break;                  /* um_load_a64run loads the native dyld */
+ 				}
+ #endif /* XNU_UM */
+@@ -3683,9 +3687,10 @@
+ 
+ #if XNU_UM && defined(__x86_64__)
+ /*
+- * After the arm64 program and its dyld: the translator, an ordinary x86_64 program, high up and without its zero page, and right after it the
+- * native dyld, which gives the process its entry point and first registers. Nothing else is taken from the two files: identity, flags,
+- * entitlements, name and the task's dyld information stay those of the arm64 program.
++ * After the arm64 program and its dyld: the translator, an ordinary x86_64 program, high up and without its zero page. Its file decides:
++ *  - dynamic (MH_DYLDLINK): right after it the native dyld, which gives the process its entry point and first registers;
++ *  - static (no MH_DYLDLINK, no LC_LOAD_DYLINKER, a start state of its own): they are a64run's, and no native dyld is loaded.
++ * Nothing else is taken from these files: identity, flags, entitlements, name and the task's dyld information stay those of the arm64 program.
+  */
+ static load_return_t
+ um_load_a64run(vm_map_t map, thread_t thread, load_result_t *result, struct image_params *imgp)
+@@ -3698,9 +3703,16 @@
+ 	struct vnode *vp = NULLVP;
+ 	off_t offset = 0, size = 0;
+ 	int64_t slide[2] = { };
+-	const char *what = UM_A64RUN_PATH;
++	const char *what = um_a64run_path;
++	struct vnode *const own_root = vfs_context_proc(imgp->ip_vfs_context)->p_fd.fd_rdir;
++	const char *unclear;
++	load_result_t *start;           /* whose entry point and first registers the process gets */
++	bool is_static;
+ 	load_return_t ret;
+ 
++	/* once, from the accepted signature; the who page gets these two values */
++	unclear = um_a64exec_sandbox_facts(imgp->ip_vp, (off_t)imgp->ip_arch_offset, result);
++
+ 	d = kalloc_type(struct um_load_data, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+ 	if (!(imgp->ip_flags & IMGPF_DISABLE_ASLR)) {
+ 		for (int i = 0; i < 2; i++) {
+@@ -3710,25 +3722,49 @@
+ 		}
+ 	}
+ 
+-	ret = get_macho_vnode(UM_A64RUN_PATH, CPU_TYPE_X86_64, &d->header, &offset, &size, &d->macho, &vp, imgp);
++	ret = get_macho_vnode(um_a64run_path, CPU_TYPE_X86_64, &d->header, &offset, &size, &d->macho, &vp, imgp);
+ 	if (ret != LOAD_SUCCESS) {
+ 		goto out;
+ 	}
+-	if (!um_a64exec_file_ok(vp, imgp->ip_vfs_context) || d->header.filetype != MH_EXECUTE ||
+-	    (d->header.flags & (MH_PIE | MH_DYLDLINK)) != (MH_PIE | MH_DYLDLINK)) {
++	if (!um_a64exec_file_ok(vp, imgp->ip_vfs_context) || d->header.filetype != MH_EXECUTE || (d->header.flags & MH_PIE) == 0) {
++		vnode_put(vp);
++		ret = LOAD_PROTECT;
++		goto out;
++	}
++	is_static = (d->header.flags & MH_DYLDLINK) == 0;
++	if (!is_static && own_root != NULLVP && own_root != rootvnode) {
++		/* it would take its dyld and libraries from the process's root folder */
+ 		vnode_put(vp);
++		what = "a dynamic a64run, under chroot,";
+ 		ret = LOAD_PROTECT;
+ 		goto out;
+ 	}
++	if (is_static && unclear != NULL) {
++		/* a static a64run would end this program at its start: say so here, while exec can still return an error */
++		vnode_put(vp);
++		printf("um_a64exec: \"%s\" is arm64, and whether it asks for the app sandbox (%s) or to inherit one (%s) is unclear: %s: not started\n",
++		    imgp->ip_vp->v_name, um_a64exec_fact(result->um_a64app_sandbox), um_a64exec_fact(result->um_a64app_inherit), unclear);
++		um_a64exec_count(UM_A64X_SANDBOX);
++		ret = LOAD_BADARCH;
++		goto done;
++	}
+ 	d->run = load_result_null;
+ 	d->run.is_64bit_addr = d->run.is_64bit_data = TRUE;
+ 	d->run.um_is_a64run = true;
+-	/* no thread: its start is dyld's business */
+-	ret = parse_machfile(vp, map, THREAD_NULL, &d->header, offset, size, 2, UM_A64RUN_BASE + slide[0], 0, &d->run, NULL, imgp);
++	/* dynamic: no thread, its start is dyld's business */
++	ret = parse_machfile(vp, map, is_static ? thread : THREAD_NULL, &d->header, offset, size, 2, UM_A64RUN_BASE + slide[0], 0, &d->run, NULL, imgp);
+ 	vnode_put(vp);
+ 	if (ret != LOAD_SUCCESS) {
+ 		goto out;
+ 	}
++	if (is_static) {
++		if (d->run.thread_count != 1 || d->run.custom_stack || !d->run.validentry || d->run.threadstate == NULL) {
++			ret = LOAD_PROTECT;     /* no start state of its own, or one that brings a stack */
++			goto out;
++		}
++		start = &d->run;
++		goto loaded;
++	}
+ 
+ 	what = DEFAULT_DYLD_PATH;
+ 	ret = get_macho_vnode(DEFAULT_DYLD_PATH, CPU_TYPE_X86_64, &d->header, &offset, &size, &d->macho, &vp, imgp);
+@@ -3742,26 +3778,37 @@
+ 	if (ret != LOAD_SUCCESS) {
+ 		goto out;
+ 	}
++	start = &d->dyld;
+ 
++loaded:
+ 	if (result->threadstate != NULL) {
+ 		kfree_data(result->threadstate, result->threadstate_sz);
+ 	}
+-	result->threadstate = d->dyld.threadstate;
+-	result->threadstate_sz = d->dyld.threadstate_sz;
+-	result->entry_point = d->dyld.entry_point;
+-	result->validentry = d->dyld.validentry;
++	result->threadstate = start->threadstate;
++	result->threadstate_sz = start->threadstate_sz;
++	result->entry_point = start->entry_point;
++	result->validentry = start->validentry;
++	result->um_a64run_static = is_static;
+ 	result->um_a64run_header = d->run.mach_header;
+ 	result->um_a64run_end = d->run.max_vm_addr;
+-	result->um_a64native_end = d->dyld.max_vm_addr;
++	result->um_a64native_end = start->max_vm_addr;
+ 	/* as load_dylinker and load_rosetta do. um_a64lv=1: not for a64run, if the program asks for library validation (um_a64exec.c) */
+-	if (!d->dyld.platform_binary || (!d->run.platform_binary && !um_a64exec_lv(result->csflags))) {
++	if ((!is_static && !d->dyld.platform_binary) || (!d->run.platform_binary && !um_a64exec_lv(result->csflags))) {
+ 		result->csflags &= ~CS_NO_UNTRUSTED_HELPERS;
+ 	}
+ out:
+ 	if (ret != LOAD_SUCCESS) {
++		/* the copy of a start state read before the failure */
++		if (d->run.threadstate != NULL) {
++			kfree_data(d->run.threadstate, d->run.threadstate_sz);
++		}
++		if (d->dyld.threadstate != NULL) {
++			kfree_data(d->dyld.threadstate, d->dyld.threadstate_sz);
++		}
+ 		printf("um_a64exec: \"%s\" is arm64, but %s cannot be loaded for it: %d\n", imgp->ip_vp->v_name, what, ret);
+ 		um_a64exec_count(UM_A64X_TRANSLATOR);
+ 	}
++done:
+ 	kfree_type(struct um_load_data, d);
+ 	return ret;
+ }
+@@ -4334,6 +4381,13 @@
+ 
+ 	/* init the namei data to point the file user's program name */
+ 	NDINIT(ndp, LOOKUP, OP_OPEN, FOLLOW | LOCKLEAF, UIO_SYSSPACE, CAST_USER_ADDR_T(path), ctx);
++#if XNU_UM && defined(__x86_64__)
++	if (path == um_a64run_path) {
++		/* the translator only: from the system's root, also for a process with a root folder of its own */
++		ndp->ni_rootdir = rootvnode;
++		ndp->ni_flag |= NAMEI_ROOTDIR;
++	}
++#endif /* XNU_UM */
+ 
+ 	if ((error = namei(ndp)) != 0) {
+ 		if (error == ENOENT) {
+--- a/bsd/kern/mach_loader.h
++++ b/bsd/kern/mach_loader.h
+@@ -119,12 +119,15 @@
+ #if XNU_UM && defined(__x86_64__)
+ 	/* um_a64exec: arm64 program. dynlinker_mach_header is then the arm64 dyld's */
+ 	user_addr_t             um_a64run_header;       /* the translator's, 0 for native programs */
+-	user_addr_t             um_a64run_end;          /* the end of its segments, and of the native dyld's above them */
+-	user_addr_t             um_a64native_end;
++	user_addr_t             um_a64run_end;          /* the end of its segments */
++	user_addr_t             um_a64native_end;       /* the end of the native dyld's above them; a static a64run has none: um_a64run_end */
+ 	off_t                   um_a64dyld_slice;       /* file offset of the arm64 dyld in its file */
+ 	uint64_t                um_a64dyld_fileid;
+ 	uint32_t                um_a64dyld_fsid;
+ 	bool                    um_is_a64run;           /* this result is for the translator's own file */
++	bool                    um_a64run_static;       /* it was loaded without the native dyld */
++	uint8_t                 um_a64app_sandbox;      /* UM_A64_UNCLEAR, _NO, _YES: um_a64exec_sandbox_facts */
++	uint8_t                 um_a64app_inherit;
+ #endif /* XNU_UM */
+ } load_result_t;
+ 
+--- a/bsd/kern/um_a64exec_k.h
++++ b/bsd/kern/um_a64exec_k.h
+@@ -9,16 +9,17 @@
+ #include <stdbool.h>
+ #include <mach/mach_types.h>
+ 
+-/* boot-arg um_a64exec, default 0. 1: a file runs as arm64 only when it has no native half; 2: its arm64 half first. 0 too without um_a64sr and um_cs16k */
++/* boot-arg um_a64exec, default 0. 1: a file runs as arm64 only when it has no native half, or when an arm64 program (P_AFFINITY) starts it;
++ * 2: its arm64 half first. 0 too without um_a64sr and um_cs16k */
+ extern uint32_t um_a64exec_on;
+ 
+ #define UM_A64_PAGE_MASK        0x3fffll                /* arm64 programs know only 16 KiB pages */
+ #define UM_A64RUN_PATH          "/usr/libexec/xnu-um/a64run"
+-#define UM_A64RUN_BASE          0x7FF600000000ull       /* a64run, then the native dyld: under the stack, outside the host's part of the space (fast mode) */
++#define UM_A64RUN_BASE          0x7FF600000000ull       /* a64run, then the native dyld if it needs one: under the stack, outside the host's part of the space (fast mode) */
+ 
+-#define UM_A64_CODE_SIZE        0x8004000ull            /* CS_ENFORCEMENT only: the region for translated code, above the native dyld */
++#define UM_A64_CODE_SIZE        0x8004000ull            /* CS_ENFORCEMENT only: the region for translated code, above a64run and the native dyld */
+ 
+-enum { UM_A64X_STARTED, UM_A64X_UNSIGNED, UM_A64X_TRANSLATOR, UM_A64X_SPACE, UM_A64X_NOTVALID, UM_A64X_ENFORCED, UM_A64X_ENTITLED, UM_A64X_NOTFILLED, UM_A64X_SIDT_FAR, UM_A64X_SIDT_BAD, UM_A64X_LIBRARY, UM_A64X_N };
++enum { UM_A64X_STARTED, UM_A64X_UNSIGNED, UM_A64X_TRANSLATOR, UM_A64X_SPACE, UM_A64X_NOTVALID, UM_A64X_ENFORCED, UM_A64X_ENTITLED, UM_A64X_NOTFILLED, UM_A64X_SIDT_FAR, UM_A64X_SIDT_BAD, UM_A64X_LIBRARY, UM_A64X_SANDBOX, UM_A64X_N };
+ void um_a64exec_count(int what);
+ bool um_a64exec_ready(void);             /* kern_machdep.c: the shared arm64 region is filled; before that no arm64 file runs */
+ 
+@@ -36,6 +37,9 @@
+ bool um_a64exec_first_pages(struct vnode *vp, off_t slice, off_t slice_size, const void *cmds, size_t cmds_size, struct ucred *cred, struct proc *p);
+ bool um_a64exec_may_start(struct vnode *vp, off_t slice, uint32_t csflags);
+ bool um_a64exec_lv(uint32_t csflags);   /* um_a64lv=1 and this program asks for library validation: a64run does not clear the helper flag */
++/* fills um_a64app_sandbox and um_a64app_inherit of res, which has the program's platform; NULL: both are yes or no, else why one is not */
++const char *um_a64exec_sandbox_facts(struct vnode *vp, off_t slice, struct _load_result *res);
++const char *um_a64exec_fact(uint8_t value);     /* its name, for messages */
+ bool um_a64exec_file_ok(struct vnode *vp, struct vfs_context *ctx);
+ bool um_a64exec_file_id(struct vnode *vp, struct vfs_context *ctx, uint32_t *fsid, uint64_t *fileid);
+ /* kern_exec.c */
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -1837,6 +1837,29 @@
+ 	return true;
+ }
+ 
++#if XNU_UM && defined(__x86_64__)
++/*
++ * um_a64exec.c: two keys from the dictionary the kernel has made of this signature's entitlements. Unlike IOVnodeHasEntitlement it does not
++ * take a failed lookup for "no". false: there is no dictionary. Values: UM_A64_UNCLEAR 0, UM_A64_NO 1, UM_A64_YES 2 (um_a64sr.h).
++ */
++extern "C" bool
++um_a64_entitlements(struct cs_blob *csb, const char *const key[2], uint8_t value[2])
++{
++	OSObject *const all = (OSObject *)csblob_entitlements_dictionary_copy(csb);
++	OSDictionary *const dict = OSDynamicCast(OSDictionary, all);
++
++	for (int i = 0; dict != NULL && i < 2; i++) {
++		OSObject *const v = dict->getObject(key[i]);
++
++		value[i] = v == NULL || v == kOSBooleanFalse ? 1 : v == kOSBooleanTrue ? 2 : 0;
++	}
++	if (all != NULL) {
++		all->release();
++	}
++	return dict != NULL;
++}
++#endif /* XNU_UM */
++
+ extern boolean_t
+ IOVnodeGetIntegerEntitlement(struct vnode *vnode, int64_t off, const char *entitlement, uint64_t *value)
+ {

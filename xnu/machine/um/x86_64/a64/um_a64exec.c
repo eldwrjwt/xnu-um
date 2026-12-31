@@ -2,7 +2,8 @@
  * xnu-um x86_64: um_a64exec=1|2 (default 0), arm64 programs run by the translator a64run (docs/macos27.md).
  *
  * Exec loads the arm64 program and its arm64 dyld with the stock loader: the process has that file's identity, signature, entitlements, name
- * and flags. Then the loader adds a64run and the native dyld (um_load_a64run in mach_loader.c), and the first instruction is the native dyld's.
+ * and flags. Then the loader adds a64run (um_load_a64run in mach_loader.c). A dynamic a64run gets the native dyld too, and the first instruction
+ * is that dyld's; a static one starts by itself.
  *
  * What is checked here beyond stock, because this CPU does not run the arm64 pages and so never faults them in for execution:
  *  - every byte of an executable segment of the program and of its dyld lies in a signature the kernel accepted, or the exec fails;
@@ -16,8 +17,10 @@
  *  - programs with entitlements are refused unless um_a64ent=1;
  *  - programs that ask for library validation are refused unless um_a64lv=1, the third named exception. CS_NO_UNTRUSTED_HELPERS tells AMFI that
  *    the kernel has loaded no dyld or translator that is not a platform file. a64run is none, so the flag is cleared, and AMFI kills such a
- *    program. With um_a64lv=1 the flag stays for these programs, if both dylds are platform files: the kernel then tells AMFI "no untrusted
- *    helper" although our unsigned translator is loaded. The libraries of the program are validated as ever.
+ *    program. With um_a64lv=1 the flag stays for these programs, if every dyld loaded is a platform file: the kernel then tells AMFI "no
+ *    untrusted helper" although our unsigned translator is loaded. The libraries of the program are validated as ever;
+ *  - a static a64run ends a program whose app sandbox it cannot account for. Exec tells it what the signature asks for, and refuses at once a
+ *    program for which that is unclear.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
@@ -211,8 +214,9 @@ um_a64_roots_own(struct vnode *vp, enum vtype type, struct vfs_context *ctx)
 }
 
 /*
- * The vnode a64run is about to be loaded from: the one real file, at the fixed path of the system's root (not of the process's own root folder,
- * so nothing under chroot passes), in the root's own mount (so nothing mounted over a folder passes), and root's own up to the root of the tree.
+ * The vnode a64run is about to be loaded from: the one real file, at the fixed path of the system's root, in the root's own mount (so nothing
+ * mounted over a folder passes), and root's own up to the root of the tree. get_macho_vnode looks it up from the system's root for every process,
+ * so a process under chroot gets this file too, and a copy in its root folder is never looked at.
  */
 bool
 um_a64exec_file_ok(struct vnode *vp, struct vfs_context *ctx)
@@ -307,7 +311,8 @@ um_a64_region_facts(task_t task, vm_map_t map, void *root_dir, struct um_a64_who
 }
 
 /*
- * The new map holds program, both dylds, a64run and the native shared region; no thread runs in it yet. Everything done here is in that map or
+ * The new map holds program, its dyld, a64run (if dynamic, with the native dyld) and the native shared region;
+ * no thread runs in it yet. Everything done here is in that map or
  * is the new task's entry in um_a64sr.c, so a failure needs no undo: exec gives up map and task.
  */
 static int
@@ -325,6 +330,8 @@ um_a64_enter(struct image_params *imgp, const struct _load_result *res, task_t t
 	who->dyld = (struct um_a64_file){ .header = res->dynlinker_mach_header, .slice = (uint64_t)res->um_a64dyld_slice,
 		                         .fsid = res->um_a64dyld_fsid, .fileid = res->um_a64dyld_fileid };
 	who->a64run = res->um_a64run_header;
+	who->app_sandbox = res->um_a64app_sandbox;
+	who->app_inherit = res->um_a64app_inherit;
 	if (!um_a64exec_file_id(imgp->ip_vp, imgp->ip_vfs_context, &who->program.fsid, &who->program.fileid)) {
 		return EACCES;
 	}
@@ -406,6 +413,84 @@ um_a64_entitled(struct cs_blob *b)
 	return b == NULL || csblob_get_entitlements(b, &xml, &n) != 0 || xml != NULL || csblob_get_der_entitlements(b, &der, &n) != 0 || der != NULL;
 }
 
+extern bool um_a64_entitlements(struct cs_blob *, const char *const key[2], uint8_t value[2]);     /* IOKitBSDInit.cpp */
+
+const char *
+um_a64exec_fact(uint8_t value)
+{
+	return value == UM_A64_YES ? "yes" : value == UM_A64_NO ? "no" : "unclear";
+}
+
+/* libsecinit's rule is known for programs of macOS and Mac Catalyst: the same one. NULL for these two */
+static const char *
+um_a64_other_platform(uint32_t platform)
+{
+	switch (platform) {
+	case PLATFORM_MACOS:
+	case PLATFORM_MACCATALYST:
+		return NULL;
+	case PLATFORM_IOS:
+		return "a program for iOS";
+	case PLATFORM_TVOS:
+		return "a program for tvOS";
+	case PLATFORM_WATCHOS:
+		return "a program for watchOS";
+	case PLATFORM_BRIDGEOS:
+		return "a program for bridgeOS";
+	case PLATFORM_XROS:
+		return "a program for visionOS";
+	case PLATFORM_IOSSIMULATOR:
+		return "a program for the iOS simulator";
+	case PLATFORM_TVOSSIMULATOR:
+		return "a program for the tvOS simulator";
+	case PLATFORM_WATCHOSSIMULATOR:
+		return "a program for the watchOS simulator";
+	case PLATFORM_XROSSIMULATOR:
+		return "a program for the visionOS simulator";
+	case PLATFORM_DRIVERKIT:
+		return "a DriverKit driver";
+	default:
+		return "a program that names no known platform";
+	}
+}
+
+/*
+ * Does the program ask for the app sandbox, does it ask to inherit one? Only what the kernel has found in the signature it accepted for this
+ * slice; nothing is parsed here, and nothing is decided for the program. What cannot be told is unclear, never no.
+ */
+const char *
+um_a64exec_sandbox_facts(struct vnode *vp, off_t slice, struct _load_result *res)
+{
+	static const char *const key[2] = { "com.apple.security.app-sandbox", "com.apple.security.inherit" };
+	const char *const other = um_a64_other_platform(res->ip_platform);
+	struct cs_blob *const b = csvnode_get_blob(vp, slice);
+	uint8_t value[2] = { UM_A64_UNCLEAR, UM_A64_UNCLEAR };
+
+	res->um_a64app_sandbox = res->um_a64app_inherit = UM_A64_UNCLEAR;
+	if (other != NULL) {
+		return other;
+	}
+	if (b == NULL || (b->csb_flags & CS_VALID) == 0) {
+		return "no valid signature for this part of the file";
+	}
+	if (!um_a64_entitlements(b, key, value)) {
+		/*
+		 * No dictionary. csb_entitlements says nothing here: AMFI makes that object for a signature without entitlements too. "No" needs
+		 * both of XNU's queries to succeed and to find nothing. They look at the signature itself, not at AMFI's object made into text (as
+		 * csops 7 does, which answers 0 when that fails). For a valid signature they do so only if it has neither an XML nor a DER blob
+		 * (cs_validate_csblob notes every one; reconstitution may drop the XML blob, but not its hash) and the code directory has no hash
+		 * of one: a blob without a hash or a hash without its blob is EBADEXEC. That, and a blob without a dictionary, stays unclear.
+		 */
+		if (um_a64_entitled(b)) {
+			return "the signature has entitlements, but the kernel has no dictionary of them";
+		}
+		value[0] = value[1] = UM_A64_NO;
+	}
+	res->um_a64app_sandbox = value[0];
+	res->um_a64app_inherit = value[1];
+	return value[0] == UM_A64_UNCLEAR || value[1] == UM_A64_UNCLEAR ? "the entitlement's value is not true or false" : NULL;
+}
+
 /*
  * The one test for "asks for library validation": CS_REQUIRE_LV in the flags of the program's accepted signature. CS_FORCED_LV cannot be there,
  * a file's flags are cut to CS_ALLOWED_MACHO; AMFI alone sets it, after the load.
@@ -484,8 +569,8 @@ um_sysctl_a64exec_st SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
 	static const char *const name[UM_A64X_N] = { "started", "unsigned", "translator", "space", "not_valid", "enforced", "entitled",
-		                                          "not_filled", "sidt_far", "sidt_bad", "library" };
-	char buf[400];
+		                                          "not_filled", "sidt_far", "sidt_bad", "library", "sandbox" };
+	char buf[480];
 	int n = scnprintf(buf, sizeof(buf), "um_a64exec %u", um_a64exec_on);
 
 	for (int i = 0; i < UM_A64X_N; i++) {

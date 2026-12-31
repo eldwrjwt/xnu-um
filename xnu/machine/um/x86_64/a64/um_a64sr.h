@@ -88,10 +88,18 @@ struct um_a64_who {
 	 * free. Only a process with a root folder of its own gets that, because nobody can fill a second region.
 	 */
 	uint32_t sr_in;
-	uint32_t sr_signs;      /* as um_a64sr_rep.signs */
+	uint32_t sr_signs;      /* meant as um_a64sr_rep.signs. No kernel fills it so far: every region is plain. Exec must fill it before any region
+	                         * has signed pointers: a64run knows the form only from here */
 	uint64_t sr_start;
 	uint32_t sr_slide;
 	uint32_t sr_nmap;
 	struct um_a64sr_map sr_map[UM_A64SR_MAPS];
+	/*
+	 * From the kernel's own lookup in the program's accepted signature: UM_A64_UNCLEAR, UM_A64_NO or UM_A64_YES. A structure that ends before
+	 * these fields says nothing about them: unclear.
+	 */
+	uint32_t app_sandbox;   /* com.apple.security.app-sandbox */
+	uint32_t app_inherit;   /* com.apple.security.inherit */
 };
+enum { UM_A64_UNCLEAR = 0, UM_A64_NO = 1, UM_A64_YES = 2 };
 #endif

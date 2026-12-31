@@ -63,3 +63,4 @@ um/cs-16k-hash.patch
 um/a64-shared-region.patch
 um/a64-exec.patch
 um/a64-16k-addresses.patch
+um/a64-exec-static.patch
