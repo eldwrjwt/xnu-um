@@ -33,6 +33,10 @@
 #define UM_SLOT_RESERVE 2u           /* reserved slots when nslots - ncpus > UM_SLOT_RESERVE, else none */
 #define UM_SLOT_KIND_STRESS 1u       /* B1 entry test: XNU_UM_SLOT_STRESS host threads (boot-arg um_slot_stress=1) */
 
+/* In-process mode: a guest process has the kernel window and the host's own mappings in [UM_KWIN_BASE, UM_IP_END). No
+   user map of such a process may use an address there. */
+#define UM_IP_END 0x1c000000000ull
+
 /* inproc: a range of zone memory that lives in a file of its own */
 struct um_heap_region {
 	uint64_t va, size;       /* in */
