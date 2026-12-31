@@ -6,15 +6,15 @@
  * Host-owned memory (um_hosted.c) comes on top of MEM, and nothing in XNU bounds it. Linux would end a program too, but
  * in the middle of the kernel if one of its threads is there, and the VM with it. So a thread here reads how much Linux
  * can still give (hostop mem_room).
- * One rule: with less than UM_HR_MARGIN left, the program that holds the most anonymous memory at the host is
- * ended, with the reason and in the way of XNU's own memory killer. launchd and the kernel are never chosen. Then its
- * memory is waited for, until half of it is back or for UM_HR_WAIT_MS, and nobody else is ended while the room does not
- * get smaller. If it does, somebody takes memory faster than it comes back: the next one is the program that has grown
- * the most since the last one was ended, so a large program that takes nothing stays. From then on the memory of both
- * is waited for. A program with less than UM_HR_LEAST, or that has grown by less, is never ended: then something else
- * uses up the memory, and the log says so, once for each shortage. If half is not back after UM_HR_WAIT_MS, one that
- * was ended may be chosen once more: a program in the middle of an exec gets a SIGKILL, and XNU drops even that when no
- * thread can take it at that moment.
+ * One rule: with less than UM_HR_MARGIN left, the program that holds the most memory at the host, private and shared,
+ * is ended, with the reason and in the way of XNU's own memory killer. launchd and the kernel are never chosen. Then
+ * its memory is waited for, until half of it is back or for UM_HR_WAIT_MS, and nobody else is ended while the room
+ * does not get smaller. If it does, somebody takes memory faster than it comes back: the next one is the program that
+ * has grown the most since the last one was ended, so a large program that takes nothing stays. From then on the
+ * memory of both is waited for. A program with less than UM_HR_LEAST, or that has grown by less, is never ended: then
+ * something else uses up the memory, and the log says so, once for each shortage. If half is not back after
+ * UM_HR_WAIT_MS, one that was ended may be chosen once more: a program in the middle of an exec gets a SIGKILL, and
+ * XNU drops even that when no thread can take it at that moment.
  *
  * The margin is what all CPUs can write between two looks and until the program's threads have stopped. A look comes
  * the sooner the less is left: UM_HR_RATE is more than the CPUs of a host can touch for the first time in a second. The
@@ -32,6 +32,7 @@
 #include <vm/pmap.h>
 #include <um/hostops_b.h>
 #include "um_hosted.h"
+#include "um_shm.h"
 
 #define UM_HR_MARGIN    (384ull << 20)
 #define UM_HR_LEAST     (64ull << 20)
@@ -94,9 +95,10 @@ um_hr_walk(bool grown, bool again, uint64_t skip, const struct um_hr_pick *ended
 		task_lock(t);                   /* its map and its process stay while it is looked at */
 		struct proc *const p = t->active && t->map != VM_MAP_NULL ? get_bsdtask_info(t) : NULL;
 		if (p != NULL && proc_pid(p) > 1) {
-			uint64_t *const seen = um_pmap_hosted_seen(vm_map_pmap(t->map));
-			const int64_t a = um_pmap_hosted_anon(vm_map_pmap(t->map));
-			const uint64_t v = a > 0 ? (uint64_t)a : 0, uid = get_task_uniqueid(t);
+			const pmap_t pm = vm_map_pmap(t->map);
+			uint64_t *const seen = um_pmap_hosted_seen(pm);
+			const int64_t a = um_pmap_hosted_anon(pm);
+			const uint64_t v = (a > 0 ? (uint64_t)a : 0) + um_shm_held(pm), uid = get_task_uniqueid(t);
 			if (*seen == UM_HR_ENDED && !again) {
 				/* nothing more to do with it */
 			} else if (ended != NULL) {

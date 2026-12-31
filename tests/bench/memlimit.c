@@ -11,6 +11,9 @@
  *   twice THREADS ROUNDS     endless, and at the moment XNU ends the first child another one starts to take memory as
  *                      fast, while the first one's comes back. Both must be ended, and nothing else: a third program
  *                      with 1 GiB that only waits must find its memory whole at the end.
+ *   shared MB ROUNDS   (um_shm=1) each round a child takes shared memory, at most MB, 64 MiB every 100 ms, while the
+ *                      second program has 128 MiB of private memory, more than the child has of that kind. XNU must end
+ *                      the child and not the second program. MB: more than the container has left, less than the guest.
  * In endless and twice the room at the host must never fall below half of the margin at which XNU acts.
  * Run it in a container whose limit is above MB plus what the guest needs, and below what the machine has free.
  * Lines: "@@ML ..."; the last one of a case has PASS or FAIL. Needs a test kernel for "used" (machdep.um.hosted).
@@ -122,10 +125,10 @@ static void *taker(void *arg)
 	return arg;
 }
 
-/* the second program: 32 MiB of its own, written and checked again and again, a page of new memory each turn */
-static void second(void)
+/* the second program: mb MiB of its own, written and checked again and again, a page of new memory each turn */
+static void second(size_t mb)
 {
-	const size_t n = (32u << 20) / 8;
+	const size_t n = (mb << 20) / 8;
 	uint64_t *const p = mem(n * 8);
 
 	for (uint64_t k = 0; g->stop == 0; k++) {
@@ -213,7 +216,7 @@ static int endless(long threads, long rounds, int twice)
 		const long u0 = used_mb();
 		const pid_t b = fork();
 		if (b == 0)
-			second();
+			second(32);
 		if (twice && (d = fork()) == 0) {
 			while (g->go == 0)
 				usleep(100);
@@ -276,19 +279,69 @@ static int endless(long threads, long rounds, int twice)
 	return bad;
 }
 
+static int shared(long mb, long rounds)
+{
+	const size_t step = 64u << 20;
+	int bad = 0;
+
+	for (long r = 0; r < rounds; r++) {
+		int st = -1, s2 = -1;
+
+		g->pages = g->stop = g->turns = g->bad = g->late = 0;
+		const pid_t b = fork();
+		if (b == 0)
+			second(128);
+		usleep(500000);
+		const long e0 = figure("machdep.um.hosted_room", " ended:");
+		const pid_t c = fork();
+		if (c == 0) {
+			for (long i = 0; i < mb / 64; i++) {
+				uint64_t *const p = mmap(NULL, step, PROT_READ | PROT_WRITE,
+				    MAP_SHARED | MAP_ANON, -1, 0);
+				if (p == MAP_FAILED)
+					_exit(20);
+				for (size_t k = 0; k < step / 8; k += PG)
+					p[k] = 1;
+				g->pages += step / 4096;
+				usleep(100000);
+			}
+			usleep(5000000);
+			_exit(23);                              /* nobody ended it */
+		}
+		if (b < 0 || c < 0 || waitpid(c, &st, 0) != c)
+			return bad + 1;
+		const uint64_t before = g->turns;
+		usleep(1500000);
+		const uint64_t after = g->turns;
+		g->stop = 1;
+		if (waitpid(b, &s2, 0) != b)
+			return bad + 1;
+		const long e1 = figure("machdep.um.hosted_room", " ended:");
+		const int f = (st & 0177) != 9 || s2 != 0 || g->bad != 0 || after == before || e0 < 0 || e1 - e0 != 1;
+
+		dprintf(1, "@@ML shared round %ld: status %d, %lu MiB in all, ended %ld; second program: status %d, "
+		    "turns %lu then %lu, wrong %lu: %s\n", r, st, g->pages / 256, e1 - e0, s2, before, after - before,
+		    g->bad, f ? "FAIL" : "ok");
+		bad += f;
+	}
+	return bad;
+}
+
 int main(int argc, char **argv)
 {
 	const long a = argc == 4 ? strtol(argv[2], NULL, 10) : 0, n = argc == 4 ? strtol(argv[3], NULL, 10) : 0;
 	const int ov = argc == 4 && strcmp(argv[1], "over") == 0, tw = argc == 4 && strcmp(argv[1], "twice") == 0;
+	const int sh = argc == 4 && strcmp(argv[1], "shared") == 0;
 
-	if (a < 1 || n < 1 || (!ov && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
-		dprintf(2, "usage: memlimit over MB ROUNDS | endless THREADS ROUNDS | twice THREADS ROUNDS\n");
+	if (a < 1 || n < 1 || (!ov && !sh && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
+		dprintf(2, "usage: memlimit over MB ROUNDS | endless THREADS ROUNDS | twice THREADS ROUNDS | "
+		    "shared MB ROUNDS\n");
 		return 2;
 	}
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
 	if (g == MAP_FAILED)
 		return 3;
-	const int bad = ov ? over(a, n) : endless(a, n, tw);
+	const int bad = ov ? over(a, n) : sh ? shared(a, n) : endless(a, n, tw);
 	room();
 	dprintf(1, "@@ML %s %ld %ld: %s\n", argv[1], a, n, bad ? "FAIL" : "PASS");
 	return bad != 0;
