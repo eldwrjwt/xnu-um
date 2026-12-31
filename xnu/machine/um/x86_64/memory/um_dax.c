@@ -1301,7 +1301,6 @@ um_dax_pager_create(struct vnode *vp, um_hfd_t hfd, uint64_t fsize, bool inode_o
 /* two first mappings of a growing file at once: the later one found the other's pager, made for a shorter file */
 uint64_t um_dax_st_race_short, um_dax_st_race_repl;
 uint64_t um_dax_st_push_refused, um_dax_st_push_again, um_dax_st_wr_older;
-static TUNABLE(bool, um_dax_push, "um_dax_push", true);                 /* 0: before the fix, for diagnosis only */
 static TUNABLE(bool, um_dax_race_redo, "um_dax_race_redo", true);       /* 0: before the fix, for diagnosis only */
 #define UM_DAX_RACE_TRIES 4
 
@@ -1329,7 +1328,7 @@ again:
 	 * tells (push again, once). The flag is read before the count: the count moves before the flag is set and before it is
 	 * cleared. Not covered: a writable mapping made after this, as for any view older than the writer.
 	 */
-	for (int tries = 0; um_dax_push; tries++) {
+	for (int tries = 0;; tries++) {
 		const uint32_t w0 = umhfs_dax_wmaps(vp);
 		if (tries == 2 || umhfs_dax_push(vp) != 0 || ubc_is_mapped_writable(vp)) {
 			os_atomic_inc(&um_dax_st_push_refused, relaxed);
