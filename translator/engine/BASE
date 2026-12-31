@@ -1,0 +1,17 @@
+The engine is dynarmic, in the fork that runs on x86_64 hosts. Fetch it with its submodules and leave it as it is; apply.sh makes the used copy.
+
+repository   https://github.com/x86sim/dynarmic
+commit       901374fba3d33a3a3cba38822d00929bf3f2ffbf
+
+submodules that are used (externals/NAME, repository, commit):
+fmt          https://github.com/fmtlib/fmt.git              455fa19ce3690f92d792d8c4549822634f87ec6b
+mcl          https://github.com/azahar-emu/mcl.git          5fc4beaf331037649b10625736b41365defb4f50
+robin-map    https://github.com/Tessil/robin-map.git        91362aab8f2c63ef90bf7c21fb2c3283ded5ae48
+xbyak        https://github.com/herumi/xbyak.git            0508a0fbe743eefb40802a0208207ac35c57a033
+zycore       https://github.com/zyantific/zycore-c.git      958804c4e26e72d40ac328f8a11fe3dd043fb74f
+zydis        https://github.com/zyantific/zydis.git         4dccded0896c210b605fad30e14548870aa27ff3
+not used: biscuit, catch, oaknut
+
+a64run.patch   our changes, 91 files below src/ only; externals and LICENSE.txt stay as fetched
+SUMS           sha256 of all 600 files after the patch
+apply.sh       copies, patches, compares every file with SUMS

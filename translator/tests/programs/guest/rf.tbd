@@ -1,0 +1,12 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-macos, arm64e-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1.0
+# names used by rf.c, our own test program
+exports:
+  - targets:         [ arm64-macos, arm64e-macos ]
+    symbols:         [ _dlsym, _fork, _waitpid, _execv, _posix_spawn, __exit, _environ, _strlen, _fflush, _free, _getenv, _getpagesize, _malloc, _printf, _puts, _putchar, _pthread_create, _pthread_join,
+                       _pthread_mutex_lock, _pthread_mutex_unlock, _qsort, _setenv, _snprintf, _strcmp, dyld_stub_binder,
+                       __tlv_bootstrap, _memset, _memcpy, _bzero, ___stack_chk_fail, ___stack_chk_guard ]
+...

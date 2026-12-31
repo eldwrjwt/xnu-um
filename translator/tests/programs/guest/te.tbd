@@ -1,0 +1,11 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-macos, arm64e-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1.0
+# names used by te.c, our own test program
+exports:
+  - targets:         [ arm64-macos, arm64e-macos ]
+    symbols:         [ _printf, _puts, _putchar, _fflush, _strcmp, _malloc, _free, _memset, _bzero, _pthread_create, _pthread_join, _pthread_self,
+                       _pthread_exit, _signal, _raise, _fork, _waitpid, _posix_spawn, _mmap, _issetugid, _exit, __exit, _environ, dyld_stub_binder ]
+...
