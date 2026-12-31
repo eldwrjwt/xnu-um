@@ -50,6 +50,13 @@ They are not part of the repo's build of the root. To add them:
 3. `mkroot.sh` checks each file against a checksum in the script. A new build needs new checksums there.
 4. Run `tools/macos-root/mkroot.sh autologin`. `AL_AGENTS=0` leaves them out.
 
+## macOS 27
+
+macOS 27's WindowServer is arm64 and draws through IOMobileFramebuffer, not IOFramebuffer. Boot it with
+`um_iomfb=1` and UMIOMFB.kext (`drivers/UMDisplay/iomfb/build.sh`, see [iomfb.md](iomfb.md)) next to UMDisplay.kext:
+UMIOMFB shows each swapped surface through UMFramebuffer. Such a WindowServer also needs a Metal device. That comes
+from an external GPU bundle whose device program runs in the PCI slot ([pci-slot.md](pci-slot.md)).
+
 ## Tests
 
 `make -C tests/gpu check-vnc` tests the viewer without a guest. Real pictures from a guest are the only proof that the

@@ -1,0 +1,48 @@
+# The PCI slot
+
+One generic PCI slot lets a device program on the host show the guest a PCI function: register BARs that trap, one
+memory BAR that is plain shared memory, and MSI. It is meant for a GPU device. Nothing in xnu-um knows any particular
+device, and no device program is part of this tree: you name it. x86_64 only.
+
+Everything is off by default. With none of the switches below nothing changes: no process, no thread, no interrupt
+line, no change of the boot layout.
+
+## Switches
+
+| switch | where | effect |
+|---|---|---|
+| `--pci-slot dev=PATH[,...]` | host option | starts the device program `PATH` (absolute, no default) and offers its function in slot 0. Its other keys are listed at the head of `host/dev/pci/pcislot_module.c`. |
+| `um_pcislot=1` | kernel boot-arg | the kernel takes the slot's windows and decodes the guest's accesses to them (`xnu/machine/um/x86_64/devices/um_pcislot.c`) |
+| `XNU_UM_INPROC_PCIMEM=1` | host environment | fast mode only: offer the memory BAR (default 0: in fast mode the memory BAR is not offered, one line says so) |
+| `um_pcitest=1` | kernel boot-arg, test builds only | allows `machdep.um.pcitest`, the helpers that map memory-BAR pages for a test program (`um_pcislot_sysctl.c`, `um_pcitest.cpp`; built only with `XNU_UM_TESTS=1`) |
+
+On arm64 the host refuses `--pci-slot` and the kernel refuses `um_pcislot`, each with one line.
+
+The guest side is **UMPCIBridge.kext** (`drivers/UMPCIBridge`, `build.sh`): a host bridge on Apple's IOPCIFamily that
+publishes the slot's one function, its BARs at the kernel's fixed addresses and its MSI. Matching drivers then load
+as on a real Mac.
+
+## The device program
+
+- The program runs as a separate process in its own user, network, IPC and mount namespaces (no network), in a
+  minimal read-only root: its executable, the library folders, the loader cache, the Vulkan ICD folder and
+  `/dev/null`. If a mount or the switch of the root fails, it does not start. `gpu=1` adds the render node.
+- It talks over one socketpair, with no path and no listening socket: either the slot's own small protocol or a
+  subset of vfio-user (`proto=vfio-user`).
+- It never gets guest RAM. The only memory it shares is its own memfd for the memory BAR, which must be sealed
+  `F_SEAL_SHRINK` and `F_SEAL_SEAL` and not write-sealed; otherwise the device is refused. With vfio-user, the
+  doorbell fds it hands over must be real eventfds; otherwise the device is refused.
+- Every register access has a time limit (`limit_ms`, 250 ms by default); past it the slot is dead. When the device
+  ends, its memory BAR reads zeros, and no new mapping of it is made.
+- The device program is trusted for availability, not for memory: see [known-issues.md](known-issues.md).
+
+## The memory BAR
+
+The memory BAR (BAR2, at most 1 GiB) sits in a fixed window below RAM, the last window of the kernel's linear map. It is mapped read-write and write-back and is never executable, in the kernel and in user
+programs, in every mode. Only the device's one memfd is mapped there, and only within that window.
+
+## GPU devices and their guest drivers
+
+A GPU device program and the guest driver that goes with it are external bundles. They are not part of this tree,
+are built and licensed on their own, and are named by the user at boot. The ReimsGraphics bundle is one: its device
+program runs in the slot, and its kext is handed to the host's kext binder like ours (`--kext-dir`).
