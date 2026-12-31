@@ -11,6 +11,9 @@
 #include <sys/signalvar.h>
 #include <sys/reason.h>
 #include <sys/systm.h>
+#include <sys/wait.h>
+#include <kern/thread.h>
+#include <mach/thread_act.h>
 
 int64_t um_hosted_low_limit(void *proc);
 
@@ -44,27 +47,63 @@ um_hosted_fatal_limit(void *proc)
 	       (p->p_memstat_memlimit_inactive > 0 && (s & P_MEMSTAT_MEMLIMIT_INACTIVE_FATAL) != 0);
 }
 
-bool um_hosted_kill(int pid, uint64_t uid, uint64_t size, uint64_t room);
+void *um_hosted_find(int pid, uint64_t uid);
+void um_hosted_end_proc(void *proc, uint64_t size, uint64_t room);
+extern kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
 
-/* SIGKILL as XNU's memory killer gives it; false: the process has gone. uid: its unique id, so that a new process with
-   the pid is safe */
-bool
-um_hosted_kill(int pid, uint64_t uid, uint64_t size, uint64_t room)
+/* Ends p as XNU's memory killer does: this thread stops all of p's threads and ends the task, and waits until each has
+   left user code. A SIGKILL is taken by one thread of p, and until Linux runs that one the others go on. */
+__attribute__((noreturn))
+static void
+um_hosted_end_thread(void *arg, __unused wait_result_t wr)
 {
-	const proc_t p = proc_find(pid);
+	const proc_t p = arg;
 
-	if (p == PROC_NULL) {
-		return false;
-	}
-	const bool same = proc_uniqueid(p) == uid;
-	if (same) {
-		printf("xnu-um hosted: %llu MiB left at the host: ending %s (pid %d), which holds %llu MiB\n", room >> 20,
-		    proc_best_name(p), pid, size >> 20);
+	if (exit_with_reason(p, W_EXITCODE(0, SIGKILL), NULL, FALSE, FALSE, P_LTERM_JETSAM | P_JETSAM_VMPAGESHORTAGE,
+	    os_reason_create(OS_REASON_JETSAM, JETSAM_REASON_MEMORY_VMPAGESHORTAGE)) != 0) {
+		/* in the middle of an exec or an exit */
 		psignal_with_reason(p, SIGKILL, os_reason_create(OS_REASON_JETSAM,
 		    JETSAM_REASON_MEMORY_VMPAGESHORTAGE));
 	}
 	proc_rele(p);
-	return same;
+	thread_terminate(current_thread());
+	__builtin_unreachable();
+}
+
+/* The process with a reference for um_hosted_end_proc, or NULL: it has gone. uid: its unique id, so that a new process with
+   the pid is safe */
+void *
+um_hosted_find(int pid, uint64_t uid)
+{
+	const proc_t p = proc_find(pid);
+
+	if (p != PROC_NULL && proc_uniqueid(p) != uid) {
+		proc_rele(p);
+		return NULL;
+	}
+	return p;
+}
+
+/* Ends the process and gives the reference back. The caller goes on at once and can watch the memory: a thread of its
+   own waits for the threads of the process, and holds the lock of the task meanwhile. */
+void
+um_hosted_end_proc(void *proc, uint64_t size, uint64_t room)
+{
+	const proc_t p = proc;
+	const int pid = proc_getpid(p);
+	char name[2 * MAXCOMLEN + 1];
+	thread_t th;
+
+	strlcpy(name, proc_best_name(p), sizeof(name));
+	if (kernel_thread_start_priority(um_hosted_end_thread, p, 95 /* MAXPRI_KERNEL */, &th) == KERN_SUCCESS) {
+		thread_deallocate(th);          /* it gives p back */
+	} else {
+		psignal_with_reason(p, SIGKILL, os_reason_create(OS_REASON_JETSAM,
+		    JETSAM_REASON_MEMORY_VMPAGESHORTAGE));
+		proc_rele(p);
+	}
+	printf("xnu-um hosted: %llu MiB left at the host: ending %s (pid %d), which holds %llu MiB\n", room >> 20, name, pid,
+	    size >> 20);
 }
 
 bool um_ip_cred_changed(void *proc);

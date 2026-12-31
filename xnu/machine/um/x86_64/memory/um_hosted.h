@@ -27,7 +27,8 @@ void um_hosted_enable(const struct um_slot_ops_b1 *ops);   /* um_kb_enable, in-p
 /* um_hosted_room.c: before Linux runs out of memory XNU ends a program */
 void um_hosted_room_start(const struct um_slot_ops_b1 *ops);
 int um_hosted_room_report(char *buf, size_t len);
-bool um_hosted_kill(int pid, uint64_t uid, uint64_t size, uint64_t room);       /* um_hosted_bsd.c */
+void *um_hosted_find(int pid, uint64_t uid);    /* um_hosted_bsd.c */
+void um_hosted_end_proc(void *proc, uint64_t size, uint64_t room);
 extern uint32_t um_ho_n;
 bool um_hosted_p1_ok(void);
 vm_object_t um_hosted_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot, vm_prot_t maxprot, int alias);

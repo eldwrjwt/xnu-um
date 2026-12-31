@@ -6,19 +6,20 @@
  * Host-owned memory (um_hosted.c) comes on top of MEM, and nothing in XNU bounds it. Linux would end a program too, but
  * in the middle of the kernel if one of its threads is there, and the VM with it. So a thread here reads how much Linux
  * can still give (hostop mem_room).
- * One rule: with less than UM_HR_MARGIN left, the program that holds the most anonymous memory at the host gets
- * SIGKILL, with the reason and in the way of XNU's own memory killer. launchd and the kernel are never chosen. Then its
+ * One rule: with less than UM_HR_MARGIN left, the program that holds the most anonymous memory at the host is
+ * ended, with the reason and in the way of XNU's own memory killer. launchd and the kernel are never chosen. Then its
  * memory is waited for, until half of it is back or for UM_HR_WAIT_MS, and nobody else is ended while the room does not
  * get smaller. If it does, somebody takes memory faster than it comes back: the next one is the program that has grown
  * the most since the last one was ended, so a large program that takes nothing stays. From then on the memory of both
  * is waited for. A program with less than UM_HR_LEAST, or that has grown by less, is never ended: then something else
  * uses up the memory, and the log says so, once for each shortage. If half is not back after UM_HR_WAIT_MS, one that
- * was ended may be chosen once more: XNU drops even a SIGKILL when no thread can take it at that moment.
+ * was ended may be chosen once more: a program in the middle of an exec gets a SIGKILL, and XNU drops even that when no
+ * thread can take it at that moment.
  *
  * The margin is what all CPUs can write between two looks and until the program's threads have stopped. A look comes
- * the sooner the less is left: UM_HR_RATE is more than the CPUs of a host can touch for the first time in a second. A
- * thread that is in a page fault of Linux, or runs in user mode, gets the kill as any other: the host's signal brings
- * it into the kernel, and the AST ends it there.
+ * the sooner the less is left: UM_HR_RATE is more than the CPUs of a host can touch for the first time in a second. The
+ * threads are stopped all at once from outside (um_hosted_end_proc): one that runs, also in a page fault of Linux, gets the
+ * host's signal, and one that waits for a CPU sees it before its next instruction.
  */
 #include <mach/mach_types.h>
 #include <kern/task.h>
@@ -74,9 +75,10 @@ struct um_hr_pick {
 /* Looks at every program but launchd. ended == NULL: finds the one that holds the most, or with grown the one that has
    grown the most since the last one was ended; with again also among those that have been ended. Else ended has just
    been ended: marks it, and keeps for all others what they hold now. In the middle of an exec the task's id is not the
-   process's: um_hosted_kill then finds no match, and the next look decides. */
+   process's: um_hosted_find then finds no match, and the next look decides. skip: this program is being ended, and its
+   task may be locked until all of its threads have stopped; the same goes for one that is not active any more. */
 static struct um_hr_pick
-um_hr_walk(bool grown, bool again, const struct um_hr_pick *ended)
+um_hr_walk(bool grown, bool again, uint64_t skip, const struct um_hr_pick *ended)
 {
 	const uint64_t t0 = mach_absolute_time();
 	struct um_hr_pick r = { 0 };
@@ -85,7 +87,7 @@ um_hr_walk(bool grown, bool again, const struct um_hr_pick *ended)
 
 	lck_mtx_lock(&tasks_threads_lock);
 	queue_iterate(&tasks, t, task_t, tasks) {
-		if (t == kernel_task) {
+		if (t == kernel_task || !t->active || get_task_uniqueid(t) == skip) {
 			continue;
 		}
 		task_lock(t);                   /* its map and its process stay while it is looked at */
@@ -119,7 +121,7 @@ um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 {
 	/* the last ending, 0: no memory is waited for any more; the room then, and how much is on its way back: what that
 	   program held, and what those before it held if they were still waited for */
-	uint64_t t_kill = 0, at = 0, size = 0;
+	uint64_t t_kill = 0, at = 0, size = 0, last = 0;
 	uint64_t t_low = 0;
 	bool told = false, again = false;       /* again: the last wait ended without half of the memory */
 
@@ -155,9 +157,12 @@ um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 			um_hr_sleep(UM_HR_LOW_MS);
 			continue;
 		}
-		const struct um_hr_pick n = um_hr_walk(t_kill != 0, t_kill == 0 && again, NULL);
-		if (n.size != 0 && um_hosted_kill(n.pid, n.uid, n.size, room)) {
-			(void)um_hr_walk(false, false, &n);
+		const struct um_hr_pick n = um_hr_walk(t_kill != 0, t_kill == 0 && again, t_kill != 0 ? last : 0, NULL);
+		void *const p = n.size != 0 ? um_hosted_find(n.pid, n.uid) : NULL;
+		if (p != NULL) {
+			(void)um_hr_walk(false, false, last, &n);       /* first: then its task is still free */
+			um_hosted_end_proc(p, n.size, room);
+			last = n.uid;
 			um_hr_st[3]++;
 			/* some of the earlier memory may be back already: then the wait is only longer */
 			size = n.size + (t_kill != 0 ? size : 0);
