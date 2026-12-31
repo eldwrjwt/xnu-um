@@ -149,7 +149,7 @@ Found by reading, not measured.
 ## When you change it
 
 1. Append the entry, with its context tag, its rules and a size check. Add it to the table above.
-2. Regenerate `xnu/machine/um/arm64/generated/um_hostops_fields.h`. The arm64 kernel signs every pointer again and needs
-   the full list; its build stops when the list is too short. The generator, `gen-hostops-fields.py`, is not in this
-   repository yet.
+2. Regenerate `xnu/machine/um/arm64/generated/um_hostops_fields.h` with `xnu/machine/um/tools/gen-hostops-fields.py`
+   (its header says how). The arm64 kernel signs every pointer again and needs the full list; its build stops when the
+   list is too short.
 3. Build host and kernel from the same headers, and name both sums when you test.
