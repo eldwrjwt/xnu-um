@@ -6,6 +6,7 @@ xnu-um: arm64 kernel VA in the shared um window. x86_64: no code change.
 - kalloc.c arm64e: the array type bit is bit 41 (KALLOC_ARRAY_UM_BIT, the first bit above every kernel pointer): zone
   encode sets it, zone decode clears it, VM decode no longer ORs it back (stock relies on sign extension from bit 46).
   Written line-neutral (same line count as stock), so x86_64 __LINE__ values and .text stay byte-identical.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/mach/arm/vm_param.h
 +++ b/osfmk/mach/arm/vm_param.h

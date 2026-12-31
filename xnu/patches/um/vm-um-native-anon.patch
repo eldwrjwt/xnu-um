@@ -36,7 +36,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +		}
 +		if (__improbable(m == VM_PAGE_NULL && object->um_native) &&
 +		    um_native_fault_fill(object, vm_object_trunc_page(offset))) {
-+			/* xnu-um P-G1: an alias page of the native window page (no copy, no zero fill) */
++			/* xnu-um native anonymous memory: an alias page of the native window page (no copy, no zero fill) */
  			m = vm_page_lookup(object, vm_object_trunc_page(offset));
  		}
  #if TRACEFAULTPAGE
@@ -45,7 +45,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  		m = vm_page_lookup(cur_object, vm_object_trunc_page(cur_offset));
  		m_object = NULL;
 +		if (__improbable(m == VM_PAGE_NULL && cur_object->um_native)) {
-+			/* xnu-um P-G1: the slow path (object locked exclusive) inserts the alias page */
++			/* xnu-um native anonymous memory: the slow path (object locked exclusive) inserts the alias page */
 +			break;
 +		}
  

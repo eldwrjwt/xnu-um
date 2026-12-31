@@ -1,3 +1,8 @@
+xnu-um: with boot-arg um_cow_priv=1 the slow path of vm_fault_page() skips the pmap disconnect of a COW source page
+when the top object is provably private to the faulting entry (vm_um_cow_keep). On xnu-um each foreign pmap running at
+that moment costs a host round trip. Counters: machdep.um.cowpriv. Default 0: stock.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
 --- a/osfmk/vm/vm_fault.c
 +++ b/osfmk/vm/vm_fault.c
 @@ -180,6 +180,86 @@
@@ -123,7 +128,7 @@
  
  handle_copy_delay:
 +#if XNU_UM
-+	/* P-COWPRIV: the entry is still valid here (map locked); vm_um_cow_keep rechecks the object under its lock */
++	/* the entry is still valid here (map locked); vm_um_cow_keep rechecks the object under its lock */
 +	vm_um_cow_record((entry != VM_MAP_ENTRY_NULL && map == original_map && real_map == map &&
 +	    caller_pmap == PMAP_NULL && !entry->is_sub_map && !entry->is_shared && VME_OBJECT(entry) == object &&
 +	    object->internal) ? object : VM_OBJECT_NULL);

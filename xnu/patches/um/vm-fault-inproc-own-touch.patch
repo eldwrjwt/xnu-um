@@ -46,10 +46,10 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 + * In-process mode populates only the pages asked for, as the stock path does: a page that is populated is also checked,
 + * and a page's first check belongs to its own touch.
   * The source page handling and the slide loop are those of the stock path below.
-  * P-PERF5 (b) hit (srp_um_shared: srp_um_pa is a read-only DAX run the host already slid): the source page is
+  * Host-slid page hit (srp_um_shared: srp_um_pa is a read-only DAX run the host already slid): the source page is
   * still faulted in and validated exactly as above, a failure is handled the same way, and the private page gets
 @@ -513,6 +515,7 @@
- extern uint64_t um_srp_fill_raced, um_srp_fill_pages;     /* machine/um um_dax.c (k122s) */
+ extern uint64_t um_srp_fill_raced, um_srp_fill_pages;     /* machine/um x86_64/memory/um_dax.c */
  extern void *um_phystokv(uint64_t pa);
  #define UM_SRP_CLUSTER 16u
 +extern uint32_t um_ip_on;       /* machine/um: in-process mode, 0 or 1 */

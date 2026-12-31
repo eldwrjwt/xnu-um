@@ -28,9 +28,11 @@
  *    mapping is applied to the host AS of each grand it is nested in. The commpage is never nested
  *    (_COMM_PAGE64_AREA_LENGTH is 4 KiB, not a multiple of pmap_commpage_size_min() = 2 MiB), so it
  *    arrives as ordinary pmap_enter calls on each task pmap.
- *  - Locking: one global spin lock (simple_lock, preemption disabled) protects every radix table, pv list,
- *    nest record, the page pools and the host op queues. Host calls are made with it held (as_batch
- *    is short); as_create/as_destroy (slow) are not. Nothing that can block in XNU is called with it held.
+ *  - Locking: a global reader-writer spin lock (um_pmap_rw, preemption disabled) plus one spin lock per pmap. Held
+ *    exclusively (UM_LOCK) it covers every radix table, pv list, nest record, the page pools and the host op queues;
+ *    held shared with one pmap's lock (UM_LOCK_SH) it covers what touches only that pmap, with small leaf locks for the
+ *    shared pools and pv lists (see "The split lock" below). Host calls are made with it held (as_batch is short);
+ *    as_create/as_destroy (slow) are not. Nothing that can block in XNU is called with it held.
  *  - struct pmap layout is stock: the extension pointer lives in pm_pml4, which outside the replaced
  *    objects is only read by kdp_x86_common.c (copied into a debugger info struct; kdp is stubbed).
  *    pm_cr3 is a unique non-zero token (set_dirbase() in wrapped MI objects writes it to the virtual CR3).

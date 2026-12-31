@@ -1,9 +1,10 @@
 Places in Apple's VM for memory whose pages Linux owns and several page maps show (um_shm.c). A page that such an object does not have
 resident is not empty: its data is in the window. An object goes back to XNU whole before a page of it is mapped executable or signed.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 --- a/osfmk/vm/vm_object_internal.h
 +++ b/osfmk/vm/vm_object_internal.h
 @@ -206,6 +206,18 @@
- /* xnu-um P-G1 (docs/NATIVE-VM.md G1 surfaces): machine/um um_native.c; object locked exclusive */
+ /* xnu-um native anonymous memory: machine/um x86_64/memory/um_native.c; object locked exclusive */
  __BEGIN_DECLS
  extern void um_native_demote(vm_object_t object);
 +/* shared and purgeable memory (um_shm.c). false: another kind, nothing done */
@@ -132,7 +133,7 @@ resident is not empty: its data is in the window. An object goes back to XNU who
 +++ b/osfmk/vm/vm_map.c
 @@ -3029,6 +3029,7 @@
  #if XNU_UM
- /* xnu-um P-G1 (docs/NATIVE-VM.md G1.8 step 4): machine/um um_native.c */
+ /* xnu-um native anonymous memory: machine/um x86_64/memory/um_native.c */
  extern bool um_native_hook;     /* native on, or the anon census */
 +extern bool um_shm_on;          /* um_shm.c */
  extern vm_object_t um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot,
@@ -263,7 +264,7 @@ resident is not empty: its data is in the window. An object goes back to XNU who
 @@ -5255,6 +5285,7 @@
  
  		if (!backing_object->internal ||
- 		    backing_object->um_native ||       /* xnu-um P-G1: its absent pages are not zero */
+ 		    backing_object->um_native ||       /* xnu-um native memory: its absent pages are not zero */
 +		    object->um_native ||               /* xnu-um: nor are the parent's */
  		    backing_object->paging_in_progress != 0 ||
  		    backing_object->activity_in_progress != 0) {

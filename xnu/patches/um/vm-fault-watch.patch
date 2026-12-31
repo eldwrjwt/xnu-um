@@ -1,5 +1,5 @@
 xnu-um: vm_fault_internal reports each finished fault of the process named by machdep.um.fwatch
-to the machine layer (x86_64/um_fwatch.c): its type (type_of_fault), result, user/kernel mode and what backs
+to the machine layer (x86_64/debug/um_fwatch.c): its type (type_of_fault), result, user/kernel mode and what backs
 the address (vm_fault_um_loc: anonymous, vnode, DAX, shared-region pager, dyld pager; in the shared region
 submap or not). Off (one predicted-false branch) unless machdep.um.fwatch is set.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
@@ -10,7 +10,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  #define TRACEFAULTPAGE 0 /* (TEST/DEBUG) */
  
  #if XNU_UM
-+/* machine/um x86_64/um_fwatch.c: per-type fault counts for one watched process (machdep.um.fwatch) */
++/* machine/um x86_64/debug/um_fwatch.c: per-type fault counts for one watched process (machdep.um.fwatch) */
 +extern bool um_fwatch_on;
 +extern bool um_fwatch_match(void);
 +extern void um_fwatch_note(int loc, vm_prot_t prot, int type_of_fault, kern_return_t kr, bool user);
@@ -21,7 +21,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +#endif /* XNU_UM */
 +#if XNU_UM
  /*
-  * xnu-um (P-M10, vm-fault-kernel-chunks.patch): pageable kernel memory (kexts, IOKit pageable buffers, ...) is
+  * xnu-um (vm-fault-kernel-chunks.patch): pageable kernel memory (kexts, IOKit pageable buffers, ...) is
   * filled here one page at a time, so kernel_memory_populate's identity-chunk hook (vm-kernel-chunks.patch) never sees
 @@ -4661,6 +4671,59 @@
  }
@@ -166,7 +166,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  		vm_record_rtfault(cthread, fstart, trace_vaddr, type_of_fault);
  	}
 +#if XNU_UM
-+	/* machine/um um_fwatch.c: per-type fault counts for one watched process (machdep.um.fwatch) */
++	/* machine/um x86_64/debug/um_fwatch.c: per-type fault counts for one watched process (machdep.um.fwatch) */
 +	if (__improbable(um_fwatch_on) && um_fwatch_match()) {
 +		um_fwatch_note(vm_fault_um_loc(original_map, vaddr), original_fault_type, type_of_fault, kr,
 +		    fault_info->interruptible == THREAD_ABORTSAFE);

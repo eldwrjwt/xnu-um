@@ -1,7 +1,7 @@
 xnu-um: um_* tunables from the host's boot_ext block before the boot-args (XNU_UM).
 
 The boot-args string is limited to 1024 characters and visible to guest userland (kern.bootargs). Hosts with
-hostops.boot_ext pass kernel tunables in struct um_boot_ext's tunables block instead; machine/um/um_hostops.c turns
+hostops.boot_ext pass kernel tunables in struct um_boot_ext's tunables block instead; machine/um/start/um_hostops.c turns
 it into one space-separated "key=value ..." string (um_boot_ext_args(), NULL without one). PE_parse_boot_argn() and
 PE_parse_boot_arg_str() search that string first, then the boot-args, so TUNABLE()s and every boot-arg lookup see
 the tunables unchanged.
@@ -16,7 +16,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
 +#if XNU_UM
 +/*
 + * xnu-um: the host's boot_ext tunables (um_* key=value pairs that do not belong in the guest-visible
-+ * boot-args) as one space-separated string, or NULL (machine/um/um_hostops.c). Searched before the boot-args.
++ * boot-args) as one space-separated string, or NULL (machine/um/start/um_hostops.c). Searched before the boot-args.
 + */
 +extern char *um_boot_ext_args(void);
 +#endif /* XNU_UM */

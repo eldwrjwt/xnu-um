@@ -26,7 +26,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  		}
 -		if (__improbable(m == VM_PAGE_NULL && object->um_native) &&
 -		    um_native_fault_fill(object, vm_object_trunc_page(offset))) {
--			/* xnu-um P-G1: an alias page of the native window page (no copy, no zero fill) */
+-			/* xnu-um native anonymous memory: an alias page of the native window page (no copy, no zero fill) */
 -			m = vm_page_lookup(object, vm_object_trunc_page(offset));
 +		if (__improbable(m == VM_PAGE_NULL && object->um_native)) {
 +			/* xnu-um: the native window page, copied into a RAM page of the object */
@@ -46,7 +46,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  		m = vm_page_lookup(cur_object, vm_object_trunc_page(cur_offset));
  		m_object = NULL;
  		if (__improbable(m == VM_PAGE_NULL && cur_object->um_native)) {
--			/* xnu-um P-G1: the slow path (object locked exclusive) inserts the alias page */
+-			/* xnu-um native anonymous memory: the slow path (object locked exclusive) inserts the alias page */
 +			/* xnu-um: the slow path (object locked exclusive) copies the window page in */
  			break;
  		}
@@ -58,7 +58,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  __static_testable unsigned int vm_map_enter_restore_successes = 0;
  __static_testable unsigned int vm_map_enter_restore_failures = 0;
 +#if XNU_UM
-+/* xnu-um P-G1 (docs/NATIVE-VM.md G1.8 step 4): machine/um um_native.c */
++/* xnu-um native anonymous memory: machine/um x86_64/memory/um_native.c */
 +extern bool um_native_hook;     /* native on, or the anon census */
 +extern vm_object_t um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot,
 +    vm_prot_t maxprot, int alias);
@@ -132,7 +132,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  		 */
  
  		if (!backing_object->internal ||
-+		    backing_object->um_native ||       /* xnu-um P-G1: its absent pages are not zero */
++		    backing_object->um_native ||       /* xnu-um native memory: its absent pages are not zero */
  		    backing_object->paging_in_progress != 0 ||
  		    backing_object->activity_in_progress != 0) {
  			/* try and collapse the rest of the shadow chain */
@@ -151,7 +151,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	object->shadowed = value;
  }
 +#if XNU_UM
-+/* xnu-um P-G1 (docs/NATIVE-VM.md G1 surfaces): machine/um um_native.c; object locked exclusive */
++/* xnu-um native anonymous memory: machine/um x86_64/memory/um_native.c; object locked exclusive */
 +__BEGIN_DECLS
 +extern void um_native_demote(vm_object_t object);
 +__END_DECLS

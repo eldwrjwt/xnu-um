@@ -12,7 +12,7 @@ VMA only when the offsets follow the VAs (else thousands of single-page user rw-
    inserted, zeroed unless their host copy is already discarded (um_pmap_discarded: they read as zero), entered rw
    (referenced + modified) and queued like zero-fill pages. Other user zero-fill, COW-copy and decompression grabs
    take the pa after the page mapped just below (or before the one above) when it is free (vm_um_fault_near).
- - boot-args um_uchunk=0, um_unear=0; counters: sysctl machdep.um.uchunk (machine/um/x86_64/um_sysctl.c).
+ - boot-args um_uchunk=0, um_unear=0; counters: sysctl machdep.um.uchunk (machine/um/x86_64/debug/um_sysctl.c).
 Depends on vm-kernel-chunks.patch and vm-fault-kernel-chunks.patch.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 

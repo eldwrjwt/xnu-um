@@ -14,7 +14,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under A
 + * xnu-um, opt-in: boot-arg um_slide_fixed=<seed> (nonzero) makes the shared-region slide a function of
 + * the seed and the cache's maximum slide instead of read_random(). VMs booted with the same seed and the same dyld
 + * cache then slide it identically, so their slid pages are byte-identical and the host can share one copy
-+ * (machine/um um_slide.c, hostop slide_share). Trade-off: the shared cache's ASLR slide is the same in all of them.
++ * (machine/um x86_64/memory/um_slide.c, hostop slide_share). Trade-off: the shared cache's ASLR slide is the same in all of them.
 + */
 +static TUNABLE(uint32_t, um_slide_fixed_seed, "um_slide_fixed", 0);
 +#endif /* XNU_UM */
