@@ -350,7 +350,7 @@ um_nreg_unpmap_locked(struct um_nobj *e)
 		pp = &(*pp)->pnext;
 	}
 	if (*pp == NULL) {
-		panic("xnu-um native: record on no page map chain");        /* a parked one never comes here */
+		panic("xnu-um native: record on no page map chain");
 	}
 	*pp = e->pnext;
 	e->pnext = NULL;

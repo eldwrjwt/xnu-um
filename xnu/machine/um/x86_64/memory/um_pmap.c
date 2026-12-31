@@ -4110,7 +4110,7 @@ pmap_destroy(pmap_t p)
 	struct umnr *nr = x->nr.r;
 	uint32_t nrcap = x->nr.cap;
 	x->nr.r = NULL;
-	x->nr.n = x->nr.cap = 0;
+	x->nr.n = x->nr.cap = x->nr.nh = 0;
 	UM_UNLOCK();
 	if (nr != NULL) {
 		kfree_data(nr, nrcap * sizeof(*nr));
