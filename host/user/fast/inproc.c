@@ -66,7 +66,7 @@ struct ipp {
 	_Atomic uint32_t gen;             /* counts the uses of this slot: the watcher must not mix up two processes */
 	int pid, pidfd;
 	int ufd;                          /* its userfaultfd for the heap file; the fd table is everybody's */
-	_Atomic int mfd;                  /* its /proc/PID/statm, opened at the first use, -1 before */
+	_Atomic int mfd;                  /* its /proc/PID/statm (with swap: status), opened at the first use, -1 before */
 	_Atomic uint32_t bell;            /* futex: work for the helper */
 	_Atomic uint32_t zreq;            /* the last unmap it was asked to serve */
 	_Atomic uint32_t zdone;           /* futex: last served unmap */
@@ -2807,7 +2807,7 @@ int64_t um_ip_lazy_of(int pid)
  * made in one go, shared first.
  */
 static _Atomic uint64_t g_mf_n, g_mf_max;          /* files opened for it, the longest open (ns) */
-static _Atomic int g_swap;                         /* 1: this host has swap, and pages in it are not in the count */
+static _Atomic int g_swap;                         /* 1: this host has swap. Pages in it are not in statm; /proc/PID/status has both figures */
 static void swap_look(void)
 {
 	char b[512];
@@ -2822,7 +2822,7 @@ static void swap_look(void)
 }
 int64_t um_ip_anon(struct ipp *p)
 {
-	char b[128];
+	char b[4096];
 	char *q = b;
 	int fd = atomic_load(&p->mfd);
 	if (fd < 0) {
@@ -2830,11 +2830,10 @@ int64_t um_ip_anon(struct ipp *p)
 		if (p->pid <= 0)
 			return -ESRCH;
 		const uint64_t t0 = um_now_ns();
-		snprintf(b, sizeof b, "/proc/%d/statm", p->pid);
+		snprintf(b, sizeof b, "/proc/%d/%s", p->pid, atomic_load(&g_swap) ? "status" : "statm");
 		if ((fd = open(b, O_RDONLY | O_CLOEXEC)) < 0)
 			return -errno;
 		const uint64_t dt = um_now_ns() - t0;
-		swap_look();
 		atomic_fetch_add(&g_mf_n, 1);
 		for (uint64_t m = atomic_load(&g_mf_max); m < dt && !atomic_compare_exchange_weak(&g_mf_max, &m, dt);)
 			;
@@ -2843,12 +2842,16 @@ int64_t um_ip_anon(struct ipp *p)
 			fd = none;
 		}
 	}
-	if (atomic_load(&g_swap))
-		return -EOPNOTSUPP;                    /* the caller scans, then */
 	const ssize_t n = pread(fd, b, sizeof b - 1, 0);
 	if (n <= 0)
 		return n ? -errno : -ESRCH;
 	b[n] = 0;
+	if (atomic_load(&g_swap)) {
+		const char *an = strstr(b, "\nRssAnon:"), *sw = strstr(b, "\nVmSwap:");
+		if (!an || !sw)
+			return -ESRCH;                 /* no address space any more */
+		return (int64_t)((strtoull(an + 9, NULL, 10) + strtoull(sw + 8, NULL, 10)) << 10);
+	}
 	/* no address space any more: all zero */
 	const unsigned long long v = strtoull(q, &q, 10), res = strtoull(q, &q, 10), sh = strtoull(q, &q, 10);
 	if (!v || *q != ' ' || res < sh)
@@ -3612,6 +3615,7 @@ void um_ip_init(void)
 		um_host_abort("inproc: unknown thread control block layout");
 	g_p[0].pid = getpid();
 	g_p[0].pidfd = -1;
+	swap_look();                               /* before the first count: which file it reads depends on it */
 	if (fcntl(0, F_GETFD) < 0)
 		(void)!open("/dev/null", O_RDONLY);        /* no pidfd may be descriptor 0 */
 	atomic_store(&g_p[0].used, 2);
