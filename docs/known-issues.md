@@ -54,6 +54,7 @@ without them it can write as well. See [architecture.md](architecture.md#isolati
 | **A virtual CPU that does nothing** | In 22 of 1144 boot logs (23-26 Dec) one virtual CPU was hardly used from the start. The guest runs, but slower. The cause is not known. `host/tests/vcpuexit.py LOG` finds such boots. |
 | **A program stops with "Library missing"** | A program that needs its own copy of the shared library region, for example after `chroot`, cannot get it and stops (30 Dec). See [hostfs.md](hostfs.md#limits). |
 | **Watchdog on the page table lock** | The kernel reports a hold of more than 20 seconds. One page that is mapped at more than about a million addresses could reach that (estimate). |
+| **A timer on a slot during a stackshot (by reading)** | Native threads (`um_shape_b`) only, off by default. A stackshot or the debugger waits for native threads in kernel code, but not for a host timer that enters the kernel on such a thread's slot. To be closed before fast mode is the default. |
 | **Early desktop crashes with exit code 139** | Seen on 23 and 24 Dec, not since. Never explained. |
 
 ## Files

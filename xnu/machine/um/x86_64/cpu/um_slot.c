@@ -352,6 +352,102 @@ um_slot_exit_check(cpu_data_t *cdp, thread_t th)
 
 extern uint64_t um_smr_barrier_slot_count(void);   /* um_w_smr.c */
 
+/*
+ * A stackshot or the debugger halts the running CPUs (mp_kdp_enter: an IPI to each, cpu_running only) and then clears
+ * not_in_kdp for the whole kernel: lookups skip their locks, others assert. A half's slot is not cpu_running and got no
+ * IPI, so its thread went on inside the kernel and met that state (vm_map_region_recurse_64: assert(not_in_kdp)).
+ * So: um_slot_dbg_stop (um_w_debug.c, before mp_kdp_enter: the vCPUs still run) raises um_slot_dbg_want and waits until
+ * no slot is in kernel code; a half that comes back to a slot waits here (busy = 2) until um_slot_dbg_go. User code goes
+ * on running. A half may spin on something the caller holds (interrupts are off there, mp_rendezvous_lock is taken), so
+ * the wait is bounded; then a stackshot is refused (KERN_OPERATION_TIMED_OUT, XNU's own error path) and never runs beside
+ * a half. A panic goes on. A half that blocks on a mutex gives its slot up first, so it does not count; a half held back
+ * here may own a mutex, which nobody in the debugger takes. The busy word is set by a locked cmpxchg before want is read,
+ * and want is raised before busy is read, so one side always sees the other.
+ */
+#define UM_SLOT_DBG_US 200000u
+static uint32_t um_slot_dbg_want;
+static uint32_t um_slot_dbg_slot;     /* the slot the last refusal waited for */
+static uint64_t um_slot_dbg_n, um_slot_dbg_late, um_slot_dbg_held;   /* stops, timed out, halves held back */
+static uint64_t um_slot_dbg_max;      /* longest wait (abs) */
+
+bool um_slot_dbg_stop(bool is_stackshot);
+void um_slot_dbg_go(void);
+
+static void
+um_slot_dbg_wait(uint32_t slot)
+{
+	os_atomic_inc(&um_slot_dbg_held, relaxed);
+	do {
+		os_atomic_store(&um_slot_busy[slot], 2, seq_cst);
+		while (os_atomic_load(&um_slot_dbg_want, seq_cst) != 0) {
+			if (UM_SLOT_OPS_HAS(um_slot_ops, host_yield)) {
+				um_slot_ops->host_yield();
+			} else {
+				__builtin_ia32_pause();
+			}
+		}
+		os_atomic_store(&um_slot_busy[slot], 1, seq_cst);
+	} while (os_atomic_load(&um_slot_dbg_want, seq_cst) != 0);
+}
+
+/* interrupts masked, one caller at a time (DebuggerLock). false = refused, nothing is stopped */
+bool
+um_slot_dbg_stop(bool is_stackshot)
+{
+	if (um_shape_b < UM_SHAPE_B1 || um_slot_ops == NULL) {
+		return true;
+	}
+	const uint32_t me = (uint32_t)cpu_number();
+	uint64_t t0 = mach_absolute_time(), lim, dt;
+	bool late = false;
+
+	nanoseconds_to_absolutetime(UM_SLOT_DBG_US * 1000ull, &lim);
+	os_atomic_inc(&um_slot_dbg_want, seq_cst);
+	if (me >= um_ncpus) {
+		os_atomic_store(&um_slot_busy[me], 2, seq_cst);     /* a second caller must not wait for this one */
+	}
+	for (uint32_t i = um_ncpus; i < um_nslots && !late; i++) {
+		while (os_atomic_load(&um_slot_busy[i], seq_cst) == 1) {
+			__builtin_ia32_pause();
+			if (mach_absolute_time() - t0 > lim) {
+				late = true;
+				um_slot_dbg_slot = i;
+				break;
+			}
+		}
+	}
+	dt = mach_absolute_time() - t0;
+	um_slot_dbg_n++;
+	um_slot_dbg_late += late;
+	if (dt > um_slot_dbg_max) {
+		um_slot_dbg_max = dt;
+	}
+	if (late) {
+		kprintf("xnu-um: %s: a kernel half on slot %u did not leave the kernel in %u us (%llu times so far): %s\n",
+		    is_stackshot ? "stackshot" : "debugger", um_slot_dbg_slot, UM_SLOT_DBG_US, um_slot_dbg_late,
+		    is_stackshot ? "refused" : "going on");
+		if (is_stackshot) {
+			um_slot_dbg_go();
+			return false;
+		}
+	}
+	return true;
+}
+
+void
+um_slot_dbg_go(void)
+{
+	if (um_shape_b < UM_SHAPE_B1 || um_slot_ops == NULL) {
+		return;
+	}
+	const uint32_t me = (uint32_t)cpu_number();
+
+	os_atomic_dec(&um_slot_dbg_want, seq_cst);
+	if (me >= um_ncpus) {
+		um_slot_dbg_wait(me);           /* another caller may still be at it */
+	}
+}
+
 /* B1 kernel halves (um_kb.h): a kernel thread's host thread claims a slot for as long as the thread runs */
 uint32_t
 um_slot_kb_claim(void)
@@ -360,6 +456,9 @@ um_slot_kb_claim(void)
 
 	if (!os_atomic_cmpxchg(&um_slot_busy[slot], 0, 1, acquire)) {
 		os_atomic_inc(&um_slot_conflicts, relaxed);
+	}
+	if (__improbable(os_atomic_load(&um_slot_dbg_want, seq_cst) != 0)) {
+		um_slot_dbg_wait(slot);
 	}
 	os_atomic_inc(&um_slot_kb_claims, relaxed);
 	um_x86_set_gsbase((uint64_t)(uintptr_t)cpu_datap((int)slot));
@@ -809,6 +908,10 @@ um_slot_snapshot(char *buf, int len)
 	    um_slot_conflicts, um_slot_bad, um_slot_early, um_slot_mismatch, counter_load(&um_slot_counter), seq,
 	    cl ? um_slot_sum_ns / cl : 0, um_slot_max_ns, (unsigned)real_ncpus,
 	    (unsigned long)(um_slot_lq_freed >> 10), um_slot_stress, k0, k1, pcs);
+	if (um_shape_b >= UM_SHAPE_B1 && n > 0 && n < len) {
+		n += snprintf(buf + n, len - n, " dbg_stops %llu late %llu held %llu max_us %llu", um_slot_dbg_n,
+		    um_slot_dbg_late, um_slot_dbg_held, um_slot_dbg_max / 1000);
+	}
 	if (um_shape_b >= UM_SHAPE_B1 && n > 0 && n < len) {
 		n += snprintf(buf + n, len - n, " b1 procinit %u max_cpus %d host_pcount %u relbad %llu trescan %llu tkick %u "
 		    "tarm %llu tfire %llu tlate_avg_us %llu tlate_max_us %llu tlate_over1ms %llu smr_sync_us %llu lock_yields %llu",
