@@ -131,7 +131,8 @@ struct um_slot_ops_b1 {
 	int (*ip_as_own)(um_as_t as); /* [SPIN] */
 	/* host-owned memory [va, va + size) of as, which the calling thread runs in: UM_HA_FREE: the pages may go when the host is short,
 	   until they are written again; UM_HA_DROP: they go now and read zero; UM_HA_SETTLE: those given up by UM_HA_FREE and not written
-	   since go now, the others keep their data. 0 or a negative errno */
+	   since go now, the others keep their data. UM_HA_MAP_RW, UM_HA_MAP_R: new memory that reads zero, over whatever is there;
+	   UM_HA_UNMAP: it goes, and the addresses are free; UM_HA_PROT | rights: it has these rights. 0 or a negative errno */
 	int64_t (*hosted_advise)(um_as_t as, uint64_t va, uint64_t size, uint32_t how); /* [SLEEP] */
 	/* bytes of as given up by UM_HA_FREE, still in memory and not written since; or a negative errno. Any caller. May sleep */
 	int64_t (*hosted_lazy)(um_as_t as); /* [SLEEP] */
@@ -192,6 +193,10 @@ struct um_slot_ops_b1 {
 #define UM_HA_DROP   1u
 #define UM_HA_SETTLE 2u
 #define UM_HA_FILL   3u         /* hosted_advise: each page gets memory of its own now */
+#define UM_HA_MAP_RW 4u
+#define UM_HA_MAP_R  5u
+#define UM_HA_UNMAP  6u
+#define UM_HA_PROT   8u         /* and UM_PROT_READ, UM_PROT_WRITE */
 #define UM_HOSTED_FOLD 64u
 #define UM_IP_AS_REUSE  1u
 #define UM_IP_AS_FRESH  2u

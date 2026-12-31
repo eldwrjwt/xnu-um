@@ -61,8 +61,11 @@
 		um_hosted_keep(p, s, e); \
 		um_hosted_unmap(p, s, e); \
 	} \
-	pmap_remove_options(p, s, e, PMAP_OPTIONS_REMOVE | (um_del ? PMAP_OPTIONS_UM_DELETE : 0)); \
+	pmap_remove_options(p, s, e, PMAP_OPTIONS_REMOVE | (um_del ? PMAP_OPTIONS_UM_DELETE | PMAP_OPTIONS_UM_HELD : 0)); \
 } while (0)
+/* vm_map_protect keeps its range locked until the page map has the new rights */
+#define pmap_protect_options(p, s, e, pr, o, a) \
+	(pmap_protect_options)(p, s, e, pr, (o) | (__builtin_strcmp(__func__, "vm_map_protect") == 0 ? PMAP_OPTIONS_UM_HELD : 0), a)
 /*
  * Fork by clone: vm_map_fork passes over the host-owned entries. Its preflight must not prepare them (needs_copy, read-only), and its
  * loop does not see them. Both places run in the forking thread; the entry is locked by it in the loop, not yet in the preflight.
@@ -197,6 +200,7 @@ extern unsigned int um_nb_wire_count(uint64_t size);
 #undef vm_object_deactivate_pages
 #undef vm_map_range_stream_next
 #undef pmap_remove
+#undef pmap_protect_options
 #undef vm_map_fork
 #undef vm_map_exec
 #undef vm_map_terminate

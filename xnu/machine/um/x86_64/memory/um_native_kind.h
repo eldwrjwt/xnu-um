@@ -10,6 +10,8 @@
 #include <vm/pmap.h>
 /* pmap_remove_options: a real unmap, which also ends host-owned pieces; without it those only lose their rights */
 #define PMAP_OPTIONS_UM_DELETE 0x02000000
+/* with it: the caller holds the map entry until the call returns, so nobody else can use the addresses meanwhile */
+#define PMAP_OPTIONS_UM_HELD   0x04000000
 struct um_nobj;
 /* all with the object locked exclusive; e stays registered while the object is locked, except through drop and a full take */
 struct um_nkind {

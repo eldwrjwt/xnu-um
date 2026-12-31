@@ -7364,15 +7364,40 @@ int64_t um_skas_fs_maps(um_as_t h, struct um_fs_map *out, uint32_t max)
 	return n;
 }
 
-/* hostops_b.h hosted_advise */
+/* hostops_b.h hosted_advise. No lock of the host: the caller has the addresses for itself */
+#define HO_PIECE (2ull << 20)
 int64_t um_skas_hosted_advise(um_as_t h, uint64_t va, uint64_t size, uint32_t how)
 {
 	static const int adv[] = { MADV_FREE, MADV_DONTNEED, 21 /* MADV_PAGEOUT */, 23 /* MADV_POPULATE_WRITE */ };
 	struct skas_as *as = as_get(h);
 	if (!as || !as->ip || um_ip_self != as->ip)
 		return -EPERM;
-	if (how > UM_HA_FILL || ((va | size) & 4095) || !size)
+	if ((how > UM_HA_UNMAP && (how & ~3u) != UM_HA_PROT) || ((va | size) & 4095) || !size)
 		return -EINVAL;
+	if (how == UM_HA_MAP_RW || how == UM_HA_MAP_R) {
+		const struct um_as_op o = { .op = 1, .prot = UM_PROT_READ | (how == UM_HA_MAP_RW ? UM_PROT_WRITE : 0), .va = va,
+		                            .pa = UM_HOSTED_PA, .size = size };
+		uint64_t raw[7];
+		const int e = hosted_encode(as, &o, raw);
+		if (e)
+			return e;
+		const int64_t r = ip_exec(as, raw);
+		return r < 0 && r >= -4095 ? r : 0;
+	}
+	if ((how & ~3u) == UM_HA_PROT) {
+		const uint64_t raw[7] = { SYS_mprotect, va, size, how & 3 };
+		return ip_exec(as, raw);
+	}
+	if (how == UM_HA_UNMAP) {
+		/* Linux holds the map lock of the process while it frees the pages of a munmap, and every other mmap and mprotect waits. So much
+		   memory goes in pieces before, and the munmap finds nothing */
+		const uint64_t raw[7] = { SYS_munmap, va, size };
+		if (va >= STUB_BASE || size > STUB_BASE - va || (va + size > UM_KWIN_BASE && va < IP_END))
+			return -EINVAL;
+		for (uint64_t o = 0; size > HO_PIECE && o < size; o += HO_PIECE)
+			(void)syscall(SYS_madvise, va + o, size - o < HO_PIECE ? size - o : HO_PIECE, MADV_DONTNEED);
+		return ip_exec(as, raw);
+	}
 	if (how == UM_HA_FREE)
 		um_ip_lazy_mark(as->ip);
 	return syscall(SYS_madvise, va, size, adv[how]) ? -errno : 0;
