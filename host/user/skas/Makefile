@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # xnu-um SKAS engine. Builds $(BUILD)/libumskas.a for the host arch (x86_64 primary).
-#   make            (inside xnu-um-dev: docker run ... -w /k/xnu-um/host/skas xnu-um-dev make)
+#   make            (inside xnu-um-dev: docker run ... -w /k/xnu-um/host/user/skas xnu-um-dev make)
 ARCH  ?= $(shell uname -m)
 BUILD ?= $(CURDIR)/build/$(ARCH)
 CC    ?= cc
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -fPIC -pthread -I../../include -I. -I../runtime
+CFLAGS += -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -fPIC -pthread -I../../../include -I. -Ix86_64 -I../sysrw -I../fast -I../../core -I../../arch
 LIB = $(BUILD)/libumskas.a
 
 ifeq ($(ARCH),x86_64)
@@ -17,21 +17,21 @@ $(error SKAS backend for $(ARCH) is not implemented yet (see arm64/NOTES.md))
 endif
 OBJS = $(SRCS:%.c=$(BUILD)/%.o) $(ASMS:%.S=$(BUILD)/%.o)
 # `make test`: the same engine plus the TEST ONLY hooks (UM_SKAS_TEST_HOOKS), for tests/skas only; xnu-um
-# (host/skas/module.mk) never defines it
+# (host/user/skas/module.mk) never defines it
 TLIB = $(BUILD)/libumskas-test.a
 TOBJS = $(SRCS:%.c=$(BUILD)/test/%.o) $(BUILD)/x86_64/stub.o
 
 all: $(LIB)
 test: $(TLIB)
-$(BUILD)/test/%.o: %.c um_skas.h x86_64/stub_layout.h ../../include/um/hostops.h
+$(BUILD)/test/%.o: %.c um_skas.h x86_64/stub_layout.h ../../../include/um/hostops.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -MMD -MP -MF $(@:.o=.d) -c $< -o $@
-$(BUILD)/%.o: %.c um_skas.h x86_64/stub_layout.h ../../include/um/hostops.h
+$(BUILD)/%.o: %.c um_skas.h x86_64/stub_layout.h ../../../include/um/hostops.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 $(BUILD)/%.o: %.S x86_64/stub_layout.h
 	@mkdir -p $(dir $@)
-	$(CC) -MMD -MP -MF $(@:.o=.d) -c $< -o $@
+	$(CC) -Ix86_64 -I../sysrw -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 $(LIB): $(OBJS)
 	ar rcs $@ $^
 $(TLIB): $(TOBJS)

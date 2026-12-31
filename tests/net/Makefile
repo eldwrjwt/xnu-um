@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/net: unit + loopback tests of host/backends/net. Run inside xnu-um-net (tests/net/Dockerfile):
+# tests/net: unit + loopback tests of host/dev/net. Run inside xnu-um-net (tests/net/Dockerfile):
 #   docker run --rm -u $(id -u):$(id -g) -v $WORK:/k -w /k/xnu-um/tests/net \
 #       xnu-um-net:latest make OUT=/k/scratch/net/tests test
 # test-net needs only libslirp0 (also in xnu-um-dev); abi-check needs libslirp-dev. `make test OFFLINE=1` skips the
 # checks that need the Internet (DNS lookup, TCP to www.example.com).
 CC ?= cc
 OUT ?= build
-NET := ../../host/backends/net
+NET := ../../host/dev/net
 CFLAGS := -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I../../include -I$(NET)
 SRCS := test_net.c $(NET)/umnet.c $(NET)/slirp_dl.c
 all: $(OUT)/test-net $(OUT)/abi-check

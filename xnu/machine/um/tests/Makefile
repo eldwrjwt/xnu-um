@@ -29,10 +29,10 @@ test_trap_fpu: test_trap_fpu.c um_fpu_core.h
 TESTS += test_pmap_x86
 test_pmap_x86: test_pmap_x86.c um_pmap_x86.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_pmap_x86.c
-# P-PERF5 (b) strict run key input (x86_64/um_slide_key.h) vs the host's golden value (SHA-256 from host/slidegen)
+# P-PERF5 (b) strict run key input (x86_64/um_slide_key.h) vs the host's golden value (SHA-256 from host/tools/slidegen)
 TESTS += test_slide_key
-test_slide_key: test_slide_key.c um_slide_key.h ../../../../host/slidegen/sha256.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I../../../../host/slidegen -o $@ test_slide_key.c ../../../../host/slidegen/sha256.c
+test_slide_key: test_slide_key.c um_slide_key.h ../../../../host/tools/slidegen/sha256.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I../../../../host/tools/slidegen -o $@ test_slide_key.c ../../../../host/tools/slidegen/sha256.c
 run: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
 clean:

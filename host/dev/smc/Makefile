@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Unit test of the SMC key table (smc.c), native: make -C host/backends/smc test [B=<build dir>]
+# Unit test of the SMC key table (smc.c), native: make -C host/dev/smc test [B=<build dir>]
 # It makes its own random key files (never the user's) in a fresh directory under $(TMPROOT).
 CC ?= gcc
 B ?= $(abspath ../../../../scratch/smc/build)

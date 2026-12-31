@@ -3,7 +3,7 @@
 # (lavapipe: VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json). Run: make check
 CC ?= cc
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Werror -pthread -I$(R)/host/backends/display
+CFLAGS += -std=c11 -Wall -Wextra -Werror -pthread -I$(R)/host/dev/display
 # on disk next to the repo (AGENTS.md: /tmp is RAM)
 OUT ?= $(abspath ../../../scratch/gpu/build)
 R = ../..
@@ -12,7 +12,7 @@ LIBDISP = $(OUT)/display/libumdisplay.a
 all: $(OUT)/test_share $(OUT)/test_vnc
 
 $(LIBDISP): FORCE
-	$(MAKE) -C $(R)/host/backends/display OUT=$(OUT)/display
+	$(MAKE) -C $(R)/host/dev/display OUT=$(OUT)/display
 
 $(OUT)/test_share: test_share.c $(LIBDISP)
 	$(CC) $(CFLAGS) $< $(LIBDISP) -ldl -o $@

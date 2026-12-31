@@ -3,21 +3,21 @@
 # make aarch64    static aarch64 build (run with qemu-aarch64 or tools/vmrun.sh)
 R      ?= ../..
 B      ?= /tmp/xnu-um-hostfs/build
-SRC     = $(R)/host/backends/hostfs.c $(R)/host/backends/hostfs_util.c \
-          $(R)/include/um/hostops.h $(wildcard $(R)/host/backends/hostfs*.h)
-# -I host/runtime: hostfs.c includes "inproc.h"
-CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I$(R)/include -I$(R)/host/runtime -I$(R)/host/backends
+SRC     = $(R)/host/dev/hostfs/hostfs.c $(R)/host/dev/hostfs/hostfs_util.c \
+          $(R)/include/um/hostops.h $(wildcard $(R)/host/dev/hostfs/hostfs*.h)
+# -I host/user/fast: hostfs.c includes "inproc.h"
+CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I$(R)/include -I$(R)/host/user/fast -I$(R)/host/dev/hostfs
 CC     ?= cc
 XCC    ?= aarch64-linux-gnu-gcc
 
 all: run
 
 $(B)/x86_64/test_pure: test_pure.c $(SRC)
-	mkdir -p $(dir $@); $(CC) $(CFLAGS) -o $@ test_pure.c $(R)/host/backends/hostfs_util.c
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -o $@ test_pure.c $(R)/host/dev/hostfs/hostfs_util.c
 $(B)/x86_64/test_hostfs: test_hostfs.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_hostfs.c $(filter %.c,$(SRC))
 $(B)/aarch64/test_pure: test_pure.c $(SRC)
-	mkdir -p $(dir $@); $(XCC) $(CFLAGS) -static -o $@ test_pure.c $(R)/host/backends/hostfs_util.c
+	mkdir -p $(dir $@); $(XCC) $(CFLAGS) -static -o $@ test_pure.c $(R)/host/dev/hostfs/hostfs_util.c
 $(B)/aarch64/test_hostfs: test_hostfs.c $(SRC)
 	mkdir -p $(dir $@); $(XCC) $(CFLAGS) -static -pthread -o $@ test_hostfs.c $(filter %.c,$(SRC))
 

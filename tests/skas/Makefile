@@ -3,10 +3,10 @@
 #   docker run --rm --cap-add SYS_PTRACE --security-opt seccomp=unconfined \
 #     -v $WORK:/k -w /k/xnu-um/tests/skas xnu-um-dev make check
 ARCH  ?= $(shell uname -m)
-SKAS   = ../../host/skas
+SKAS   = ../../host/user/skas
 BUILD ?= $(CURDIR)/build/$(ARCH)
 CC    ?= cc
-INC    = -I../../include -I$(SKAS) -I$(SKAS)/x86_64
+INC    = -I../../include -I$(SKAS) -I$(SKAS)/x86_64 -I../../host/user/sysrw
 CFLAGS = -O2 -g -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -pthread $(INC)
 LIB    = $(SKAS)/build/$(ARCH)/libumskas.a
 
