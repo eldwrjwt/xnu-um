@@ -25,7 +25,8 @@ case "${XNU_UM_OVL_STAGE:-0}" in
 	;;
 1)
 	mkdir -p "$T"
-	mount -t overlay overlay -o "lowerdir=$L,upperdir=$U,workdir=$W,userxattr" "$T"
+	# the old mount call: the new one (util-linux 2.39 and later) takes at most 255 characters for the whole layer list
+	LIBMOUNT_FORCE_MOUNT2=always mount -t overlay overlay -o "lowerdir=$L,upperdir=$U,workdir=$W,userxattr" "$T"
 	XNU_UM_OVL_STAGE=2
 	export XNU_UM_OVL_STAGE
 	exec unshare -U --map-user="$XNU_UM_OVL_UID" --map-group="$XNU_UM_OVL_GID" "$@"
