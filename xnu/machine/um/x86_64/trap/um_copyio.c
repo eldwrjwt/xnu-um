@@ -629,34 +629,32 @@ copypv(addr64_t src64, addr64_t snk64, unsigned int size, int which)
 /*
  * Boot selftest (2026-12-23, gpu agent's readBytes finding): copypv between a RAM page and the physmap alias of a
  * GPU-window page, in both directions, the way IOMemoryDescriptor::readBytes / writeBytes call it (one side
- * physical, the other a kernel VA, cppvKmap). Prints "xnu-um copypv selftest: PASS" or FAIL; skipped without a GPU
- * window; called by um_gpumem_start. Before the fix kvtophys of a window alias was 0, so both copies returned KERN_FAILURE and moved nothing.
+ * physical, the other a kernel VA, cppvKmap). Prints "xnu-um copypv selftest: PASS" or FAIL. Called by um_gpumem_start
+ * with the first page of the window (not without a window). Before the fix kvtophys of a window alias was 0, so both
+ * copies returned KERN_FAILURE and moved nothing.
+ * Nothing else owns that page. The assert checks it: the window starts as zeros, and the test leaves zeros behind.
  */
+#include <kern/assert.h>
 #include <kern/kalloc.h>
 
-void um_copypv_selftest(void);
+void um_copypv_selftest(uint64_t pa);
 
 void
-um_copypv_selftest(void)
+um_copypv_selftest(uint64_t pa)
 {
-	uint64_t gpa, base, size;
 	uint8_t *ram, *win;
 	kern_return_t k1, k2;
 	unsigned bad1 = 0, bad2 = 0;
 
-	if (!um_gpumem_window(&base, &size) || size == 0 || um_gpumem_alloc(PAGE_SIZE, 0, &gpa) != KERN_SUCCESS) {
-		printf("xnu-um copypv selftest: skipped (no GPU window)\n");
-		return;
-	}
 	ram = kalloc_data(PAGE_SIZE, Z_WAITOK | Z_ZERO);
-	win = um_phystokv(gpa);
+	win = um_phystokv(pa);
 	if (ram == NULL) {
-		um_gpumem_free(gpa, PAGE_SIZE);
+		printf("xnu-um copypv selftest: skipped (no memory)\n");
 		return;
 	}
 	for (unsigned i = 0; i < PAGE_SIZE; i++) {
+		assertf(win[i] == 0, "um_copypv_selftest: page %#llx is in use (byte %u is %#x)", pa, i, win[i]);
 		ram[i] = (uint8_t)(i * 7 + 1);
-		win[i] = 0;
 	}
 	/* readBytes shape: source physical (RAM), sink = the window alias as a kernel VA */
 	k1 = copypv(kvtophys((vm_offset_t)ram), (addr64_t)(uintptr_t)win, PAGE_SIZE,
@@ -673,6 +671,6 @@ um_copypv_selftest(void)
 	}
 	printf("xnu-um copypv selftest: %s (window alias as sink: kr %d, %u bad bytes; as source: kr %d, %u bad bytes)\n",
 	    k1 == KERN_SUCCESS && k2 == KERN_SUCCESS && bad1 == 0 && bad2 == 0 ? "PASS" : "FAIL", k1, bad1, k2, bad2);
+	bzero(win, PAGE_SIZE);
 	kfree_data(ram, PAGE_SIZE);
-	um_gpumem_free(gpa, PAGE_SIZE);
 }

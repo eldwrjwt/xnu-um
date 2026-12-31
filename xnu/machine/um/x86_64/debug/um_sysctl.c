@@ -547,21 +547,6 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, pmlock, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG
     NULL, 0, um_sysctl_pmlock, "A", "P-PERF17 um_pmap_lock per-site line:acq/cont/spin_us/hold_us/maxhold_us");
 SYSCTL_PROC(_machdep_um, OID_AUTO, pmlock_reset, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
     (void *)1, 0, um_sysctl_pmlock, "A", "P-PERF17 write anything: clear machdep.um.pmlock");
-/* P-G8 GPU window allocator (um_gpumem.c) */
-extern uint64_t um_gpumem_size, um_gpumem_st_inuse, um_gpumem_st_peak, um_gpumem_st_allocs, um_gpumem_st_frees,
-    um_gpumem_st_fails;
-static int
-um_sysctl_gpumem SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	char buf[200];
-	int n = scnprintf(buf, sizeof(buf), "size:%llu inuse:%llu peak:%llu allocs:%llu frees:%llu fails:%llu",
-	    um_gpumem_size, um_gpumem_st_inuse, um_gpumem_st_peak, um_gpumem_st_allocs, um_gpumem_st_frees,
-	    um_gpumem_st_fails);
-	return SYSCTL_OUT(req, buf, (size_t)n + 1);
-}
-SYSCTL_PROC(_machdep_um, OID_AUTO, gpumem, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_gpumem, "A", "P-G8 GPU window allocator (bytes / calls)");
 /* P-S9 slide window (um_slide.c) */
 extern uint64_t um_slide_st_runs, um_slide_st_fallback, um_slide_st_pages, um_slide_st_inuse;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, slide_runs, CTLFLAG_RD | CTLFLAG_LOCKED, &um_slide_st_runs, "slide pagers given a window run");
