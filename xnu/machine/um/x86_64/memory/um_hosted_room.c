@@ -10,10 +10,10 @@
  * SIGKILL, with the reason and in the way of XNU's own memory killer. launchd and the kernel are never chosen. Then its
  * memory is waited for, until half of it is back or for UM_HR_WAIT_MS, and nobody else is ended while the room does not
  * get smaller. If it does, somebody takes memory faster than it comes back: the next one is the program that has grown
- * the most since the last one was ended, so a large program that takes nothing stays. A program with less than
- * UM_HR_LEAST, or that has grown by less, is never ended: then something else uses up the memory, and the log says so,
- * once for each shortage. If half is not back after UM_HR_WAIT_MS, the one that was ended may be chosen once more: XNU
- * drops even a SIGKILL when no thread can take it at that moment.
+ * the most since the last one was ended, so a large program that takes nothing stays. From then on the memory of both
+ * is waited for. A program with less than UM_HR_LEAST, or that has grown by less, is never ended: then something else
+ * uses up the memory, and the log says so, once for each shortage. If half is not back after UM_HR_WAIT_MS, one that
+ * was ended may be chosen once more: XNU drops even a SIGKILL when no thread can take it at that moment.
  *
  * The margin is what all CPUs can write between two looks and until the program's threads have stopped. A look comes
  * the sooner the less is left: UM_HR_RATE is more than the CPUs of a host can touch for the first time in a second. A
@@ -117,7 +117,8 @@ __attribute__((noreturn))
 static void
 um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 {
-	/* the last ending, 0: its memory is not waited for any more; the room then, and what the program held */
+	/* the last ending, 0: no memory is waited for any more; the room then, and how much is on its way back: what that
+	   program held, and what those before it held if they were still waited for */
 	uint64_t t_kill = 0, at = 0, size = 0;
 	uint64_t t_low = 0;
 	bool told = false, again = false;       /* again: the last wait ended without half of the memory */
@@ -158,8 +159,8 @@ um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 		if (n.size != 0 && um_hosted_kill(n.pid, n.uid, n.size, room)) {
 			(void)um_hr_walk(false, false, &n);
 			um_hr_st[3]++;
+			size = n.size + (t_kill != 0 ? size : 0);     /* the room is below at: nothing has come back yet */
 			at = room;
-			size = n.size;
 			t_kill = mach_absolute_time();
 		} else if (n.size == 0 && t_kill == 0) {
 			um_hr_st[4]++;
