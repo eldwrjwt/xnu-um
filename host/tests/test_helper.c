@@ -1,7 +1,7 @@
 /*
  * Unit test for P-MTL2 helper spawn (runtime/helper.c) and the helper-side sandbox (runtime/sandbox.c):
  * spawns test-helper-probe (next to this binary) with a small "guest RAM" memfd as fd 4, sends it {irq, doorbell}
- * eventfds over the control socket (the metald CONFIG pattern) and collects its in-sandbox checks.
+ * eventfds over the control socket (a CONFIG message) and collects its in-sandbox checks.
  * Needs user namespaces (docker: --security-opt seccomp=unconfined); XNU_UM_TEST_REQUIRE_NS=0 tolerates their absence.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

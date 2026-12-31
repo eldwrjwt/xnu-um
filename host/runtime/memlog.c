@@ -1,8 +1,8 @@
 /*
  * xnu-um host: per-memfd memory logger (P-ML1). The container's shmem is mostly ours and comes in a few big pieces:
  * the guest RAM memfd (with the slide window past the RAM at offset = RAM size), the GPU window memfd, small
- * runtime memfds (SKAS stub code, mailboxes, metald irq page) and the helpers' own memfds (lavapipe backs every
- * VkDeviceMemory with one). An OOM kill (EXIT=137) leaves no exit report, so this samples periodically and writes one
+ * runtime memfds (SKAS stub code, mailboxes) and the helpers' own memfds. An OOM kill (EXIT=137) leaves no exit
+ * report, so this samples periodically and writes one
  * line per sample to stderr (the run log):
  *   memlog <t> s: MiB ram R slide S gpu G own O | cg shmem C anon A file F cur U max X | rest Z | <helper> shmem H anon N
  *     ram/slide/gpu/own: allocated blocks of our memfds (fstat st_blocks; slide: mincore over the slide window VA, as

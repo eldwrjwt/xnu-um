@@ -50,16 +50,9 @@
 #            1G reaches the root shell as fast as 2G and caps guest RAM at ~950 MiB; interactive/GUI work keeps 2G.
 #            The docker cap is MEM + 1024 MiB (GUI=1 AUTOLOGIN=1: + 2048, + 2560 at CPUS>=3). Start boots via tools/bootslot.sh)
 #   HOST_PIN [1] GUI=1 overlay boots compare the host files listed in the xnu-um and autologin layers' .host (name sha256,
-#            next to HOSTBIN; e.g. xnu-um-metald for UMMetal.bundle) and warn on a mismatch; strict refuses; 0 skips
-#   GPU_PAIR [off since 29 Dec 2026: macOS's own software drawing, no Metal device; the UMMetal line has ended]
-#            1: AUTOLOGIN=1 overlay boots use the autologin layer's UMMetal.bundle only with a metald listed in that
-#            layer's .gpu manifest (bundle and metald sha256, written by mkroot.sh autologin); otherwise the boot mounts
-#            the layer's -nogpu whiteout over it (no bundle). strict refuses; 0 skips; off always mounts the -nogpu
-#            whiteout (no Metal device: the software path, for A/Bs). GPU_PAIR_METALD=FILE: the
-#            metald a wrapper-script HOSTBIN uses (a wrapper is not checked otherwise). A metald not listed there but
-#            with `--compat` (metal h23+) pairs when it serves the bundle's UMTLWireVersion (Info.plist, else the
-#            manifest's `umtl X.Y` line); sha = only
-#            the listed shas
+#            next to HOSTBIN) and warn on a mismatch; strict refuses; 0 skips
+#   (GPU_PAIR is gone: an autologin layer made before 29 Dec that carries UMMetal.bundle always boots with its
+#            -nogpu whiteout over it, as GPU_PAIR=off did. macOS draws in software; there is no Metal device)
 #   GLASS    [0] AUTOLOGIN=1: 1 = macOS's default glass and blur materials. The autologin layer (mkroot.sh autologin
 #            builds from 25 Dec 00:21 on, e.g. autologin-20261225-002141) sets the user's Accessibility "Reduce
 #            transparency"; GLASS=1 mounts the layer's -glass whiteout over it, so the preference is unset. Only on
@@ -80,20 +73,7 @@
 #   XNU_UM_HOSTFS_OPSTATS=N       passed to the host unchanged (hostfs per-op statistics; see host/hostfs.c for the
 #                                 values); default unset
 #   XNU_UM_DAX_GIVEBACK=1         passed to the host: drop mappings of released DAX windows (P-DX2; off by default)
-#   XNU_UM_METALD_PSO_CAP_MB=N    passed to metald unchanged (runtime's rc9c knob; the host validates the value);
-#                                 default unset
-#   XNU_UM_METALD_PIPE_WAKE=V     passed to metald unchanged (runtime's rc9c knob; the host validates the value);
-#                                 default unset
-#   XNU_UM_METALD_JITWARM_KIB=N   passed to metald unchanged (metal's h29 JIT warm-up threshold, 0 = off; needs a
-#                                 host whose umtl_launch forwards it, rc9d+); default unset
-#   XNU_UM_METALD_DATA_MB=N       passed to the host unchanged: metald's RLIMIT_DATA in MiB (runtime's umtl_launch);
-#                                 default unset = the host's built-in 1152+64*threads (prom10+; the interim GUI
-#                                 default of 1344 was dropped 25 Dec 05:05 when prom10 went live). 0 = unset
-#   XNU_UM_METALD_MALLOC_ARENA_MAX=N  passed to the host unchanged: MALLOC_ARENA_MAX for metald (1..64, 0 = none;
-#                                 rc9d+); default unset = the host's built-in default
-#   XNU_UM_METALD_RESPAWN=0       passed to the host unchanged: 0 = don't respawn metald after it dies (P-MTL-RESTART,
-#                                 rc10+); default unset = respawn
-#   XNU_UM_METALD_KILL_AFTER_S=N, XNU_UM_SKAS_COLOC=1 (pins the vCPUs; use with SKAS_SPIN=0 SKAS_SSPIN=0), XNU_UM_PIN_VCPUS=1, XNU_UM_SKAS_ASPIN=1, XNU_UM_SKAS_ASPIN_NS=N, XNU_UM_SKAS_FAULT_SPIN=0|1 (prom17+: default 1), XNU_UM_CPU_HALTPOLL_NS=N, XNU_UM_SKAS_STATS=1, XNU_UM_SKAS_ALLOC=SEC (host memory census), XNU_UM_HOSTFS_FASTLIST=1, XNU_UM_HOSTFS_FOLD_MAX_KB=N,
+#   XNU_UM_SKAS_COLOC=1 (pins the vCPUs; use with SKAS_SPIN=0 SKAS_SSPIN=0), XNU_UM_PIN_VCPUS=1, XNU_UM_SKAS_ASPIN=1, XNU_UM_SKAS_ASPIN_NS=N, XNU_UM_SKAS_FAULT_SPIN=0|1 (prom17+: default 1), XNU_UM_CPU_HALTPOLL_NS=N, XNU_UM_SKAS_STATS=1, XNU_UM_SKAS_ALLOC=SEC (host memory census), XNU_UM_HOSTFS_FASTLIST=1, XNU_UM_HOSTFS_FOLD_MAX_KB=N,
 #   XNU_UM_SYSRW=0|1|auto         [auto, since 26 Dec: 1 with the ring engine (not coloc) and a HOSTBIN that supports it; 0 with
 #                                 a wrapper HOSTBIN]: libsystem_kernel's system calls jump to the ring instead of trapping (SIGSYS).
 #                                 Patched copies live only in host memory; anything not recognised, and a kernel without
@@ -116,8 +96,8 @@
 #            (no "." or ".." component, no "//": an export is never $K itself)
 #   K_RO=1   [0] $K is mounted read-only at /k in the guest's container (isolation: a host process cannot change the
 #            sources, kernels, layers or seeds other guests use). Read-write over it only what this boot writes: its
-#            run root (OVL: $M/ovl/<run> = upper/ work/ metalcache/; RUNROOT: that directory), SCREEN_PNG, VIEW_SOCK's
-#            directory, a caller's XNU_UM_METAL_CACHE, NET_OPTS pcap='s directory, XNU_UM_HOST_ARGS exports without
+#            run root (OVL: $M/ovl/<run> = upper/ work/; RUNROOT: that directory), SCREEN_PNG, VIEW_SOCK's
+#            directory, NET_OPTS pcap='s directory, XNU_UM_HOST_ARGS exports without
 #            ro=1, and $K/scratch/imgcache (the host's image snapshots, shared by all VMs; K_RO_IMGCACHE=ro mounts it
 #            read-only: existing snapshots are used, new ones are not made and those images map from their files).
 #            Masked (empty): $K/osk.txt unless this boot's OSK=1 uses it (then read-only, for the host's SMC only;
@@ -180,14 +160,6 @@
 #            over the warm/xnu-um versions it was made on (lean-<stamp>.base; otherwise it is left out, with a note).
 #            LEAN_LAYER=0 leaves it out. Like the other layers it is part of an upper's pinned stack: OVL_FRESH=1 to
 #            add or drop it on an existing run
-#   METAL_SEED [auto] GUI=1: the metal agent's read-only seed packs for metald. auto = $K/scratch/metal/seed/packs2 when
-#            this boot's metald reads seed packs (h11+; h10 does not), packs4 (packs3's pack + a mesa/ base with CA's uber-shader variants; llvmpipe entries match 4-CPU cpusets) when its
-#            --compat line has mesabase=1 (h24+), else none; 1 = packs2 regardless; DIR; 0 = none. The seed dir is
-#            also mounted read-only at its /k path, so the container (same uid as the owner) cannot chmod it
-#   M2V_DIR  [unset] GUI=1: the shader translator directory metald uses (XNU_UM_M2V_DIR; holds metal2vulkan +
-#            profile.json; under $K). Unset: m2v/ next to the metald, as the host resolves it. For a translator the
-#            shared host/build has not been given yet, e.g. M2V_DIR=$K/scratch/metal/m2v-stitch (dev33 needs --link)
-#            A GPU boot with neither is refused (metald would refuse every render pipeline); NO_M2V=1 allows it
 #   HOST_CORE [0] 1: allow host core dumps of the xnu-um processes (docker --ulimit core); 0 = core=1 (with a pipe
 #            core_pattern only 1 stops a dump; 0 still pipes it), because a dump reads every page of the shared memory windows and OOM-kills the container at its cap
 #   SLIDE_SHARE [0] 1: shared-cache slide sharing (runtime P-PERF5 b, strict: host-made pages only): boot-arg
@@ -214,13 +186,12 @@
 #            run root's ByHost file of user `user`, at every boot; needs a stable PLATFORM_UUID). 0 leaves it alone
 #   GUI=1    display stack: KC_SYS=1 (so MEM 2G), LEAN stays 1 (LEAN=0 opts out), dk=0x1001 (GUI_DK), KEXTS_ADD += IOGraphicsFamily IOSurface
 #            AppleGraphicsDeviceControl AppleGPUWrangler, KEXT_BUNDLES += every published $R/build/kexts/UM*.kext
-#            (tools/kext-publish.sh; UMPlatform, UMDisplay and UMHID must exist, then the rest by name, e.g. UMGPU; each
+#            (tools/kext-publish.sh; UMPlatform, UMDisplay and UMHID must exist, then the rest by name; each
 #            resolved once at start). Not the ones another switch owns: UMNet (NET=1), UMSMC (OSK=1).
 #            GUI_KEXT_DIR=DIR (a directory under $K) [$R/build/kexts]: take the GUI UM*.kext bundles from DIR instead,
 #            e.g. a private UMDisplay/UMHID while build/kexts stays frozen for an A/B. UMNet and UMSMC keep their own.
-#            GUI_KEXTS_SKIP="UMx UMy" leaves more out. An explicit KC_SYS wins. IOSurface is always in KEXTS_ADD
-#            (UMGPU links against it). With UMGPU loaded the host gets `--gpu device=$GPU_DEVICE` [llvmpipe: lavapipe in
-#            xnu-um-dev; GPU agent], without it `--gpu off=1` (no idle Vulkan device).
+#            GUI_KEXTS_SKIP="UMx UMy" leaves more out. An explicit KC_SYS wins. IOSurface is always in KEXTS_ADD.
+#            The host gets `--gpu off=1` (a host built before the tidy-up still has the gpu0 backend: no idle Vulkan device).
 #            GUI_DK [0x1001] boot-arg dk= (kIODKEnable|kIODKDisableDextLaunch): no DriverKit dext is launched. The only
 #            dext that matches here, IOUserDockChannelSerial (DockChannel serial: hardware this VM lacks), hangs in about
 #            2 of 3 boots without checking in, and IOKit then stays busy 120 s while WindowServer waits for quiet (GPU
@@ -253,7 +224,7 @@
 #   SETUP_DONE [1] seed the empty private/var/db/.AppleSetupDone and .AppleDiagnosticsSetupDone into a run that
 #            lacks them (Setup Assistant finished; otherwise WindowServer runs in MacBuddy mode, no loginwindow)
 #   XNU_UM_NAT_MB  size in MiB of the sparse window for native anonymous memory [the host's default: guest RAM size]
-#   KEXT_PIN="UMGPU=<sha> UMHID=<sha>"  the boot is refused unless each named kext of ours is loaded with that sha256
+#   KEXT_PIN="UMDisplay=<sha> UMHID=<sha>"  the boot is refused unless each named kext of ours is loaded with that sha256
 #            (12 or more hex digits, of Info.plist + executable: the suffix kext-publish.sh gives). Every boot log starts
 #            with "run-macos: id ..." lines: sha256 of the kernel, the host (and what a wrapper execs) and each such kext
 #   KEXT_BUNDLES="a.kext b.kext"  our own kexts (host paths under $K, e.g. drivers/UMNet/.../UMNet.kext), each as
@@ -343,7 +314,6 @@
 #                                 it. A kernel or mount_hostfs without P-H5 leaves it unused. DSLOCAL=0 (or DATA=0) leaves it out
 #   XNU_UM_DUMP_ON_TERM=1         dump guest state when `timeout` terminates the run.
 #   --cap-add SYS_PTRACE --security-opt seccomp=unconfined   the SKAS userspace engine uses ptrace.
-GPU_PAIR=${GPU_PAIR:-off}   # see above
 set -euo pipefail
 {   # the whole script is parsed before it runs: editing it while a boot is in progress cannot break that boot
 PREP_T0=$EPOCHREALTIME                              # prep time (printed before the guest container starts)
@@ -368,11 +338,12 @@ SHELL_BIN=${SHELL_BIN:-/bin/zsh}
 # GUI=1: the display stack (GPU agent's first light). Named GUI, not DISPLAY: X11 exports DISPLAY in many shells
 [ "${DISPLAY:-}" = 1 ] && GUI=1   # DISPLAY=1 = GUI=1; X11's DISPLAY (":0", "host:0.0") never equals "1"
 GPUO=
+case "${GPU_PAIR:-off}" in off) ;; *) echo "run-macos: GPU_PAIR is gone (the UMMetal line ended 29 Dec), ignored: GPU_PAIR=$GPU_PAIR" >&2 ;; esac
 if [ "${GUI:-0}" = 1 ]; then
 	KC_SYS=${KC_SYS:-1}
 	KEXTS_ADD="${KEXTS_ADD:+$KEXTS_ADD }com.apple.iokit.IOGraphicsFamily com.apple.iokit.IOSurface com.apple.AppleGraphicsDeviceControl com.apple.AppleGPUWrangler"
 	# every published UM*.kext (P-B4 tools/kext-publish.sh): the three the display stack needs first, then the rest
-	# by name (UMGPU, ...). UMNet and UMSMC belong to NET=1 and OSK=1
+	# by name. UMNet and UMSMC belong to NET=1 and OSK=1
 	GKD=$(realpath -e "${GUI_KEXT_DIR:-$R/build/kexts}") && [ -d "$GKD" ] ||
 		{ echo "run-macos: GUI_KEXT_DIR ${GUI_KEXT_DIR:-}: not a directory"; exit 1; }
 	case "$GKD" in "$K"/*) ;; *) echo "run-macos: GUI_KEXT_DIR must be under $K"; exit 1 ;; esac
@@ -385,15 +356,13 @@ if [ "${GUI:-0}" = 1 ]; then
 	done
 	for p in "$GKD"/UM*.kext; do
 		b=$(basename "$p" .kext)
-		case " UMPlatform UMDisplay UMHID UMNet UMSMC ${GUI_KEXTS_SKIP:-} " in *" $b "*) continue ;; esac
+		# UMGPU was removed in the tidy-up (31 Dec): a UMGPU.kext still published in $GKD is not loaded
+		case " UMPlatform UMDisplay UMHID UMNet UMSMC UMGPU ${GUI_KEXTS_SKIP:-} " in *" $b "*) continue ;; esac
 		[ -f "$p/Contents/Info.plist" ] || { echo "run-macos: GUI=1: $p has no Contents/Info.plist, skipped" >&2; continue; }
 		GK="$GK $b"
 	done
 	for b in $GK; do KEXT_BUNDLES="${KEXT_BUNDLES:+$KEXT_BUNDLES }$GKD/$b.kext"; done
-	case " $GK " in
-	*" UMGPU "*) GPUO="--gpu device=${GPU_DEVICE:-llvmpipe}" ;;
-	*) GPUO="--gpu off=1" ;;
-	esac
+	GPUO="--gpu off=1"   # hosts built before the tidy-up still have the gpu0 backend: off keeps Vulkan closed
 	echo "run-macos: GUI=1: kexts$GK; $GPUO" >&2
 fi
 # SCREEN_PNG=DIR (under $K): the display backend saves each changed frame as a PNG there (host --display png=;
@@ -503,35 +472,6 @@ if [ "$ISHELL" = 1 ]; then TMO=${TMO:-0}; elif [ -n "$USERCMD" ]; then TMO=${TMO
 LOG=
 if [ "${1:-}" = "--log" ]; then LOG=$2; shift 2; fi
 [ -n "$USERCMD" ] && [ -z "$LOG" ] && mkdir -p "$K/scratch/run-macos" && LOG=$(mktemp "$K/scratch/run-macos/cmd.XXXXXX.log")
-# metald --compat (metal, 24 Dec; h23+): one line `xnu-um-metald-compat 1 key=value...` (guest_umtl_min/max: the
-# bundle wire versions it serves, seedpack: the seed pack format). metald needs the image's libvulkan, so this runs
-# it in xnu-um-dev (no network, $K read-only, about 0.8 s) and keeps the line in $M/build/metald-compat/<sha256>.
-# Older metald has no --compat and would start its sandbox instead: only a binary with the string runs
-metald_compat() {   # FILE SHA256: print the compat line, or nothing
-	local c=$M/build/metald-compat/$2 l
-	[ -f "$c" ] && { head -n 1 "$c"; return 0; }
-	case "$1" in "$K"/*) ;; *) return 0 ;; esac
-	grep -a -q 'xnu-um-metald-compat' "$1" 2>/dev/null || return 0
-	l=$("$R/tools/drun.sh" --network=none -u "$(id -u):$(id -g)" -v "$K":/k:ro xnu-um-dev:latest \
-	    timeout 10 "/k${1#"$K"}" --compat < /dev/null 2>/dev/null | head -n 1)
-	case "$l" in "xnu-um-metald-compat 1 "*) ;; *) return 0 ;; esac
-	mkdir -p "$M/build/metald-compat" && printf '%s\n' "$l" > "$c.tmp$$" && mv "$c.tmp$$" "$c"
-	printf '%s\n' "$l"
-}
-compat_key() {   # LINE KEY: the value of KEY in a format-1 compat line
-	printf '%s\n' "$1" | awk -v k="$2" '$1 == "xnu-um-metald-compat" && $2 == "1" {
-		for (i = 3; i <= NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); exit } }'
-}
-wire_ok() {   # LINE INFO_PLIST [MANIFEST]: print why the metald serves the bundle's wire version, or nothing
-	local w lo hi   # the bundle's UMTLWireVersion, else the manifest's `umtl X.Y` (recorded for older bundles)
-	w=$(awk -F'[<>]' 'k { if ($2 == "string") print $3; exit } $2 == "key" && $3 == "UMTLWireVersion" { k = 1 }' "$2" 2>/dev/null)
-	[ -z "$w" ] && [ -n "${3:-}" ] && w=$(awk '$1 == "umtl" { print $2; exit }' "$3" 2>/dev/null)
-	lo=$(compat_key "$1" guest_umtl_min); hi=$(compat_key "$1" guest_umtl_max)
-	awk -v w="$w" -v lo="$lo" -v hi="$hi" 'function n(v, p) { if (v !~ /^[0-9]+\.[0-9]+$/) return -1
-		split(v, p, "."); return p[1] * 100000 + p[2] }
-		BEGIN { b = n(w); l = n(lo); h = n(hi)
-			if (b >= 0 && l >= 0 && h >= 0 && l <= b && b <= h) printf "compat: bundle wire %s in %s-%s\n", w, lo, hi }'
-}
 OVLW=()      # OVL=<name>: argv prefix that mounts the overlay inside the container (tools/macos-root/ovl-exec.sh)
 if [ -n "${OVL:-}" ]; then
 	# P-MR4: no run root clone. lower = $OVL_LAYER (xnu-um additions) over the pristine export $M/root, shared
@@ -637,45 +577,14 @@ if [ -n "${OVL:-}" ]; then
 				    "(usr/lib/libLaunchServicesSupport.dylib ...): GUI boots crash loginwindow; use OVL_FRESH=1" >&2
 		fi
 	fi
-	# GPU pair (coordinator, 24 Dec): the autologin layer's UMMetal.bundle is used only with a metald it was verified
-	# with (h10 refused 1949 of iconservicesagent's render pipelines with a newer bundle). $ALD.gpu (mkroot.sh
-	# autologin) lists `bundle SHA256 LABEL` (of Contents/MacOS/UMMetal) and `metald SHA256 LABEL` lines. On no match
-	# this boot mounts $ALD-nogpu above the autologin layer (a whiteout of the bundle: the desktop
-	# without our Metal device); upper and $OD/lowers are unchanged
+	# An autologin layer made before 29 Dec carries UMMetal.bundle (the UMMetal line has ended): this boot mounts
+	# its -nogpu whiteout over it (no Metal device); upper and $OD/lowers are unchanged. The lines keep their old
+	# text (judges read them)
 	MNTL=$LOWERS
-	if [ -n "$ALD" ] && [ "${GPU_PAIR:-1}" = off ] && [ -d "$ALD/Library/GPUBundles/UMMetal.bundle" ]; then
+	if [ -n "$ALD" ] && [ -d "$ALD/Library/GPUBundles/UMMetal.bundle" ]; then
 		[ -d "$ALD-nogpu" ] || { echo "run-macos: GPU_PAIR=off: there is no $ALD-nogpu (mkroot.sh autologin)"; exit 1; }
 		echo "run-macos: GPU pair: GPU_PAIR=off: this boot runs without UMMetal.bundle ($(basename "$ALD")-nogpu)" >&2
 		MNTL=${LOWERS/"/k${ALD#"$K"}:"/"/k${ALD#"$K"}-nogpu:/k${ALD#"$K"}:"}
-	elif [ -n "$ALD" ] && [ "${GPU_PAIR:-1}" != 0 ] && [ -d "$ALD/Library/GPUBundles/UMMetal.bundle" ]; then
-		HB=$HOSTBIN; case "$HB" in /*) ;; *) HB=$R/$HB ;; esac
-		GMD=${GPU_PAIR_METALD:-}
-		[ -z "$GMD" ] && [ "$(head -c 2 "$HB" 2>/dev/null)" != "#!" ] && GMD=$(dirname "$HB")/xnu-um-metald
-		if [ ! -f "$ALD.gpu" ]; then     # a layer from before the manifest (pinned uppers): unchanged, with a warning
-			echo "run-macos: GPU pair not checked: $(basename "$ALD") has no .gpu manifest (made before 24 Dec 05:55)" >&2
-		elif [ -n "$GMD" ]; then
-			GMS=$(sha256sum "$GMD" 2>/dev/null) && GMS=${GMS%% *}
-			GBS=$(sha256sum "$ALD/Library/GPUBundles/UMMetal.bundle/Contents/MacOS/UMMetal" 2>/dev/null) && GBS=${GBS%% *}
-			GL=
-			grep -q "^bundle $GBS " "$ALD.gpu" &&
-				GL=$(awk -v s="$GMS" '$1 == "metald" && $2 == s { print $3; exit }' "$ALD.gpu")
-			if [ -n "$GL" ] && [ -n "$GMS" ]; then
-				echo "run-macos: GPU pair: UMMetal.bundle ${GBS:0:12} with metald ${GMS:0:12} ($GL), as verified" >&2
-			elif [ -n "$GMS" ] && [ "${GPU_PAIR:-1}" != sha ] &&
-			    GL=$(wire_ok "$(metald_compat "$GMD" "$GMS")" "$ALD/Library/GPUBundles/UMMetal.bundle/Contents/Info.plist" "$ALD.gpu") &&
-			    [ -n "$GL" ]; then
-				echo "run-macos: GPU pair: UMMetal.bundle ${GBS:0:12} with metald ${GMS:0:12} ($GL)" >&2
-			else
-				GMSG="run-macos: GPU pair: UMMetal.bundle $(printf %.12s "$GBS") of $(basename "$ALD") is not verified with metald $(printf %.12s "${GMS:-missing}") ($GMD; $ALD.gpu)"
-				[ "${GPU_PAIR:-1}" = strict ] && { echo "$GMSG"; exit 1; }
-				[ -d "$ALD-nogpu" ] || { echo "$GMSG, and there is no $ALD-nogpu to hide it (mkroot.sh autologin)"; exit 1; }
-				echo "$GMSG: this boot runs without it ($(basename "$ALD")-nogpu)" >&2
-				echo "run-macos: WARNING: NO GPU this boot (software rendering). A reused run root keeps its old autologin layer; use OVL_FRESH=1 or GPU_PAIR=strict for GPU A/Bs" >&2
-				MNTL=${LOWERS/"/k${ALD#"$K"}:"/"/k${ALD#"$K"}-nogpu:/k${ALD#"$K"}:"}
-			fi
-		else
-			echo "run-macos: GPU pair not checked: HOSTBIN $HOSTBIN is a wrapper (GPU_PAIR_METALD=FILE names its metald)" >&2
-		fi
 	fi
 	# GLASS=1: hide the autologin layer's Reduce transparency preference ($ALD-glass, a whiteout; mkroot.sh autologin)
 	if [ -n "$ALD" ] && [ "${GLASS:-0}" = 1 ]; then
@@ -723,13 +632,12 @@ else
 	RNAME=$(basename "$RUNROOT")
 fi
 # Host pin: $LAYERD.host (written when the layer is made) lists host files next to HOSTBIN and the sha256 the layer
-# was built and checked against (UMMetal.bundle needs metald h9, runtime's 22:50 promotion: older ones misdraw the Dock
-# icons). GUI=1 overlay boots check it and warn on a mismatch (a private host build is allowed); HOST_PIN=strict
+# was built and checked against. GUI=1 overlay boots check it and warn on a mismatch (a private host build is allowed); HOST_PIN=strict
 # refuses, HOST_PIN=0 skips. A wrapper script as HOSTBIN picks its own host and is not checked
 if [ -n "${OVL:-}" ] && [ "${GUI:-0}" = 1 ] && [ "${HOST_PIN:-1}" != 0 ]; then
 	HB=$HOSTBIN; case "$HB" in /*) ;; *) HB=$R/$HB ;; esac
 	if [ "$(head -c 2 "$HB" 2>/dev/null)" != "#!" ]; then
-		for PINF in "$LAYERD.host" ${ALD:+"$ALD.host"}; do     # the autologin layer carries UMMetal.bundle (mkroot)
+		for PINF in "$LAYERD.host" ${ALD:+"$ALD.host"}; do
 			[ -f "$PINF" ] || continue
 			while read -r hn hs _; do
 				case "$hn" in ''|'#'*) continue ;; esac
@@ -947,7 +855,7 @@ case "$KERNEL" in
 "$K"/*) KERNEL=/k${KERNEL#"$K"} ;;
 /*) KMNT=(-v "$(dirname "$KERNEL")":/kimg:ro); KERNEL=/kimg/$(basename "$KERNEL") ;;
 esac
-HOSTBIN_H=$HOSTBIN   # host-side path, kept before the container rewrite below (METAL_SEED auto reads metald through it)
+HOSTBIN_H=$HOSTBIN   # host-side path, kept before the container rewrite below (the id lines read it)
 case "$HOSTBIN" in
 /k/*) ;;
 "$K"/*) HOSTBIN=/k${HOSTBIN#"$K"} ;;
@@ -1186,92 +1094,6 @@ if [ "$HOVMB" -gt 1024 ] && [ -n "${XNU_UM_JOB_MB:-}" ] && [ "$XNU_UM_JOB_MB" -l
 fi
 [ "${XNU_UM_JOB_MB:-0}" -gt "$CAPMB" ] && CAPMB=$XNU_UM_JOB_MB
 echo "run-macos: container memory cap ${CAPMB} MiB" >&2
-# METAL_SEED (GUI=1): the metal agent's read-only translation seed packs for metald (XNU_UM_METAL_SEED, one immutable
-# seed-<translator id>.m2vpack per translator; metald refuses a writable or foreign pack and never copies a hit into
-# the VM's cache). [auto] (coordinator, 24 Dec): packs2 (251 entries, 6.6 MiB) when the metald this boot runs has the
-# pack reader (h11+: its "seed-%s.m2vpack" name; metald has no version flag and the UMTL wire minor is not in the
-# binary, so the reader itself is the gate, as the bundle pairing checks the metald next to HOSTBIN or
-# GPU_PAIR_METALD); h10 has none, so auto passes nothing there. 1 = packs2; DIR = that directory; 0 = none
-MDATAMB=${XNU_UM_METALD_DATA_MB:-}   # metald RLIMIT_DATA (header: XNU_UM_METALD_DATA_MB); 0 = the host's default
-[ "$MDATAMB" = 0 ] && MDATAMB=
-MSEEDE=; MSEEDV=()
-if [ "${GUI:-0}" = 1 ]; then
-	MSD=${METAL_SEED:-auto}
-	[ "$GPU_PAIR" = off ] && [ -z "${METAL_SEED:-}" ] && MSD=0
-	if [ "$MSD" = auto ]; then
-		HB=$HOSTBIN_H; case "$HB" in /*) ;; *) HB=$R/$HB ;; esac
-		SMD=${GPU_PAIR_METALD:-}
-		[ -z "$SMD" ] && [ "$(head -c 2 "$HB" 2>/dev/null)" != "#!" ] && SMD=$(dirname "$HB")/xnu-um-metald
-		SCL=; SMS=; [ -n "$SMD" ] && [ -f "$SMD" ] && SMS=$(sha256sum "$SMD") && SCL=$(metald_compat "$SMD" "${SMS%% *}")
-		SPF=$(compat_key "$SCL" seedpack)
-		if [ -n "$SCL" ]; then   # --compat: packs2 (M2VPACK1 = format 1) only when metald reads that format
-			if [ "$SPF" = 1 ] && [ "$(compat_key "$SCL" mesabase)" = 1 ]; then MSD=$K/scratch/metal/seed/packs4
-			elif [ "$SPF" = 1 ]; then MSD=$K/scratch/metal/seed/packs2
-			else echo "run-macos: METAL_SEED auto: none (metald seedpack=${SPF:-none}, packs2 is format 1)" >&2; MSD=0; fi
-		elif [ -n "$SMD" ] && [ -f "$SMD" ] && grep -a -q 'seed-%s\.m2vpack' "$SMD"; then
-			MSD=$K/scratch/metal/seed/packs2
-		else
-			echo "run-macos: METAL_SEED auto: none (metald ${SMD:-unknown, HOSTBIN is a wrapper: GPU_PAIR_METALD=FILE} has no seed-pack reader, h11+)" >&2
-			MSD=0
-		fi
-	fi
-	case "$MSD" in
-	0) ;;
-	*) [ "$MSD" = 1 ] && MSD=$K/scratch/metal/seed/packs2
-	   MSD=$(realpath -e "$MSD" 2>/dev/null) && [ -d "$MSD" ] || { echo "run-macos: METAL_SEED $METAL_SEED: no such directory"; exit 1; }
-	   case "$MSD" in "$K"/*) ;; *) echo "run-macos: METAL_SEED must be under $K"; exit 1 ;; esac
-	   [ -w "$MSD" ] && { echo "run-macos: METAL_SEED $MSD is writable: metald takes only a read-only seed"; exit 1; }
-	   MSEEDE=XNU_UM_METAL_SEED=/k${MSD#"$K"}; echo "run-macos: METAL_SEED: $MSEEDE (mounted read-only)" >&2
-	   MSEEDV=(-v "$MSD":"/k${MSD#"$K"}":ro) ;;
-	esac
-fi
-# METAL_CACHE (GUI=1; coordinator, 24 Dec, for metal): metald's on-disk pipeline cache (XNU_UM_METAL_CACHE: the
-# pipeline-recipe prewarm and llvmpipe tier 2, so Terminal's 9 s pipeline is not rebuilt every boot). A run with its
-# own run root (RUN/OVL) gets $M/ovl/<run>/metalcache: a sibling of upper/, outside the overlay (the guest never
-# sees it), mode 0700, per VM, never seeded from or copied into the shared read-only base (METAL_SEED). OVL_FRESH=1
-# moves it aside with the run root. A caller's XNU_UM_METAL_CACHE (under $K) is kept; RUNROOT boots: unset;
-# METAL_CACHE=0: no default (the pre-24 Dec 23:10 profile, for A/B arms)
-MCACHEE=
-if [ "${GUI:-0}" = 1 ]; then
-	if [ -n "${XNU_UM_METAL_CACHE:-}" ]; then
-		MCD=$XNU_UM_METAL_CACHE
-		case "$MCD" in /k/*) ;; "$K"/*) MCD=/k${MCD#"$K"} ;; *) echo "run-macos: XNU_UM_METAL_CACHE must be under $K"; exit 1 ;; esac
-		MCACHEE=XNU_UM_METAL_CACHE=$MCD; echo "run-macos: METAL_CACHE: $MCD (caller's)" >&2
-	elif [ "${METAL_CACHE:-1}" != 0 ] && [ -n "${OVL:-}" ] && [ -z "${RUNROOT:-}" ] && [ -n "${OD:-}" ]; then
-		mkdir -p "$OD/metalcache" && chmod 0700 "$OD/metalcache" || { echo "run-macos: cannot make $OD/metalcache"; exit 1; }
-		MCACHEE=XNU_UM_METAL_CACHE=/k${OD#"$K"}/metalcache; echo "run-macos: METAL_CACHE: $OD/metalcache" >&2
-	fi
-fi
-M2VE=
-if [ -n "${M2V_DIR:-}" ]; then
-	M2VD=$(realpath -e "$M2V_DIR" 2>/dev/null) && [ -x "$M2VD/metal2vulkan" ] && [ -f "$M2VD/profile.json" ] ||
-	    { echo "run-macos: M2V_DIR $M2V_DIR: no metal2vulkan + profile.json there"; exit 1; }
-	case "$M2VD" in "$K"/*) ;; *) echo "run-macos: M2V_DIR must be under $K"; exit 1 ;; esac
-	M2VE=XNU_UM_M2V_DIR=/k${M2VD#"$K"}; echo "run-macos: M2V_DIR: $M2VE" >&2
-elif [ "${GUI:-0}" = 1 ] && [ "${GPU_PAIR:-1}" != off ] && [ "${NO_M2V:-0}" != 1 ]; then
-	# a HOSTBIN copied without its m2v/ (25 Dec: six A/B boots void); a wrapper must have or name a metald
-	HB=$HOSTBIN_H; case "$HB" in /*) ;; *) HB=$R/$HB ;; esac
-	HBD=$(dirname "$HB")
-	if [ "$(head -c 2 "$HB" 2>/dev/null)" = "#!" ] && [ -z "${GPU_PAIR_METALD:-}" ] && [ ! -f "$HBD/xnu-um-metald" ] &&
-	    ! grep -qiE 'metald' "$HB"; then     # 25 Dec: shape B's GUI boots had no Metal helper, so Metal apps crashed
-		echo "run-macos: no Metal helper: HOSTBIN $HB is a wrapper with no xnu-um-metald beside it and names none. Copy metald and m2v/ beside it, set GPU_PAIR_METALD, or NO_M2V=1 to boot without one"
-		exit 1
-	fi
-	if [ "$(head -c 2 "$HB" 2>/dev/null)" != "#!" ] && [ -f "$HBD/xnu-um-metald" ] &&
-	    ! { [ -x "$HBD/m2v/metal2vulkan" ] && [ -f "$HBD/m2v/profile.json" ]; }; then
-		echo "run-macos: no shader translator: $HBD has xnu-um-metald but no m2v/ (metal2vulkan + profile.json). Set M2V_DIR=DIR, or NO_M2V=1 to boot without one"
-		exit 1
-	fi
-	# a wrapper with its metald named (26 Dec: two A/B boots void): the translator must sit beside that metald,
-	# unless the wrapper sets XNU_UM_M2V_DIR itself
-	if [ "$(head -c 2 "$HB" 2>/dev/null)" = "#!" ] && [ -n "${GPU_PAIR_METALD:-}" ] && ! grep -q 'XNU_UM_M2V_DIR' "$HB"; then
-		GMDD=$(dirname "$(realpath -m "$GPU_PAIR_METALD")")
-		if ! { [ -x "$GMDD/m2v/metal2vulkan" ] && [ -f "$GMDD/m2v/profile.json" ]; }; then
-			echo "run-macos: no shader translator: GPU_PAIR_METALD names $GMDD, which has no m2v/ (metal2vulkan + profile.json). Set M2V_DIR=DIR, or NO_M2V=1 to boot without one"
-			exit 1
-		fi
-	fi
-fi
 PREP_T1=$EPOCHREALTIME
 echo "run-macos: prep $(awk -v a="$PREP_T0" -v b="$PREP_T1" 'BEGIN{printf "%.2f", b-a}') s" >&2
 # RLIMIT_CORE 1 unless HOST_CORE=1 (1, not 0: for a pipe core_pattern the kernel skips the dump only at 1, and 0
@@ -1307,9 +1129,6 @@ if [ "${K_RO:-0}" = 1 ]; then
 	fi
 	[ -n "${SPD:-}" ] && krw "$SPD"
 	[ -n "${VD:-}" ] && { mkdir -p "$VD"; krw "$VD"; }
-	if [ -n "${XNU_UM_METAL_CACHE:-}" ] && [ -n "$MCACHEE" ]; then
-		MCH=$K${MCACHEE#XNU_UM_METAL_CACHE=/k}; mkdir -p -m 0700 "$MCH" && krw "$MCH"
-	fi
 	case ",${NET_OPTS:-}," in *,pcap=/k/*)
 		PCP=${NET_OPTS#*pcap=/k/}; PCP=$K/${PCP%%,*}; krw "$(dirname "$PCP")" ;;
 	esac
@@ -1340,10 +1159,10 @@ run() {
 	case " ${DXA[*]:-} " in *" --network=none "*) cnet= ;; esac    # the options file already says it
 	docker run --rm $cnet --memory=${CAPMB}m --memory-swap=${CAPMB}m --ulimit nice=20:20 --ulimit nofile=262144:262144 --ulimit core=$COREUL $CSA "${DXA[@]}" --name "${CNAME:-xnu-um-run-$RNAME-$$}" "${DI[@]}" -u "$(id -u):$(id -g)" \
 	    -e HOME=/tmp -e XNU_UM_DUMP_ON_TERM=1 -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" \
-	    ${MSEEDE:+-e "$MSEEDE"} ${M2VE:+-e "$M2VE"} ${MCACHEE:+-e "$MCACHEE"} ${SLSE:+-e "$SLSE"} ${XNU_UM_HOSTFS_TRACE_SEALED:+-e XNU_UM_HOSTFS_TRACE_SEALED=1} ${XNU_UM_HOSTFS_TRACE_ERR:+-e XNU_UM_HOSTFS_TRACE_ERR=$XNU_UM_HOSTFS_TRACE_ERR} ${XNU_UM_HOSTFS_OPSTATS:+-e XNU_UM_HOSTFS_OPSTATS=$XNU_UM_HOSTFS_OPSTATS} ${XNU_UM_DAX_GIVEBACK:+-e XNU_UM_DAX_GIVEBACK=$XNU_UM_DAX_GIVEBACK} ${XNU_UM_METALD_PSO_CAP_MB:+-e XNU_UM_METALD_PSO_CAP_MB=$XNU_UM_METALD_PSO_CAP_MB} ${XNU_UM_METALD_PIPE_WAKE:+-e XNU_UM_METALD_PIPE_WAKE=$XNU_UM_METALD_PIPE_WAKE} ${XNU_UM_METALD_JITWARM_KIB:+-e XNU_UM_METALD_JITWARM_KIB=$XNU_UM_METALD_JITWARM_KIB} ${MDATAMB:+-e XNU_UM_METALD_DATA_MB=$MDATAMB} ${XNU_UM_METALD_MALLOC_ARENA_MAX:+-e XNU_UM_METALD_MALLOC_ARENA_MAX=$XNU_UM_METALD_MALLOC_ARENA_MAX} ${XNU_UM_METALD_RESPAWN:+-e XNU_UM_METALD_RESPAWN=$XNU_UM_METALD_RESPAWN} \
-	    ${XNU_UM_METALD_KILL_AFTER_S:+-e XNU_UM_METALD_KILL_AFTER_S=$XNU_UM_METALD_KILL_AFTER_S} ${XNU_UM_SKAS_COLOC:+-e XNU_UM_SKAS_COLOC=$XNU_UM_SKAS_COLOC} ${XNU_UM_PIN_VCPUS:+-e XNU_UM_PIN_VCPUS=$XNU_UM_PIN_VCPUS} ${XNU_UM_SKAS_ASPIN:+-e XNU_UM_SKAS_ASPIN=$XNU_UM_SKAS_ASPIN} ${XNU_UM_SKAS_FAULT_SPIN:+-e XNU_UM_SKAS_FAULT_SPIN=$XNU_UM_SKAS_FAULT_SPIN} ${XNU_UM_SKAS_ASPIN_NS:+-e XNU_UM_SKAS_ASPIN_NS=$XNU_UM_SKAS_ASPIN_NS} ${XNU_UM_CPU_HALTPOLL_NS:+-e XNU_UM_CPU_HALTPOLL_NS=$XNU_UM_CPU_HALTPOLL_NS} ${XNU_UM_SKAS_STATS:+-e XNU_UM_SKAS_STATS=$XNU_UM_SKAS_STATS} ${XNU_UM_SKAS_ALLOC:+-e XNU_UM_SKAS_ALLOC=$XNU_UM_SKAS_ALLOC} ${XNU_UM_HOSTFS_FASTLIST:+-e XNU_UM_HOSTFS_FASTLIST=$XNU_UM_HOSTFS_FASTLIST} ${XNU_UM_HOSTFS_FOLD_MAX_KB:+-e XNU_UM_HOSTFS_FOLD_MAX_KB=$XNU_UM_HOSTFS_FOLD_MAX_KB} ${XNU_UM_AS_DEFER:+-e XNU_UM_AS_DEFER=$XNU_UM_AS_DEFER} ${XNU_UM_NAT_MB:+-e XNU_UM_NAT_MB=$XNU_UM_NAT_MB} \
+	    ${SLSE:+-e "$SLSE"} ${XNU_UM_HOSTFS_TRACE_SEALED:+-e XNU_UM_HOSTFS_TRACE_SEALED=1} ${XNU_UM_HOSTFS_TRACE_ERR:+-e XNU_UM_HOSTFS_TRACE_ERR=$XNU_UM_HOSTFS_TRACE_ERR} ${XNU_UM_HOSTFS_OPSTATS:+-e XNU_UM_HOSTFS_OPSTATS=$XNU_UM_HOSTFS_OPSTATS} ${XNU_UM_DAX_GIVEBACK:+-e XNU_UM_DAX_GIVEBACK=$XNU_UM_DAX_GIVEBACK} \
+	    ${XNU_UM_SKAS_COLOC:+-e XNU_UM_SKAS_COLOC=$XNU_UM_SKAS_COLOC} ${XNU_UM_PIN_VCPUS:+-e XNU_UM_PIN_VCPUS=$XNU_UM_PIN_VCPUS} ${XNU_UM_SKAS_ASPIN:+-e XNU_UM_SKAS_ASPIN=$XNU_UM_SKAS_ASPIN} ${XNU_UM_SKAS_FAULT_SPIN:+-e XNU_UM_SKAS_FAULT_SPIN=$XNU_UM_SKAS_FAULT_SPIN} ${XNU_UM_SKAS_ASPIN_NS:+-e XNU_UM_SKAS_ASPIN_NS=$XNU_UM_SKAS_ASPIN_NS} ${XNU_UM_CPU_HALTPOLL_NS:+-e XNU_UM_CPU_HALTPOLL_NS=$XNU_UM_CPU_HALTPOLL_NS} ${XNU_UM_SKAS_STATS:+-e XNU_UM_SKAS_STATS=$XNU_UM_SKAS_STATS} ${XNU_UM_SKAS_ALLOC:+-e XNU_UM_SKAS_ALLOC=$XNU_UM_SKAS_ALLOC} ${XNU_UM_HOSTFS_FASTLIST:+-e XNU_UM_HOSTFS_FASTLIST=$XNU_UM_HOSTFS_FASTLIST} ${XNU_UM_HOSTFS_FOLD_MAX_KB:+-e XNU_UM_HOSTFS_FOLD_MAX_KB=$XNU_UM_HOSTFS_FOLD_MAX_KB} ${XNU_UM_AS_DEFER:+-e XNU_UM_AS_DEFER=$XNU_UM_AS_DEFER} ${XNU_UM_NAT_MB:+-e XNU_UM_NAT_MB=$XNU_UM_NAT_MB} \
 	    --cap-add SYS_PTRACE --security-opt seccomp=unconfined \
-	    "${KV[@]}" "${MSEEDV[@]}" "${KMNT[@]}" "${SLV[@]}" -w /k/xnu-um xnu-um-dev:latest "${OVLW[@]}" sh -c "$HCMD"
+	    "${KV[@]}" "${KMNT[@]}" "${SLV[@]}" -w /k/xnu-um xnu-um-dev:latest "${OVLW[@]}" sh -c "$HCMD"
 }
 bootid() {
 	local f t

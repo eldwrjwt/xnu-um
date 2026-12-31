@@ -17,7 +17,7 @@
 #     (perf cpu-clock + per-thread CPU) during each `perfbench loop OP SECS` in BENCH_CMD
 # Env: N, MODE [ring|ptrace], PROFILE [full|net|prof], MEM [1G], CPUS [2], T1/T2 [30 120], KERNEL, HOSTBIN, EXTRA_ENV
 #   MEMMON=1 [MEMMON_EVERY 15] [MEMMON_KDETAIL=1: + kernel-process anon by mapping class]: tools/bench/memmon.py samples the container's host memory (cgroup anon/shmem, per
-#   process kind: kernel / stubs / metald, threads, fds, maps) periodically and on guest "@@PERF memmark L" lines
+#   process kind: kernel / stubs / other, threads, fds, maps) periodically and on guest "@@PERF memmark L" lines
 # ("K=V ..." passed to run-macos), BOOTARGS (extra boot-args), BENCH_CNAME_PREFIX [xnu-um-perf] (boot container name prefix; other agents set their own).
 set -euo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd); K=$(dirname "$R"); S=$K/scratch/perf; M=${M:-$K/macos26}
