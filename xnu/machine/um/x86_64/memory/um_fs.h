@@ -1,0 +1,59 @@
+/*
+ * um_fs.h - mappings of unsigned UMHostFS files belong to Linux. In-process address spaces only. Three kinds, each with its own boot-arg, all
+ * off by default:
+ *   um_fs=1       shared mappings that can be written (F: the entry maps the vnode's own object)
+ *   um_fs_ro=1    shared mappings, and private ones without the right to write, read-only (D: the entry maps the file through the DAX window; or F)
+ *   um_fs_priv=1  private mappings with the right to write (P): a host-owned object (um_hosted.c) whose untouched pages are the file's
+ *
+ * A file is off (as always) or on: Linux maps the file itself into the programs, and XNU's own object of it (F) holds no page. XNU asking for a page
+ * of F (VNOP_PAGEIN, VNOP_STRATEGY read) turns the file off first: every shared mapping goes, and that is waited for, before the page is filled. So
+ * a page is never in both places. The DAX window stays under all this: it shows the same page cache of the host as the mappings do, so it may
+ * be used beside them: by processes outside the in-process mode, by the kernel, and by everybody whenever a file is off.
+ * Never on: a file with a signature, one that is or may be a Mach-O file, one that anybody mapped for execution. Can't tell: off.
+ * A private mapping does not go off with the file: it is taken back (its changed pages go to its object) when the file may never be on again, or
+ * gets shorter.
+ *
+ * Locks: map entry, then the file's fs lock (sleeps), then object, um_nreg_lock, pmap lock. Under the fs lock nothing waits for a map or entry
+ * lock, a busy page or n_rwlock (that one is only tried). Going on and going off wait (page writes; unmaps) with no lock of um_fs held:
+ * the states OPENING and CLOSING keep everybody else out.
+ * SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+#ifndef UM_FS_H
+#define UM_FS_H
+#include <stdbool.h>
+#include <mach/mach_types.h>
+#include <vm/pmap.h>
+
+/* um_fs_map.c: the entry at va, when it maps a file */
+enum um_fs_kind {
+	UM_FE_BUSY = -2,        /* um_fs_look without waiting: somebody has the entry locked */
+	UM_FE_NONE = 0,
+	UM_FE_FILE,             /* the vnode's own object */
+	UM_FE_DAX,              /* the file's object in the DAX window, shared, or private and without the right to write */
+	UM_FE_PRIV,             /* private with the right to write, through copies of the DAX window's object */
+};
+struct um_fs_ent {
+	enum um_fs_kind kind;
+	uint64_t        start, end, off;        /* off: file offset of start */
+	vm_object_t     object;                 /* good while the entry is locked; only to compare otherwise */
+	struct vnode   *vp;
+	uint32_t        vid;
+	vm_prot_t       prot, maxprot;
+	int             alias;
+	bool            plain;                  /* no wiring, superpage or other speciality; F: and no copy to come */
+	bool            fresh;                  /* PRIV: no page of its own yet, and not host-owned */
+};
+/*
+ * What the entry says, read with the entry locked shared; no lock is left. -1: no entry, UM_FE_BUSY (only with wait false), else its kind, UM_FE_NONE:
+ * other memory (e->end is valid). For a kind above UM_FE_NONE e->vp comes with a hold: the caller ends it with vnode_drop, on every way out. wait: for
+ * who holds no range lock, and no lock that stock's vm_fault could not be called with.
+ */
+int um_fs_look(vm_map_t map, uint64_t va, struct um_fs_ent *e, bool wait);
+/* fn with the entry locked shared and e as it is under that lock; what fn returns, or 0 when it is not such an entry (any more) */
+int um_fs_locked(vm_map_t map, uint64_t va, int (*fn)(void *ctx, vm_map_t map, const struct um_fs_ent *e), void *ctx);
+/* the same with the entry locked exclusive, for a private one: stock has made its own object for it (copy on write resolved). [start, end): the whole entry */
+int um_fs_locked_ex(vm_map_t map, uint64_t start, uint64_t end, int (*fn)(void *ctx, vm_map_t map, const struct um_fs_ent *e), void *ctx);
+/* um_dax.c: some pager of the DAX window for vp is mapped; the file of such a pager */
+bool um_dax_vp_mapped(struct vnode *vp);
+struct vnode *um_dax_pager_file(memory_object_t mo, uint32_t *vid);
+#endif

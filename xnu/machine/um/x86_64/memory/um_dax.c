@@ -69,6 +69,7 @@
 #include <pexpert/pexpert.h>
 #include <libkern/OSAtomic.h>
 #include "um_private.h"
+#include "um_fs.h"
 extern boolean_t ubc_is_mapped_writable(const struct vnode *);
 typedef struct vnode *vnode_t;          /* bsd/sys/kernel_types.h (not visible to osfmk code) */
 
@@ -1581,6 +1582,35 @@ um_dax_note_writer(struct vnode *vp)
 		}
 	}
 	lck_mtx_unlock(&um_dax_reg_lock);
+}
+
+/*
+ * The file behind a pager of the window, with no lock: good while the caller keeps an object of it mapped. NULL: another pager, or a mapping that got no
+ * usecount of the vnode (um_dax_st_map_novref), which then may be gone. vref_vp is set only once that usecount is held, and cleared at the last unmap.
+ */
+struct vnode *
+um_dax_pager_file(memory_object_t mo, uint32_t *vid)
+{
+	const um_dax_pager_t p = um_dax_lookup_pager(mo);
+
+	*vid = p != NULL ? p->vid : 0;
+	return p != NULL ? os_atomic_load(&p->vref_vp, relaxed) : NULL;
+}
+
+bool
+um_dax_vp_mapped(struct vnode *vp)
+{
+	bool mapped = false;
+
+	if (!um_dax_on) {
+		return false;
+	}
+	lck_mtx_lock(&um_dax_reg_lock);
+	for (um_dax_pager_t p = um_dax_reg[um_dax_bucket(vp)]; p != NULL && !mapped; p = p->next) {
+		mapped = p->vp == vp && os_atomic_load(&p->is_mapped, relaxed);
+	}
+	lck_mtx_unlock(&um_dax_reg_lock);
+	return mapped;
 }
 
 /* mmap(2) and exec map_segment: read-only or private mappings of a UMHostFS file use the DAX pager */
