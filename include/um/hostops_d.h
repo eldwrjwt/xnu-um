@@ -1,5 +1,5 @@
 /*
- * xnu-um: shape D host ops at a fixed table offset (P-D1 PROPOSAL, scratch nthreads; see scratch/nthreads/DESIGN-D.md).
+ * xnu-um: shape D host ops at a fixed table offset (prototype, off by default).
  *
  * Shared by host and kernel. The P-D1 ops no longer follow the last slot of struct um_hostops: that slot moves every
  * time an op is appended to the shared table (nat_swap_state, 1402d7cc, took uevq_open's old slot). They start at

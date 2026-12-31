@@ -1,5 +1,5 @@
 /*
- * xnu-um: shape B stage B1 host interface additions (P-SB1, landed; DESIGN-B.md 4.2, 5.1, 6.4).
+ * xnu-um: shape B stage B1 host interface additions.
  *
  * The B0 part (P-SB0) is in include/um/hostops.h since k122y7: struct um_slot_ops (size .. set_slot_entry), the
  * um_boot_ext fields nslots / allow_cpus / slot_ops, UM_SLOT_NOWAIT / NONE / KIND_TIMER, UM_HOSTOPS_SLOTS. This file
@@ -27,7 +27,7 @@
 #error "hostops_b.h: include/um/hostops.h has no P-SB0 slot interface (k122y7 and later have it)"
 #endif
 
-#define UM_SLOT_LOCKED  2u           /* B1 (DESIGN-B 4.2 rule 4): the caller holds a kernel mutex / rw lock /
+#define UM_SLOT_LOCKED  2u           /* B1: the caller holds a kernel mutex / rw lock /
                                         turnstile inheritance or is a kernel_task thread: it may take one of the
                                         last UM_SLOT_RESERVE slots, and waits in the reserved class */
 #define UM_SLOT_RESERVE 2u           /* reserved slots when nslots - ncpus > UM_SLOT_RESERVE, else none */
@@ -53,10 +53,10 @@ struct um_slot_ops_b1 {
 	void     (*slot_release)(uint32_t slot); /* [SPIN] */
 	void     (*set_slot_entry)(void (*entry)(uint32_t slot, uint32_t kind)); /* [BOOT] */
 	/* B1 (present when size covers it): give the host CPU away once (sched_yield). XNU's spin loops call it after
-	   spinning 5 us so that a lock holder Linux preempted gets to run (DESIGN-B 5.1, stage 1a of the adaptive locks;
+	   spinning 5 us so that a lock holder Linux preempted gets to run (stage 1a of the adaptive locks;
 	   the futex parking table is stage 1b). */
 	void     (*host_yield)(void); /* [SPIN] */
-	/* B1 kernel halves (DESIGN-B 6.4; present when size covers kb_futex_wake). kb_thread_create starts a host thread
+	/* B1 kernel halves (present when size covers kb_futex_wake). kb_thread_create starts a host thread
 	   that is not a vCPU and holds no slot, with an alternate signal stack and a hostops host stack, named "um-kb",
 	   and calls fn(arg) on it; the thread ends when fn returns. 0 = started, else an errno. The kernel half claims a
 	   slot itself (slot_claim) before it runs kernel code, and releases it before it parks. */
@@ -66,18 +66,18 @@ struct um_slot_ops_b1 {
 	int      (*kb_futex_wait)(volatile uint32_t *word, uint32_t val, uint64_t deadline_ns); /* [SLEEP, no slot] */
 	/* Wake up to n threads parked on word (the caller changes *word first). Callable from any thread. */
 	void     (*kb_futex_wake)(volatile uint32_t *word, uint32_t n); /* [SPIN] */
-	/* B2 user halves (DESIGN-B 12.3; present when size covers uthread_run_b): uthread_run for a caller that is a
+	/* B2 user halves (present when size covers uthread_run_b): uthread_run for a caller that is a
 	   kernel half holding no slot (not a vCPU): no vCPU spin while the stub runs (futex wait at once: the half has
 	   nothing else to run and a spin would burn the CPU its stub needs), no per-vCPU kick / cur (only the per-thread
 	   uthread_kick reaches it). flags: 0 (reserved). Same return values and events as uthread_run. */
 	int64_t  (*uthread_run_b)(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev, uint32_t flags); /* [SLEEP] */
-	/* native step 1 (DESIGN-B 14.8, nthreads PROTOTYPE; present when size covers slot_reclaim): keep = the caller's
+	/* native step 1 (prototype; present when size covers slot_reclaim): keep = the caller's
 	   slot goes USER(caller) instead of FREE (any claimer that finds no FREE slot may take it); reclaim = take it
 	   back: 1 = still the caller's (no claim), 0 = taken (claim normally). Every keep is followed by one reclaim
 	   before the caller's next slot op. */
 	void     (*slot_keep)(uint32_t slot); /* [SPIN] */
 	int      (*slot_reclaim)(uint32_t slot); /* [SPIN] */
-	/* inproc (scratch prototype; NULL unless the host runs with XNU_UM_INPROC=1). ip_as_create: an address space whose
+	/* inproc (prototype; NULL unless the host runs with XNU_UM_INPROC=1). ip_as_create: an address space whose
 	   process has the kernel and the host mapped; its uthreads run only on halves made by kb_thread_create_as with
 	   the same as (uthread_run_b then enters user code by a stack switch). Destroy, map, batch: as any other. */
 	int64_t  (*ip_as_create)(um_as_t *out); /* [SLEEP] */
@@ -85,7 +85,7 @@ struct um_slot_ops_b1 {
 	/* inproc: kmem_unmap of an address range that kernel code will not use again before it is mapped anew (its owner freed
 	   it): other processes drop it later. Not for page-out or protection changes */
 	int64_t (*ip_kmem_unmap_lazy)(void *va, uint64_t size); /* [SPIN] */
-	/* A2 (DESIGN-B 14.13, nthreads PROTOTYPE; present when size covers uthread_cpu_ns): the on-CPU ns the host thread
+	/* A2 (prototype; present when size covers uthread_cpu_ns): the on-CPU ns the host thread
 	   that runs t (its stub thread) has used so far, monotonic; UINT64_MAX = not available (N:M ring uthread, /proc
 	   not readable). About 1.5 us (pread of /proc/PID/task/TID/schedstat on an fd the host opens at the first call
 	   and closes at uthread_destroy: one fd per uthread asked): call it at most every ms per thread. Only from the
@@ -98,7 +98,7 @@ struct um_slot_ops_b1 {
 	/* inproc: waits until no other process can still use an old mapping of [va, va + size), which the caller is about to
 	   map: before the pmap lock, so that kmem_map_phys under the lock finds nothing to wait for. May sleep */
 	void (*ip_kmem_map_wait)(uint64_t va, uint64_t size); /* [SLEEP] */
-	/* host-owned private memory (scratch prototype, inproc ho/DESIGN.md): an as_batch map op whose pa is at or above UM_HOSTED_PA maps
+	/* host-owned private memory (prototype): an as_batch map op whose pa is at or above UM_HOSTED_PA maps
 	   private anonymous memory of the process of as. hosted_take moves [va, va + size), one such mapping or part of one, out of
 	   the user's reach and copies every page that is not all zero to the guest page pa[i]; bit i of *present: copied. At most
 	   UM_HOSTED_TAKE pages. Any caller; the process's own helper does it when the caller is another one. The caller has sent all
@@ -164,7 +164,7 @@ struct um_slot_ops_b1 {
 	   (never written, or given up) are unmapped; bit i of *bits: page i stays. The program cannot write between the look and the unmap: it
 	   has no access meanwhile, and a fault it takes for that waits in the caller's locks. 0 or a negative errno: nothing changed */
 	int64_t (*hosted_fold)(um_as_t as, uint64_t va, uint64_t size, uint32_t prot, uint64_t *bits); /* [SLEEP] */
-	/* Linux-owned file mappings (scratch prototype, shimstudy DESIGN 23, 25): an as_batch map op whose pa has UM_FS_PA set maps the file of a
+	/* Linux-owned file mappings (prototype): an as_batch map op whose pa has UM_FS_PA set maps the file of a
 	   slot, never executable: UM_FS_PA | slot << UM_FS_SLOT_SHIFT | file offset, MAP_SHARED; with UM_FS_PRIV too: MAP_PRIVATE, the program's own
 	   copy on write. Only in-process address spaces. A mapping does not need the slot once it is made.
 	   fs_open: a slot with an fd of its own on f. write: open for writing too, so an overlay file is copied up here; *copied: 1 if it was. The
