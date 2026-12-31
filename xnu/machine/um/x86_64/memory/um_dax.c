@@ -442,7 +442,6 @@ struct um_dax_pager {
 	struct um_dax_pager *next;          /* registry hash chain */
 };
 typedef struct um_dax_pager *um_dax_pager_t;
-static TUNABLE(bool, um_dax_grow, "um_dax_grow", true);         /* 0: before the fix, for diagnosis only */
 static void um_dax_tails_release(struct um_dax_tail *t, uint32_t n);
 
 /*
@@ -868,7 +867,7 @@ static int
 um_dax_file_size(struct vnode *vp, uint64_t known, um_hfd_t *hfd, uint64_t *size, uint32_t *mutated)
 {
 	*mutated = 0;
-	return um_dax_grow && umhfs_dax_size != NULL ? umhfs_dax_size(vp, known, hfd, size, mutated) : umhfs_dax_info(vp, hfd, size);
+	return umhfs_dax_size != NULL ? umhfs_dax_size(vp, known, hfd, size, mutated) : umhfs_dax_info(vp, hfd, size);
 }
 
 static bool
@@ -876,7 +875,7 @@ um_dax_may_follow(um_dax_pager_t p, struct vnode *vp)
 {
 	uint32_t m;
 
-	if (!um_dax_grow || p->detached || p->sc || p->had_blobs || p->vp != vp || ubc_get_cs_blobs(vp) != NULL || p->eof < sizeof(m)) {
+	if (p->detached || p->sc || p->had_blobs || p->vp != vp || ubc_get_cs_blobs(vp) != NULL || p->eof < sizeof(m)) {
 		return false;
 	}
 	m = *(volatile const uint32_t *)um_phystokv(p->pa);
@@ -1009,7 +1008,7 @@ um_dax_pager_data_request(memory_object_t mo, memory_object_offset_t offset, mem
 	if (object == VM_OBJECT_NULL) {
 		return KERN_FAILURE;
 	}
-	if (um_dax_grow && offset >= round_page_64(os_atomic_load(&p->eof, relaxed)) && vp != NULL &&
+	if (offset >= round_page_64(os_atomic_load(&p->eof, relaxed)) && vp != NULL &&
 	    vnode_getwithvid(vp, p->vid) == 0) {
 		have_vp = true;
 		if (!um_dax_follow(p, vp, offset, fault_info != NULL ? (int)((vm_object_fault_info_t)fault_info)->interruptible : THREAD_UNINT)) {
@@ -1244,7 +1243,7 @@ um_dax_pager_create(struct vnode *vp, um_hfd_t hfd, uint64_t fsize, bool inode_o
 {
 	/* an extent takes whole window slots anyway: without a signature map all of them, so that the file can grow in place */
 	const uint64_t pages = round_page_64(fsize), slots = (fsize + UM_DAX_SLOT - 1) & ~(UM_DAX_SLOT - 1);
-	const uint64_t size = um_dax_grow && ubc_get_cs_blobs(vp) == NULL ? slots : pages;
+	const uint64_t size = ubc_get_cs_blobs(vp) == NULL ? slots : pages;
 	uint64_t pa = 0;
 	memory_object_control_t control;
 	vm_object_t object;
@@ -1264,7 +1263,7 @@ um_dax_pager_create(struct vnode *vp, um_hfd_t hfd, uint64_t fsize, bool inode_o
 		return NULL;
 	}
 	/* a signed vnode: an older unsigned pager of the file leaves the registry (or, if it got a signature, is used) */
-	if (um_dax_grow && size == pages && pages != slots &&
+	if (size == pages && pages != slots &&
 	    (!um_dax_alias_other(vp, hfd, slots, aliasp) || *aliasp != NULL)) {
 		(void)um_dax_unmap_op(pa, size);
 		return NULL;
@@ -1398,7 +1397,7 @@ again:
 		}
 	}
 	old = NULL;
-	if (um_dax_grow && p == NULL && !n->inode_ok && umhfs_dax_size != NULL &&
+	if (p == NULL && !n->inode_ok && umhfs_dax_size != NULL &&
 	    um_dax_file_size(vp, UINT64_MAX, &hfd, &fsize, &mutated) == 0 && mutated != 0) {
 		/* the file's first change came while we made the extent, and its zap did not find our pager: once more */
 		lck_mtx_unlock(&um_dax_reg_lock);
@@ -1618,9 +1617,9 @@ um_dax_zap(vnode_t vp, off_t start, off_t end)
 			oldused = p->used;
 			p->used = 0;
 		}
-		p->eof = um_dax_grow ? MIN(fsize, p->fend) : fsize;     /* the rest with the next fault or mapping (um_dax_grow_locked) */
+		p->eof = MIN(fsize, p->fend);     /* the rest with the next fault or mapping (um_dax_grow_locked) */
 		p->inode_ok = newpa != 0;
-		if (newpa == 0 && um_dax_grow) {
+		if (newpa == 0) {
 			p->fend = 0;            /* the extent may be the old inode: no fault and no mapping moves eof up again */
 		}
 		e = MAX(e, um_dax_cover(p));
