@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent. Info.plist of UMIOMFB.kext (drivers/UMDisplay/iomfb/build.sh).
+     The service starts only with the boot-arg um_iomfb=1 (UMMobileFramebuffer::start). -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleExecutable</key>
+	<string>UMIOMFB</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.xnu-um.UMIOMFB</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>UMIOMFB</string>
+	<key>CFBundlePackageType</key>
+	<string>KEXT</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>MacOSX</string>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>1.0.0</string>
+	<key>OSBundleCompatibleVersion</key>
+	<string>1.0.0</string>
+	<key>OSBundleRequired</key>
+	<string>Root</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>UMMobileFramebuffer</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>org.xnu-um.UMIOMFB</string>
+			<key>IOClass</key>
+			<string>UMMobileFramebuffer</string>
+			<key>IOMatchCategory</key>
+			<string>UMMobileFramebuffer</string>
+			<key>IOProbeScore</key>
+			<integer>1000</integer>
+			<key>IOProviderClass</key>
+			<string>IOResources</string>
+			<key>IOResourceMatch</key>
+			<string>IOKit</string>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.iokit.IOSurface</key>
+		<string>1.0</string>
+		<key>com.apple.kpi.bsd</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.iokit</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.libkern</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.mach</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.unsupported</key>
+		<string>19.0</string>
+	</dict>
+</dict>
+</plist>
