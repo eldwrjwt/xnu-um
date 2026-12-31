@@ -27,7 +27,7 @@ const struct um_hostops *um_a64_hostops_resign(const struct um_hostops *ops);
 
 #define UM_A64_MSZ(m) + sizeof(((struct um_hostops *)0)->m)
 _Static_assert(0 UM_A64_HOSTOPS_MEMBERS(UM_A64_MSZ, UM_A64_MSZ) == sizeof(struct um_hostops),
-    "struct um_hostops changed: regenerate xnu/machine/um/arm64/um_hostops_fields.h");
+    "struct um_hostops changed: regenerate xnu/machine/um/arm64/generated/um_hostops_fields.h");
 
 #if __has_feature(ptrauth_function_pointer_type_discrimination)
 #define UM_A64_FN_DISC(T) ptrauth_function_pointer_type_discriminator(T)
@@ -48,6 +48,8 @@ um_a64_hostops_resign(const struct um_hostops *ops)
 	for (size_t i = 0; i < have; i++) {
 		d[i] = s[i];
 	}
+	/* what was not copied (shape D, hostops_d.h) counts as absent */
+	um_a64_kops.size = (uint32_t)have;
 #define UM_A64_RESIGN(m)                                                                                     \
 	if (offsetof(struct um_hostops, m) + sizeof(ops->m) <= have) {                                       \
 	        void *raw = *(void *const *)(const void *)&ops->m;                                           \
