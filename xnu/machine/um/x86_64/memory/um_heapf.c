@@ -18,6 +18,7 @@
 #include <pexpert/pexpert.h>
 #include "um_private.h"
 #include "um_slot.h"
+#include "um_kb.h"
 #include <um/hostops_b.h>
 #include "um_heapf.h"
 
@@ -96,9 +97,9 @@ um_hf_start(uint64_t base, uint64_t size, uint64_t ro, uint64_t ro_size, uint64_
 {
 	struct um_heap_region hr = { .va = base, .size = size, .ro = ro, .ro_size = ro_size, .moved = moved };
 
-	uint32_t ip = 0;
-	if (!PE_parse_boot_argn("um_inproc", &ip, sizeof(ip)) || ip == 0) {
-		printf("xnu-um heap file: off, it needs um_inproc=1\n");
+	const char *no = um_ip_refusal();
+	if (no != NULL) {
+		printf("xnu-um heap file: off, no in-process mode: %s\n", no);
 		return false;
 	}
 	if (um_slot_ops == NULL || !UM_SLOT_OPS_HAS(um_slot_ops, ip_heap_region)) {

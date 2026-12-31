@@ -31,6 +31,8 @@ extern bool um_tc_lat_on;           /* um_w_thread_call.c callout latency histog
 struct um_slot_ops_b1;
 /* um_slot_cpus_registered (level >= 2, the slots are live): pairing starts for the threads in mask */
 void     um_kb_enable(uint32_t mask, const struct um_slot_ops_b1 *ops);
+/* why this boot has no in-process mode, NULL if nothing speaks against it. Needs only boot-args and the host's table */
+const char *um_ip_refusal(void);
 /* machdep.um.slot text */
 int      um_kb_snapshot(char *buf, int len);
 /* x86_64/um_slot.c: a slot for the calling host thread (UM_SLOT_LOCKED, waits), %gs on it; and its release (the

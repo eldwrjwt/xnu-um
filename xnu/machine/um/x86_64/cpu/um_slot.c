@@ -594,7 +594,9 @@ um_slot_kb_keep(uint32_t slot, bool checks)
 			os_atomic_inc(&um_slot_kb_smrbad, relaxed);
 		}
 	} else {
-		smr_ack_ipi();          /* the IPI of a section waiter to this slot was dropped */
+		/* the IPI of a section waiter to this slot was dropped. No fence of its own: um_kb_user_run has just stored in_user
+		   seq_cst and no SMR section follows until the reclaim. Do not weaken that store */
+		smr_ack_ipi();
 	}
 	um_slot_lq_note(slot);
 	um_slot_tnote_rescan(cdp);
@@ -813,7 +815,11 @@ void
 um_slot_cpus_registered(void)
 {
 	thread_t th;
+	uint32_t ip = 0;
 
+	if (PE_parse_boot_argn("um_inproc", &ip, sizeof(ip)) && ip != 0 && um_ip_refusal() != NULL) {
+		printf("xnu-um: inproc off: %s\n", um_ip_refusal());
+	}
 	if (um_shape_b == 0 || um_slot_live) {
 		return;
 	}
