@@ -1,0 +1,790 @@
+xnu-um: start arm64 programs through the translator (um_a64exec).
+
+Exec loads the arm64 program with its own identity and signature and adds a64run to the process. The exceptions this
+needs are named at the top of um_a64exec.c and in docs/macos27.md. Off by default; with the switch off nothing
+changes.
+XNU_UM on x86_64 only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/dev/i386/kern_machdep.c
++++ b/bsd/dev/i386/kern_machdep.c
+@@ -45,6 +45,10 @@
+ #endif
+ 
+ int ml_grade_binary(cpu_type_t, cpu_subtype_t, cpu_subtype_t, bool);
++#if XNU_UM && defined(__x86_64__)
++extern uint32_t um_a64exec_on;    /* machine/um/x86_64/a64/um_a64exec.c: arm64 programs run by the translator */
++extern bool um_a64exec_ready(void);
++#endif /* XNU_UM */
+ 
+ /**********************************************************************
+ * Routine:	ml_grade_binary()
+@@ -59,6 +63,15 @@
+ 	cpu_subtype_t hostsubtype = cpu_subtype();
+ 
+ 	switch (exectype) {
++#if XNU_UM && defined(__x86_64__)
++	case CPU_TYPE_ARM64:
++		if (__probable(um_a64exec_on == 0) || !um_a64exec_ready()) {
++			return 0;
++		}
++		/* compared only with each other: fatfile_getbestarch never puts them beside native halves */
++		return execsubtype == CPU_SUBTYPE_ARM64E ? 2 :
++		       execsubtype == CPU_SUBTYPE_ARM64_ALL || execsubtype == CPU_SUBTYPE_ARM64_V8 ? 1 : 0;
++#endif /* XNU_UM */
+ 	case CPU_TYPE_X86_64:           /* native 64-bit */
+ 		switch (hostsubtype) {
+ 		case CPU_SUBTYPE_X86_64_H:      /* x86_64h can execute anything */
+--- a/bsd/kern/kern_cs.c
++++ b/bsd/kern/kern_cs.c
+@@ -245,6 +245,11 @@
+ 	return (proc_getcsflags(p) & (CS_KILL | CS_HARD)) == 0;
+ }
+ 
++#if XNU_UM && defined(__x86_64__)
++extern uint32_t um_a64exec_on;
++extern bool um_a64_map_marked(vm_map_t map);
++#endif /* XNU_UM */
++
+ int
+ cs_invalid_page(addr64_t vaddr, boolean_t *cs_killed)
+ {
+@@ -280,7 +285,12 @@
+ 	}
+ 
+ 	/* CS_HARD means fail the mapping operation so the process stays valid. */
+-	if (flags & CS_HARD) {
++	if ((flags & CS_HARD)
++#if XNU_UM && defined(__x86_64__)
++	    /* xnu-um: and the same for a program run by the translator, whatever its flags (they stay as they are) */
++	    || (__improbable(um_a64exec_on != 0) && um_a64_map_marked(current_map()))
++#endif /* XNU_UM */
++	    ) {
+ 		retval = 1;
+ 		proc_csflags_update(p, flags);
+ 	} else {
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -402,6 +402,11 @@
+ static kern_return_t create_unix_stack(vm_map_t map, load_result_t* load_result, proc_t p);
+ static int copyoutptr(user_addr_t ua, user_addr_t ptr, int ptr_size);
+ static void exec_resettextvp(proc_t, struct image_params *);
++#if XNU_UM && defined(__x86_64__)
++/* xnu-um: arm64 programs run by the translator, machine/um/x86_64/a64/um_a64exec.c */
++#include "um_a64exec_k.h"
++#define UM_A64_IMG(imgp)        __improbable(um_a64exec_on != 0 && (imgp)->ip_origcputype == CPU_TYPE_ARM64)
++#endif /* XNU_UM */
+ static int process_signature(proc_t, struct image_params *);
+ static void exec_prefault_data(proc_t, struct image_params *, load_result_t *);
+ static errno_t exec_handle_port_actions(struct image_params *imgp,
+@@ -2077,6 +2082,17 @@
+ 	 */
+ 	lret = load_machfile(imgp, mach_header, thread, &map, &load_result);
+ 	if (lret != LOAD_SUCCESS) {
++#if XNU_UM && defined(__x86_64__)
++		if (UM_A64_IMG(imgp)) {
++			/*
++			 * Cannot be run by the translator: the same answer as without it. Not too late: so far only the new map and the new task
++			 * (a copy for execve) have been written, and the caller of this function gives both up on an error.
++			 */
++			error = EBADARCH;
++			goto done;
++		}
++#endif /* XNU_UM */
++
+ 		error = load_return_to_errno(lret);
+ 
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+@@ -2325,6 +2341,12 @@
+ 	    (void *)p->p_fd.fd_rdir, cputype, cpu_subtype, reslide,
+ 	    (imgp->ip_flags & IMGPF_DRIVER) != 0,
+ 	    rsr_version);
++#if XNU_UM && defined(__x86_64__)
++	if (error == 0 && UM_A64_IMG(imgp)) {
++		/* the arm64 region's addresses and what a64run is told. All of it is in the new map or goes with the new task */
++		error = um_a64exec_enter(imgp, &load_result, task, map, (void *)p->p_fd.fd_rdir);
++	}
++#endif /* XNU_UM */
+ 
+ 	if (error) {
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+@@ -2520,6 +2542,11 @@
+ 		 * space.
+ 		 */
+ 		ap = p->user_stack;
++#if XNU_UM && defined(__x86_64__)
++		if (UM_A64_IMG(imgp)) {
++			um_a64exec_env(imgp->ip_endargv, imgp->ip_envc);        /* DYLD_ variables are for the arm64 dyld */
++		}
++#endif /* XNU_UM */
+ 		error = exec_copyout_strings(imgp, &ap);
+ 		if (error) {
+ 			vm_map_switch_back(switch_ctx);
+@@ -2544,6 +2571,11 @@
+ 
+ 		/* Adjust the stack */
+ 		ap = thread_adjuserstack(thread, -new_ptr_size);
++#if XNU_UM && defined(__x86_64__)
++		if (UM_A64_IMG(imgp)) {
++			error = copyoutptr(load_result.um_a64run_header, ap, new_ptr_size);     /* what the native dyld starts */
++		} else
++#endif /* XNU_UM */
+ 		error = copyoutptr(load_result.mach_header, ap, new_ptr_size);
+ 
+ 		if (error) {
+@@ -7370,6 +7402,15 @@
+ 		}
+ 		imgp->ip_applec++;
+ 	}
++#if XNU_UM && defined(__x86_64__)
++	if (UM_A64_IMG(imgp)) {
++		error = exec_add_user_string(imgp, CAST_USER_ADDR_T(um_a64exec_apple()), UIO_SYSSPACE, FALSE);
++		if (error) {
++			goto bad;
++		}
++		imgp->ip_applec++;
++	}
++#endif /* XNU_UM */
+ 	/* Align the tail of the combined applev area */
+ 	while (imgp->ip_strspace % img_ptr_size != 0) {
+ 		*imgp->ip_strendp++ = '\0';
+@@ -8674,6 +8715,15 @@
+ 	}
+ #endif /* XNU_TARGET_OS_OSX */
+ 
++#if XNU_UM && defined(__x86_64__)
++	/* on the final flags: AMFI and the parent's CS_EXEC_SET_ENFORCEMENT have had their say */
++	if (UM_A64_IMG(imgp) && !um_a64exec_flags_ok(p)) {
++		signature_failure_reason = os_reason_create(OS_REASON_EXEC, EXEC_EXIT_REASON_SECURITY_POLICY);
++		error = EACCES;
++		goto done;
++	}
++#endif /* XNU_UM */
++
+ 	/* If the code signature came through the image activation path, we skip the
+ 	 * taskgated / externally attached path. */
+ 	if (imgp->ip_csflags & CS_SIGNED) {
+--- a/bsd/kern/mach_fat.c
++++ b/bsd/kern/mach_fat.c
+@@ -171,11 +171,24 @@
+ 	int primary_type = cpu_type();
+ 
+ 
++#if XNU_UM && defined(__x86_64__)
++	/* xnu-um: exec only (imgp). um_a64exec 2: the arm64 half first; 1: only when there is no native half */
++	extern uint32_t um_a64exec_on;
++	if (__improbable(um_a64exec_on == 2) && imgp != NULL &&
++	    fatfile_getarch(data_ptr, data_size, CPU_TYPE_ARM64, 0, CPU_SUBTYPE_ANY, imgp, archret) == LOAD_SUCCESS) {
++		return LOAD_SUCCESS;
++	}
++#endif /* XNU_UM */
+ 	/*
+ 	 * Ignore all architectural bits when determining if an image
+ 	 * in a fat file should be skipped or graded.
+ 	 */
+ 	load_return_t ret = fatfile_getarch(data_ptr, data_size, primary_type, CPU_ARCH_MASK, CPU_SUBTYPE_ANY, imgp, archret);
++#if XNU_UM && defined(__x86_64__)
++	if (__improbable(um_a64exec_on == 1) && imgp != NULL && ret != LOAD_SUCCESS) {
++		ret = fatfile_getarch(data_ptr, data_size, CPU_TYPE_ARM64, 0, CPU_SUBTYPE_ANY, imgp, archret);
++	}
++#endif /* XNU_UM */
+ 	return ret;
+ }
+ 
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -206,6 +206,18 @@
+ 	.dynlinker_fd = -1,
+ };
+ 
++#if XNU_UM && defined(__x86_64__)
++/*
++ * xnu-um: arm64 programs run by the translator a64run (machine/um/x86_64/a64/um_a64exec.c, docs/macos27.md).
++ * The program and its arm64 dyld are loaded by the stock code below, with every check of theirs; then a64run and the native dyld.
++ */
++#include "um_a64exec_k.h"
++#define UM_A64(cputype)         __improbable(um_a64exec_on != 0 && (cputype) == CPU_TYPE_ARM64)
++static load_return_t um_load_a64run(vm_map_t map, thread_t thread, load_result_t *result, struct image_params *imgp);
++#else
++#define UM_A64(cputype)         false
++#endif /* XNU_UM */
++
+ /*
+  * Prototypes of static functions.
+  */
+@@ -847,6 +859,12 @@
+ 		vm_map_disallow_data_exec(map);
+ 	}
+ 
++#if XNU_UM && defined(__x86_64__)
++	if (UM_A64(header->cputype)) {
++		um_a64_map_mark(map);
++	}
++#endif /* XNU_UM */
++
+ 	/*
+ 	 * Compute a random offset for ASLR, and an independent random offset for dyld.
+ 	 */
+@@ -864,6 +882,12 @@
+ 		dyld_aslr_page_offset <<= vm_map_page_shift(map);
+ 
+ 		aslr_page_offset += aslr_section_offset;
++#if XNU_UM && defined(__x86_64__)
++		if (UM_A64(header->cputype)) {
++			aslr_page_offset &= ~UM_A64_PAGE_MASK;          /* arm64 programs know only 16 KiB pages */
++			dyld_aslr_page_offset &= ~UM_A64_PAGE_MASK;
++		}
++#endif /* XNU_UM */
+ 	}
+ 	if (vm_map_page_shift(map) < (int)PAGE_SHIFT) {
+ 		DEBUG4K_LOAD("slide=0x%llx dyld_slide=0x%llx\n", aslr_page_offset, dyld_aslr_page_offset);
+@@ -1320,6 +1344,10 @@
+ 	 *	Check to see if right machine type.
+ 	 */
+ 	if (((cpu_type_t)(header->cputype & ~CPU_ARCH_MASK) != (cpu_type() & ~CPU_ARCH_MASK))
++#if XNU_UM && defined(__x86_64__)
++	    /* the program of an exec, and the dyld load_dylinker chose for it */
++	    && !(UM_A64(header->cputype) && imgp->ip_origcputype == CPU_TYPE_ARM64 && depth <= 2)
++#endif /* XNU_UM */
+ 	    ) {
+ 		return LOAD_BADARCH;
+ 	}
+@@ -1374,6 +1402,15 @@
+ 		slide = aslr_offset;
+ 	}
+ 
++#if XNU_UM && defined(__x86_64__)
++	if (UM_A64(header->cputype)) {
++		effective_page_mask = UM_A64_PAGE_MASK; /* here: only where dyld goes */
++		if (depth == 1 && !(header->flags & MH_DYLDLINK)) {
++			return LOAD_FAILURE;            /* the translator starts dyld, nothing else */
++		}
++	}
++#endif /* XNU_UM */
++
+ 	/*
+ 	 *	Get the pager for the file.
+ 	 */
+@@ -1674,6 +1711,20 @@
+ 					break;
+ 				}
+ 
++#if XNU_UM && defined(__x86_64__)
++				if (UM_A64(header->cputype) && !(got_code_signatures &&
++				    um_a64exec_segment_signed(vp, header, file_offset, scp64))) {
++					if (!got_code_signatures) {
++						printf("um_a64exec: \"%s\" has no accepted signature\n", vp->v_name);
++					} else {
++						printf("um_a64exec: \"%s\": code of segment %.16s is not covered by an accepted signature\n",
++						    vp->v_name, scp64->segname);
++					}
++					um_a64exec_count(UM_A64X_UNSIGNED);
++					ret = LOAD_FAILURE;
++					break;
++				}
++#endif /* XNU_UM */
+ 				if (!abi64) {
+ 					/*
+ 					 * Having an LC_SEGMENT_64 command for the
+@@ -1712,6 +1763,17 @@
+ 				if (pass != 1) {
+ 					break;
+ 				}
++#if XNU_UM && defined(__x86_64__)
++				if (UM_A64(header->cputype)) {
++					/* as for Rosetta: a64run reads the arm64 dyld's entry point itself */
++					if (is_dyld) {
++						result->validentry = 1;
++					} else {
++						ret = LOAD_FAILURE;
++					}
++					break;
++				}
++#endif /* XNU_UM */
+ #if CONFIG_ROSETTA
+ 				if (depth == 2 && (imgp->ip_flags & IMGPF_ROSETTA)) {
+ 					// Ignore dyld, Rosetta will parse it's load commands to get the
+@@ -1745,6 +1807,11 @@
+ 				if (pass != 3) {
+ 					break;
+ 				}
++#if XNU_UM && defined(__x86_64__)
++				if (result->um_is_a64run) {
++					break;                  /* um_load_a64run loads the native dyld */
++				}
++#endif /* XNU_UM */
+ 				if ((depth == 1) && (dlp == 0)) {
+ 					dlp = (struct dylinker_command *)lcp;
+ 				} else {
+@@ -1801,6 +1868,17 @@
+ 						printf("validating initial pages of %s\n", vp->v_name);
+ 					}
+ 
++#if XNU_UM && defined(__x86_64__)
++					if (UM_A64(header->cputype)) {
++						if (!um_a64exec_first_pages(vp, file_offset, macho_size, addr, cmds_size,
++						    vfs_context_ucred(imgp->ip_vfs_context), p)) {
++							printf("um_a64exec: \"%s\": its first pages do not match the signature\n", vp->v_name);
++							um_a64exec_count(UM_A64X_UNSIGNED);
++							ret = LOAD_FAILURE;
++						}
++						break;
++					}
++#endif /* XNU_UM */
+ 					while (off < alloc_size && ret == LOAD_SUCCESS) {
+ 						tainted = CS_VALIDATE_TAINTED;
+ 
+@@ -1947,7 +2025,11 @@
+ 		}
+ 
+ 		/* Make sure if we need dyld, we got it */
+-		if (result->needs_dynlinker && !dlp) {
++		if (result->needs_dynlinker && !dlp
++#if XNU_UM && defined(__x86_64__)
++		    && !result->um_is_a64run
++#endif /* XNU_UM */
++		    ) {
+ 			ret = LOAD_FAILURE;
+ 		}
+ 
+@@ -1984,6 +2066,12 @@
+ 		}
+ #endif
+ 
++#if XNU_UM && defined(__x86_64__)
++		if (ret == LOAD_SUCCESS && depth == 1 && UM_A64(header->cputype)) {
++			ret = um_a64exec_may_start(vp, file_offset, result->csflags) ? um_load_a64run(map, thread, result, imgp) : LOAD_BADARCH;
++		}
++#endif /* XNU_UM */
++
+ 		if ((ret == LOAD_SUCCESS) && (depth == 1)) {
+ 			if (result->thread_count == 0) {
+ 				ret = LOAD_FAILURE;
+@@ -2574,6 +2662,11 @@
+ 		if (map == VM_MAP_NULL) {
+ 			return LOAD_SUCCESS;
+ 		}
++#if XNU_UM && defined(__x86_64__)
++		if (result->um_is_a64run) {
++			return LOAD_SUCCESS;    /* the process has the arm64 program's zero page; with a64run's slide this one would block all below it */
++		}
++#endif /* XNU_UM */
+ 
+ 		/*
+ 		 * For PIE, extend page zero rather than moving it.  Extending
+@@ -3483,6 +3576,9 @@
+ 	myresult = &dyld_data->__myresult;
+ 	macho_data = &dyld_data->__macho_data;
+ 
++#if XNU_UM && defined(__x86_64__)
++	if (!UM_A64(cputype))
++#endif /* XNU_UM */
+ 	{
+ 		cputype = (cputype & CPU_ARCH_MASK) | (cpu_type() & ~CPU_ARCH_MASK);
+ 	}
+@@ -3513,6 +3609,15 @@
+ 		result->validentry = myresult->validentry;
+ 		result->all_image_info_addr = myresult->all_image_info_addr;
+ 		result->all_image_info_size = myresult->all_image_info_size;
++#if XNU_UM && defined(__x86_64__)
++		if (UM_A64(cputype)) {
++			result->dynlinker_mach_header = myresult->mach_header;
++			result->um_a64dyld_slice = file_offset;
++			if (!um_a64exec_file_id(vp, imgp->ip_vfs_context, &result->um_a64dyld_fsid, &result->um_a64dyld_fileid)) {
++				ret = LOAD_FAILURE;
++			}
++		}
++#endif /* XNU_UM */
+ 		if (!myresult->platform_binary) {
+ 			result->csflags &= ~CS_NO_UNTRUSTED_HELPERS;
+ 		}
+@@ -3576,6 +3681,92 @@
+ 	return ret;
+ }
+ 
++#if XNU_UM && defined(__x86_64__)
++/*
++ * After the arm64 program and its dyld: the translator, an ordinary x86_64 program, high up and without its zero page, and right after it the
++ * native dyld, which gives the process its entry point and first registers. Nothing else is taken from the two files: identity, flags,
++ * entitlements, name and the task's dyld information stay those of the arm64 program.
++ */
++static load_return_t
++um_load_a64run(vm_map_t map, thread_t thread, load_result_t *result, struct image_params *imgp)
++{
++	struct um_load_data {
++		struct mach_header      header;
++		load_result_t           run, dyld;
++		struct macho_data       macho;
++	} *d;
++	struct vnode *vp = NULLVP;
++	off_t offset = 0, size = 0;
++	int64_t slide[2] = { };
++	const char *what = UM_A64RUN_PATH;
++	load_return_t ret;
++
++	d = kalloc_type(struct um_load_data, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	if (!(imgp->ip_flags & IMGPF_DISABLE_ASLR)) {
++		for (int i = 0; i < 2; i++) {
++			slide[i] = random();
++			slide[i] = (slide[i] % (vm_map_get_max_loader_aslr_slide_pages(map) - 1)) + 1;
++			slide[i] = (slide[i] << vm_map_page_shift(map)) & ~(int64_t)UM_A64_PAGE_MASK;
++		}
++	}
++
++	ret = get_macho_vnode(UM_A64RUN_PATH, CPU_TYPE_X86_64, &d->header, &offset, &size, &d->macho, &vp, imgp);
++	if (ret != LOAD_SUCCESS) {
++		goto out;
++	}
++	if (!um_a64exec_file_ok(vp, imgp->ip_vfs_context) || d->header.filetype != MH_EXECUTE ||
++	    (d->header.flags & (MH_PIE | MH_DYLDLINK)) != (MH_PIE | MH_DYLDLINK)) {
++		vnode_put(vp);
++		ret = LOAD_PROTECT;
++		goto out;
++	}
++	d->run = load_result_null;
++	d->run.is_64bit_addr = d->run.is_64bit_data = TRUE;
++	d->run.um_is_a64run = true;
++	/* no thread: its start is dyld's business */
++	ret = parse_machfile(vp, map, THREAD_NULL, &d->header, offset, size, 2, UM_A64RUN_BASE + slide[0], 0, &d->run, NULL, imgp);
++	vnode_put(vp);
++	if (ret != LOAD_SUCCESS) {
++		goto out;
++	}
++
++	what = DEFAULT_DYLD_PATH;
++	ret = get_macho_vnode(DEFAULT_DYLD_PATH, CPU_TYPE_X86_64, &d->header, &offset, &size, &d->macho, &vp, imgp);
++	if (ret != LOAD_SUCCESS) {
++		goto out;
++	}
++	d->dyld = load_result_null;
++	d->dyld.is_64bit_addr = d->dyld.is_64bit_data = TRUE;
++	ret = parse_machfile(vp, map, thread, &d->header, offset, size, 1, slide[1], 0, &d->dyld, &d->run, imgp);
++	vnode_put(vp);
++	if (ret != LOAD_SUCCESS) {
++		goto out;
++	}
++
++	if (result->threadstate != NULL) {
++		kfree_data(result->threadstate, result->threadstate_sz);
++	}
++	result->threadstate = d->dyld.threadstate;
++	result->threadstate_sz = d->dyld.threadstate_sz;
++	result->entry_point = d->dyld.entry_point;
++	result->validentry = d->dyld.validentry;
++	result->um_a64run_header = d->run.mach_header;
++	result->um_a64run_end = d->run.max_vm_addr;
++	result->um_a64native_end = d->dyld.max_vm_addr;
++	/* as load_dylinker and load_rosetta do. um_a64lv=1: not for a64run, if the program asks for library validation (um_a64exec.c) */
++	if (!d->dyld.platform_binary || (!d->run.platform_binary && !um_a64exec_lv(result->csflags))) {
++		result->csflags &= ~CS_NO_UNTRUSTED_HELPERS;
++	}
++out:
++	if (ret != LOAD_SUCCESS) {
++		printf("um_a64exec: \"%s\" is arm64, but %s cannot be loaded for it: %d\n", imgp->ip_vp->v_name, what, ret);
++		um_a64exec_count(UM_A64X_TRANSLATOR);
++	}
++	kfree_type(struct um_load_data, d);
++	return ret;
++}
++#endif /* XNU_UM */
++
+ #if CONFIG_ROSETTA
+ static const char* rosetta_runtime_path = "/usr/libexec/rosetta/runtime";
+ 
+--- a/bsd/kern/mach_loader.h
++++ b/bsd/kern/mach_loader.h
+@@ -116,6 +116,16 @@
+ 	mach_vm_address_t       dynlinker_ro_vm_end;
+ 	int                     dynlinker_fd;
+ 	struct fileproc*        dynlinker_fp;
++#if XNU_UM && defined(__x86_64__)
++	/* um_a64exec: arm64 program. dynlinker_mach_header is then the arm64 dyld's */
++	user_addr_t             um_a64run_header;       /* the translator's, 0 for native programs */
++	user_addr_t             um_a64run_end;          /* the end of its segments, and of the native dyld's above them */
++	user_addr_t             um_a64native_end;
++	off_t                   um_a64dyld_slice;       /* file offset of the arm64 dyld in its file */
++	uint64_t                um_a64dyld_fileid;
++	uint32_t                um_a64dyld_fsid;
++	bool                    um_is_a64run;           /* this result is for the translator's own file */
++#endif /* XNU_UM */
+ } load_result_t;
+ 
+ struct image_params;
+--- /dev/null
++++ b/bsd/kern/um_a64exec_k.h
+@@ -0,0 +1,55 @@
++/*
++ * um_a64exec: arm64 programs run by the translator a64run, inside the kernel: hooks of bsd/kern/{mach_loader,kern_exec,kern_cs}.c into
++ * machine/um/x86_64/a64/um_a64exec.c. Two equal copies of this file: bsd/kern (for the core build) and machine/um/x86_64/a64.
++ * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++#ifndef UM_A64EXEC_K_H
++#define UM_A64EXEC_K_H
++#include <stdint.h>
++#include <stdbool.h>
++#include <mach/mach_types.h>
++
++/* boot-arg um_a64exec, default 0. 1: a file runs as arm64 only when it has no native half; 2: its arm64 half first. 0 too without um_a64sr and um_cs16k */
++extern uint32_t um_a64exec_on;
++
++#define UM_A64_PAGE_MASK        0x3fffll                /* arm64 programs know only 16 KiB pages */
++#define UM_A64RUN_PATH          "/usr/libexec/xnu-um/a64run"
++#define UM_A64RUN_BASE          0x7FF600000000ull       /* a64run, then the native dyld: under the stack, outside the host's part of the space (fast mode) */
++
++#define UM_A64_CODE_SIZE        0x8004000ull            /* CS_ENFORCEMENT only: the region for translated code, above the native dyld */
++
++enum { UM_A64X_STARTED, UM_A64X_UNSIGNED, UM_A64X_TRANSLATOR, UM_A64X_SPACE, UM_A64X_NOTVALID, UM_A64X_ENFORCED, UM_A64X_ENTITLED, UM_A64X_NOTFILLED, UM_A64X_SIDT_FAR, UM_A64X_SIDT_BAD, UM_A64X_LIBRARY, UM_A64X_N };
++void um_a64exec_count(int what);
++bool um_a64exec_ready(void);             /* kern_machdep.c: the shared arm64 region is filled; before that no arm64 file runs */
++
++struct image_params;
++struct mach_header;
++struct segment_command_64;
++struct _load_result;
++struct vfs_context;
++struct vnode;
++struct proc;
++struct ucred;
++
++/* mach_loader.c */
++bool um_a64exec_segment_signed(struct vnode *vp, const struct mach_header *header, off_t slice, const struct segment_command_64 *seg);
++bool um_a64exec_first_pages(struct vnode *vp, off_t slice, off_t slice_size, const void *cmds, size_t cmds_size, struct ucred *cred, struct proc *p);
++bool um_a64exec_may_start(struct vnode *vp, off_t slice, uint32_t csflags);
++bool um_a64exec_lv(uint32_t csflags);   /* um_a64lv=1 and this program asks for library validation: a64run does not clear the helper flag */
++bool um_a64exec_file_ok(struct vnode *vp, struct vfs_context *ctx);
++bool um_a64exec_file_id(struct vnode *vp, struct vfs_context *ctx, uint32_t *fsid, uint64_t *fileid);
++/* kern_exec.c */
++int  um_a64exec_enter(struct image_params *imgp, const struct _load_result *res, task_t task, vm_map_t map, void *root_dir);
++void um_a64exec_env(char *strings, int count);
++const char *um_a64exec_apple(void);     /* one more string for apple[]: started by exec */
++bool um_a64exec_flags_ok(struct proc *p);
++/* um_dax.c */
++struct cs_blob;
++bool um_a64exec_arm64_record(struct cs_blob *blobs, struct vnode *vp, uint64_t off, const uint8_t *kva, uint64_t win_first, uint64_t win_end);
++/* vm_map.c: the mark. Only exec sets it, on a map nobody else has yet; fork copies it; nothing takes it away */
++void um_a64_map_mark(vm_map_t map);
++bool um_a64_map_marked(vm_map_t map);
++/* programs with CS_ENFORCEMENT only, the second exception in um_a64exec.c: a64run's executable segments in [start, end) pass the page check */
++bool um_a64_map_translator(vm_map_t map, vm_map_offset_t start, vm_map_offset_t end);
++bool um_a64_map_enforceable(vm_map_t map);
++#endif
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -5390,6 +5390,17 @@
+ 	}
+ 
+ #else /* defined(__arm64__) */
++#if XNU_UM
++	case 18:        /* TASK_BASIC_INFO_64_2, what TASK_BASIC_INFO means in arm64 programs: the same struct as below. Only for programs run by a64run */
++	{
++		extern bool um_a64_map_marked(vm_map_t map);
++		if (!um_a64_map_marked(current_map())) {
++			error = KERN_INVALID_ARGUMENT;  /* as without this case */
++			break;
++		}
++	}
++		OS_FALLTHROUGH;
++#endif /* XNU_UM */
+ 	case TASK_BASIC_INFO_64:
+ 	{
+ 		task_basic_info_64_t basic_info;
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -5195,6 +5195,12 @@
+ 		    (csm_address_space_exempt((*var_map)->pmap) == KERN_SUCCESS) ||
+ #endif
+ 		    (*entry)->vme_resilient_codesign);
++#if XNU_UM && defined(__x86_64__)
++		if (__improbable((*entry)->um_a64run)) {
++			/* the second exception in um_a64exec.c. It skips the hash check too: right only while a64run has no signature; look here again if it gets one */
++			fault_info->cs_bypass = true;
++		}
++#endif /* XNU_UM */
+ 		fault_info->mark_zf_absent = FALSE;
+ 		fault_info->batch_pmap_op = FALSE;
+ 		/*
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -935,6 +935,9 @@
+ 	entry->vme_resilient_media = false;
+ 	entry->vme_atomic = false;
+ 	entry->vme_no_copy_on_read = false;
++#if XNU_UM && defined(__x86_64__)
++	entry->um_a64run = false;       /* only fork keeps it, see there */
++#endif /* XNU_UM */
+ }
+ 
+ 
+@@ -2647,6 +2650,12 @@
+ 	vm_guard_object_slab_t  slab = NULL;
+ 	kern_return_t           kr;
+ 
++#if XNU_UM && defined(__x86_64__)
++	if (__improbable(map->um_a64)) {
++		mask |= 0x3fff;         /* arm64 programs know only 16 KiB pages: nothing else may begin in the last one of a range */
++	}
++#endif /* XNU_UM */
++
+ 	/*
+ 	 * Holding the interlock is enough to guarantee the stability of the map
+ 	 * throughout our search for space (unless we need to wait for space, in
+@@ -3615,6 +3624,9 @@
+ 			    (!entry->superpage_size && !superpage_size) &&
+ 			    (!entry->zero_wired_pages) &&
+ 			    (!entry->used_for_jit && !entry_for_jit) &&
++#if XNU_UM && defined(__x86_64__)
++			    !entry->um_a64run &&
++#endif /* XNU_UM */
+ #if __arm64e__
+ 			    (!entry->used_for_tpro && !entry_for_tpro) &&
+ #endif
+@@ -12555,6 +12567,9 @@
+ 	int               vm_map_copyin_flags)
+ {
+ 	vm_map_copy_t copy;
++#if XNU_UM && defined(__x86_64__)
++	const bool um_a64run = old_entry->um_a64run;    /* read now: the copy below gives the entry's lock away */
++#endif /* XNU_UM */
+ 
+ 	VM_ENTRY_ASSERT_EXCL_OWNER(old_entry);
+ 	assert_vm_map_ilk_owned(new_map, LCK_RW_TYPE_EXCLUSIVE);
+@@ -12583,6 +12598,11 @@
+ 		vmlp_api_end(VM_MAP_FORK_COPY, FALSE);
+ 		return FALSE;
+ 	}
++#if XNU_UM && defined(__x86_64__)
++	if (__improbable(um_a64run)) {
++		vm_map_copy_first_entry(copy)->um_a64run = true;        /* the child runs the same a64run at the same place */
++	}
++#endif /* XNU_UM */
+ 	/* Clear pointer to avoid misuse of unlocked old_entry */
+ 	old_entry = VM_MAP_ENTRY_NULL;
+ 
+@@ -12813,6 +12833,9 @@
+ 	vm_map_cs_enforcement_set(new_map, old_map->cs_enforcement);
+ 
+ 	vm_map_ilk_lock(new_map);
++#if XNU_UM && defined(__x86_64__)
++	new_map->um_a64 = old_map->um_a64;
++#endif /* XNU_UM */
+ 	vm_commit_pagezero_status(new_map);
+ 
+ 	/* inherit the parent rlimits */
+@@ -12910,6 +12933,9 @@
+ 			assert(!old_entry->used_for_jit);
+ 			new_entry = vm_map_entry_copy_locked_no_ownership(new_map, old_entry);
+ 			vm_map_entry_reinit_after_copy(old_map, new_entry);
++#if XNU_UM && defined(__x86_64__)
++			new_entry->um_a64run = old_entry->um_a64run;
++#endif /* XNU_UM */
+ 			assert(!new_entry->is_sub_map);
+ 			if (old_entry->vme_permanent) {
+ 				/* inherit "permanent" on fork() */
+@@ -16204,6 +16230,67 @@
+ 	return VM_MAP_IS_EXOTIC(map);
+ }
+ 
++#if XNU_UM && defined(__x86_64__)
++/* only exec calls it, on a map nobody else has yet (mach_loader.c) */
++void
++um_a64_map_mark(vm_map_t map)
++{
++	vm_map_ilk_lock(map);
++	map->um_a64 = true;
++	vm_map_ilk_unlock(map);
++}
++
++/*
++ * The second exception in um_a64exec.c. Only exec calls it, on a map nobody else has yet, for a program with CS_ENFORCEMENT: marks a64run's executable segments,
++ * file pages without a signature, for the page check in vm_fault.c. [start, end) is where the loader has just put that one file. A marked entry
++ * can never be written: its maximum has no write, nothing adds it but a copy, and a copy has no mark. The entry's end is the mark's end.
++ */
++bool
++um_a64_map_translator(vm_map_t map, vm_map_offset_t start, vm_map_offset_t end)
++{
++	VM_MAP_LOCK_CTX_DECLARE(ctx);
++	vm_map_t locked = map;          /* the lock call clears what it is given */
++	vm_map_entry_t e;
++	bool any = false, ok = true;
++
++	if (!map->um_a64 || start >= end || vm_map_range_ex_lock(ctx, &locked, start, end, VMRL_EX_ATOMIC) != KERN_SUCCESS) {
++		return false;
++	}
++	while ((e = vm_map_range_atomic_next(ctx))) {
++		if ((e->protection & VM_PROT_EXECUTE) == 0) {
++			continue;
++		}
++		if (e->is_sub_map || e->used_for_jit || ((e->protection | e->max_protection) & VM_PROT_WRITE) != 0) {
++			ok = false;
++			continue;
++		}
++		e->um_a64run = true;
++		any = true;
++	}
++	vm_map_range_ex_unlock(ctx, &locked);
++	if (!any || !ok) {
++		return false;           /* exec gives the map up */
++	}
++	vm_map_ilk_lock(map);
++	map->um_a64_code = true;
++	vm_map_ilk_unlock(map);
++	return true;
++}
++
++/* has um_a64_map_translator worked on this map? */
++bool
++um_a64_map_enforceable(vm_map_t map)
++{
++	return map->um_a64_code;
++}
++
++bool
++um_a64_map_marked(vm_map_t map)
++{
++	return map->um_a64;
++}
++#endif /* XNU_UM */
++
+ bool
+ vm_map_is_alien(
+ 	vm_map_t map)
+--- a/osfmk/vm/vm_map_lock.c
++++ b/osfmk/vm/vm_map_lock.c
+@@ -1240,6 +1240,9 @@
+ 	    (prev_entry->vme_permanent == this_entry->vme_permanent) &&
+ 	    (prev_entry->zero_wired_pages == this_entry->zero_wired_pages) &&
+ 	    (prev_entry->used_for_jit == this_entry->used_for_jit) &&
++#if XNU_UM && defined(__x86_64__)
++	    (prev_entry->um_a64run == this_entry->um_a64run) &&
++#endif /* XNU_UM */
+ #if __arm64e__
+ 	    (prev_entry->used_for_tpro == this_entry->used_for_tpro) &&
+ #endif
+--- a/osfmk/vm/vm_map_xnu.h
++++ b/osfmk/vm/vm_map_xnu.h
+@@ -415,7 +415,11 @@
+ 	/* boolean_t         */ vme_no_copy_on_read:1,
+ 	/* boolean_t         */ translated_allow_execute:1, /* execute in translated processes */
+ 	/* boolean_t         */ vme_kernel_object:1,        /* vme_object is a kernel_object */
++#if XNU_UM && defined(__x86_64__)
++	/* bool              */ um_a64run:1;                /* xnu-um: a64run's code in a CS_ENFORCEMENT program (um_a64exec) */
++#else
+ 	/* boolean_t         */ __unused3 :1;
++#endif /* XNU_UM */
+ 
+ 	unsigned short          wired_count;                /* can be paged if = 0 */
+ 	unsigned short          user_wired_count;           /* for vm_wire */
+@@ -679,7 +683,13 @@
+ 	/* reserved */ res0:1,
+ #endif /* HAS_MTE || HAS_MTE_EMULATION_SHIMS */
+ 	/* bool     */lock_contention_debug:1,    /* Enable extra checks for potential lock contention issues */
++#if XNU_UM && defined(__x86_64__)
++	/* bool     */ um_a64:1,                  /* xnu-um: an arm64 program run by the translator (um_a64exec) */
++	/* bool     */ um_a64_code:1,             /* and exec has made what it needs under CS_ENFORCEMENT */
++	/* reserved  */ pad:5;
++#else
+ 	/* reserved  */ pad:7;
++#endif /* XNU_UM */
+ 	/*
+ 	 * Weak reference to the task that owns this map. This will be NULL if the
+ 	 * map has terminated, so you must have a task reference to be able to safely

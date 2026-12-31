@@ -153,23 +153,40 @@ um_debug_task_report(task_t task, char *buf, size_t len)
 			UM_TR("... (truncated)\n");
 			break;
 		}
-		UM_TR("thread tid %llu state 0x%x%s%s%s%s susp %d ustop %d pri %d wev 0x%llx hint %d wres %d cont %p\n",
+		UM_TR("thread tid %llu state 0x%x%s%s%s%s susp %d ustop %d pri %d wev 0x%llx hint %d wres %d cont %p user rax 0x%llx rdi 0x%llx rsi 0x%llx\n",
 		    (unsigned long long)th->thread_id, th->state, (th->state & TH_SUSP) ? " SUSP" : "",
 		    (th->state & TH_WAIT) ? " WAIT" : "", (th->state & TH_RUN) ? " RUN" : "",
 		    (th->state & TH_UNINT) ? " UNINT" : "", th->suspend_count, th->user_stop_count, th->sched_pri,
-		    (unsigned long long)th->wait_event, th->block_hint, th->wait_result, th->continuation);
+		    (unsigned long long)th->wait_event, th->block_hint, th->wait_result, th->continuation,
+		    (unsigned long long)(th->machine.iss != NULL ? USER_REGS64(th)->rax : 0),
+		    (unsigned long long)(th->machine.iss != NULL ? USER_REGS64(th)->rdi : 0),
+		    (unsigned long long)(th->machine.iss != NULL ? USER_REGS64(th)->rsi : 0));
+		uint64_t pc[13];
+		int npc = 0;
+		spl_t spl = splsched();
+
+		thread_lock(th);                /* a thread that wakes may give its kernel stack back */
 		if (th->kernel_stack != 0 && th != current_thread() && (th->state & TH_RUN) == 0) {
 			uint64_t rbp = STACK_IKS(th->kernel_stack)->k_rbp;
-			UM_TR("  bt 0x%llx", (unsigned long long)STACK_IKS(th->kernel_stack)->k_rip);
-			for (int i = 0; i < 12 && um_dbg_kva_ok(rbp) &&
-			    rbp > th->kernel_stack && rbp < th->kernel_stack + kernel_stack_size; i++) {
+
+			pc[npc++] = STACK_IKS(th->kernel_stack)->k_rip;
+			while (npc < 13 && um_dbg_kva_ok(rbp) && rbp > th->kernel_stack &&
+			    rbp + 16 <= th->kernel_stack + kernel_stack_size) {
 				uint64_t *fp = (uint64_t *)rbp;
-				UM_TR(" 0x%llx", (unsigned long long)fp[1]);
+
+				pc[npc++] = fp[1];
 				if (fp[0] <= rbp) {
 					break;
 				}
 				rbp = fp[0];
 			}
+		}
+		thread_unlock(th);
+		splx(spl);
+		for (int i = 0; i < npc; i++) {
+			UM_TR("%s 0x%llx", i == 0 ? "  bt" : "", (unsigned long long)pc[i]);
+		}
+		if (npc != 0) {
 			UM_TR("\n");
 		}
 	}

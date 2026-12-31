@@ -17,7 +17,7 @@ The kernel, the files on disk and the signature checks stay what they are. Nativ
 
     bash engine/apply.sh $WORK/download/dynarmic $WORK/ext/engine      # ends with "engine OK"
     bash ext/unpack.sh $WORK/download $WORK/ext               # ends with "ext OK"
-    EXT=$WORK/ext bash build.sh static $WORK/a64run              # the product. Does not link yet, see State
+    EXT=$WORK/ext bash build.sh static $WORK/a64run              # the product, without saved translations
     EXT=$WORK/ext bash build.sh static $WORK/a64run-test TEST=1       # with the test lines and test switches, see Makefile. Never in a candidate, an image or a release
 
 Everything is compiled in one container without network. `$WORK` is any folder outside the repository; the scripts take it from their arguments and from `EXT`, and find their own files from where they lie. a64run stays unsigned.
@@ -32,7 +32,7 @@ On Linux `src/host_linux.c` stands in for the kernel. So these tests show the tr
 ## State
 
 - The test build (`TEST=1`) is the program that the macOS 27 test VMs run.
-- The product build (without `TEST=1`) does not link yet: the helper that writes saved translations needs functions that the static program does not have. `docs/AOT.md` lists what is missing.
-- The kernel's part (starting a64run at exec, the second shared region, 16 KiB signature pages) is not in this repository yet.
+- The product build (without `TEST=1`) has no saved translations: every program translates its code itself, and `-A`, `-L`, `-H` and `-F` end with a message. `docs/AOT.md` lists what is missing for them. It has not run in a macOS VM yet; its Linux form (`SAVED=0 bash tests/build.sh`) is what the basic tests check.
+- The kernel's part (starting a64run at exec, the second shared region, 16 KiB signature pages) is described in [docs/macos27.md](../docs/macos27.md).
 - `src/host_darwin.c` belongs to an older form that used the native libSystem. No target here builds it.
 - The bridge for arm64 kexts is not here: it is for test VMs only.

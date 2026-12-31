@@ -4080,6 +4080,10 @@ um_enter_user_sh(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot,
 
 void um_sidt_rewrite_page(uint8_t *pg);
 void um_dax_left_code(uint32_t pn);      /* um_dax.c */
+extern uint32_t um_a64sr_on;             /* um_a64sr.c */
+extern bool um_os27;                     /* the same */
+extern uint64_t um_a64sr_rw;
+#include "um_a64exec_k.h"
 
 kern_return_t
 pmap_enter_options(
@@ -4151,7 +4155,13 @@ pmap_enter_options(
 			/* a page of a file, as the file has it: um_dax.c decided at the fill, and gave a page to rewrite another address */
 			um_dax_left_code(pn);
 		} else {
-			um_sidt_rewrite_page((uint8_t *)um_phystokv(pa));      /* um_sidt.c */
+			if (__improbable(um_a64sr_on) && vaddr - 0x180000000ull < (um_os27 ? 0x200000000ull : 0x180000000ull)) {
+				os_atomic_inc(&um_a64sr_rw, relaxed);
+			}
+			/* um_a64exec: in such a process only a64run and the native dyld (and, by its own pmap, the native cache) are x86_64 code */
+			if (__probable(um_a64exec_on == 0) || vaddr >= UM_A64RUN_BASE || vm_map_pmap(current_map()) != pmap || !um_a64_map_marked(current_map())) {
+				um_sidt_rewrite_page((uint8_t *)um_phystokv(pa));      /* um_sidt.c */
+			}
 		}
 	}
 	if (__improbable(um_ip_map_wait != NULL) && x->is_kernel) {

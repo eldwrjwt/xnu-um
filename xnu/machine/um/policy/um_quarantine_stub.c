@@ -30,6 +30,7 @@
 #include <pexpert/pexpert.h>
 
 void um_quarantine_stub_register(void);
+extern void um_stub_call_seen(const char *policy, struct proc *p, int call, int answer);     /* um_sandbox_stub.c */
 extern bool um_kext_present(const char *bundle_id);   /* um_kext.cpp */
 
 #define UM_QTN_CALL_PROC_APPLY  0x57
@@ -37,6 +38,8 @@ extern bool um_kext_present(const char *bundle_id);   /* um_kext.cpp */
 static struct mac_policy_conf um_quarantine_conf;
 static int um_quarantine_stub = 0;     /* opt-in for now: boot-arg um_quarantine_stub=1 */
 uint64_t um_quarantine_stub_calls[3];   /* pretended proc applies, forwarded, ENOPOLICY */
+
+static const char um_quarantine_name[] = "Quarantine";
 
 /* The real Quarantine policy, if one registered after this one: its mpo_policy_syscall, else NULL. */
 static mpo_policy_syscall_t *
@@ -78,9 +81,11 @@ um_quarantine_policy_syscall(struct proc *p, int call, user_addr_t arg)
 	}
 	if (call == UM_QTN_CALL_PROC_APPLY) {
 		os_atomic_inc(&um_quarantine_stub_calls[0], relaxed);
+		um_stub_call_seen(um_quarantine_name, p, call, 0);
 		return 0;
 	}
 	os_atomic_inc(&um_quarantine_stub_calls[2], relaxed);
+	um_stub_call_seen(um_quarantine_name, p, call, ENOPOLICY);
 	return ENOPOLICY;
 }
 
