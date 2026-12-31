@@ -207,17 +207,28 @@ $(B)/obj/user/fast/ipsync.c.o: CFLAGS_COMMON += -fno-builtin
 
 # fast mode: inproc's module set (hostfs, smc, skas, display; no net), objects in their own
 # directory (-fPIC, ipsync.h forced in)
+# This host program loads no shared library at run time: one would be mapped in the main process only, not in the guest
+# processes that use the same memory. The viewer's ZRLE encoding needs zlib: the compiler's static libz.a is linked in
+# when there is one, without it ZRLE is off.
+FAST_ZLIB := $(filter /%,$(shell $(CC) -print-file-name=libz.a))
+FAST_ZDEF := $(if $(FAST_ZLIB),-DUM_ZLIB)
+# what the fast-mode objects (and zlib) call outside themselves
+FAST_NM = find $(B)/fast/obj $(FAST_ZLIB) -name '*.[oa]' -exec nm -u {} +
 FAST_MODULES := dev/pci/pcislot_module.c dev/pci/pcislot_host.c dev/hostfs/hostfs.c dev/hostfs/hostfs_util.c dev/hostfs/hostfs_module.c dev/smc/smc.c \
 	dev/smc/smc_module.c user/skas/x86_64/skas_x86_64.c user/skas/x86_64/stub.S user/skas/skas_module.c \
 	dev/display/display.c \
 	dev/display/input.c dev/display/png.c dev/display/edid.c dev/display/inscript.c \
 	dev/display/sdl.c dev/display/share.c dev/display/vnc.c dev/display/display_module.c
 fast:
-	$(MAKE) B=$(B)/fast UM_FAST=1 "MODULE_SRCS=$(FAST_MODULES)" MODULE_LDLIBS=-pthread \
-	  MODULE_CFLAGS='-fPIC -include user/fast/ipsync.h' INTERPOSE_CFLAGS= \
+	$(MAKE) B=$(B)/fast UM_FAST=1 "MODULE_SRCS=$(FAST_MODULES)" "MODULE_LDLIBS=$(FAST_ZLIB) -pthread" \
+	  MODULE_CFLAGS='-fPIC -include user/fast/ipsync.h $(FAST_ZDEF)' INTERPOSE_CFLAGS= \
 	  INTERPOSE_LDFLAGS='-Wl,-e,um_ip_start,-z,norelro,-z,noexecstack' STATIC=-static-pie HOSTTHREAD_TEST= $(B)/fast/xnu-um
 	@# guest processes share these locks: no fast-mode object may call the C library's own (process-private) ones
-	@if find $(B)/fast/obj -name '*.o' -exec nm -u {} + | grep -E ' U (pthread_(cond|mutex|rwlock|once)|sem_)'; then \
+	@if $(FAST_NM) | grep -E ' U (pthread_(cond|mutex|rwlock|once)|sem_)'; then \
 	  echo "fast: the objects above call the C library's locks, not user/fast/ipsync.c's" >&2; exit 1; fi
 	@echo "fast: lock check ok (nm -u: no pthread_cond/mutex/rwlock/once or sem_ calls)"
+	@# the calls that load libraries, also the ones the C library does inside (character sets, users, host names)
+	@if $(FAST_NM) | grep -E ' U (dlopen|dlmopen|iconv_open|getaddrinfo|gethostby|getpw|getgr|initgroups)'; then \
+	  echo "fast: the calls above load shared libraries" >&2; exit 1; fi
+	@echo "fast: no shared libraries ok; ZRLE $(if $(FAST_ZLIB),with $(FAST_ZLIB),off (no static libz.a))"
 .PHONY: fast

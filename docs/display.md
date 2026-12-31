@@ -29,6 +29,10 @@ hidd         <- UMHID (kext)         <- event ring                   <- host: vi
 alone (mode 0600 in a folder with mode 0700), and connections of other users are closed. There is no password. For
 remote use forward the socket with `ssh`. Do not put it behind a TCP port that others can reach.
 
+In the fast mode the compressed encoding ZRLE works only if the host program was built with a static `libz.a`; without
+it viewers get Hextile. The last line of `make -C host fast` tells which. The host's SDL window (`sink=sdl`) is not
+possible there.
+
 One viewer at a time. It gets changed parts only, at most 30 times a second. An idle viewer costs almost nothing.
 
 **Glass effects.** Blur is expensive without a GPU. The layer for automatic login therefore turns on "Reduce

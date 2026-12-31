@@ -2008,6 +2008,15 @@ static _Atomic int g_nused, g_nwarm;
 static uint64_t g_tls_sz, g_tls_fsz;
 static const void *g_tls_img;
 extern void *_dl_allocate_tls(void *);
+/* It copies the thread variables of every loaded module, from that module's file. A library loaded at run time would be
+   mapped in this process only, so a guest process that makes a thread would fault there. The fast-mode host therefore
+   loads none (host/Makefile, "fast"). The number of modules with thread variables is compared before each use. */
+#ifdef UM_FAST
+extern size_t _dl_tls_max_dtv_idx;
+static size_t tls_modules(void) { return __atomic_load_n(&_dl_tls_max_dtv_idx, __ATOMIC_ACQUIRE); }
+#else
+static size_t tls_modules(void) { return 1; }
+#endif
 /* glibc's own locks around thread control blocks. They are private mutexes, but every guest process shares their memory
    with the server: a wake from another process never reaches a private futex, and the waiter sleeps for good (boot lim1,
    a new guest process in _dl_allocate_tls). The process-shared bit of the mutex kind makes both sides use
@@ -2075,8 +2084,12 @@ static int tls_get(void)
 	if (warm)
 		atomic_fetch_sub(&g_nwarm, 1);
 	atomic_fetch_add(&g_nused, 1);
-	if (!g_tls[i] && !(g_tls[i] = _dl_allocate_tls(NULL)))
-		um_host_abort("inproc: no memory for thread control blocks");
+	if (!g_tls[i]) {
+		if (tls_modules() != 1)
+			um_host_abort("inproc: a shared library was loaded; the fast mode cannot make threads with it");
+		if (!(g_tls[i] = _dl_allocate_tls(NULL)))
+			um_host_abort("inproc: no memory for thread control blocks");
+	}
 	if (!g_trec[i] && !(g_trec[i] = memalign(IA_ASZ, THSZ))) {
 		tls_put(i);
 		return -1;
