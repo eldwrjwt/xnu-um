@@ -26,7 +26,7 @@ int um_shm_left_report(char *buf, size_t len);
 bool um_pmap_shm_ok(pmap_t pmap);
 bool um_pmap_shm_room(pmap_t pmap);     /* may wait for memory: no lock held */
 kern_return_t um_pmap_shm_map(pmap_t pmap, uint64_t va, uint64_t end, uint64_t pa, vm_prot_t prot);
-void um_pmap_shm_unmap(pmap_t pmap, uint64_t pa, uint64_t size);
+bool um_pmap_shm_unmap(pmap_t pmap, uint64_t pa, uint64_t size);       /* false: pmap is being destroyed, its process can have it mapped until then */
 /* owed NULL: bytes of the slot present in pmap's ranges. Else: bytes of the pages with a bit in owed that lie in a range and are not present */
 int64_t um_pmap_shm_present(pmap_t pmap, uint64_t pa, uint64_t size, const uint64_t *owed);
 /* taking an object: the user mappings of a page, how many; the kernel's are left out. -1: one is of a page map that cannot have ranges, without the right to read, or

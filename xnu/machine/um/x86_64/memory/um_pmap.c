@@ -2795,16 +2795,19 @@ um_pmap_shm_map(pmap_t pmap, uint64_t va, uint64_t end, uint64_t pa, vm_prot_t p
 	return kr;
 }
 
-/* as um_pmap_native_unmap_pa, and the host has done it, also when no thread of pmap runs: the slot can be used again */
-void
+/* as um_pmap_native_unmap_pa, and the host has done it, also when no thread of pmap runs: the slot can be used again. false: pmap is being
+ * destroyed, and what its process has mapped stays until its host address space is gone */
+bool
 um_pmap_shm_unmap(pmap_t pmap, uint64_t pa, uint64_t size)
 {
 	struct um_pmap_ext *x = um_ext(pmap);
 
 	um_pmap_native_unmap_pa(pmap, pa, size);
 	UM_LOCK();
+	const bool ok = !x->destroying;         /* else the queue was thrown away, maybe with this unmap in it */
 	um_q_flush_locked(x);
 	UM_UNLOCK();
+	return ok;
 }
 
 int
@@ -4113,9 +4116,7 @@ pmap_destroy(pmap_t p)
 		kfree_data(nr, nrcap * sizeof(*nr));
 	}
 	if (x->nr_ever) {
-		extern void um_native_pmap_gone(pmap_t pmap);
 		um_pmap_pins_end(p);            /* before the host address space goes; may sleep */
-		um_native_pmap_gone(p);         /* um_native.c forgets p before it is freed */
 	}
 
 	if (had_as && __improbable(um_ops->as_destroy(as) == -UM_EINVAL)) {
@@ -4124,8 +4125,10 @@ pmap_destroy(pmap_t p)
 	if (pre != 0 && __improbable(um_ops->as_destroy(pre) == -UM_EINVAL)) {
 		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)pre);
 	}
-	if (x->nr_ever) {
-		um_shm_pmap_gone(p);            /* the host address space is gone: slots that waited for it are free now */
+	if (x->nr_ever) {                       /* the host address space is gone: window memory that waited for it is free now */
+		extern void um_native_pmap_gone(pmap_t pmap);
+		um_native_pmap_gone(p);         /* um_native.c forgets p before it is freed */
+		um_shm_pmap_gone(p);
 	}
 	while (fl != NULL) {
 		struct um_grand_link *n = fl->next;

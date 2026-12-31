@@ -124,14 +124,8 @@ um_pa_is_native(uint64_t pa)
 static void
 um_native_start(void)
 {
-	uint32_t ip = 0;
 	bool anon = um_native_anon;
 
-	if (anon && PE_parse_boot_argn("um_inproc", &ip, sizeof(ip)) && ip != 0) {
-		/* um_nw_drop frees window memory while its unmap can still be queued: harmless only where every thread enters through um_pmap_user_enter */
-		anon = false;
-		printf("xnu-um native: um_native_anon=1 has no effect together with um_inproc=1\n");
-	}
 	if (um_nat_size == 0) {
 		printf("xnu-um native: off (%s)\n", um_native_why);
 		um_native_hook = um_anon_census || um_hosted_arg;
@@ -153,7 +147,7 @@ um_native_start(void)
 	if (!um_nat_ops) {
 		/* the reason is set */
 	} else if (!anon) {
-		um_native_why = ip != 0 ? "um_inproc=1" : "um_native_anon=0";
+		um_native_why = "um_native_anon=0";
 	} else {
 		um_native_why = "on";
 		um_native_on = true;
@@ -363,8 +357,9 @@ um_nreg_unpmap_locked(struct um_nobj *e)
 	e->pmap = PMAP_NULL;
 }
 
-void
-um_nreg_del_locked(struct um_nobj *e)
+/* off the chain by object; it stays on that of its page map */
+static void
+um_nreg_unobj_locked(struct um_nobj *e)
 {
 	struct um_nobj **pp = &um_nreg[um_nreg_bucket(e->object)];
 
@@ -376,8 +371,14 @@ um_nreg_del_locked(struct um_nobj *e)
 	}
 	*pp = e->next;
 	e->next = NULL;
-	um_nreg_unpmap_locked(e);
 	um_nreg_n -= e->kind == &um_kind_window;
+}
+
+void
+um_nreg_del_locked(struct um_nobj *e)
+{
+	um_nreg_unobj_locked(e);
+	um_nreg_unpmap_locked(e);
 }
 
 struct um_nobj *
@@ -657,6 +658,30 @@ um_native_fault_fill(vm_object_t object, vm_object_offset_t offset)
 	return e != NULL && offset < e->size ? e->kind->take(e, object, offset) : 0;
 }
 
+/*
+ * Take [pa, pa + size) of the window out of pmap (um_nreg_lock held). In-process mode: the host has done it when this returns, for a queued
+ * unmap would leave the memory within reach of the guest process. false, in-process mode only: the page map is being destroyed. Its queue is
+ * gone and its process can have the memory mapped until um_native_pmap_gone.
+ */
+static bool
+um_nw_unmap(pmap_t pmap, uint64_t pa, uint64_t size)
+{
+	if (__improbable(um_ip_on != 0)) {
+		return um_pmap_shm_unmap(pmap, pa, size);
+	}
+	um_pmap_native_unmap_pa(pmap, pa, size);
+	return true;
+}
+
+/* no process can reach its memory any more, and e is on no chain */
+static void
+um_nw_free(struct um_nobj *e)
+{
+	um_native_free(e->pa, e->size);
+	os_atomic_sub(&um_native_live, e->size, relaxed);
+	kfree_type(struct um_nobj, e);
+}
+
 static int
 um_nw_take(struct um_nobj *e, vm_object_t object, vm_object_offset_t offset)
 {
@@ -667,7 +692,7 @@ um_nw_take(struct um_nobj *e, vm_object_t object, vm_object_offset_t offset)
 	um_nreg_take();            /* keeps the page map from going away */
 	if (e->pmap != PMAP_NULL) {
 		/* first: no user thread of the grant pmap can touch the window page any more */
-		um_pmap_native_unmap_pa(e->pmap, pa + offset, PAGE_SIZE);
+		(void)um_nw_unmap(e->pmap, pa + offset, PAGE_SIZE);     /* a dying program's late writes are nobody's data */
 	}
 	um_nreg_drop();
 	if (um_native_resident(pa + offset, PAGE_SIZE, &res) < 0 || (res & 1) == 0) {
@@ -708,17 +733,20 @@ static void
 um_nw_drop(struct um_nobj *e, vm_object_t object)
 {
 	um_nreg_take();
-	const pmap_t pmap = e->pmap;
-	um_nreg_del_locked(e);
-	if (pmap != PMAP_NULL) {
-		um_pmap_native_unmap_pa(pmap, e->pa, e->size);          /* normally none left: the entry was removed */
+	um_nreg_unobj_locked(e);
+	/* normally no range is left: the entry was removed. Its unmap can still be queued */
+	const bool out = e->pmap == PMAP_NULL || um_nw_unmap(e->pmap, e->pa, e->size);
+	if (out) {
+		um_nreg_unpmap_locked(e);
+	} else {
+		e->object = NULL;       /* um_native_pmap_gone frees it. No wait here: the object is locked */
 	}
 	um_nreg_drop();
 	object->um_native = FALSE;
-	um_native_free(e->pa, e->size);
-	os_atomic_sub(&um_native_live, e->size, relaxed);
 	os_atomic_inc(&um_native_st[13], relaxed);
-	kfree_type(struct um_nobj, e);
+	if (out) {
+		um_nw_free(e);
+	}
 }
 
 /* vm_object_zero hook (MADV_ZERO; object locked exclusive): the window pages of [start, end) read zero after */
@@ -770,9 +798,8 @@ um_nw_demote(struct um_nobj *e, __unused vm_object_t object)
 
 	um_nreg_take();
 	if (e->pmap != PMAP_NULL) {
-		if (um_native_demote_on) {
-			um_pmap_native_unmap_pa(e->pmap, e->pa, e->size);
-			um_nreg_unpmap_locked(e);
+		if (um_native_demote_on && um_nw_unmap(e->pmap, e->pa, e->size)) {
+			um_nreg_unpmap_locked(e);       /* else the page map goes in a moment, and takes e off itself */
 		}
 		done = true;            /* um_native_demote=0: counted only, the next share counts again */
 	}
@@ -794,11 +821,13 @@ const struct um_nkind um_kind_window = {
 	.name = "window", .take = um_nw_take, .discard = um_nw_discard, .demote = um_nw_demote, .drop = um_nw_drop, .present = um_nw_present,
 };
 
-/* pmap_destroy (um_pmap.c) of a pmap that had native ranges: forget it before it is freed */
+/* pmap_destroy (um_pmap.c) of a pmap that had native ranges, its host address space is gone: forget it before it is freed */
 void um_native_pmap_gone(pmap_t pmap);
 void
 um_native_pmap_gone(pmap_t pmap)
 {
+	struct um_nobj *done = NULL;
+
 	um_nreg_take();
 	for (struct um_nobj *e = um_nreg_of_pmap(pmap), *n; e != NULL; e = n) {
 		n = e->pnext;
@@ -807,10 +836,18 @@ um_native_pmap_gone(pmap_t pmap)
 				e->kind->pmap_gone(e);
 			}
 			um_nreg_unpmap_locked(e);
+			if (e->kind == &um_kind_window && e->object == NULL) {  /* um_nw_drop left it */
+				e->pnext = done;
+				done = e;
+			}
 		}
 	}
 	struct um_nobj *owed = um_hosted_pmap_owed(pmap);
 	um_nreg_drop();
+	for (struct um_nobj *n; done != NULL; done = n) {
+		n = done->pnext;
+		um_nw_free(done);
+	}
 	um_hosted_owed_free(owed);
 }
 
