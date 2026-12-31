@@ -89,6 +89,8 @@ These rise during use, and it is not known whether they level off. Restart the g
 - `write` to a file whose pages are cached is slow. That is the price for keeping `write` and mappings consistent.
 - Under load the host locks in `mem.c` and `dax.c` make virtual CPUs wait, because the kernel calls into them while it
   holds its page table lock.
+- With native threads (`um_kb_user`, fast mode) a thread that computes without a pause keeps its old priority until it
+  next waits or yields.
 - The first login of a new root is slow; on a loaded host the Dock takes minutes to appear. A `warm` layer avoids it.
 - With `um_fs` (off by default): a file that programs read, write and map at the same time changes between XNU and Linux
   again and again, and a copy between the kernel and such a mapping takes the page map's lock once for each page.

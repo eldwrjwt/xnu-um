@@ -566,6 +566,19 @@ um_kb_idle_detach(struct um_kb_pair *p, uint32_t gen)
 	__builtin_unreachable();
 }
 
+/*
+ * What the stock scheduler does whenever it handles a thread, and a thread on its own host thread would miss: thread_setrun
+ * and thread_select age its CPU usage once per scheduler tick and recompute the priority (also the release of the
+ * fail-safe). th locked, splsched, not on a run queue. The common case is one compare of the tick.
+ */
+static inline void
+um_kb_update_priority(thread_t th)
+{
+	if (SCHED(can_update_priority)(th)) {
+		SCHED(update_priority)(th);
+	}
+}
+
 static void
 um_kb_park(struct um_kb_pair *p, uint32_t gen)
 {
@@ -600,6 +613,7 @@ bound:;
 	uint64_t w = os_atomic_load(&p->wake_abs, relaxed), now = mach_absolute_time(), d = now > w ? now - w : 0;
 	uint32_t b = d ? 64u - (uint32_t)__builtin_clzll(d) : 0;    /* x86 abstime is ns */
 	os_atomic_inc(&um_kb_wlat[b < 27 ? b : 27], relaxed);
+	p->th->computation_epoch = now;         /* as thread_dispatch: the wait is not computation (thread_poll_yield) */
 	/* LATE: the futex returned more than UM_KB_LATE_NS after the wake (host clock; abstime + boot offset) */
 	if (tret != 0 && tret > w + um_kb_hoff + UM_KB_LATE_NS) {
 		KB_INC(KB_LATE);
@@ -733,6 +747,7 @@ um_kb_block(struct um_kb_pair *p, thread_continue_t continuation, void *paramete
 	}
 	if (!(self->state & TH_WAIT)) {
 		/* still runnable (a yield, a preemption AST, a wakeup that beat the block): stock selects it again */
+		um_kb_update_priority(self);
 		thread_unlock(self);
 		wake_unlock(self);
 		if (self->bound_processor != PROCESSOR_NULL) {
@@ -806,6 +821,7 @@ um_kb_first_run(struct um_kb_pair *p)
 	thread_t th = p->th;
 
 	um_kb_bind(p);
+	th->computation_epoch = mach_absolute_time();
 	if (p->t_create != 0) {
 		uint64_t d = mach_absolute_time() - p->t_create;
 		os_atomic_inc(&um_kb_clat_n, relaxed);
@@ -1329,6 +1345,7 @@ um_kb_thread_setrun(thread_t thread, sched_options_t options)
 	if (__improbable(um_kb_on)) {
 		struct um_kb_pair *p = um_kb_lookup(thread);
 		if (p != NULL) {
+			um_kb_update_priority(thread);
 			thread->chosen_processor = thread->last_processor;
 			os_atomic_store(&p->wake_abs, mach_absolute_time(), relaxed);
 			os_atomic_inc(&p->word, seq_cst);
@@ -1340,6 +1357,7 @@ um_kb_thread_setrun(thread_t thread, sched_options_t options)
 			return;
 		}
 		if (um_kb_try_pair(thread)) {
+			um_kb_update_priority(thread);  /* its host thread waits for the thread lock (um_kb_bind_slot) */
 			return;
 		}
 	}
