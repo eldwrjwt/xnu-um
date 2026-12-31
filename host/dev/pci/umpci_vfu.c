@@ -14,9 +14,9 @@
  *   R5 config accesses are ordinary accesses (turn, limit); DMA_READ/WRITE are refused (EPERM) while bus mastering is
  *      off, and for now always (no DMA path; the generic RAM share comes later);
  *   R7 umpci_reset: DEVICE_RESET, never also a config FLR; past 2000 ms the slot dies, logged by name.
- * Seals (both protocols): a mappable region's fd must carry F_SEAL_SHRINK and neither WRITE nor FUTURE_WRITE, on
- * tmpfs, offset and size guest-page multiples within the file; seals checked again after our map. Without SHRINK the
- * BAR traps instead. A BAR holding the MSI-X table always traps; the table and PBA are emulated here.
+ * Seals (both protocols): a mappable region's fd must carry F_SEAL_SHRINK and F_SEAL_SEAL and neither WRITE nor
+ * FUTURE_WRITE, on tmpfs, offset and size guest-page multiples within the file; seals checked again after our map.
+ * Otherwise the device is refused. A BAR holding the MSI-X table always traps; the table and PBA are emulated here.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include <sys/eventfd.h>
 #include <sys/uio.h>
@@ -551,7 +551,7 @@ static int vfu_handshake(struct umpci_slot *s, uint32_t start_ms)
 			vfu_close_fds(rf, nrf);
 		}
 	}
-	/* one memory BAR at most: the first mappable one that holds no MSI-X table and whose fd passes the seal rule */
+	/* one memory BAR at most: the first mappable one that holds no MSI-X table; its fd must pass the seal rule */
 	for (uint32_t b = 0; b < UMPCI_BARS; b++) {
 		if (mapfd[b] < 0)
 			continue;
@@ -559,13 +559,8 @@ static int vfu_handshake(struct umpci_slot *s, uint32_t start_ms)
 			rc = map_memfd(s, mapfd[b], hh->bar_size[b], mapoff[b]);
 			if (rc < 0)
 				goto fail;
-			if (rc == 0) {
-				hh->memfd_bar = b;
-				hh->bar_flags[b] = (hh->bar_flags[b] & ~UMPCI_BAR_TRAP) | UMPCI_BAR_MEMORY;
-			} else {
-				fprintf(stderr, "umpci: vfio-user: BAR%u's fd is not a memfd sealed F_SEAL_SHRINK: the BAR traps "
-				    "instead\n", b);
-			}
+			hh->memfd_bar = b;
+			hh->bar_flags[b] = (hh->bar_flags[b] & ~UMPCI_BAR_TRAP) | UMPCI_BAR_MEMORY;
 		}
 		close(mapfd[b]);
 		mapfd[b] = -1;

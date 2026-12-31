@@ -264,25 +264,22 @@ static int take_hello(struct umpci_slot *s, const struct umpci_msg *m, int memfd
 #else
 #define UMPCI_GUEST_PAGE 16384ull
 #endif
-/* vfio-user's mappable region (the seal rule): a sealable memfd with F_SEAL_SHRINK, WRITE and
- * FUTURE_WRITE refused, on tmpfs, offset and size guest-page multiples within the file; mapped shared, then the seals
- * read again (FUTURE_WRITE can still be added before our map exists). The host keeps its own copy of the fd.
- * 0 mapped; 1 not a sealable memfd or no F_SEAL_SHRINK (the caller traps the BAR instead); -EPROTO refused. */
+/* vfio-user's mappable region (the seal rule, as HELLO's): a memfd sealed F_SEAL_SHRINK and F_SEAL_SEAL (so no
+ * seal can be added later), WRITE and FUTURE_WRITE refused, on tmpfs, offset and size guest-page multiples within the
+ * file; mapped shared, then the seals read again. The host keeps its own copy of the fd.
+ * 0 mapped; -EPROTO refused (the device is refused). */
 static int map_memfd(struct umpci_slot *s, int memfd, uint64_t len, uint64_t off)
 {
-	const int bad = F_SEAL_WRITE | F_SEAL_FUTURE_WRITE;
+	const int bad = F_SEAL_WRITE | F_SEAL_FUTURE_WRITE, need = F_SEAL_SHRINK | F_SEAL_SEAL;
 	int seals = fcntl(memfd, F_GET_SEALS);
 	struct statfs sf;
 	struct stat st;
 
-	if (seals < 0)
-		return 1;                       /* not a sealable memfd: traps, as without SHRINK */
-	if (seals & bad) {
-		fprintf(stderr, "umpci: memory BAR refused (its memfd is sealed WRITE or FUTURE_WRITE)\n");
+	if (seals < 0 || (seals & need) != need || (seals & bad)) {
+		fprintf(stderr, "umpci: memory BAR refused (its fd is not a memfd sealed SHRINK+SEAL without WRITE or "
+		    "FUTURE_WRITE)\n");
 		return -EPROTO;
 	}
-	if (!(seals & F_SEAL_SHRINK))
-		return 1;
 	if (fstatfs(memfd, &sf) != 0 || sf.f_type != TMPFS_MAGIC) {
 		fprintf(stderr, "umpci: memory BAR refused (memfd not on tmpfs)\n");
 		return -EPROTO;
