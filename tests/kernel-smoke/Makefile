@@ -200,7 +200,7 @@ host:
 
 XNU_UM := $(HOSTB)/xnu-um
 RUNARGS := --cpus 4 --mem 512M --boot-args "smoke=1 -v"
-run: all host
+run: all $(if $(NOHOST),,host)
 	@for k in smoke-kernel.dylib smoke-kernel-dyldinfo.dylib smoke-kernel.kern $(KERNELS_EXTRA); do \
 	  echo "=== $(ARCH) $$k"; \
 	  $(RUNNER) $(XNU_UM) --kernel $(B)/$$k --kext $(B)/smoke-kext.kext $(KEXT_RUNARGS) $(RUNARGS) || exit 1; \
@@ -216,6 +216,14 @@ ifeq ($(ARCH),x86_64)
 	  >$(B)/ktrap-fatal.log 2>&1; rc=$$?; \
 	if [ $$rc -ne 0 ] && grep -q "ktrap returned nonzero" $(B)/ktrap-fatal.log && grep -q "fatal signal 4" $(B)/ktrap-fatal.log; then \
 	  echo "ktrap-fatal: PASS (rc=$$rc, crash dump produced)"; else echo "ktrap-fatal: FAIL (rc=$$rc)"; cat $(B)/ktrap-fatal.log; exit 1; fi
+	@echo "=== $(ARCH) smoke-kernel.dylib smoke_ktrap_nested=1 (expect the host crash dump)"; \
+	$(RUNNER) $(XNU_UM) --kernel $(B)/smoke-kernel.dylib --cpus 2 --mem 512M --boot-args "smoke=1 smoke_ktrap_nested=1" \
+	  >$(B)/ktrap-nested.log 2>&1; rc=$$?; \
+	if [ $$rc -ne 0 ] && grep -q "ud2 inside ktrap" $(B)/ktrap-nested.log && ! grep -q UNEXPECTED $(B)/ktrap-nested.log && \
+	    grep -q "fatal signal 4" $(B)/ktrap-nested.log; then \
+	  echo "ktrap-nested: PASS (rc=$$rc, crash dump produced)"; else echo "ktrap-nested: FAIL (rc=$$rc)"; cat $(B)/ktrap-nested.log; exit 1; fi
+	@echo "=== $(ARCH) smoke-kernel.dylib XNU_UM_HSTACK=0 (kernel traps without a hostops stack)"; \
+	XNU_UM_HSTACK=0 $(RUNNER) $(XNU_UM) --kernel $(B)/smoke-kernel.dylib --cpus 2 --mem 512M --boot-args "smoke=1 smoke_no_hstack=1" || exit 1
 endif
 
 clean:

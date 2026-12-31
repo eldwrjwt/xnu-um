@@ -504,7 +504,7 @@ static void thread_hs(void *arg)
 
 /* ---------------- P-M9: kernel-mode exception upcall (x86_64) ---------------- */
 #if defined(__x86_64__)
-static volatile uint32_t g_kt_n, g_kt_last_trap, g_kt_refuse;
+static volatile uint32_t g_kt_n, g_kt_last_trap, g_kt_refuse, g_kt_nest;
 static int ktrap(uint32_t cpu, uint32_t trapno, void *vr)
 {
 	struct um_uregs *r = vr;
@@ -512,6 +512,8 @@ static int ktrap(uint32_t cpu, uint32_t trapno, void *vr)
 	(void)cpu;
 	g_kt_n++;
 	g_kt_last_trap = trapno;
+	if (g_kt_nest)
+		__asm__ volatile("ud2");                                /* a trap inside ktrap: the host must not come back here */
 	if (g_kt_refuse)
 		return 1;
 	if (trapno == 6 && ip[0] == 0x0f && ip[1] == 0x0b) {            /* ud2 */
@@ -535,6 +537,13 @@ static void test_ktrap(void)
 		g_kt_refuse = 1;
 		__asm__ volatile("ud2");
 		kprintf("  UNEXPECTED: survived a refused kernel trap\n");
+		ops->host_exit(3);
+	}
+	if (parse_hex_arg("smoke_ktrap_nested") == 1) {
+		kprintf("  ud2 inside ktrap: expect the host crash dump\n");
+		g_kt_nest = 1;
+		__asm__ volatile("ud2");
+		kprintf("  UNEXPECTED: survived a trap inside ktrap (%u calls)\n", g_kt_n);
 		ops->host_exit(3);
 	}
 	uint64_t a = 0, b = 0, keep = 0x1122334455667788ull, keep_out = 0;
@@ -850,7 +859,8 @@ void um_kernel_entry(const struct um_hostops *o, const struct um_boot_info *b)
 
 	test_kfault(&pa_next);
 	test_switch(&pa_next);
-	test_hstack(&pa_next);
+	if (parse_hex_arg("smoke_no_hstack") != 1)            /* 1: for XNU_UM_HSTACK=0, where test_hstack must die */
+		test_hstack(&pa_next);
 #if defined(__x86_64__)
 	test_ktrap();
 #endif
