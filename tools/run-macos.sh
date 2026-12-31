@@ -14,7 +14,7 @@
 # hostfs.fs; see tools/macos-root/STATUS.md). The pristine export ($M/root) is never mounted or written.
 #
 # Environment (defaults in brackets):
-#   M        macOS work dir outside the repo        [$WORK/macos26]
+#   M        macOS work dir outside the repo        [macos26 beside this repo]
 #   RUN=NAME the per-agent root, the default way to boot: an overlay root named NAME (= OVL=NAME below) [default]
 #            (P-MR4: no clone, one shared page cache; was a reflink clone $M/run/NAME before 22 Dec)
 #   RUNROOT  a classic hostfs root directory instead (e.g. an existing clone $M/run/<task>); set it explicitly

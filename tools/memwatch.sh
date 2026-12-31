@@ -5,7 +5,7 @@
 # Those containers are ephemeral guest boots/builds (--rm), so stopping one only loses that run.
 set -u
 KILL_PCT=${KILL_PCT:-88}
-LOG=$WORK/scratch/locks/memwatch.log
+LOG=${XNU_UM_LOCKDIR:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)/scratch/locks}/memwatch.log
 pct() { awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {print int((t-a)*100/t)}' /proc/meminfo; }
 while :; do
 	p=$(pct)

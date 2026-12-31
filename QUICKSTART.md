@@ -76,7 +76,7 @@ promotion, so no `HOSTBIN` is needed.
   - a peer with another uid is refused.
 - From your laptop, forward the socket over your own SSH connection. This binds loopback on the laptop only:
 
-      ssh -L 127.0.0.1:5900:$WORK/scratch/<RUN>/view.sock <this host>
+      ssh -L 127.0.0.1:5900:<folder that holds this repo>/scratch/<RUN>/view.sock <this host>
 
   Then point a VNC client at localhost:5900, with security "None"; the socket's file permission is the access
   control.

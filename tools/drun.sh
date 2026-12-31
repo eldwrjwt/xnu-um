@@ -34,7 +34,8 @@ fi
 if [ "$have_net" = 0 ]; then
 	extra+=("--network=none")
 fi
-KROOT=$WORK
+# The folder that holds this repo and osk.txt; XNU_UM_WORK names it for a copy of the repo kept elsewhere.
+KROOT=${XNU_UM_WORK:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}
 need_osk=0 prev=
 for a in "$@"; do case $a in XNU_UM_OSK_FILE=*|--env=XNU_UM_OSK_FILE=*) need_osk=1 ;; esac; done
 if [ "$need_osk" = 0 ] && [ -e "$KROOT/osk.txt" ]; then

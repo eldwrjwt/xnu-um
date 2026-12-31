@@ -48,7 +48,7 @@
 #                 warm stack: $M/layer/lean-<stamp> + lean-<stamp>.base (its warm and xnu-um versions), then
 #                 $M/layer/lean is switched to it. No boot. Rerun it after the warm step
 #        clean    list the re-derivable intermediates and print the standalone rm commands that remove them
-# Env:   M    work dir OUTSIDE any repo (default $WORK/macos26)
+# Env:   M    work dir OUTSIDE any repo (default: macos26 beside this repo)
 #        PROD product id (default 140-93587 = macOS 26.6.2 25G83), URL its swcdn directory
 #        J    parallel jobs (default 16)
 # Apple data only ever lands under $M; nothing here executes an Apple binary: every step parses files
@@ -58,7 +58,7 @@
 # Network: plain HTTPS GETs to $CATALOG and $URL only (catalog + download steps).
 set -euo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd)
-M=${M:-$WORK/macos26}
+M=${M:-$(dirname "$R")/macos26}
 PROD=${PROD:-140-93587}
 URL=${URL:-}
 CATALOG=${CATALOG:-}

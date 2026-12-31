@@ -6,7 +6,8 @@
 # standalone command. Only paths under $WORK/ are accepted. Root-owned paths (overlay work/ dirs)
 # still need the coordinator.
 set -eu
-BASE=$WORK
+BASE=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
+[ -d "$BASE/scratch/.trash" ] || { echo "trash: no $BASE/scratch/.trash: run the main repo's tools/trash.sh" >&2; exit 2; }
 TRASH=$BASE/scratch/.trash/$(date +%Y%m%d-%H%M%S)-$$
 mkdir -p "$TRASH"
 for p in "$@"; do

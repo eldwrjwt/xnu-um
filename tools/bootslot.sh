@@ -29,8 +29,10 @@ est_mb() {
 }
 JOB_MB=${XNU_UM_JOB_MB:-$(est_mb "$@")}
 LIMIT_PCT=${XNU_UM_MEM_LIMIT_PCT:-80}
-LOCKDIR=$WORK/scratch/locks
-mkdir -p "$LOCKDIR"
+# One lock folder for the whole host, beside this repo. A copy of the repo elsewhere has no such folder and must not
+# make its own (two lock folders = no admission control), so it stops here; XNU_UM_LOCKDIR names it then.
+LOCKDIR=${XNU_UM_LOCKDIR:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)/scratch/locks}
+[ -d "$LOCKDIR" ] || { echo "bootslot: no lock folder $LOCKDIR (create it once, or set XNU_UM_LOCKDIR)" >&2; exit 2; }
 
 mem() { awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {print int(t/1024), int((t-a)/1024)}' /proc/meminfo; }
 # Growth still to come (coordinator 2026-12-25: guests admitted while others were still booting pushed the host to 85%).

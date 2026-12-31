@@ -17,6 +17,7 @@ User: "you keep getting stuck on signing and the like, much time was wasted on i
 - Where older text in this file asks for more questions or readings on these points in these test boots, this rule wins.
 
 ## Paths
+- `$WORK`: the folder that holds this repo (with macos26/, UniXNU/, refs/ and scratch/ beside it).
 - Project root: `$WORK/xnu-um` (below: `$R`).
 - XNU source (macOS 27.3, xnu-12377.121.6, UniXNU-patched), READ-ONLY:
   `$WORK/UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache/xnu-work`
@@ -273,7 +274,7 @@ without double caching, DAX, GPU passthrough. Propose holes boldly, with numbers
 - arm64 real-hardware test package (approved by the user, 29 Dec): it may contain our compiled arm64 kernel image, which links Apple
   corecrypto objects (internal-use licence). Only for the user's own machine: not forwarded, not published, not in any release or
   docker image; the package README says so.
-- arm64 test machine (user, 29 Dec 2026): TESTHOST, reached by ssh, is the user's own; use it for arm64
+- arm64 test machine (user, 29 Dec 2026; GONE since 31 Dec, rules kept for a next one): reached by ssh, the user's own; use it for arm64
   builds, tests and measurements instead of QEMU on the main host. Missing distribution packages may be installed with sudo; sudo for
   nothing else (no sysctl, security, service or kernel changes). Our files stay in ~/xnu-um-a64 (0700). No listening sockets there. Never
   copy osk.txt, snapshots, credentials or logs with guest memory to it; Apple system files only after the coordinator says so. Keep its
