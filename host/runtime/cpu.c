@@ -30,8 +30,8 @@
 #include "runtime_int.h"
 #include "inproc.h"
 #include "iplk.h"
-#include "skas/um_skas.h"
-#include "../loader/loader.h"
+#include "um_skas.h"
+#include "loader.h"
 #include <um/hostops_b.h>
 #include <errno.h>
 #include <fcntl.h>

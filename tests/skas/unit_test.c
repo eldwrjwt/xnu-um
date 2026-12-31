@@ -1,6 +1,6 @@
 /* Unit tests for the pure helpers of the SKAS engine. SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include <stdio.h>
-#include "../../host/skas/um_skas.h"
+#include "um_skas.h"
 static int fails;
 #define T(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 int main(void)

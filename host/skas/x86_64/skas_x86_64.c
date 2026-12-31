@@ -57,12 +57,12 @@
 
 #include "stubgone.h"
 #include "um/hostops_b.h"
-#include "runtime/runtime_int.h"
-#include "runtime/inproc.h"
-#include "../um_skas.h"
+#include "runtime_int.h"
+#include "inproc.h"
+#include "um_skas.h"
 #include "stub_layout.h"
 #include "stubgone.h"
-#include "../../runtime/iplk.h"
+#include "iplk.h"
 
 #ifndef NT_X86_XSTATE
 #define NT_X86_XSTATE 0x202

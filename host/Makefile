@@ -34,7 +34,8 @@ HOSTTHREAD_TEST = $(B)/test-hostthread
 endif
 
 B := build/$(ARCH)
-CFLAGS_COMMON := -std=c11 -O2 -g -Wall -Wextra -Werror -fno-strict-aliasing -I../include -I. -Iruntime -Iloader \
+CFLAGS_COMMON := -std=c11 -O2 -g -Wall -Wextra -Werror -fno-strict-aliasing -I../include -I. -Iruntime -Iloader -Iskas -Iskas/x86_64 \
+                 -Ibackends -Ibackends/hostfs -Islidegen \
                  -fno-omit-frame-pointer
 ifeq ($(ARCH),aarch64)
 # host code must not hold PAC-signed return addresses across the PAC-off prctl in main()

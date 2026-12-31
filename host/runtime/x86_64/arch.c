@@ -6,7 +6,7 @@
 #define _GNU_SOURCE
 #include <stdlib.h>
 #include <sys/auxv.h>
-#include "../runtime_int.h"
+#include "runtime_int.h"
 #include <asm/prctl.h>
 #include <cpuid.h>
 #include <signal.h>

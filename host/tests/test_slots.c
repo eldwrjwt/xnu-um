@@ -18,7 +18,7 @@
  */
 #define _GNU_SOURCE
 #include "runtime_int.h"
-#include "../loader/loader.h"
+#include "loader.h"
 #include <um/hostops_b.h>
 #include <pthread.h>
 #include <sched.h>

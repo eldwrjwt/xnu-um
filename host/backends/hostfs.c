@@ -38,7 +38,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "runtime/inproc.h"
+#include "inproc.h"
 #include "hostfs.h"
 #include "hostfs_darwin.h"
 #include "hostfs_internal.h"

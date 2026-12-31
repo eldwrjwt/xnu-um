@@ -6,7 +6,8 @@ ARCH  ?= $(shell uname -m)
 SKAS   = ../../host/skas
 BUILD ?= $(CURDIR)/build/$(ARCH)
 CC    ?= cc
-CFLAGS = -O2 -g -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -pthread
+INC    = -I../../include -I$(SKAS) -I$(SKAS)/x86_64
+CFLAGS = -O2 -g -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -pthread $(INC)
 LIB    = $(SKAS)/build/$(ARCH)/libumskas.a
 
 all: $(BUILD)/skas_test $(BUILD)/unit_test $(BUILD)/probe_x86_64 $(BUILD)/fp_test $(BUILD)/lifecycle_bench $(BUILD)/stress_test $(BUILD)/discard_bench $(BUILD)/dax_test $(BUILD)/iso_test $(BUILD)/slide_test $(BUILD)/gpu_test $(BUILD)/fault_bench $(BUILD)/pt_test $(BUILD)/kobj_bench $(BUILD)/sys_bench $(BUILD)/nm_test $(BUILD)/track_test $(BUILD)/mt_fault_bench $(BUILD)/nat_test $(BUILD)/as2_test $(BUILD)/slice_test $(BUILD)/dqrace_test $(BUILD)/dx1_test $(BUILD)/pool_test $(BUILD)/bf_test
@@ -67,7 +68,7 @@ mmd: $(BUILD)/mmd_test
 # forged-stop test (26 Dec): TEST ONLY hook (slot address), built on request (make fstop)
 $(BUILD)/fstop_blob.bin: fstop_blob_x86_64.S
 	@mkdir -p $(BUILD)
-	$(CC) -c $< -o $(BUILD)/fstop_blob.o
+	$(CC) $(INC) -c $< -o $(BUILD)/fstop_blob.o
 	objcopy -O binary -j .text $(BUILD)/fstop_blob.o $@
 $(BUILD)/fstop_test: fstop_test.c $(BUILD)/fstop_blob.bin $(TLIB)
 	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -DFSBLOB_PATH='"$(BUILD)/fstop_blob.bin"' $< $(TLIB) -o $@

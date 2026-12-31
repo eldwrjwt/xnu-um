@@ -3,9 +3,9 @@
  * xnu-um. The engine reaches the in-process functions only for tasks of fast mode, which these tests do not make; a call
  * ends the test. */
 #include "um/hostops.h"
-#include "runtime/runtime_int.h"
-#include "runtime/inproc.h"
-#include "runtime/iplk.h"
+#include "runtime_int.h"
+#include "inproc.h"
+#include "iplk.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

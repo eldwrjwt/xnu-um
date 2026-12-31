@@ -5,8 +5,8 @@ R      ?= ../..
 B      ?= /tmp/xnu-um-hostfs/build
 SRC     = $(R)/host/backends/hostfs.c $(R)/host/backends/hostfs_util.c \
           $(R)/include/um/hostops.h $(wildcard $(R)/host/backends/hostfs*.h)
-# -I host: hostfs.c includes "runtime/inproc.h" (host/runtime)
-CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I$(R)/include -I$(R)/host -I$(R)/host/backends
+# -I host/runtime: hostfs.c includes "inproc.h"
+CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I$(R)/include -I$(R)/host/runtime -I$(R)/host/backends
 CC     ?= cc
 XCC    ?= aarch64-linux-gnu-gcc
 
@@ -31,10 +31,14 @@ $(B)/x86_64/test_fdres: test_fdres.c $(SRC)
 $(B)/x86_64/test_rdfault: test_rdfault.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -DHOSTFS_TEST_FAULT -pthread -o $@ test_rdfault.c $(filter %.c,$(SRC))
 
+# P-FD2: a regular file keeps one fd
+$(B)/x86_64/test_fdone: test_fdone.c $(SRC)
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_fdone.c $(filter %.c,$(SRC))
+
 $(B)/x86_64/hfsls: hfsls.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ hfsls.c $(filter %.c,$(SRC))
 
-native: $(B)/x86_64/test_pure $(B)/x86_64/test_hostfs $(B)/x86_64/test_fdres $(B)/x86_64/test_rdfault $(B)/x86_64/hfsls
+native: $(B)/x86_64/test_pure $(B)/x86_64/test_hostfs $(B)/x86_64/test_fdres $(B)/x86_64/test_rdfault $(B)/x86_64/test_fdone $(B)/x86_64/hfsls
 aarch64: $(B)/aarch64/test_pure $(B)/aarch64/test_hostfs
 
 run: native
@@ -42,6 +46,7 @@ run: native
 	$(B)/x86_64/test_hostfs $(TESTDIR)
 	$(B)/x86_64/test_fdres $(or $(TESTDIR),/tmp)
 	$(B)/x86_64/test_rdfault $(or $(TESTDIR),/tmp)
+	$(B)/x86_64/test_fdone $(or $(TESTDIR),/tmp)
 	python3 -I test_import.py $(B)/x86_64/hfsls $(R)/tools/hostfs-import $(or $(TESTDIR),/tmp)
 	bash sealed.sh $(abspath $(R)) $(abspath $(B)) $(or $(TESTDIR),/tmp)
 

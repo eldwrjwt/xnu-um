@@ -3,7 +3,7 @@
 # (lavapipe: VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json). Run: make check
 CC ?= cc
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Werror -pthread
+CFLAGS += -std=c11 -Wall -Wextra -Werror -pthread -I$(R)/host/backends/display
 # on disk next to the repo (AGENTS.md: /tmp is RAM)
 OUT ?= $(abspath ../../../scratch/gpu/build)
 R = ../..

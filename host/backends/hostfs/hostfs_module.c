@@ -17,8 +17,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "runtime/runtime.h"
-#include "backends/hostfs.h"
+#include "runtime.h"
+#include "hostfs.h"
 
 static unsigned long
 kv_num(const char *o, const char *key, unsigned long dflt)

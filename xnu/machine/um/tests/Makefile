@@ -32,7 +32,7 @@ test_pmap_x86: test_pmap_x86.c um_pmap_x86.h
 # P-PERF5 (b) strict run key input (x86_64/um_slide_key.h) vs the host's golden value (SHA-256 from host/slidegen)
 TESTS += test_slide_key
 test_slide_key: test_slide_key.c um_slide_key.h ../../../../host/slidegen/sha256.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_slide_key.c ../../../../host/slidegen/sha256.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I../../../../host/slidegen -o $@ test_slide_key.c ../../../../host/slidegen/sha256.c
 run: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
 clean:

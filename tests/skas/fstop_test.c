@@ -28,8 +28,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../../host/skas/um_skas.h"
-#include "../../host/skas/x86_64/stub_layout.h"
+#include "um_skas.h"
+#include "stub_layout.h"
 
 #define PHYS_BASE 0x800000000ull
 #define PHYS_SIZE (64ull << 20)

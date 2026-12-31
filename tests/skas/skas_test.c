@@ -26,8 +26,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../../host/skas/um_skas.h"
-#include "../../host/skas/x86_64/stubgone.h"
+#include "um_skas.h"
+#include "stubgone.h"
 
 #define PHYS_BASE 0x800000000ull
 #define PHYS_SIZE (512ull << 20)

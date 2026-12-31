@@ -22,7 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../../host/skas/um_skas.h"
+#include "um_skas.h"
 /* weak: the unfixed prom13 tree (baseline) has no such hook; its fail mode is then n/a */
 extern void um_skas_test_fail_next(um_as_t as) __attribute__((weak));
 

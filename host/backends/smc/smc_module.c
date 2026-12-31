@@ -17,7 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "runtime/runtime.h"
+#include "runtime.h"
 #include "smc.h"
 
 static void smc_log(const char *msg) { um_log("%s", msg); }

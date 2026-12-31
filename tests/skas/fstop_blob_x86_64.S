@@ -6,7 +6,7 @@
  * 8(r8). A thread that really stopped could do none of this.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
-#include "../../host/skas/x86_64/stub_layout.h"
+#include "stub_layout.h"
 	.text
 	.code64
 	.globl fstop_blob

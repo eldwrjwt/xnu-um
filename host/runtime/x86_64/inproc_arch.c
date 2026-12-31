@@ -5,7 +5,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "../runtime_int.h"
+#include "runtime_int.h"
 #include "inproc_arch.h"
 #include "um/hostops_b.h"
 #include <linux/filter.h>

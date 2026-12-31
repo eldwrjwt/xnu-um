@@ -15,11 +15,11 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
-#include "runtime/inproc.h"
-#include "loader/kc.h"
-#include "loader/kext.h"
-#include "loader/loader.h"
-#include "runtime/runtime_int.h"
+#include "inproc.h"
+#include "kc.h"
+#include "kext.h"
+#include "loader.h"
+#include "runtime_int.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>

@@ -8,7 +8,7 @@
 #define UM_SKAS_H
 
 #include <stdint.h>
-#include "../../include/um/hostops.h"
+#include "um/hostops.h"
 
 /* This architecture's address-space layer has host-owned memory, the clone fork and the file window (um_skas_hosted_*, _fs_*, _ip_as_clone, _hand_give,
    _mapped_present). arm64: not yet */

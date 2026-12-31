@@ -16,7 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "runtime/runtime.h"
+#include "runtime.h"
 #include "umnet.h"
 #include <um/dev_net.h>
 

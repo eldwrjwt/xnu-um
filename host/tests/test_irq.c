@@ -17,7 +17,7 @@
  */
 #define _GNU_SOURCE
 #include "runtime_int.h"
-#include "../loader/loader.h"
+#include "loader.h"
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>

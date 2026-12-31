@@ -8,8 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "runtime/runtime.h"
-#include "skas/um_skas.h"
+#include "runtime.h"
+#include "um_skas.h"
 
 /* IRQ signal interrupted the vCPU while it was in host code (e.g. blocked in uthread_run). */
 static void skas_kick_hook(uint32_t cpu)
