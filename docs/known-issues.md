@@ -63,6 +63,10 @@ The full list is in [hostfs.md](hostfs.md#limits). The most important:
   two.
 - When a file changes or shrinks, pages of it that a program locked with `mlock` are no longer locked when they come
   back. If another program has locked the same page meanwhile, a later `munlock` can take away its lock.
+- With `um_fs_priv` (off by default): after the first change to a file of the overlay's lower layer, a private mapping made
+  before it still shows the old file. The same happens to a private mapping made while another program writes to the file
+  through a shared mapping (`um_fs`), when XNU takes the file back later. A truncate that would cut changed pages of a
+  private mapping fails with `EAGAIN` when these pages cannot be saved first.
 
 ## Memory growth
 
@@ -77,6 +81,8 @@ These rise during use, and it is not known whether they level off. Restart the g
 - Under load the host locks in `mem.c` and `dax.c` make virtual CPUs wait, because the kernel calls into them while it
   holds its page table lock.
 - The first login of a new root is slow; on a loaded host the Dock takes minutes to appear. A `warm` layer avoids it.
+- With `um_fs` (off by default): a file that programs read, write and map at the same time changes between XNU and Linux
+  again and again, and a copy between the kernel and such a mapping takes the page map's lock once for each page.
 
 See [performance.md](performance.md).
 

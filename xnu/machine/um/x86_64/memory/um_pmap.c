@@ -7480,3 +7480,36 @@ um_ptcensus(char *buf, size_t len)
 	kfree_type(struct um_ptc, c);
 	return n;
 }
+
+#if XNU_UM_TESTS
+/* the checker: the file ranges, by address (at most max), the address space, and how many were ever made. Ops still queued are sent first. How many
+   there are */
+uint32_t
+um_pmap_fs_list(pmap_t pmap, struct um_fs_map *out, uint32_t max, um_as_t *as, uint64_t *gen)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	uint32_t n = 0;
+
+	*as = 0;
+	UM_LOCK();
+	*gen = x->fs_gen;
+	if (x->ip && x->as_valid && !x->destroying) {
+		um_q_flush_locked(x);
+		*as = x->as;
+		for (uint32_t i = 0; i < x->nr.n; i++) {
+			const struct umnr *r = &x->nr.r[i];
+			if (!(r->flags & UMNR_FILE)) {
+				continue;
+			}
+			if (n < max) {
+				/* a private one: which file and where is not in the record; the host names it by its address too */
+				out[n] = (struct um_fs_map){ .va = r->va, .end = r->end, .pa = um_nr_shfile(r) ? r->pa : UM_FS_PA | UM_FS_PRIV | r->va,
+					.prot = ((r->hw & UMP_R) ? UM_PROT_READ : 0) | ((r->hw & UMP_W) ? UM_PROT_WRITE : 0) };
+			}
+			n++;
+		}
+	}
+	UM_UNLOCK();
+	return n;
+}
+#endif /* XNU_UM_TESTS */

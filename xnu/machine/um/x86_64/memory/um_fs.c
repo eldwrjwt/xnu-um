@@ -921,3 +921,220 @@ um_fs_enable(const struct um_slot_ops_b1 *ops)
 	printf("xnu-um: um_fs on: mappings of unsigned files belong to Linux: shared %d, read-only %d, private %d\n", um_fs_wr,
 	    um_fs_rd, um_fs_pr);
 }
+
+#if XNU_UM_TESTS
+/* differences the checker found: must stay 0 */
+enum { UM_FD_NOMAP, UM_FD_EXTRA, UM_FD_PAGES, UM_FD_SIGNED, UM_FD_N };
+static uint64_t um_fs_diff[UM_FD_N];
+static uint64_t um_fs_craced;   /* looks taken again only because a range was made, and was gone again, between the two */
+uint32_t um_pmap_fs_list(pmap_t pmap, struct um_fs_map *out, uint32_t max, um_as_t *as, uint64_t *gen);
+int um_fs_stats(char *buf, size_t len);
+uint64_t um_fs_file(struct vnode *vp);
+int um_fs_check_run(char *buf, size_t len);
+
+int
+um_fs_stats(char *buf, size_t len)
+{
+	static const char *const wn[UM_FW_N] = { "pagein", "strategy", "copy", "exec", "remap", "sign", "loader", "sigbus", "spin", "unmapped", "reclaim",
+		"moved", "writer" };
+	static const char *const nn[NO_N] = { "none", "flag", "readonly", "kind", "macho", "signed", "disturbed", "pages", "copy", "host", "writer", "map", "size" };
+	static const char *const sn[UM_FS_NST] = { "ranges", "bytes", "files_on", "copyup", "copyup_bytes", "pushed", "ro_ranges", "ro_bytes", "priv_ranges",
+		"again", "off_max_ns", "past_end", "priv_bytes", "priv_refused", "take_backs", "take_left", "priv_sigbus", "loops" };
+	static const char *const dn[UM_FD_N] = { "nomap", "extra", "pages", "signed" };
+	int n = scnprintf(buf, len, "on %d wr %d ro %d priv %d", um_fs_on, um_fs_wr, um_fs_rd, um_fs_pr);
+
+#define PUT(name, v) n += scnprintf(buf + n, len - (size_t)n, " %s %llu", name, (unsigned long long)(v))
+	for (int i = 0; i < UM_FS_NST; i++) {
+		PUT(sn[i], um_fs_st[i]);
+	}
+	/* kernel copies on the program's own address; then the ones that went over the stack */
+	PUT("copies", um_fs_copies[0]);
+	PUT("copies_ended", um_fs_copies[1]);
+	PUT("steps", um_fs_copies[2]);
+	PUT("steps_ended", um_fs_copies[3]);
+	n += scnprintf(buf + n, len - (size_t)n, " | refused:");
+	for (int i = 0; i < UM_FS_REF_N; i++) {
+		n += scnprintf(buf + n, len - (size_t)n, " %llu", (unsigned long long)um_fs_ref[i]);
+	}
+	n += scnprintf(buf + n, len - (size_t)n, " | off:");
+	for (int i = 0; i < UM_FW_N; i++) {
+		PUT(wn[i], um_fs_offs[i]);
+	}
+	n += scnprintf(buf + n, len - (size_t)n, " | no:");
+	for (int i = 0; i < NO_N; i++) {
+		PUT(nn[i], um_fs_no[i]);
+	}
+	n += scnprintf(buf + n, len - (size_t)n, " | DIFF:");
+	for (int i = 0; i < UM_FD_N; i++) {
+		PUT(dn[i], um_fs_diff[i]);
+	}
+	PUT("raced", um_fs_craced);
+#undef PUT
+	return n;
+}
+
+/* one file, for tests: bits 0-1 the state (UM_FS_*), 4-6 its flags, 32.. how many ranges it ever got. The caller has an iocount */
+uint64_t
+um_fs_file(struct vnode *vp)
+{
+	struct umhfs_fs_ref r;
+	uint64_t v = 0;
+
+	if (!um_fs_on || umhfs_fs_info(vp, &r) != 0) {
+		return 0;
+	}
+	const uint32_t fl = os_atomic_load(r.fl, seq_cst);
+	v = (uint64_t)(fl & 7u) << 4;
+	struct um_fs *f = os_atomic_load(r.fs, seq_cst);
+	if (f != NULL) {
+		lck_mtx_lock(&f->lock);
+		v |= f->state | (uint64_t)f->grants << 32;
+		lck_mtx_unlock(&f->lock);
+	}
+	return v;
+}
+
+/* join neighbours that continue each other: Linux and the records may cut one range differently */
+static uint32_t
+um_fs_join(struct um_fs_map *m, uint32_t n)
+{
+	uint32_t k = 0;
+
+	for (uint32_t i = 0; i < n; i++) {
+		if (k != 0 && m[k - 1].end == m[i].va && m[k - 1].prot == m[i].prot && m[k - 1].pa + (m[k - 1].end - m[k - 1].va) == m[i].pa) {
+			m[k - 1].end = m[i].end;
+		} else {
+			m[k++] = m[i];
+		}
+	}
+	return k;
+}
+
+#define UM_FC_MAX 256u
+
+/*
+ * The records against what Linux really maps, both ways, for every process, and each open file against XNU: no page in its object, no signature. A
+ * running process can change between the two looks; so the records are taken again, and the look counts only when they did not change and no range was
+ * made meanwhile: one that came and went would leave equal records and still be in Linux's list.
+ */
+int
+um_fs_check_run(char *buf, size_t len)
+{
+	struct um_fs_map *a = kalloc_data(3 * UM_FC_MAX * sizeof(*a), Z_WAITOK), *b = a + UM_FC_MAX, *h = b + UM_FC_MAX;
+	vm_map_t *maps = kalloc_type(vm_map_t, UM_FS_MAPS, Z_WAITOK | Z_NOFAIL);
+	uint32_t nm, procs = 0, ranges = 0, busy = 0, over = 0, files = 0, bad = 0;
+	int n = 0;
+
+	if (a == NULL) {
+		n = scnprintf(buf, len, "no memory: bad 1");
+		kfree_type(vm_map_t, UM_FS_MAPS, maps);
+		return n;
+	}
+	if (!um_fs_on) {
+		n = scnprintf(buf, len, "off");
+		goto out;
+	}
+	if (!UM_SLOT_OPS_HAS(um_fs_ops, fs_maps)) {             /* a host without test ops: nothing was checked, so no "bad" figure */
+		n = scnprintf(buf, len, "no host op");
+		goto out;
+	}
+	nm = um_fs_maps(maps, UM_FS_MAPS);
+	for (uint32_t i = 0; i < nm; i++) {
+		const pmap_t p = vm_map_pmap(maps[i]);
+		bool same = false;
+		uint32_t na = 0;
+		int64_t nh = 0;
+		for (int t = 0; t < 8 && !same; t++) {
+			um_as_t as, as2;
+			uint64_t g, g2;
+			na = um_pmap_fs_list(p, a, UM_FC_MAX, &as, &g);
+			if (as == 0) {
+				break;
+			}
+			nh = um_fs_ops->fs_maps(as, h, UM_FC_MAX);
+			const uint32_t nb = um_pmap_fs_list(p, b, UM_FC_MAX, &as2, &g2);
+			same = nh >= 0 && as == as2 && na == nb && memcmp(a, b, MIN(na, UM_FC_MAX) * sizeof(*a)) == 0;
+			um_fs_craced += same && g != g2;
+			same = same && g == g2;
+			if (!same) {
+				mutex_pause(t);
+			}
+		}
+		vm_map_deallocate(maps[i]);
+		if (!same) {
+			busy += na != 0;
+			continue;
+		}
+		if (na > UM_FC_MAX || nh > UM_FC_MAX) {
+			over++;
+			continue;
+		}
+		procs += na != 0;
+		ranges += na;
+		na = um_fs_join(a, na);
+		uint32_t hn = um_fs_join(h, (uint32_t)nh), x = 0, y = 0;
+		while (x < na || y < hn) {
+			if (x < na && y < hn && memcmp(&a[x], &h[y], sizeof(*a)) == 0) {
+				x++;
+				y++;
+				continue;
+			}
+			const bool rec = y >= hn || (x < na && a[x].va <= h[y].va);
+			const struct um_fs_map *m = rec ? &a[x] : &h[y];
+			um_fs_diff[rec ? UM_FD_NOMAP : UM_FD_EXTRA]++;
+			if (bad++ < 4) {
+				n += scnprintf(buf + n, len - (size_t)n, "%s 0x%llx-0x%llx pa 0x%llx prot %llu; ", rec ? "NOT-IN-LINUX" : "NOT-IN-RECORDS",
+				    (unsigned long long)m->va, (unsigned long long)m->end, (unsigned long long)m->pa, (unsigned long long)m->prot);
+			}
+			if (rec) {
+				x++;
+			} else {
+				y++;
+			}
+		}
+	}
+	lck_mtx_lock(&um_fs_slots_lock);
+	for (uint32_t s = 0; s < UM_FS_SLOTS; s++) {
+		struct um_fs *f = um_fs_slots[s];
+		if (f == NULL || !lck_mtx_try_lock(&f->lock)) {
+			continue;               /* on its way on or off */
+		}
+		struct umhfs_fs_ref r;
+		/* a truncate inside a page puts an empty page into the object for a moment, with n_rwlock held exclusive */
+		if (f->state != UM_FS_OPEN || umhfs_fs_info(f->vp, &r) != 0 || !lck_rw_try_lock_shared(r.rw)) {
+			lck_mtx_unlock(&f->lock);
+			continue;
+		}
+		files++;
+		/* pages: only a gate that waits for this very lock may have put one there; it is seen as such the second time */
+		if (ubc_pages_resident(f->vp)) {
+			lck_rw_unlock_shared(r.rw);
+			lck_mtx_unlock(&f->lock);
+			mutex_pause(2);
+			if (um_fs_slots[s] == f && lck_mtx_try_lock(&f->lock)) {
+				if (f->state == UM_FS_OPEN && umhfs_fs_info(f->vp, &r) == 0 && lck_rw_try_lock_shared(r.rw)) {
+					if (ubc_pages_resident(f->vp)) {
+						um_fs_diff[UM_FD_PAGES]++;
+						bad++;
+					}
+					lck_rw_unlock_shared(r.rw);
+				}
+				lck_mtx_unlock(&f->lock);
+			}
+			continue;
+		}
+		if (ubc_get_cs_blobs(f->vp) != NULL) {
+			um_fs_diff[UM_FD_SIGNED]++;
+			bad++;
+		}
+		lck_rw_unlock_shared(r.rw);
+		lck_mtx_unlock(&f->lock);
+	}
+	lck_mtx_unlock(&um_fs_slots_lock);
+	n += scnprintf(buf + n, len - (size_t)n, "procs %u ranges %u files %u busy %u over %u bad %u", procs, ranges, files, busy, over, bad);
+out:
+	kfree_type(vm_map_t, UM_FS_MAPS, maps);
+	kfree_data(a, 3 * UM_FC_MAX * sizeof(*a));
+	return n;
+}
+#endif /* XNU_UM_TESTS */
