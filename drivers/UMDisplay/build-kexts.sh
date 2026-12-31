@@ -42,23 +42,6 @@ build() {   # name plist-dir include-dirs ("A -isystem B", no spaces in paths) s
 		objs+=("$o")
 	done
 	cp "$R/drivers/$pdir/kext/Info.plist" "$b/Contents/Info.plist"
-	# UMFB_IOCLASS=UMAppleParavirtFramebuffer: personality IOClass for UMDisplay (CoreDisplay vendor class; see the
-	# subclass comment in UMFramebuffer.cpp). Default: UMFramebuffer
-	if [ "$name" = UMDisplay ] && [ -n "${UMFB_IOCLASS:-}" ]; then
-		sed -i "/<key>IOClass<\/key>/{n;s|<string>UMFramebuffer</string>|<string>$UMFB_IOCLASS</string>|}" "$b/Contents/Info.plist"
-		grep -q "<string>$UMFB_IOCLASS</string>" "$b/Contents/Info.plist" || { echo "FAIL $name: UMFB_IOCLASS not applied"; return 1; }
-		# and UMFramebuffer attaches to the UMDisplayDevice nub (an AGDC, in UMIAF2Probe.kext: IAF2_PROBE=1 is
-		# required), with the IOAcceleratorFamily2 driver: one GPU for AppleGPUWrangler (DISPLAYPIPE.md section 12)
-		[ "${IAF2_PROBE:-0}" = 1 ] || { echo "FAIL $name: UMFB_IOCLASS needs IAF2_PROBE=1 (UMDisplayDevice)"; return 1; }
-		python3 - "$b/Contents/Info.plist" <<'PYEOF' || { echo "FAIL $name: UMDisplayDevice provider not applied"; return 1; }
-import sys
-p = sys.argv[1]; s = open(p).read()
-old = '<key>IOProviderClass</key>\n\t\t\t<string>IOResources</string>\n\t\t\t<key>IOResourceMatch</key>\n\t\t\t<string>IOKit</string>'
-assert s.count(old) == 1
-s = s.replace(old, '<key>IOProviderClass</key>\n\t\t\t<string>UMDisplayDevice</string>')
-open(p, 'w').write(s)
-PYEOF
-	fi
 	if ! "$LD" -kext -arch x86_64 -platform_version macos 26.0 26.0 \
 		-sectcreate __TEXT __info_plist "$b/Contents/Info.plist" \
 		-o "$b/Contents/MacOS/$name" "${objs[@]}" > "$OUT/obj/$name/ld.log" 2>&1; then
