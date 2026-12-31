@@ -59,7 +59,7 @@ uint64_t um_pcimem_base, um_pcimem_size;
  *          memory BAR is withdrawn in fast mode as before.
  *   GONE:  the device has ended; the file keeps its size and reads zeros; no new mappings of it.
  * um_pcimem_ip: set once in um_pcimem_early_window, before IOKit; read-only after. um_pmap.c keeps no X on a BAR2
- * page and no new user host page of it after GONE while it is set.
+ * page in every mode (whenever um_pcimem_size != 0), and no new user host page of it after GONE while it is set.
  */
 #ifndef UM_PCI_SLOT_IPMEM
 #define UM_PCI_SLOT_IPMEM 1u
@@ -441,14 +441,15 @@ um_pcimem_gone(void)
 }
 
 /*
- * Fast-mode BAR2, user side: true when va in pmap maps a memory-BAR page and the access executes, or the slot is gone.
- * um_pmap.c entered such a leaf without X / without a host page, so vm_fault would "succeed" for ever; the user fault
- * path answers with EXC_BAD_ACCESS instead. Counted as user_refused. Call only when um_pcislot_on.
+ * BAR2, user side: true when va in pmap maps a memory-BAR page and the access executes (every mode), or, in fast mode,
+ * the slot is gone. um_pmap.c entered such a leaf without X / without a host page, so vm_fault would "succeed" for
+ * ever; the user fault path answers with EXC_BAD_ACCESS instead. Counted as user_refused. Call only when
+ * um_pcislot_on.
  */
 bool
 um_pcimem_user_hit(struct pmap *pmap, uint64_t va, bool exec)
 {
-	if (!um_pcimem_ip) {
+	if (um_pcimem_size == 0 || (!exec && !um_pcimem_ip)) {
 		return false;
 	}
 	const ppnum_t pn = pmap_find_phys(pmap, (addr64_t)va);

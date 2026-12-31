@@ -740,6 +740,47 @@ um_pa_range_one_win(uint64_t pa, uint64_t size)
 	return w != 0 && size != 0 && pa + size - 1 >= pa && um_pa_mirror_win(pa + size - 1) == w;
 }
 
+/*
+ * The slot's memory BAR (um_pcislot.c). The kernel keeps two rules itself:
+ *  - in every mode, whenever there is a window (um_pcimem_size != 0; with no slot this is a compare with 0): no
+ *    execute right on a memory-BAR page, in any pmap. The leaf never gets X (enter), and protect only masks the
+ *    leaf's rights, so no later protect adds it; um_desired_hw clips the host rights again, so neither a map nor a
+ *    PROTECT the host gets ever asks for X. An execute fault there ends in a memory exception (um_pcimem_user_hit,
+ *    um_trap.c), not a vm_fault loop.
+ *  - in fast mode only (the host's UM_PCI_SLOT_IPMEM bit, um_pcimem_ip; the host cannot see a pa in an in-process
+ *    protect): once the slot is gone (um_pcimem_gone), no new host page of it in a user pmap. The leaf is entered with
+ *    no host rights and the fast fault does not map it, so the host is never asked (a refused map panics in
+ *    um_q_send2). What is mapped already stays and reads zeros; the kernel's own view stays.
+ */
+extern bool um_pcimem_ip;
+bool um_pcimem_gone(void);              /* um_pcislot.c: never blocks, callable under UM_LOCK */
+static inline uint32_t
+um_pcimem_clip(uint64_t pa, uint64_t len, uint32_t prot)
+{
+	if (__improbable(um_pcimem_size != 0) && pa < um_pcimem_base + um_pcimem_size && pa + len > um_pcimem_base) {
+		prot &= ~(uint32_t)UMP_X;
+	}
+	return prot;
+}
+
+/* um_pa_is_mirrorable for a new host page in a user pmap */
+static inline bool
+um_pa_user_mirrorable(uint64_t pa)
+{
+	return um_pa_is_mirrorable(pa) && !(__improbable(um_pcimem_ip) && pa - um_pcimem_base < um_pcimem_size && um_pcimem_gone());
+}
+
+/*
+ * The host rights a user leaf of pa gets, given the rights hw that um_desired_hw computed and whether a host page of it
+ * already exists (had_host: same pa and old host rights != 0). A fast-mode memory-BAR page of a gone slot without a
+ * host page gets none: no new host mapping, whether by enter or by protect. Kernel leaves are not asked.
+ */
+static inline uint32_t
+um_pcimem_user_hw(uint64_t pa, bool had_host, uint32_t hw)
+{
+	return __improbable(um_pcimem_ip) && hw != 0 && !had_host && !um_pa_user_mirrorable(pa) ? 0 : hw;
+}
+
 static inline uint32_t
 um_vmprot_to_ump(vm_prot_t prot)
 {
@@ -2051,13 +2092,13 @@ um_desired_hw(struct um_pmap_ext *x, umpt_entry_t e)
 	struct umpv_head *h;
 
 	if (x->is_kernel) {
-		return prot;
+		return um_pcimem_clip(umpt_pa(e), PAGE_SIZE, prot);
 	}
 	if (!um_pa_is_mirrorable(umpt_pa(e))) {
 		return 0;               /* device memory cannot be mirrored */
 	}
 	h = um_pvhead((ppnum_t)atop_64(umpt_pa(e)));
-	return umpv_host_prot(prot, h ? h->attrs : (UMPV_REF | UMPV_MOD), true);
+	return um_pcimem_clip(umpt_pa(e), PAGE_SIZE, umpv_host_prot(prot, h ? h->attrs : (UMPV_REF | UMPV_MOD), true));
 }
 
 /* ======================================================================================
@@ -3499,7 +3540,7 @@ um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool neste
 		struct umpv_head *h = um_pvhead((ppnum_t)atop_64(pa));
 		uint32_t attrs = h ? __atomic_load_n(&h->attrs, __ATOMIC_RELAXED) : (UMPV_REF | UMPV_MOD);
 
-		if (um_pa_is_mirrorable(pa) && umpv_fast_fault(access, allowed, &attrs, &new_hw)) {
+		if (um_pa_user_mirrorable(pa) && umpv_fast_fault(access, allowed, &attrs, &new_hw)) {   /* user_: fast-mode memory BAR of a gone slot is not mapped */
 			if (owner != x && new_hw != old_hw) {
 				UM_UNLOCK_SH(x);
 				return -1;
@@ -3564,7 +3605,7 @@ um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only)
 		struct umpv_head *h = um_pvhead((ppnum_t)atop_64(pa));
 		uint32_t attrs = h ? h->attrs : (UMPV_REF | UMPV_MOD);
 
-		if (um_pa_is_mirrorable(pa) && umpv_fast_fault(access, allowed, &attrs, &new_hw)) {
+		if (um_pa_user_mirrorable(pa) && umpv_fast_fault(access, allowed, &attrs, &new_hw)) {   /* user_: fast-mode memory BAR of a gone slot is not mapped */
 			if (h != NULL) {
 				h->attrs = attrs;
 			}
@@ -3899,6 +3940,7 @@ um_enter_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, 
 	if (um_tfree_n < 4 || (managed_ok && um_pvfree_n < npages)) {
 		return false;
 	}
+	prot = um_pcimem_clip(pa, (uint64_t)npages * PAGE_SIZE, prot);        /* memory BAR: never X (kernel runs included) */
 	uint64_t krun_va = 0, krun_pa = 0, krun_len = 0;
 	struct um_klz_run lrun = { 0, 0 };
 
@@ -3952,6 +3994,9 @@ um_enter_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, 
 		}
 		umpt_entry_t ne = umpt_make(pa, prot, 0, wired, cache);
 		uint32_t hw = um_desired_hw(x, ne);
+		if (!x->is_kernel) {
+			hw = um_pcimem_user_hw(pa, same && old_hw != 0, hw);  /* fast-mode memory BAR of a gone slot: no new host page */
+		}
 		ne = umpt_set_hwprot(ne, hw);
 		if (old & UMPT_ALTACCT) {
 			ne |= (options & PMAP_OPTIONS_ALT_ACCT) ? UMPT_ALTACCT : 0;
@@ -4064,8 +4109,9 @@ um_enter_user_sh(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot,
 		}
 		um_spin_drop(l);
 	}
-	umpt_entry_t ne = umpt_make(pa, prot, 0, wired, cache);
+	umpt_entry_t ne = umpt_make(pa, um_pcimem_clip(pa, PAGE_SIZE, prot), 0, wired, cache);
 	uint32_t hw = um_desired_hw(x, ne);
+	hw = um_pcimem_user_hw(pa, same && old_hw != 0, hw);  /* fast-mode memory BAR of a gone slot: no new host page */
 	ne = umpt_set_hwprot(ne, hw);
 	if (old & UMPT_ALTACCT) {
 		ne |= (options & PMAP_OPTIONS_ALT_ACCT) ? UMPT_ALTACCT : 0;
@@ -4482,6 +4528,9 @@ um_protect_cb(void *ctx, uint64_t va, umpt_entry_t *slot)
 	umpt_entry_t ne = umpt_set_prot(e, np);
 	uint32_t old_hw = umpt_hwprot(e);
 	uint32_t hw = um_desired_hw(c->x, ne);
+	if (!c->x->is_kernel) {
+		hw = um_pcimem_user_hw(umpt_pa(e), old_hw != 0, hw);  /* fast-mode memory BAR of a gone slot: no new host page */
+	}
 	ne = umpt_set_hwprot(ne, hw);
 	*slot = ne;
 	if (c->x->is_kernel) {
@@ -4720,6 +4769,9 @@ um_pv_op_locked(ppnum_t pn, int op, unsigned int options)
 			ne = umpt_set_prot(old, umpt_prot(old) & ~UMP_W);
 		}
 		uint32_t hw = um_desired_hw(x, ne);
+		if (!x->is_kernel) {
+			hw = um_pcimem_user_hw(umpt_pa(old), umpt_hwprot(old) != 0, hw);  /* the memory BAR has no pv entries: for uniformity */
+		}
 		ne = umpt_set_hwprot(ne, hw);
 		*slot = ne;
 		if (x->is_kernel) {

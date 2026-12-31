@@ -1026,8 +1026,10 @@ kb_ran:
 			}
 			/* a user mapping of a device register window gets no host page while vm_fault says success:
 			   without this the thread faults for ever. A memory exception instead. After the fast path, which never
-			   succeeds on a window page (it needs a mirrorable pa), so it pays nothing. */
-			if (__improbable(um_pcislot_on) && um_pcislot_user_hit(pmap, ev->addr, false)) {
+			   succeeds on a window page (it needs a mirrorable pa), so it pays nothing. The same for the memory BAR:
+			   an execute access (every mode), or any access once the slot is gone (fast mode). */
+			if (__improbable(um_pcislot_on) && (um_pcislot_user_hit(pmap, ev->addr, false) ||
+			    um_pcimem_user_hit(pmap, ev->addr, (ev->access & UM_PROT_EXEC) != 0))) {
 				const uint64_t bva = ev->addr;
 				ss->cr2 = bva;
 				ss->isf.trapno = T_PAGE_FAULT;     /* as the normal path below: a handler or crash report sees this fault */
