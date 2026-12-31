@@ -1,0 +1,244 @@
+xnu-um: owner question of libdispatch, error of the protected-page pager.
+
+Both parts are changed from UniXNU (commit bd69c18a676c); notice and licence are in xnu/patches. A question for the
+owner of a workloop leaves no knote and wakes nobody. A failed decryption stays an error and does not start the same
+fault again. Only with um_os27=1.
+XNU_UM on x86_64 only.
+Changed from UniXNU, Copyright (c) 2026, UniXNU contributors. All rights reserved. See ../SOURCES.md and LICENSE.UniXNU.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -71,6 +71,7 @@
+ #include <sys/queue.h>
+ #include <sys/event.h>
+ #include <sys/eventvar.h>
++#include <sys/um_os27.h>
+ #include <sys/protosw.h>
+ #include <sys/socket.h>
+ #include <sys/socketvar.h>
+@@ -1998,6 +1999,23 @@
+ #pragma mark workloop_filtops
+ 
+ #define EPREEMPTDISABLED (-1)
++#define EDISCOVERONLY    (-2)
++
++/*
++ * um_os27: macOS 27's libdispatch asks for the owner of a workloop and nothing else:
++ * record it as tentative if none is known, leave no knote behind, wake nobody.
++ *
++ * From UniXNU (github.com/UniXNU/UniXNU, bd69c18a676c, patches/xnu-12377/kqueue-wl-discover-only.patch), changed.
++ * Copyright (c) 2026, UniXNU contributors. All rights reserved. SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++#define NOTE_WL_DISCOVER_ONLY   0x00000200
++#define KQ_WL_OWNER_TENTATIVE   ((kq_state_t)0x4000)
++
++static inline bool
++wl_discover_only(uint32_t fflags)
++{
++	return um_os27 && (fflags & NOTE_WL_DISCOVER_ONLY);
++}
+ 
+ static inline void
+ filt_wllock(struct kqworkloop *kqwl)
+@@ -2071,6 +2089,11 @@
+ 	uint64_t mask = kev->ext[EV_EXTIDX_WL_MASK];
+ 	uint64_t udata = 0;
+ 	struct turnstile *ts = TURNSTILE_NULL;
++	bool wl_confirm_owner = false;
++
++	if (op == FILT_WLTOUCH && wl_discover_only(kev->fflags)) {
++		return EDISCOVERONLY;
++	}
+ 
+ 	filt_wllock(kqwl);
+ 
+@@ -2165,7 +2188,7 @@
+ 			 * But only keep the last round of "update" bits we acted on which helps
+ 			 * debugging a lot.
+ 			 */
+-			kn->kn_sfflags &= ~NOTE_WL_UPDATES_MASK;
++			kn->kn_sfflags &= ~(NOTE_WL_UPDATES_MASK | (um_os27 ? NOTE_WL_DISCOVER_ONLY : 0));
+ 			kn->kn_sfflags |= kev->fflags;
+ 			if (kev->fflags & NOTE_WL_SYNC_WAKE) {
+ 				needs_wake = (kn->kn_thread != THREAD_NULL);
+@@ -2183,13 +2206,24 @@
+ 		}
+ 	}
+ 
++	if (wl_discover_only(kev->fflags)) {
++		if (cur_owner != THREAD_NULL || kqr_thread(kqr) != THREAD_NULL ||
++		    new_owner == THREAD_NULL) {
++			new_owner = cur_owner;
++			goto out;
++		}
++	} else if (error == 0 && (kev->fflags & NOTE_WL_DISCOVER_OWNER) && extra_thread_ref != THREAD_NULL) {
++		/* a full update found the owner in the caller's memory: it is no longer tentative */
++		wl_confirm_owner = (kqwl->kqwl_state & KQ_WL_OWNER_TENTATIVE) != 0;
++	}
++
+ 	/*
+ 	 * Phase 2:
+ 	 *
+ 	 * Commit ownership and QoS changes if any, possibly wake up waiters
+ 	 */
+ 
+-	if (cur_owner == new_owner && action == KQWL_UTQ_NONE && !needs_wake) {
++	if (cur_owner == new_owner && action == KQWL_UTQ_NONE && !needs_wake && !wl_confirm_owner) {
+ 		goto out;
+ 	}
+ 
+@@ -2199,9 +2233,21 @@
+ 	if (new_owner == kqr_thread(kqr)) {
+ 		new_owner = THREAD_NULL;
+ 	}
++	if ((kqwl->kqwl_state & KQ_WL_OWNER_TENTATIVE) &&
++	    (kev->fflags & (NOTE_WL_THREAD_REQUEST | NOTE_WL_DISCOVER_OWNER)) == NOTE_WL_THREAD_REQUEST) {
++		new_owner = THREAD_NULL;
++	}
++	if (wl_confirm_owner) {
++		kqwl->kqwl_state &= ~KQ_WL_OWNER_TENTATIVE;
++	}
+ 
+ 	if (cur_owner != new_owner) {
+ 		kqwl->kqwl_owner = new_owner;
++		if (new_owner && wl_discover_only(kev->fflags)) {
++			kqwl->kqwl_state |= KQ_WL_OWNER_TENTATIVE;
++		} else {
++			kqwl->kqwl_state &= ~KQ_WL_OWNER_TENTATIVE;
++		}
+ 		if (new_owner == extra_thread_ref) {
+ 			/* we just transfered this ref to kqwl_owner */
+ 			extra_thread_ref = THREAD_NULL;
+@@ -2317,6 +2363,9 @@
+ 	if (extra_thread_ref) {
+ 		thread_deallocate_safe(extra_thread_ref);
+ 	}
++	if (error == 0 && wl_discover_only(kev->fflags)) {
++		return EDISCOVERONLY;
++	}
+ 	return error;
+ }
+ 
+@@ -2429,6 +2478,10 @@
+ 	uint32_t command = (kn->kn_sfflags & NOTE_WL_COMMANDS_MASK);
+ 	switch (command) {
+ 	case NOTE_WL_THREAD_REQUEST:
++		if (wl_discover_only(kn->kn_sfflags)) {
++			error = EINVAL;
++			goto out;
++		}
+ 		if (kn->kn_id != kqwl->kqwl_dynamicid) {
+ 			error = EINVAL;
+ 			goto out;
+@@ -2461,6 +2514,11 @@
+ 			error = EINVAL;
+ 			goto out;
+ 		}
++		if (wl_discover_only(kn->kn_sfflags) &&
++		    (command != NOTE_WL_SYNC_WAKE || (kn->kn_sfflags & NOTE_WL_DISCOVER_OWNER) == 0 || kn->kn_qos != 0)) {
++			error = EINVAL;
++			goto out;
++		}
+ 		break;
+ 
+ 	case NOTE_WL_SYNC_IPC:
+@@ -2468,7 +2526,8 @@
+ 			error = EINVAL;
+ 			goto out;
+ 		}
+-		if (kn->kn_sfflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER)) {
++		if ((kn->kn_sfflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER)) ||
++		    wl_discover_only(kn->kn_sfflags)) {
+ 			error = EINVAL;
+ 			goto out;
+ 		}
+@@ -2494,6 +2553,10 @@
+ 		if (error == ESTALE && (kn->kn_sfflags & NOTE_WL_IGNORE_ESTALE)) {
+ 			error = 0;
+ 		}
++		/* answered, and the knote goes away */
++		if (error == EDISCOVERONLY) {
++			error = 0;
++		}
+ 		knote_set_error(kn, error);
+ 		return result;
+ 	}
+@@ -2653,7 +2716,13 @@
+ 	uint32_t new_commands = kev->fflags & NOTE_WL_COMMANDS_MASK;
+ 	uint32_t sav_commands = kn->kn_sfflags & NOTE_WL_COMMANDS_MASK;
+ 
+-	if ((kev->fflags & NOTE_WL_DISCOVER_OWNER) && (kev->flags & EV_DELETE)) {
++	if (((kev->fflags & NOTE_WL_DISCOVER_OWNER) || wl_discover_only(kev->fflags)) &&
++	    (kev->flags & EV_DELETE)) {
++		return EINVAL;
++	}
++	if (wl_discover_only(kev->fflags) &&
++	    (new_commands != NOTE_WL_SYNC_WAKE || (kev->fflags & NOTE_WL_DISCOVER_OWNER) == 0)) {
++		/* a SYNC_WAIT would return without waiting */
+ 		return EINVAL;
+ 	}
+ 	if (kev->fflags & NOTE_WL_UPDATE_QOS) {
+@@ -2732,6 +2801,9 @@
+ 	}
+ 
+ out:
++	if (error == EDISCOVERONLY) {
++		return result;
++	}
+ 	if (error) {
+ 		if (error == ESTALE && (kev->fflags & NOTE_WL_IGNORE_ESTALE)) {
+ 			/* If userland wants ESTALE to be hidden, do not activate */
+@@ -2771,7 +2843,7 @@
+ 		error = filt_wlupdate(kqwl, kn, kev, 0, FILT_WLDROP);
+ 		filt_wlremember_last_update(kn, kev, error);
+ 	}
+-	assert(error != EPREEMPTDISABLED);
++	assert(error != EPREEMPTDISABLED && error != EDISCOVERONLY);
+ 
+ out:
+ 	if (error) {
+@@ -3401,6 +3473,7 @@
+ 		}
+ 		thread_deallocate(cur_owner);
+ 		kqwl->kqwl_owner = THREAD_NULL;
++		kqwl->kqwl_state &= ~KQ_WL_OWNER_TENTATIVE;
+ 	}
+ 
+ 	if (kqwl->kqwl_state & KQ_HAS_TURNSTILE) {
+@@ -5645,6 +5718,7 @@
+ 			 * owners and everything would basically go downhill from here.
+ 			 */
+ 			kqu.kqwl->kqwl_owner = THREAD_NULL;
++			kqu.kqwl->kqwl_state &= ~KQ_WL_OWNER_TENTATIVE;
+ 			if (kqworkloop_override(kqu.kqwl)) {
+ 				thread_drop_kevent_override(thread);
+ 			}
+--- a/osfmk/vm/vm_apple_protect.c
++++ b/osfmk/vm/vm_apple_protect.c
+@@ -59,6 +59,11 @@
+ #include <vm/vm_ubc.h>
+ #include <vm/vm_page_internal.h>
+ #include <vm/vm_object_internal.h>
++#if XNU_UM && defined(__x86_64__)
++extern bool um_os27;            /* machine/um/x86_64/a64/um_a64sr.c; the header sys/um_os27.h is not seen from osfmk */
++#else
++#define um_os27 false
++#endif
+ 
+ /*
+  * APPLE PROTECT MEMORY PAGER
+@@ -632,8 +637,12 @@
+ 		if (ret) {
+ 			/*
+ 			 * Decryption failed.  Abort the fault.
++			 * um_os27: KERN_MEMORY_ERROR stays an error; KERN_ABORTED would start the same fault again.
++			 *
++			 * From UniXNU (github.com/UniXNU/UniXNU, bd69c18a676c, patches/xnu-12377/vm-apple-protect-decrypt-err.patch), changed.
++			 * Copyright (c) 2026, UniXNU contributors. All rights reserved. SPDX-License-Identifier: BSD-2-Clause-Patent
+ 			 */
+-			retval = KERN_ABORTED;
++			retval = (um_os27 && ret == KERN_MEMORY_ERROR) ? KERN_MEMORY_ERROR : KERN_ABORTED;
+ 		}
+ 
+ 		assert(VM_PAGE_OBJECT(src_page) == src_page_object);
