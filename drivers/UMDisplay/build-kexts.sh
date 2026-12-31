@@ -79,12 +79,6 @@ PYEOF
 }
 
 build UMDisplay UMDisplay "$IOG" drivers/UMDisplay/UMFramebuffer.cpp drivers/UMDisplay/umdisplay_kext.c || rc=1
-build UMGPU UMGPU "$IOG -isystem $R/drivers/UMGPU/third_party/IOSurface" drivers/UMGPU/UMGPU.cpp drivers/UMGPU/umgpu_kext.c || rc=1
 build UMHID UMDisplay/hid "$HID -isystem $IOG" drivers/UMDisplay/hid/UMHIDDevice.cpp drivers/UMDisplay/hid/umhid_kext.c || rc=1
 build UMPlatform UMPlatform "$IOG" drivers/UMPlatform/KextAudit.cpp drivers/UMPlatform/umplatform_kext.c || rc=1
-# F1 step 1 (DISPLAYPIPE.md section 10): link probe for the generated IOAcceleratorFamily2 declarations; opt-in
-if [ "${IAF2_PROBE:-0}" = 1 ]; then
-	build UMIAF2Probe UMGPU/iaf2probe "$IOG -isystem $R/drivers/UMGPU/third_party/IOAccelFamily2 -isystem $R/drivers/UMGPU/third_party/AGDC" \
-		drivers/UMGPU/iaf2probe/UMIAF2Probe.cpp drivers/UMGPU/iaf2probe/umiaf2probe_kext.c || rc=1
-fi
 exit $rc
