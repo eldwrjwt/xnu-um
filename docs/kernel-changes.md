@@ -107,6 +107,7 @@ change the kernel's address range and the places that pack a pointer into fewer 
 | `vnode-cap` | at most 24576 files in memory, because each can cost a file descriptor on the host |
 | `osserialize-kalloc` | cheaper memory for property lists; buffers grow by doubling |
 | `vm-page-range-info-resident` | a cheap way to ask which neighbour pages are present |
+| `vm-region-short-shared` | programs that ask about the same shared memory (`mach_vm_region_recurse`, short form) no longer wait for each other |
 
 ### macOS 27 and arm64 programs
 
