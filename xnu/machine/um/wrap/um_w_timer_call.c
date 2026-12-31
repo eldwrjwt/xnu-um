@@ -10,7 +10,7 @@
  * group was lost, and with it every later delayed call of that group. With the timer's lock released first, a failed
  * try always means that the holder still has to take the queue lock and will see tc_async_dequeue.
  *
- * A test tree has um_timer_test.h: boot-args um_timer_gap=N (us, default 0): one queueing in 64 of a timer due within
+ * Test builds (XNU_UM_TESTS=1): boot-args um_timer_gap=N (us, default 0): one queueing in 64 of a timer due within
  * N us waits between the two releases until the timer is due, one in 16 of a long-term timer waits N us;
  * um_timer_old=1: the stock order. machdep.um.timer_gap: pauses, timers lost, the same for long-term timers.
  * Replaces timer_call.o (auto-exclusion: same symbols).
@@ -41,7 +41,7 @@ void um_tq_shutdown_stock(int target_cpu, mpqueue_head_t *queue, mpqueue_head_t 
 #undef timer_call_enqueue_deadline_unlocked
 #undef timer_longterm_enqueue_unlocked
 
-#if __has_include("um_timer_test.h")
+#if XNU_UM_TESTS
 static TUNABLE(uint32_t, um_timer_gap, "um_timer_gap", 0);
 static TUNABLE(bool, um_timer_old, "um_timer_old", false);
 static uint32_t um_timer_n[2];

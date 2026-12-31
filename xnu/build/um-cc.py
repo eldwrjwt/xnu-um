@@ -8,7 +8,7 @@ The component (osfmk default) is taken from a line `UM-COMPONENT: <bsd|osfmk|iok
 in the first 40 lines of the source (`kext`: built like an out-of-tree kext against Kernel.framework). Optional `UM-CFLAGS: <flags>` lines there add flags after XNU's (relative
 `-I<dir>` is resolved against the source's directory). C uses the record of a C object of that component, .cpp of a C++ object,
 .s/.S of an assembly object. Include paths of XNU's EXPORT_HDRS and the component's private headers come with it.
-Adds -I<xnu-um>/include and -I<source dir>, and -DXNU_UM=1.
+Adds -I<xnu-um>/include and -I<source dir>, and -DXNU_UM=1 (test builds, UM_TESTS=1: also -DXNU_UM_TESTS=1).
 Incremental: skips the compile when <output.o>.stamp (written after a successful compile) still matches: sha256 of
 the command line, the toolchain identity, this script and the *content* of the source and of every header in the
 depfile. mtimes are never trusted for freshness (a concurrent edit or an mtime tie cannot leave a stale object).
@@ -112,6 +112,7 @@ tmp_o, tmp_d = Path(f'{out}.tmp{os.getpid()}'), Path(f'{dep}.tmp{os.getpid()}')
 def command(o, d):
     return [new[0], '-x', lang, str(src), '-o', str(o)] + new[1:] + ['-I', str(R / 'include'), '-I', str(src.parent),
                                                                     '-DXNU_UM=1', '-Wno-error',
+                                                                    *(['-DXNU_UM_TESTS=1'] if os.environ.get('UM_TESTS') == '1' else []),
                                                                     '-MD', '-MF', str(d)] + ucflags + extra
 
 

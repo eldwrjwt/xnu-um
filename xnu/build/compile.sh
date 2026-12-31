@@ -24,6 +24,22 @@ if [ "$UM_ARCH" = x86_64 ]; then
 	echo "[compile] generated sources match their generators (um_machine_routines.c, um_w_trap.c, um_fpu.c)"
 fi
 
+# 0b. test builds (UM_TESTS, xnu/config/um.conf). A header must not depend on the option: structures shared with the host and
+# the kexts would differ. Product and test objects never share an output folder.
+case "$UM_TESTS" in 0|1) ;; *) echo "[compile] UM_TESTS must be 0 or 1" >&2; exit 1 ;; esac
+hits=$(grep -rl --include='*.h' XNU_UM_TESTS "$R/include" "$R/drivers" "$X/machine/um" "$SRC" || true)
+[ -z "$hits" ] || { echo "[compile] ERROR: XNU_UM_TESTS in header(s): $hits" >&2; exit 1; }
+if [ "$UM_TESTS" != "$(cat "$OUT/.um-tests" 2>/dev/null || echo 0)" ] && [ -d "$OBJROOT" ]; then
+	echo "[compile] ERROR: $OBJROOT was built with the other setting of UM_TESTS; use a new output folder" >&2; exit 1
+fi
+mkdir -p "$OUT"; echo "$UM_TESTS" > "$OUT/.um-tests"
+UM_TEST_DEF=
+if [ "$UM_TESTS" = 1 ]; then
+	UM_TEST_DEF=-DXNU_UM_TESTS=1
+	export KERNEL_BUILD_OBJROOT="TEST BUILD obj/$XNU_OBJDIR"   # newvers.pl: the end of the version string
+	echo "[compile] TEST BUILD"
+fi
+
 # 1. fakeroot: non-xnu kernel SDK parts (availability.pl, libplatform + libdispatch os/ headers, TargetConditionals.h)
 #    copied once from the UniXNU build tree, then xnu's own headers installed for this arch.
 if [ ! -f "$FAKEROOT/.um-base" ]; then
@@ -98,7 +114,7 @@ echo "[compile] make ${XNU_BUILD_TARGET:-build} ($UM_ARCH) log: $LOGS/$UM_ARCH-k
 set +e
 make -C "$SRC" "${XNU_BUILD_TARGET:-build}" "${COMMON[@]}" \
 	BUILD_LTO=0 BOUND_CHECKS=0 BUILD_WERROR=0 MAKEJOBS=-j"$JOBS" ${UM_MAKE_ARGS:-} \
-	CFLAGS_EXTRA="$EXTRA_CFLAGS" RC_NONARCH_CFLAGS="-DXNU_UM=1 $UM_MD_INC ${UM_RC_NONARCH_CFLAGS:-}" \
+	CFLAGS_EXTRA="$EXTRA_CFLAGS" RC_NONARCH_CFLAGS="-DXNU_UM=1 ${UM_TEST_DEF:+$UM_TEST_DEF }$UM_MD_INC ${UM_RC_NONARCH_CFLAGS:-}" \
 	OBJROOT="$OBJROOT" SYMROOT="$SYMROOT" DSTROOT="$DSTROOT" > "$LOGS/$UM_ARCH-kernel.log" 2>&1
 rc=$?
 set -e

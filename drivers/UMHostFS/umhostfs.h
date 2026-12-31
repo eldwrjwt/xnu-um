@@ -277,13 +277,6 @@ void umhfs_cache_enter_gen(struct umhfs_mount *um, vnode_t dvp, vnode_t vp, stru
 int  cache_enter_if_gen(vnode_t dvp, vnode_t vp, struct componentname *cnp, const uint64_t *genp, uint64_t gen);
 void name_cache_lock(void);
 void name_cache_unlock(void);
-/*
- * TEST ONLY (fsrace proof): 1 builds a sleep of um_hfs_ncdelay=US (boot-arg) between a host lookup's reply and its
- * name-cache enter, for names starting with "fsr". Shipped kernels build it out (0).
- */
-#ifndef UMHFS_NC_TESTDELAY
-#define UMHFS_NC_TESTDELAY 0
-#endif
 /* P-PERF4/7 node caches (umhostfs_vnops.c) */
 uint64_t umhfs_cache_gen(struct umhfs_mount *um);          /* take before a host call whose reply fills a cache */
 void umhfs_attr_store_locked(struct umhfs_node *np, const struct um_hfs_attr *a, uint64_t gen);   /* um_lock held */

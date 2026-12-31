@@ -49,6 +49,10 @@ if [ "$foreign" -gt 0 ] && [ "$(id -u)" != 0 ]; then
 	find "$W" -type f ! -user "$(id -u)" -exec rm -f {} + 2>/dev/null || true
 fi
 
+if [ "$UM_TESTS" != "$(cat "$OUT/.um-tests" 2>/dev/null || echo 0)" ]; then
+	say "ERROR: UM_TESTS=$UM_TESTS, but the objects in $OUT were built with the other setting"; exit 1
+fi
+
 # 1. XNU objects
 : > "$W/xnu.objs"
 for c in osfmk bsd libkern iokit pexpert libsa security san; do

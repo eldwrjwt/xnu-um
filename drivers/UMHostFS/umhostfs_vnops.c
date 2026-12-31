@@ -249,7 +249,9 @@ umhfs_purge_stale(struct umhfs_mount *um, vnode_t vp, uint64_t gen0)
 	__c11_atomic_fetch_add((_Atomic uint64_t *)&umhfs_nc_st[raced ? 6 : 5], 1, __ATOMIC_RELAXED);
 }
 
-#if UMHFS_NC_TESTDELAY
+#if XNU_UM_TESTS
+/* fsrace proof: um_hfs_ncdelay=US sleeps between a host lookup's reply and its name-cache enter, for names starting
+   with "fsr" */
 static TUNABLE(uint32_t, umhfs_ncdelay_us, "um_hfs_ncdelay", 0);
 static void
 umhfs_nc_testdelay(const char *name)
@@ -631,7 +633,7 @@ umhfs_vnop_lookup(struct vnop_lookup_args *ap)
 	gen = umhfs_cache_gen(um);
 	__c11_atomic_fetch_add((_Atomic uint64_t *)&umhfs_nc_st[0], 1, __ATOMIC_RELAXED);
 	r = um_ops->hfs_lookup((flags & ISDOTDOT) ? VTOUMN(dvp)->n_hfd : UMHFS_DIRH(um, dvp, name), name, 0, &h, &a);
-#if UMHFS_NC_TESTDELAY
+#if XNU_UM_TESTS
 	umhfs_nc_testdelay(name);
 #endif
 	if (r == -ENOENT) {

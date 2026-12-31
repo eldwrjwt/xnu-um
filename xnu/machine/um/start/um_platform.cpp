@@ -434,6 +434,7 @@ UMPlatformExpert::publishNVRAMDeferred(void)
 	nvc->registerService();         /* -> registerNVRAMController(nvc) */
 	nvc->release();
 
+#if XNU_UM_TESTS
 	/* um.nvram_test=1: a boot counter in NVRAM, to check persistence across boots */
 	uint32_t test = 0;
 	if (PE_parse_boot_argn("um.nvram_test", &test, sizeof(test)) && test != 0) {
@@ -446,6 +447,7 @@ UMPlatformExpert::publishNVRAMDeferred(void)
 		IOLog("UMPlatformExpert: NVRAM test: xnu-um-test-count %s, now %u, write %s\n",
 		    had ? "read" : "absent", count, ok ? "ok" : "failed");
 	}
+#endif /* XNU_UM_TESTS */
 }
 
 void

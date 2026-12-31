@@ -152,7 +152,7 @@ extern uint64_t vm_um_kc_st_near, vm_um_kc_st_reclaimed;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, kchunk_near, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_um_kc_st_near, "chunks placed pa-next to a VA neighbour's");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, kchunk_reclaimed, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_um_kc_st_reclaimed, "lost slots taken back");
 /*
- * osserialize-kalloc.patch (P-KM1 a) self-tests, libkern OSSerialize.cpp:
+ * osserialize-kalloc.patch (P-KM1 a) self-tests, libkern OSSerialize.cpp, test builds only (XNU_UM_TESTS=1):
  *   machdep.um.osser_selftest  OSSerialize_um_selftest(): XML and binary round trips of OSData around KHEAP_MAX_SIZE,
  *                              across the kalloc/kmem limit
  *   machdep.um.osser_timing    OSSerialize_um_timing(): binary serializations of 12 KiB .. 1 MiB, linear vs geometric
@@ -163,6 +163,7 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, kchunk_reclaimed, CTLFLAG_RD | CTLFLAG_LOCKED
  * restores it. One run at a time (um_osser_busy) makes the restore exact; while a timing run is in progress other
  * serializations may grow linearly (both growth modes are correct), and nothing stays changed after it.
  */
+#if XNU_UM_TESTS
 extern int OSSerialize_um_selftest(char *msg, size_t msglen);
 extern int OSSerialize_um_timing(char *msg, size_t msglen);
 #define UM_OSSER_RES 512
@@ -226,6 +227,7 @@ um_sysctl_osser_timing SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, osser_timing, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, um_sysctl_osser_timing, "A", "OSSerialize growth timing (linear vs geometric): write 1 to run, read the last result");
+#endif /* XNU_UM_TESTS */
 extern uint32_t um_klazy_log;   /* um_pmap.c: countdown of foreign-enter log lines (P-KM1 diagnostics) */
 SYSCTL_UINT(_machdep_um, OID_AUTO, klazy_log, CTLFLAG_RW | CTLFLAG_LOCKED, &um_klazy_log, 0, "log the next N klazy foreign enters");
 /* vm-fault-kernel-chunks.patch: kernel_pmap grabs / identity pages per vm_fault grab site 1..7 */
@@ -260,8 +262,22 @@ um_sysctl_klazy SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, klazy, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_klazy, "A", "P-M11 lazy kernel chunk counters");
+#if XNU_UM_TESTS
 /* um_refclr_diag=1 (um_pmap.c): callers that clear REF on mapped pages, "pc2/pc3:count" */
 extern uint64_t um_refclr_pc[12][3];
+/* um_w_timer_call.c, um_timer_gap / um_timer_old: pauses, timers lost, the same for long-term timers */
+extern uint64_t um_timer_st[4];
+static int
+um_sysctl_timer_gap SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[96];
+	int n = scnprintf(buf, sizeof(buf), "%llu %llu %llu %llu", um_timer_st[0], um_timer_st[1], um_timer_st[2], um_timer_st[3]);
+	return SYSCTL_OUT(req, buf, (size_t)n + 1);
+}
+SYSCTL_PROC(_machdep_um, OID_AUTO, timer_gap, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, um_sysctl_timer_gap, "A", "timer test: pauses, timers lost, the same for long-term timers");
+#endif /* XNU_UM_TESTS */
 extern uint64_t um_reflazy_skipped;     /* um_pmap.c: NOFLUSH REF clears skipped while memory is plentiful */
 static int
 um_sysctl_refclr SYSCTL_HANDLER_ARGS
@@ -271,14 +287,16 @@ um_sysctl_refclr SYSCTL_HANDLER_ARGS
 	int n = 0;
 	buf[0] = 0;
 	n = scnprintf(buf, sizeof(buf), "skipped:%llu", um_reflazy_skipped);
+#if XNU_UM_TESTS
 	for (int i = 0; i < 12 && um_refclr_pc[i][2] != 0 && n < (int)sizeof(buf) - 64; i++) {
 		n += scnprintf(buf + n, sizeof(buf) - (size_t)n, " %llx/%llx:%llu", um_refclr_pc[i][0],
 		    um_refclr_pc[i][1], um_refclr_pc[i][2]);
 	}
+#endif /* XNU_UM_TESTS */
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, refclr, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_refclr, "A", "skipped NOFLUSH REF clears; REF clears on mapped pages by caller (um_refclr_diag=1)");
+    0, 0, um_sysctl_refclr, "A", "skipped NOFLUSH REF clears; REF clears on mapped pages by caller (test builds, um_refclr_diag=1)");
 /* user faults resolved without vm_fault (um_pmap.c um_fast_fault), by cause */
 extern uint64_t um_ff_st[4];
 extern uint64_t um_add_st[3];
