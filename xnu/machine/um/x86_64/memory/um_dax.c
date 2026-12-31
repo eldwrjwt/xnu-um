@@ -19,8 +19,9 @@
  *  - data_request populates a cluster of pages around the fault, validates each against the vnode's code
  *    signature blobs (cs_validate_page, the same check vm_fault does for vnode pages) and records the result
  *    in the page's vmp_cs_* bits; the object is not "code_signed", so vm_fault never asks a vnode pager for
- *    them. A page with an inline _os_cpu_number SIDT site (um_sidt.c) gets a real RAM copy that is rewritten,
- *    because window pages are read-only.
+ *    them. A page with an inline _os_cpu_number SIDT site (um_sidt.c) that passed that check gets a real RAM copy
+ *    that is rewritten, because window pages are read-only. Without a passed check the page may be anybody's data: it
+ *    stays as in the file, so that a mapping shows what read(2) returns.
  *  - interposers: vm_map_enter_mem_object_control (mmap, exec map_segment) and, in the shared region TU,
  *    memory_object_control_to_vm_object (dyld shared cache mappings and their slide pager's backing object).
  *    MAP_SHARED mappings whose max protection includes write stay on UBC.
@@ -50,6 +51,7 @@
 #include <kern/locks.h>
 #include <kern/sched_prim.h>
 #include <kern/startup.h>
+#include <kern/thread_call.h>
 #include <kern/backtrace.h>
 #include <os/refcnt.h>
 #include <vm/memory_object_internal.h>
@@ -742,6 +744,115 @@ um_dax_pager_last_unmap(memory_object_t mo)
 	return KERN_SUCCESS;
 }
 
+/*
+ * Window pages with the pattern of um_sidt.c and no passed signature check: they stay as they are. If such a page is x86_64 code after all, it
+ * reads the host's CPU number (4095). So the pages are noted here by the fill, and pmap_enter_options says when one is entered executable. For
+ * counting only: past UM_DAX_LEFT pages the fills are still counted, the use as code is not. Entries are written under um_dax_left_lock and read
+ * without it: pn last. A page is noted before it is in its object, so no pmap can have it earlier.
+ * A log line is a hint, not proof: a window page that later belongs to another file without the pattern, or to a signed one, is still counted and
+ * named as the old file's. Neighbours entered by fault-around are seen too: vm_fault_um_around enters them through vm_fault_enter and
+ * pmap_enter_options.
+ */
+#define UM_DAX_LEFT 64
+#define UM_DAX_LEFT_SAY 8       /* lines in one boot, one for each file */
+static struct um_dax_left {
+	struct vnode *vp;       /* compared only, never followed */
+	uint64_t      page;     /* of the file */
+	uint32_t      vid, pn;
+	uint32_t      code;     /* entered executable */
+	bool          said;
+	char          name[96];
+} um_dax_left[UM_DAX_LEFT];
+static uint32_t um_dax_left_n, um_dax_left_said;
+static LCK_MTX_DECLARE(um_dax_left_lock, &um_dax_lck_grp);
+static thread_call_data_t um_dax_left_tc;
+uint64_t um_dax_st_sidt_left, um_dax_st_sidt_left_code;
+
+static void
+um_dax_left_note(struct vnode *vp, memory_object_offset_t off, uint64_t pa)
+{
+	const uint32_t pn = (uint32_t)atop_64(pa), vid = vnode_vid(vp);
+	struct um_dax_left *l = NULL;
+	char *path;
+	int len = MAXPATHLEN;
+
+	os_atomic_inc(&um_dax_st_sidt_left, relaxed);
+	for (uint32_t i = 0, n = os_atomic_load(&um_dax_left_n, acquire); i < n; i++) {
+		if (os_atomic_load(&um_dax_left[i].pn, acquire) == pn && um_dax_left[i].vp == vp && um_dax_left[i].vid == vid) {
+			return;         /* filled again */
+		}
+	}
+	if (os_atomic_load(&um_dax_left_n, relaxed) == UM_DAX_LEFT) {
+		return;
+	}
+	path = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_ZERO);
+	if (path != NULL && vn_getpath(vp, path, &len) != 0) {
+		strlcpy(path, "?", MAXPATHLEN);
+	}
+	lck_mtx_lock(&um_dax_left_lock);
+	for (uint32_t i = 0; i < um_dax_left_n; i++) {
+		if (um_dax_left[i].pn == pn) {
+			if (um_dax_left[i].vp == vp && um_dax_left[i].vid == vid) {
+				goto out;
+			}
+			os_atomic_store(&um_dax_left[i].pn, 0, relaxed);        /* the window page belongs to another file now */
+		}
+	}
+	if (um_dax_left_n < UM_DAX_LEFT) {
+		l = &um_dax_left[um_dax_left_n];
+		l->vp = vp;
+		l->vid = vid;
+		l->page = off >> PAGE_SHIFT;
+		strlcpy(l->name, path == NULL ? "?" : strlen(path) < sizeof(l->name) ? path : path + strlen(path) - (sizeof(l->name) - 1),
+		    sizeof(l->name));
+		os_atomic_store(&l->pn, pn, release);
+		os_atomic_store(&um_dax_left_n, um_dax_left_n + 1, release);
+	}
+out:
+	lck_mtx_unlock(&um_dax_left_lock);
+	if (path != NULL) {
+		kfree_data(path, MAXPATHLEN);
+	}
+}
+
+/* pmap_enter_options: a window page is entered executable into a user pmap. The object is locked: no lock of ours, nothing is printed here */
+void um_dax_left_code(uint32_t pn);
+void
+um_dax_left_code(uint32_t pn)
+{
+	for (uint32_t i = 0, n = os_atomic_load(&um_dax_left_n, acquire); __improbable(i < n); i++) {
+		if (os_atomic_load(&um_dax_left[i].pn, acquire) == pn) {
+			if (os_atomic_load(&um_dax_left[i].code, relaxed) == 0 && os_atomic_xchg(&um_dax_left[i].code, 1, relaxed) == 0) {
+				os_atomic_inc(&um_dax_st_sidt_left_code, relaxed);
+				(void)thread_call_enter(&um_dax_left_tc);
+			}
+			return;
+		}
+	}
+}
+
+static void
+um_dax_left_say(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+{
+	for (uint32_t i = 0, n = os_atomic_load(&um_dax_left_n, acquire); i < n; i++) {
+		struct um_dax_left *const l = &um_dax_left[i];
+		bool said = false;
+
+		if (os_atomic_load(&l->code, relaxed) == 0 || l->said) {
+			continue;
+		}
+		for (uint32_t k = 0; k < n && !said; k++) {
+			said = um_dax_left[k].said && um_dax_left[k].vp == l->vp && um_dax_left[k].vid == l->vid;
+		}
+		l->said = true;
+		if (!said && um_dax_left_said < UM_DAX_LEFT_SAY) {
+			um_dax_left_said++;
+			printf("xnu-um dax: code without a passed signature check holds the CPU number pattern and is not rewritten: \"%s\" page %llu\n",
+			    l->name, l->page);
+		}
+	}
+}
+
 /* one window page into the object at off (object unlocked, paging in progress); false: past eof */
 static void
 um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_object_offset_t off)
@@ -791,6 +902,10 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 		}
 	}
 	sidt = um_sidt_page_has_site(kva);
+	if (sidt && (validated == 0 || tainted != 0)) {
+		um_dax_left_note(vp, off, pa);  /* not known to be code: as in the file */
+		sidt = false;
+	}
 	if (!sidt) {
 		/*
 		 * k122f1 (boot249): make the private page and attach the validation result in one object lock hold.
@@ -1095,6 +1210,7 @@ um_dax_start(void)
 		printf("xnu-um dax: off (no memory for the pv directory)\n");
 		return;
 	}
+	thread_call_setup_with_options(&um_dax_left_tc, um_dax_left_say, NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
 	um_dax_on = true;
 	umhfs_dax = &um_dax_hooks;
 	printf("xnu-um dax: window [%#llx, %#llx) %llu MiB, cluster %u pages\n", um_dax_base, um_dax_base + um_dax_size,

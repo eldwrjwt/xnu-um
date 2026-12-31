@@ -678,6 +678,9 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_sr, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_pages, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_pages, "pages populated from the window");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_validated, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_validated, "pages code-signature validated");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_sidt, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_sidt, "pages copied to RAM for the sidt rewrite");
+extern uint64_t um_dax_st_sidt_left, um_dax_st_sidt_left_code;
+SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_sidt_left, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_sidt_left, "fills of pages with the sidt pattern and no passed signature check: as in the file");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_sidt_left_code, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_sidt_left_code, "of the first 64 of those pages, the ones that were entered executable");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_eof, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_eof, "faults past EOF");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_trunc, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_trunc, "shrinking-truncate zaps of DAX-mapped files");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_sigbus, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_sigbus, "host SIGBUS on a DAX page turned into a task exception");

@@ -22,8 +22,13 @@
  *
  * The page is rewritten after vm_fault() has validated its code-signing hash (the page is already
  * cs_validated when it reaches pmap_enter), and only the in-memory copy changes: a page re-read from
- * the file is validated against the original bytes again and rewritten again. Boot-arg um_sidt=0
- * turns the rewrite off.
+ * the file is validated against the original bytes again and rewritten again. A page of the DAX window
+ * (um_dax.c) is decided on when it is filled: rewritten in a RAM copy if its signature check passed, else
+ * left as the file has it, and never here. Boot-arg um_sidt=0 turns the rewrite off.
+ *
+ * What stays: a chance match in a page that passed the check and is not code is still changed, and x86_64 code
+ * without a passed check in a window page reads the host's CPU number (machdep.um.dax_sidt_left_code counts it).
+ * A pattern that crosses a page end is not found.
  *
  * Modes (P-S6, coordinator round 11): um_sidt=2 (default) rewrites the site to "ANDL $0, m" (no trap; every
  * thread reads CPU 0, which libdispatch/libmalloc only use as a hint); um_sidt=1 rewrites SIDT to LIDT and
@@ -127,7 +132,7 @@ um_sidt_page_has_site(const uint8_t *pg)
 	return false;
 }
 
-/* Called by pmap_enter_options (with the page's physmap address) for a page entered executable into a user pmap. */
+/* Called by pmap_enter_options (with the page's physmap address) for a page, not of the DAX window, entered executable into a user pmap. */
 void
 um_sidt_rewrite_page(uint8_t *pg)
 {
