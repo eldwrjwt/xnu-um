@@ -89,7 +89,7 @@ def others(cg):
     for p in (readf(os.path.join(cg, "cgroup.procs")) or "").split():
         st = readf(f"/proc/{p}/status") or ""
         n = st.split("\n", 1)[0].split(":", 1)[-1].strip()
-        if n in ("xnu-um-metald", "m2v"):
+        if n in ():   # metald and m2v ended 29 Dec 2026
             out[int(p)] = n
     return out
 

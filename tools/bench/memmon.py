@@ -82,8 +82,7 @@ def sample(cg, label):
     kinds = {}
     for p, d in info.items():
         n = d.get("Name", "?")
-        kind = "kernel" if p == kern else "stubs" if p in stubs else "metald" if n == "xnu-um-metald" else \
-            "xlat" if n in ("m2v", "xnu-um-xlat") else "other:" + n
+        kind = "kernel" if p == kern else "stubs" if p in stubs else "other:" + n
         x = kinds.setdefault(kind, {"n": 0, "threads": 0, "fds": 0, "maps": 0, "rss": 0, "pss_anon": 0,
                                     "pss_shmem": 0, "pss_file": 0, "private_dirty": 0})
         x["n"] += 1

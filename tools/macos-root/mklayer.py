@@ -61,26 +61,6 @@ def ensure_dir(exp, layer, rel, new_flags=0):
     return cur_l
 
 
-GPU_BUNDLE_REL = "Library/GPUBundles/UMMetal.bundle"
-
-
-def gpu_bundle(exp, lay, src):
-    exe = os.path.join(src, "Contents/MacOS/UMMetal")
-    if not os.path.isfile(os.path.join(src, "Contents/Info.plist")) or not os.path.isfile(exe):
-        sys.exit("mklayer: %s is not a built UMMetal.bundle (drivers/UMMetal/build.sh)" % src)
-    n = 0
-    for dp, dn, fn in os.walk(src):
-        rel = os.path.relpath(dp, src)
-        d = ensure_dir(exp, lay, GPU_BUNDLE_REL if rel == "." else os.path.join(GPU_BUNDLE_REL, rel))
-        for f in fn:
-            p = os.path.join(dp, f)
-            if os.path.islink(p) or not os.path.isfile(p):
-                sys.exit("mklayer: %s: only regular files are installed" % p)
-            mklayout.install(p, os.path.join(d, f), 0o755 if os.access(p, os.X_OK) else 0o644)
-            n += 1
-    return "/%s: %d files from %s" % (GPU_BUNDLE_REL, n, src)
-
-
 UMHID_KEYBOARD = (0x0001, 0x1209, 0)      # product, vendor, country code (UMHIDDevice.cpp)
 KEYBOARD_TYPE_ANSI = 40
 
@@ -109,7 +89,6 @@ def main():
     ap.add_argument("layer")
     ap.add_argument("--mount-hostfs", required=True)
     ap.add_argument("--info-plist", required=True)
-    ap.add_argument("--gpu-bundle", help="UMMetal.bundle (drivers/UMMetal/build.sh output)")
     a = ap.parse_args()
     exp, lay = os.path.abspath(a.export), os.path.abspath(a.layer)
     if not os.path.isfile(os.path.join(exp, "sbin/launchd")):
@@ -176,9 +155,6 @@ def main():
     #    "591-1452-0"). Without it Keyboard Setup Assistant opens in every session ("Your xnu-um device cannot be
     #    identified"). The swapped order is recorded too; a key for a device that does not exist is never read
     print("mklayer: " + keyboard_type(exp, lay))
-    # 7. UMMetal.bundle (metal agent): every file of the bundle, root:wheel, executables 0755
-    if a.gpu_bundle:
-        print("mklayer: " + gpu_bundle(exp, lay, os.path.abspath(a.gpu_bundle)))
     n = sum(len(fs) + len(ds) for _, ds, fs in os.walk(lay))
     print("mklayer: %s: %s on %d directories%s; %d objects in the layer" %
           (lay, mklayout.RW, len(rw), (" (absent: %s)" % " ".join(missing)) if missing else "", n))

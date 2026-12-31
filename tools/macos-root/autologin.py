@@ -538,13 +538,6 @@ def main():
         userseed(os.path.abspath(a[1]), os.path.abspath(a[2]), os.path.abspath(a[3]))
     elif len(a) >= 7 and a[0] == "ourfile":
         ourfile(os.path.abspath(a[1]), os.path.abspath(a[2]), a[3], int(a[4], 8), a[5], [os.path.abspath(p) for p in a[6:]])
-    elif len(a) == 4 and a[0] == "gpubundle":
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import mklayer
-        lay = os.path.abspath(a[1])
-        if os.path.lexists(os.path.join(lay, mklayer.GPU_BUNDLE_REL)):
-            sys.exit("autologin: %s already has %s" % (lay, mklayer.GPU_BUNDLE_REL))
-        print("autologin: " + mklayer.gpu_bundle(os.path.abspath(a[3]), lay, os.path.abspath(a[2])))
     else:
         sys.exit(__doc__.split("\n\n")[1])
 
