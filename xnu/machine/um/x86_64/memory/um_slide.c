@@ -5,7 +5,7 @@
  * UM-COMPONENT: osfmk
  *
  * The host gives the guest a range of guest-physical addresses right after the DAX window (after RAM when DAX is
- * off), backed by the RAM memfd, sparse, RW in the physmap: boot-args um_slide_base / um_slide_size (runtime,
+ * off), backed by the RAM memfd, sparse, RW in the physmap: slide_base / slide_size in the boot table (runtime,
  * PROPOSALS "P-S9 step 1 runtime part"). The SKAS engine maps a window pa into a stub as the memfd at the same
  * offset, so pages that are contiguous in the window become one stub VMA.
  *
@@ -57,15 +57,13 @@ uint64_t um_slide_early_window(uint64_t prev_end);
 uint64_t
 um_slide_early_window(uint64_t prev_end)
 {
-	uint64_t b = 0, s = 0;
+	uint64_t b, s;
 
-	if (UM_BEXT_HAS(slide_size) && um_bext->slide_size != 0) {
-		b = um_bext->slide_base;        /* P-BI1 */
-		s = um_bext->slide_size;
-	} else if (!PE_parse_boot_argn("um_slide_base", &b, sizeof(b)) ||
-	    !PE_parse_boot_argn("um_slide_size", &s, sizeof(s))) {
+	if (!UM_BEXT_HAS(slide_size)) {
 		return 0;
 	}
+	b = um_bext->slide_base;        /* P-BI1 */
+	s = um_bext->slide_size;
 	if (b != prev_end || (b | s) & ((2ull << 20) - 1) || s == 0 || atop_64(b + s) > (uint64_t)PPNUM_MAX) {
 		return 0;
 	}

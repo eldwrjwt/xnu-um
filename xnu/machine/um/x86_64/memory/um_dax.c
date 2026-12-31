@@ -6,7 +6,7 @@
  * UM-COMPONENT: osfmk
  *
  * Host side (hostops v6): hfs_dax_map(hfd, 0, size) maps the file read-only into the DAX window, a range of
- * guest-physical addresses right above RAM ([um_dax_base, +um_dax_size), boot-args from the host). phystokv
+ * guest-physical addresses right above RAM ([um_dax_base, +um_dax_size), from the boot table). phystokv
  * covers the window (physmap_max is raised in um_vm_init.c), and as_map of a window pa makes the SKAS stub
  * mmap the host file itself (one file-backed VMA that grows by merging, never per-page memfd VMAs).
  *
@@ -105,7 +105,7 @@ extern bool um_sidt_page_has_site(const uint8_t *pg);   /* um_sidt.c */
 extern void um_sidt_rewrite_page(uint8_t *pg);
 
 /* ------------------------------------------------------------------ window and pv table */
-uint64_t um_dax_base, um_dax_size;                       /* guest-physical window (boot-args from the host) */
+uint64_t um_dax_base, um_dax_size;                       /* guest-physical window (boot table) */
 uint32_t um_dax_pn0, um_dax_npn;
 struct umpv_dchunk **um_dax_pvdir;                       /* one umpv_dchunk per 2 MiB (heads made lazily) */
 #define UM_DAX_CHUNK_SHIFT 9u
@@ -123,19 +123,17 @@ static int64_t (*um_dax_map_op)(um_hfd_t, uint64_t, uint64_t, uint64_t *);
 static int64_t (*um_dax_unmap_op)(uint64_t, uint64_t);
 static bool um_dax_on;
 
-/* called from um_vm_init (early, before kalloc): window from the boot-args; returns its size for physmap_max */
+/* called from um_vm_init (early, before kalloc): window from the boot table; returns its size for physmap_max */
 uint64_t um_dax_early_window(uint64_t ram_end);
 uint64_t
 um_dax_early_window(uint64_t ram_end)
 {
-	uint64_t b = 0, s = 0;
-	if (UM_BEXT_HAS(dax_size) && um_bext->dax_size != 0) {
-		b = um_bext->dax_base;          /* P-BI1 */
-		s = um_bext->dax_size;
-	} else if (!PE_parse_boot_argn("um_dax_base", &b, sizeof(b)) ||
-	    !PE_parse_boot_argn("um_dax_size", &s, sizeof(s))) {
+	uint64_t b, s;
+	if (!UM_BEXT_HAS(dax_size)) {
 		return 0;
 	}
+	b = um_bext->dax_base;          /* P-BI1 */
+	s = um_bext->dax_size;
 	if (b != ram_end || (b | s) & ((2ull << 20) - 1) || s == 0 || atop_64(b + s) > (uint64_t)PPNUM_MAX) {
 		return 0;
 	}

@@ -52,7 +52,7 @@ static uint32_t         um_nkexts_accepted;
 
 /*
  * P-K1 / P-G5 handoff (include/um/PROPOSALS.md). The runtime agent's host loader (host/loader/kext.h) passes
- * boot-arg um_kext_info=<kernel VA> of this table. Its prelink XML is the source of truth here: Apple's
+ * the kernel VA of this table in the boot table (kext_info). Its prelink XML is the source of truth here: Apple's
  * kernel-collection __PRELINK_INFO form, cut down to the kexts the host linked or mapped (KC fileset entries
  * re-bound by name, or our own kexts linked kxld-style), with run addresses in the kext basement. An optional
  * _UMPrelinkRegions array in the same top dict lists raw regions (KC __BRANCH_STUBS/__BRANCH_GOTS, the host's call
@@ -585,10 +585,8 @@ um_kext_build(void)
 	um_builtin_kexts_append(arr);
 	uint32_t n = um_bi.nkexts < 16 ? um_bi.nkexts : 16;
 	uint64_t kinfo = 0;
-	if (UM_BEXT_HAS(kext_info) && um_bext->kext_info != 0) {
+	if (UM_BEXT_HAS(kext_info)) {
 		kinfo = um_bext->kext_info;     /* P-BI1 */
-	} else {
-		(void)PE_parse_boot_argn("um_kext_info", &kinfo, sizeof(kinfo));
 	}
 	if (kinfo != 0) {
 		const struct um_kext_info_hdr *h = (const struct um_kext_info_hdr *)kinfo;
