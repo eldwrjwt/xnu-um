@@ -1,11 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/lwlog.sh NAME START END [NAME START END ...] (perf agent, 2026-12-25): read-only export of this
-# root's unified log for past windows, to find why a process exited (coordinator: the Safari cold-launch exits in Db
-# and xa). START/END are guest local time as YYYY-MM-DD_HH:MM:SS. Per window: /private/var/tmp/NAME.txt (log show,
+# tests/bench/guest/lwlog.sh NAME START END [NAME START END ...]: read-only export of this root's unified log for past
+# windows, to find why a process exited. START/END are guest local time as YYYY-MM-DD_HH:MM:SS. Per window:
+# /private/var/tmp/NAME.txt (log show,
 # compact, info+debug, every process) and the lines about Safari, launchd, the kernel, crash reporting, termination
 # and jetsam as "@@PERF lwlog NAME ..." (at most 150). Also lists the crash-report folders. Runs after the
-# measurements (lw1.sh LW_LOG), so it does not touch any timing.
+# measurements, so it does not touch any timing.
 while [ $# -ge 3 ]; do
 	N=$1; S=$(echo "$2" | tr _ ' '); E=$(echo "$3" | tr _ ' '); O=/private/var/tmp/$N.txt; shift 3
 	/usr/bin/log show --style compact --info --debug --start "$S" --end "$E" > "$O" 2>&1

@@ -1,5 +1,5 @@
 /*
- * slidecmp: P-PERF5 (b) strict test 2, run in the macOS guest. Compares this process's own view of the slid
+ * slidecmp: strict test 2, run in the macOS guest. Compares this process's own view of the slid
  * shared-region runs with um-slidegen's output for the same seed, page by page, through a hash table built on the
  * host (mkpages.py: per run its slid VA, page count and one 64-bit hash per 4 KiB page). Reads only; it never
  * writes the shared region. Pages this process has copied (mincore MINCORE_COPIED: dyld or libSystem wrote them)

@@ -6,8 +6,7 @@ commands from `$WORK/xnu-um`.
 
 **Do not run programs you do not trust in a guest.** See [docs/architecture.md](docs/architecture.md#isolation).
 
-The boot commands were run in this form on 23 and 24 December 2026. The build commands are taken from the scripts; the whole
-page has not been run from an empty machine yet.
+The page has not been tried from an empty machine as a whole. If a build step fails, the script named there is right.
 
 ## 1. Prepare the host once
 
@@ -138,7 +137,7 @@ Dock and Finder are up after about 60 to 70 seconds. Start an application from t
 | variable | default | meaning |
 |---|---|---|
 | `MEM` | 1G; 2G with `SHELL=1` or `GUI=1` | guest memory. The container cap is 1 GiB more; for the desktop 2 to 2.5 GiB more |
-| `CPUS` | 2; 3 with `GUI=1` | virtual CPUs. A fourth gave no gain (24 Dec) |
+| `CPUS` | 2; 3 with `GUI=1` | virtual CPUs. A fourth gives no gain |
 | `TMO` | 150 s; 360 with `CMD`; none with `SHELL=1` | time limit of the run |
 | `NET=1` | off | outgoing network through NAT |
 | `LEAN=0` | on | keep the services that a guest cannot use, among them iMessage and FaceTime |

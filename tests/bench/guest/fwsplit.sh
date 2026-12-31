@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# fwsplit.sh [SETTLE 60 [NB 3 [NFE 2 [FES 6]]]]: fault split by backing and type (coordinator 12-27 16:0x), untimed,
+# fwsplit.sh [SETTLE 60 [NB 3 [NFE 2 [FES 6]]]]: fault split by backing and type, untimed,
 # um_ws off (not set here; the live kernel has none). NB passes of wsbuild.sh's build load (about 540 execs each), then
 # NFE forkexec windows of FES s. Around each window: machdep.um.fwatch='*' (counts every process; the write clears
 # the counters), pid of a fresh sh (pid delta = processes created), machdep.um.stats (hex u64[5]) before and after,

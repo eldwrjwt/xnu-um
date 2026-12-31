@@ -1,5 +1,5 @@
 /*
- * xnu-um host: unit test of the P-G1 native window (mem/mem.c: um_nat_window, um_nat_alloc/free/discard/mincore).
+ * xnu-um host: unit test of the native window (mem/mem.c: um_nat_window, um_nat_alloc/free/discard/mincore).
  * Runs the real mem.c with a 64 MiB guest RAM memfd and a 32 MiB native window in this process; a forked child maps
  * the native memfd as a stub would and touches pages, so residency seen by nat_mincore covers other processes.
  *

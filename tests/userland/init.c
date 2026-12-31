@@ -286,8 +286,8 @@ static int t_mach_ports(void)
 }
 
 /* grow the task's IPC entry table past 682 names (16 KiB) several times: every new right is a name. Regression test
- * for kalloc_large arrays on low kernel VAs (xnu/patches/um/kalloc-array-low-kernel-va.patch): the 20 KiB table
- * used to decode as 5 bytes and ipc_space_rand_freelist wrote past it (fatal kernel SIGSEGV). */
+ * for kalloc_large arrays on low kernel VAs (xnu/patches/um/kalloc-array-low-kernel-va.patch): without it the 20 KiB
+ * table decodes as 5 bytes and ipc_space_rand_freelist writes past it (fatal kernel SIGSEGV). */
 static int t_port_table_grow(void)
 {
 	mach_port_t task = task_self();

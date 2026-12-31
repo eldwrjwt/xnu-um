@@ -1,7 +1,7 @@
 /*
- * P-CR2: guest kernel aborts from several vCPUs at once (core/abort.c). The kernel formats every panic string into
- * one shared buffer; the k122u repro (25 Dec) showed backtraces under the wrong vCPU's header and a final line that
- * quoted another vCPU's string. Each scenario runs in a child process (um_host_abort exits) with stderr on a pipe.
+ * Guest kernel aborts from several vCPUs at once (core/abort.c). The kernel formats every panic string into one shared
+ * buffer; without care the log shows backtraces under the wrong vCPU's header and a final line that quotes another
+ * vCPU's string. Each scenario runs in a child process (um_host_abort exits) with stderr on a pipe.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */

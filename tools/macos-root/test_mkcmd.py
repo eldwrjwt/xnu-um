@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""test_mkcmd.py [SCRATCH_DIR]: tests for tools/macos-root/mkcmd.py (rootfs agent).
+"""test_mkcmd.py [SCRATCH_DIR]: tests for tools/macos-root/mkcmd.py.
 
 1. split_cmds(): a CMD line is never cut at ';' (only at top-level newlines); multi-line blocks, quotes and
    backslash-newline stay one piece.
@@ -90,7 +90,7 @@ r = subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, "mkcmd.py"), 
                     "Library/Preferences/new.plist"], capture_output=True, text=True)
 with open(os.path.join(pdir, "new.plist"), "rb") as f:
     check("merge creates", plistlib.load(f)["AC Power"]["System Sleep Timer"], 0)
-# --byhost: the IOPlatformUUID of a system-id, as two run roots' guests named their ByHost files (rootfs us0, us2)
+# --byhost: the IOPlatformUUID of a system-id, as two run roots' guests named their ByHost files
 check("host_uuid us0", mkcmd.host_uuid("D075F87B-4948-4C84-A545-9E3CBDD387FD"), "952ABE6E-E142-56AD-A53E-28952917E2F3")
 check("host_uuid us2", mkcmd.host_uuid("82b575ec-e937-43b9-9ca0-03a2c37ec4cd"), "E1AB74B5-A267-5AB1-A305-2F73A86A1CA6")
 # --merge-user: no user yet -> skipped, rc 0; with a user record and home -> 0700 ByHost dir and 0600 file, 501:20

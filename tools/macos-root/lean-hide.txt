@@ -1,6 +1,6 @@
 # lean-hide.txt: paths (relative to the root) that the LEAN=1 layer hides with overlayfs whiteouts
 # (tools/macos-root/mklean.py, built by `mkroot.sh lean`). Nothing in root/ or any other layer is changed;
-# LEAN=0 boots without the layer and sees every path again. P-PERF12 (perf agent): kernelmanagerd validates
+# LEAN=0 boots without the layer and sees every path again. kernelmanagerd validates
 # every dext (signature check, ~3.7 s) and has syspolicyd approve every third-party kext (~3.2 s, cold launch)
 # before the IOKit daemon checks in, and "registry quiet", which WindowServer waits for, comes only then.
 # Only hardware this VM does not have. Kept: com.apple.DriverKit-IOUserDockChannelSerial.dext (the one dext that
@@ -35,5 +35,5 @@ System/Library/DriverExtensions/com.apple.DriverKit-UVCUserService.dext
 System/Library/DriverExtensions/com.apple.DriverKit.AppleUserECM.dext
 
 # Bluetooth audio HAL plug-in: no Bluetooth controller here, and with bluetoothd disabled (lean-disabled.plist)
-# coreaudiod's plug-in reconnects to it in a loop (rootfs, 23 Dec: 197k "Connection invalid" lines per boot)
+# coreaudiod's plug-in reconnects to it in a loop ("Connection invalid" lines without end)
 System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver

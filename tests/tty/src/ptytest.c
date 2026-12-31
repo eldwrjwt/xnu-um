@@ -1,5 +1,5 @@
 /*
- * ptytest: pseudo-terminal conformance checks for xnu-um (tty agent). macOS 26 x86_64, links libSystem.
+ * ptytest: pseudo-terminal conformance checks for xnu-um. macOS 26 x86_64, links libSystem.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *
  * Checks, each printed as "PASS name" / "FAIL name: why":

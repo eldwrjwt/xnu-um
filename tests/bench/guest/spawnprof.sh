@@ -1,5 +1,5 @@
 #!/bin/sh
-# tests/bench/guest/spawnprof.sh [SETTLE_S [N]]: where one spawn's time goes (perf, coordinator 2026-12-27 01:xx).
+# tests/bench/guest/spawnprof.sh [SETTLE_S [N]]: where one spawn's time goes.
 # CLI boot. After SETTLE_S [90] s of quiet:
 #   1. untimed-by-trace counts: "@@PERF sp ff STAGE ..." (machdep.um.fastfault / stats) around
 #      a. `scorebench phase spawn 8` (posix_spawn(/usr/bin/true) + waitpid, back to back),

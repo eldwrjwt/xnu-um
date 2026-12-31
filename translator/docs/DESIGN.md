@@ -13,7 +13,7 @@ The program's own arm64 dyld does the linking, from the unmodified files. a64run
 ## Code
 
 - Code is translated only from memory that XNU mapped as executable, and each page is read once through that mapping first, so XNU's page check decides. A file whose signature was not accepted is not translated.
-  Refusing code without any hash is a64run's work. Refusing a wrong hash is XNU's; that was read in its source, not tested.
+  Refusing code without any hash is a64run's work. Refusing a wrong hash is XNU's (not tested here).
 - Translated code goes into one region (128 MiB). When it is full, all threads leave it, it is emptied once, and they go on. It is never freed or refilled while a thread can still be inside.
 - A block is found by its guest address. Direct jumps are linked; when code changes, the links lead back to the dispatcher.
 - Pointer signing is off by default: signing and checking leave the pointer as it is. `-K` does it fully. Signatures then differ from Apple's, whose cipher is not public.
@@ -43,7 +43,7 @@ A thread-local variable must start with zeros; `static/check/emutls.py` checks t
 | what | difference |
 |---|---|
 | FPSR | some exception flags (invalid, inexact, overflow, underflow, divide) are not as on hardware. OPEN: a program that tests them after a computation can get a wrong answer |
-| results of floating point and SIMD | compared with a Neoverse V1: equal in all forms that were known then |
+| results of floating point and SIMD | equal to those of a Neoverse V1 in all forms that the tests cover |
 | stxr | succeeds when another thread stored the same value in between |
 | failed pointer check with `-K` | gives an address that faults when used; newer chips fault at the check |
 | SVE, memory tagging, BFloat16, I8MM | not there |

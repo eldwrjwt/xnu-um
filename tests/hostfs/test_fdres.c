@@ -1,6 +1,6 @@
 /*
  * test_fdres DIR: the hostfs fd reserve (rdp/patch-res.py). Unprivileged.
- *  1. exact count: lookups (hits, misses, dirhint on files and dirs), reads (P-FD2: the read fd replaces the
+ *  1. exact count: lookups (hits, misses, dirhint on files and dirs), reads (the read fd replaces the
  *     O_PATH fd), listings, creates (the create fd only), write upgrades (one fd again after the op) and closes;
  *     after every phase (fds of this process) - hostfs_handle_fds() is unchanged, and after closing everything both are back where they started.
  *  2. reserve: soft limit 5000 -> cap 5000 - 4096 = 904; lookups succeed until hostfs holds exactly 904 handle fds,
@@ -122,7 +122,7 @@ main(int argc, char **argv)
 	for (i = 0; i < 100; i++) {
 		CHECKEQ(hostfs_read(held[i], 0, buf, sizeof(buf)), 1);
 	}
-	CHECKEQ(hostfs_handle_fds(), 1 + 500);            /* P-FD2: the read fd replaced the O_PATH one */
+	CHECKEQ(hostfs_handle_fds(), 1 + 500);            /* the read fd replaced the O_PATH one */
 	CHECKEQ(lk(root, "d", UM_HFS_LOOKUP_DIRHINT, &d), 0);    /* hinted: one fd, the listing uses it */
 	{
 		uint64_t ck = 0;
@@ -135,7 +135,7 @@ main(int argc, char **argv)
 	for (i = 0; i < 50; i++) {
 		struct um_hfs_attr a;
 		snprintf(p, sizeof(p), "n%02d", i);
-		CHECKEQ(hostfs_create(d, p, 0644, 1, NULL, &nf[i], &a), 0);   /* P-FD2: the create fd only, no dup */
+		CHECKEQ(hostfs_create(d, p, 0644, 1, NULL, &nf[i], &a), 0);   /* the create fd only, no dup */
 		CHECKEQ(hostfs_write(nf[i], 0, "y", 1), 1);
 	}
 	CHECKEQ(hostfs_handle_fds(), 1 + 500 + 1 + 1 + DX + 50);

@@ -1,6 +1,6 @@
 /*
  * tgcount: count host syscalls per thread and thread group for every process of one container cgroup, children
- * included (perf 2026-12-27 10:4x, coordinator: the fast-mode forkexec / find-warm syscall counts, parent / child /
+ * included (the fast-mode forkexec / find-warm syscall counts, parent / child /
  * reaper split). Linux only; same uid as the target (ptrace_scope 0); no root, no host settings.
  *   tgcount CGROUP_DIR STOPFILE MAXSECS
  * Seizes every thread of every process in CGROUP_DIR/cgroup.procs (scanned twice, to catch threads started during
@@ -15,17 +15,17 @@
  *   "@@TG thr TID TGID FIRSTCOMM LASTCOMM new=0|1 nr=N count=C"   per thread and syscall
  *   "@@TG tg TGID new=0|1 threads=T execs=E exit_maps=M|-1 comm=LASTCOMM_OF_LEADER"   per thread group
  *   "@@TG seizefail TID errno"   and   "@@TG end secs=S threads=T groups=G still_attached=A"
- *   "@@TG clk id=I count=C"   clock_gettime / clock_getres calls by clock id (perf 11:0x)
- * Faults (perf 11:1x, coordinator: windowed page faults and kernel faults per spawn):
+ *   "@@TG clk id=I count=C"   clock_gettime / clock_getres calls by clock id
+ * Faults (windowed page faults and kernel faults per spawn):
  *   "@@TG flt snap|end|exit TGID min=N maj=M"   /proc/TGID/stat minflt / majflt (whole process, exited threads
  *       included) at the snapshot, at detach (live groups), and at the leader's exit event (in "tg" too)
  *   "@@TG sig TGID TID SIG CODE ADDR w=0|1"   every SIGSEGV / SIGBUS delivery (PTRACE_GETSIGINFO si_addr);
  *       w=1 after the snapshot. The signal is passed on unchanged.
  *   "@@TG smaps TGID w=0|1 REGION NAME n=MAPPINGS rss_kb=R anon_kb=A shared_kb=S"   with TGCOUNT_SMAPS=1 in the
- *       environment (perf 11:3x): at each leader's exit event, /proc/TID/smaps summed by address region (inproc
+ *       environment: at each leader's exit event, /proc/TID/smaps summed by address region (inproc
  *       layout, inproc.h / hostops.h) and mapping name (path, [anon], memfd name; " (deleted)" cut)
  *   "@@TG csw snap|end|exit TID TGID vol=V nonvol=N"   /proc/TID/status context switches of every live thread at the
- *       snapshot and at detach, and of each thread at its exit event (perf 11:4x)
+ *       snapshot and at detach, and of each thread at its exit event
  * It slows every traced thread (two ptrace stops per syscall): counts only, never times.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -183,7 +183,7 @@ static void flt_live(const char *tag)
 			printf("@@TG flt %s %d min=%ld maj=%ld\n", tag, g_g[h].tgid, mn, mj);
 	}
 }
-/* "@@TG csw TAG TID TGID vol=V nonvol=N": /proc/TID/status context switches of one thread (perf 11:4x) */
+/* "@@TG csw TAG TID TGID vol=V nonvol=N": /proc/TID/status context switches of one thread */
 static void csw_one(const char *tag, pid_t t, pid_t g)
 {
 	char p[64], l[256];

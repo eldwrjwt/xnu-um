@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# readprof.sh [SETTLE 30 [FINDSECS 160]]: where the scorecard's file-read rows go (coordinator 12-27 04:4x). CLI boot,
+# readprof.sh [SETTLE 30 [FINDSECS 160]]: where the scorecard's file-read rows go. CLI boot,
 # run as root by mkcmd's runner, under a continuous perf recording with stubs (perfrec PERFREC_CONT=1 PERFREC_STUBS=1:
 # shares and counts, not timings). Every window: "@@PERF loopstart rp-TAG SECS" (perfrec: host CPU per thread kind in
 # cpu-rp-TAG.json), "@@PERF rp mark TAG-0|TAG-1" around the command (flame window, also in marks.tsv), guest vm_stat

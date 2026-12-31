@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# dlaunch.sh [SETTLE 120 [HOLD 5]]: what a desktop app launch waits for (coordinator 12-26 09:1x). GUI + AUTOLOGIN boot,
+# dlaunch.sh [SETTLE 120 [HOLD 5]]: what a desktop app launch waits for. GUI + AUTOLOGIN boot,
 # run as root by mkcmd's runner, under a continuous perf recording with stubs (perfrec PERFREC_CONT=1 PERFREC_STUBS=1:
 # shares only). After the Dock and SETTLE s: Calculator cold, w1, w2, then TextEdit cold. EVERY launch is traced:
 #   perfrec window "@@PERF loopstart dl-APP-K 25" (host CPU per thread over the launch, for sb/deskbusy.py with

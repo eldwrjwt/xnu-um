@@ -29,11 +29,10 @@ hidd         <- UMHID (kext)         <- event ring                   <- host: vi
 alone (mode 0600 in a folder with mode 0700), and connections of other users are closed. There is no password. For
 remote use forward the socket with `ssh`. Do not put it behind a TCP port that others can reach.
 
-One viewer at a time. It gets changed parts only, at most 30 times a second. An idle viewer costs about 1% of a CPU
-(December 2026).
+One viewer at a time. It gets changed parts only, at most 30 times a second. An idle viewer costs almost nothing.
 
 **Glass effects.** Blur is expensive without a GPU. The layer for automatic login therefore turns on "Reduce
-transparency". While typing, WindowServer then used 120 ms of CPU per second instead of 575 (December 2026).
+transparency". WindowServer then needs only a fraction of the CPU time.
 
 ## Clipboard and window size
 

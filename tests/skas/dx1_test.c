@@ -1,5 +1,5 @@
 /*
- * P-DX1: a stub has at most SKAS_DAX_FDS (256) DAX file fds; a new file evicts one (close + open). Inside one
+ * a stub has at most SKAS_DAX_FDS (256) DAX file fds; a new file evicts one (close + open). Inside one
  * as_batch the ops are encoded first and sent at the end, so an eviction must never close an fd that an earlier,
  * still unsent op of the same batch names: the open would get the same fd number, and that op would map the wrong
  * file. Every case checks the bytes each mapping really shows in the stub (one page per file, a distinct tag each).
@@ -216,7 +216,7 @@ int main(void)
 #ifdef UM_SKAS_INFO_DX1
 	um_skas_get_info(&s1);
 	CHECK(s1.dax_dx1_skips >= 32 && s1.dax_dx1_sends >= 2 && s1.dax_errors == 0,
-	      "P-DX1 counters: %lu evictions moved off a slot this batch still uses, %lu early sends (batch named every fd), "
+	      "fd eviction counters: %lu evictions moved off a slot this batch still uses, %lu early sends (batch named every fd), "
 	      "%lu stubs filled their table, at most %lu file opens in one stub",
 	      (unsigned long)s1.dax_dx1_skips, (unsigned long)s1.dax_dx1_sends, (unsigned long)s1.dax_full_stubs,
 	      (unsigned long)s1.dax_max_opens);

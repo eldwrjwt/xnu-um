@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""faultprof.py RUN_DIR [RUN_DIR ...]: fault attribution (P-PERF14) of boots that ran tests/bench/guest/faultprof.sh
+"""faultprof.py RUN_DIR [RUN_DIR ...]: fault attribution of boots that ran tests/bench/guest/faultprof.sh
 with PROFILE=prof, HOSTBIN=scratch/perf/hostwrap/xnu-um-stats and (for the time split) PERFREC=1.
 
 Per run it reads:
@@ -420,7 +420,7 @@ SAVE_NOTE = """per-boot on-CPU savings estimates (ms per boot window; estimates,
   A  fault-around: drop VM_KERNEL_ADDRHASH in the UM_RESIDENT range query (60% of range-info, perfsym) and batch the
      per-page vm_fault (half of its other + map-lookup + lock + pmap-enter time); by the process's proc_taskinfo faults
   U  uchunk: zf-w faults in a 64 KiB block that already faulted in the same burst (clus64k), at the zf-w cost
-  P5 P-PERF5 shared slid runs: the slide time, by the process's sr-data / sr-data-w faults
+  P5 shared slid runs: the slide time, by the process's sr-data / sr-data-w faults
   D  host-supplied page hashes for DAX code-signature checks: the cs-validate time, by sr-text + u0 faults
   E  global um_pmap_lock: the lock-wait time (all roots), by proc_taskinfo faults"""
 

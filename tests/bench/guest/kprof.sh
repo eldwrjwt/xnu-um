@@ -1,10 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/kprof.sh [SECS [SETTLE_S [MAXLOAD]]]: XNU kernel-time profile of a GUI animation scene (perf agent,
-# coordinator 2026-12-24: WindowServer spends about 68 us of guest-kernel time per call in GPU's boot 250). Run with
+# tests/bench/guest/kprof.sh [SECS [SETTLE_S [MAXLOAD]]]: XNU kernel-time profile of a GUI animation scene. Run with
 # bench.sh PERFREC=1: "@@PERF loopstart anim SECS" makes tools/bench/perfrec.py run `perf record --all-user -g` on the
 # xnu-um process (the XNU kernel is user code on the host) for SECS-3 s; tools/bench/perfsym.py symbolizes it.
-# Scene = GPU's S6: the 60x60 box animation (their anim.js, written here), no viewer. Steps: wait for the Dock, settle
+# Scene: a 60x60 box animation (anim.js, written here), no viewer. Steps: wait for the Dock, settle
 # SETTLE_S [90] s, quit leftover apps, start the animation as uid 501, 15 s in: WindowServer counters, the perf window
 # (SECS [30] s), counters again, then sc_usage of WindowServer for 12 s (call names and counts, after the window).
 SECS=${1:-30}; SETTLE=${2:-90}; MAXLOAD=${3:-0}

@@ -1,6 +1,6 @@
 /*
- * natspeed: does guest user code run at native speed when it makes no system calls? (coordinator 12-26 11:0x; no
- * hardware counters on this host). The same source is built for the macOS guest and for Linux with the same clang-19
+ * natspeed: does guest user code run at native speed when it makes no system calls? (No hardware counters needed.) The
+ * same source is built for the macOS guest and for Linux with the same clang-19
  * flags (-O2 -ffreestanding -fno-builtin -fno-stack-protector); every timed loop is pure user code, single thread.
  *
  *   natspeed all [DIR [PAUSE]]   every case below; DIR is where the file-backed chains go (default
@@ -283,7 +283,7 @@ static void case_icall(size_t kb, const char *lab)
 /*
  * Built only as the separate binary natspeed-rep (-DNATSPEED_REP; the natspeed binary itself is unchanged):
  *   natspeed-rep icallrep SECS   icall-0.06's setup and loop (16 callees, 20M calls per block), blocks back to back for
- *                                about SECS s, so a host sampler gets a long window (coordinator 12-26 12:5x). Prints
+ *                                about SECS s, so a host sampler gets a long window. Prints
  *   "@@PERF ns icallrep-0.06 ns_per_op MIN ops CALLS blocks N first X median Y max Z wall_ms W cpu_ms C"
  */
 static void sortd(double *v, int n)   /* insertion sort: no qsort in the guest stub libSystem (darwin.h) */

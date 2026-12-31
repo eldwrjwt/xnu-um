@@ -1,5 +1,5 @@
 #!/bin/sh
-# tmrvar.sh [SETTLE 30]: slimxnu's variant of tmrlat.sh (12-26 09:0x): is the timer op's ~9 ms run-queue wait the
+# tmrvar.sh [SETTLE 30]: a variant of tmrlat.sh: is the timer op's run-queue wait the
 # stock dualq rule (processor_setrun: a timeshare thread woken with sched_pri below its base_pri gets no preemption)?
 # CLI boot. Arms (6 spinners = 2 x 3 CPUs; "second process" = another scorebench whose own timer thread sleeps 0.5 s at
 # a time, started 2 s before the sleeper and left to end by itself before the next arm):

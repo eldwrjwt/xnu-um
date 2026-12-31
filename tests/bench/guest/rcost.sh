@@ -1,5 +1,5 @@
 #!/bin/sh
-# rcost.sh [REPS 3 [SETTLE 30]]: the perf recorder's own cost (coordinator 2026-12-26 06:3x), CLI boot. After SETTLE s,
+# rcost.sh [REPS 3 [SETTLE 30]]: the perf recorder's own cost, CLI boot. After SETTLE s,
 # "@@PERF profstart", then REPS rounds of find4 (cliwl.sh: 4 parallel find /System/Library/Frameworks -xdev -type f |
 # wc -l) and sh8 (8 parallel shells counting to 30000), each under /usr/bin/time -p:
 #   "@@PERF rcost PHASE rREP real|user|sys S". Then "@@PERF profstop", "@@PERF rcost done". Read-only.

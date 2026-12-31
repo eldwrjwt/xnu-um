@@ -1,5 +1,5 @@
 #!/bin/sh
-# cpuab.sh [SETTLE 300 [IDLE 300]]: desktop check for the vCPU-count default (coordinator 00:0x: CPUS=3 vs CPUS=4).
+# cpuab.sh [SETTLE 300 [IDLE 300]]: desktop check of the number of vCPUs (CPUS=3 vs CPUS=4).
 # Runs as root from mkcmd's runner in a GUI + AUTOLOGIN boot. Read-only apart from launching / quitting apps.
 #   1. dock_up: seconds from kern.boottime until user 501's Dock runs ("@@PERF cpuab dock_up S").
 #   2. Apps that login relaunched (Terminal, Safari) are quit first, so every timed launch is a real cold / warm

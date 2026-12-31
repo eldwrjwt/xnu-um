@@ -1,11 +1,10 @@
 #!/bin/sh
 # ovr1.sh [PHASE_S]: does a nulltrap ovr_pair phase (QOS_OVERRIDE_DISPATCH + RESET from a dispatch worker) leave a
-# vCPU busy after the process exits? (perf agent, 2026-12-25: in hot1 A one vCPU stayed in XNU code and one in user
-# code from the ovr_pair phase on.) Settle, CPU snapshot, the qos_self and ovr_pair phases with 20 s idle after each,
+# vCPU busy after the process exits? Settle, CPU snapshot, the qos_self and ovr_pair phases with 20 s idle after each,
 # CPU snapshots after each (ps sorted by CPU, top threads of the busiest process).
 P=/Library/xnu-um/perf
 PH=${1:-12}
-NB=${2:-0}   # ovr1.sh PH 1: one full `nulltrap bench` first (as hot1 A's nrt.sh did, wq_req included)
+NB=${2:-0}   # ovr1.sh PH 1: one full `nulltrap bench` first (as nrt.sh does, wq_req included)
 snap() {
 	echo "@@PERF ovr snap $1 load=$(/usr/sbin/sysctl -n vm.loadavg)"
 	/bin/ps -A -o pid,pcpu,time,comm -r | head -8 | sed "s/^/@@PERF ovr ps $1 /"

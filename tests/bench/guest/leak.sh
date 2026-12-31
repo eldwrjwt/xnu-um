@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/leak.sh [ROUNDS 36 [SETTLE_S 90]] (perf agent, 2026-12-25, memory gate leak test, CLI boot):
+# tests/bench/guest/leak.sh [ROUNDS 36 [SETTLE_S 90]] (memory gate leak test, CLI boot):
 # the same round repeated ROUNDS times; after each round, guest counters + host sampling marker (memctr.sh), so the
 # host side (tools/bench/memmon.py) and guest side (zones, wired/free pages, tasks, threads, files) can be fit for
 # growth over the rounds. A round:

@@ -5,7 +5,7 @@
  * and wakeups. For each WORK value it prints the per-call time, the transport, and per call from /proc/.../sched:
  * the voluntary context switches (= futex sleeps) and CPU migrations of the vCPU (this) thread and of the stub thread.
  * user=<iters>: the task first runs a pause loop of that many iterations before each syscall (a user run that
- * outlasts the vCPU spin; P-PERF18 adaptive spin, XNU_UM_SKAS_ASPIN).
+ * outlasts the vCPU spin; adaptive spin, XNU_UM_SKAS_ASPIN).
  * Usage: sys_bench [ring] [spin=<ns>] [sspin=<ns>] [n=<calls>] [work=<ns>,<ns>,...] [pin=<vcpu cpu>,<stub cpu>] [user=<iters>]
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */

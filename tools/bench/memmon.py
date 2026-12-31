@@ -64,7 +64,7 @@ def sample(cg, label):
     pids = [int(p) for p in (readf(os.path.join(cg, "cgroup.procs")) or "").split()]
     info = {p: status(p) for p in pids}
     # stubs are forked by the host's spawner thread, so their Name is "skas-spawner" (or "xnu-um"): count both, but
-    # only below the xnu-um kernel process (as tests/userland/stubmem.py, runtime 27 Dec)
+    # only below the xnu-um kernel process (as tests/userland/stubmem.py)
     um = {p for p, d in info.items() if d.get("Name") in STUB_NAMES}
     roots = [p for p in um if info[p].get("Name") == "xnu-um" and int(info[p].get("PPid", "0")) not in um]
     kern = min(roots) if roots else None

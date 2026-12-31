@@ -1,5 +1,5 @@
 #!/bin/sh
-# tmrlat.sh [SECS 10 [SETTLE 30]]: why the scorecard's timer-ld p99 is ~9 ms (coordinator 08:0x). CLI boot.
+# tmrlat.sh [SECS 10 [SETTLE 30]]: where the scorecard's timer-ld p99 comes from. CLI boot.
 # The timer op (usleep 1000 us back to back, lateness = elapsed - requested) with LOAD = 2 x CPUs default-priority
 # spinners, the timer thread at PRIO:
 #   def  default priority (the scorecard row)

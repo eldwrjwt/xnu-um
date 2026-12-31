@@ -1,5 +1,5 @@
 /*
- * xnu-um host: unit test of P-PERF20, the host-reserved RAM fit (mem/mem.c: um_phys_host_alloc growing down from
+ * xnu-um host: unit test of the host-reserved RAM fit (mem/mem.c: um_phys_host_alloc growing down from
  * the top of RAM, um_phys_host_fit shrinking the reservation before the kernel learns avail_end). Runs the real mem.c
  * on a 256 MiB guest RAM memfd in this process.
  *

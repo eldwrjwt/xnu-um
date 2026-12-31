@@ -1,5 +1,5 @@
 /*
- * Unit test for kext vtable patching (P-G9): a subclass in a bundle kext reaches a parent method that is not exported
+ * Unit test for kext vtable patching: a subclass in a bundle kext reaches a parent method that is not exported
  * (a KC-local symbol in IOAcceleratorFamily2). The inherited vtable slot and the override's super-call bind to the
  * address in the parent's vtable slot. Crafted x86_64 images, linked with the real loader; kext.c is included so the
  * test can drive its static vtable code directly.
@@ -162,7 +162,7 @@ static void test_slot_bind_link(void)
 	if (!pim || !cim)
 		return;
 	uint64_t pbase = (uint64_t)(uintptr_t)pim->base;
-	/* the local name is not reachable by name: that was the unresolved import before P-G9 */
+	/* the local name is not reachable by name, so the import alone cannot resolve */
 	CHECKEQ(um_image_sym(pim, LOCAL_M), 0);
 	CHECKEQ(um_image_sym(pim, EXPORT_M), pbase + 0x1900);
 

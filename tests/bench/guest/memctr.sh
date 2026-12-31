@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/memctr.sh LABEL (perf agent, 2026-12-25, memory gate): guest-side memory counters, then the host
+# tests/bench/guest/memctr.sh LABEL (memory gate): guest-side memory counters, then the host
 # sampling marker. Prints
 #   @@PERF memctr LABEL zone_size=B zone_used=B wired=P free=P active=P inactive=P spec=P purge=P comp_occ=P
 #                       comp_stored=P tasks=N threads=N files=N

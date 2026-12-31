@@ -33,7 +33,7 @@ fstop_blob:
 	jmp	1b
 
 /* 0x080 sysrw form: like 0x000, but the fake stop is a trampoline-style post (RS_KIND = 1, a TB block of zeros)
-   on top of the RS_EV bump, for the B5 slot words (RS_KIND / RS_SLOW exist only in the scheme tree) */
+   on top of the RS_EV bump, for the slot words of the syscall rewrite (RS_KIND / RS_SLOW) */
 	.org	0x080
 	mov	$39, %eax
 	syscall

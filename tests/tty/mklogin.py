@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Copyright (c) 2026 xnu-um contributors.
-"""mklogin.py: set up Apple's getty + login on the console of an xnu-um run root (tty agent test fixture).
+"""mklogin.py: set up Apple's getty + login on the console of an xnu-um run root (test fixture).
 
 usage: mklogin.py RUNROOT [--root-shell /bin/zsh] [--root-password PW] [--tab ENTRY] [--install FILE]...
 

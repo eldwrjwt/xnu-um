@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/sfloop.sh [N 13 [SETTLE_S 60 [HOLD_S 15 [APP Safari [NEXT none]]]]] (perf agent, 2026-12-25;
-# coordinator's softwareupdated A/B). Two groups per boot, never added together:
+# tests/bench/guest/sfloop.sh [N 13 [SETTLE_S 60 [HOLD_S 15 [APP Safari [NEXT none]]]]]: Safari launches with
+# softwareupdated on or off. Two groups per boot, never added together:
 #  row 0, the login-relaunch state (main measurement): the previous boot left APP open with a window and shut down the
 #   stock way, so login reopens it. After the Dock + SETTLE_S, `appwin wins APP 30` (on-screen windows of the running
 #   APP, old or new pid; at least 60 s of APP life in all before the quit); if APP is alive with no window, a spindump

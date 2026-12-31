@@ -1,5 +1,5 @@
 /*
- * P-S4 DAX, engine side: as_map of a DAX window pa maps the host file itself in the stub.
+ * DAX, engine side: as_map of a DAX window pa maps the host file itself in the stub.
  *   - 8 pages mapped one by one in shuffled order become ONE file-backed VMA (no per-page VMAs)
  *   - the stub reads the file bytes; a host-side write is visible at once (one cache, the host's)
  *   - UM_PROT_WRITE on a window pa is refused (-EACCES), a pa outside any extent too (-EINVAL)
@@ -7,7 +7,7 @@
  *     EXCEPTION event (host_signo SIGBUS, BUS_ADRERR, the address) for that task only; the stub and the engine
  *     keep working, pages before EOF still read the file
  *   - (TEST ONLY hook) a bad DAX open kills the task: as_map returns only after the stub ended (UM_BOOTEXT_STUB_GONE)
- *   - P-DX3: a map over one extent's end into the next maps each file (one mmap per extent, the op's protection), by
+ *   - a map over one extent's end into the next maps each file (one mmap per extent, the op's protection), by
  *     per-part lookups and by the runtime's range callback, also over more extents than the engine resolves at once;
  *     a second mmap that fails in the stub kills the task (no half-mapped range in a running task)
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -53,7 +53,7 @@ static uint64_t g_flen;
 #define CHECK(c, ...) do { if (c) printf("PASS "); else { printf("FAIL "); failures++; } printf(__VA_ARGS__); printf("\n"); fflush(stdout); } while (0)
 static uint32_t cpu_self(void) { return 0; }
 
-/* P-DX3: extents B and C (other files) lie right after each other in pa, as the host's first-fit layout puts a file
+/* extents B and C (other files) lie right after each other in pa, as the host's first-fit layout puts a file
    that ends on a 2 MiB boundary and the next one */
 #define EXT_B     (WIN_PA + (64ull << 20))
 #define NPB       4
@@ -294,7 +294,7 @@ int main(void)
 	      "contiguous batch ops coalesced: %lu merged, RAM %d VMA, DAX %d VMA, different prot %d VMAs (want 6, 1, 1, 2)",
 	      (unsigned long)(si.as_coalesced - c0), n1, n2, n3);
 
-	/* 2c. P-DX3 (perf mlr1, 28 Dec): one map op over the end of extent B into extent C (the kernel's queue merges
+	/* 2c. one map op over the end of extent B into extent C (the kernel's queue merges
 	   va- and pa-contiguous maps of two files) maps both files, one VMA each; one running past C into no extent is
 	   still -EINVAL and maps nothing; a batch of 16 such ops (32 mmaps, more than the 16-op buffer) is sent in two; a
 	   map over 18 one-page extents (more than the engine resolves at once) maps every page from its own extent. Both
@@ -356,7 +356,7 @@ int main(void)
 		      how, NF, (long)r, okb, (unsigned long)(s1.dax_dx3_splits - s0.dax_dx3_splits),
 		      (unsigned long)(s1.dax_maps - s0.dax_maps));
 	}
-	/* 2d. P-DX3: the extent behind a part changed while its file was opened in the stub (fresh open, then a second
+	/* 2d. the extent behind a part changed while its file was opened in the stub (fresh open, then a second
 	   look finds another id): nothing mapped, -EINVAL; the next map of that pa opens the new extent and maps it */
 	{
 		um_skas_set_dax_range(NULL);
@@ -378,7 +378,7 @@ int main(void)
 		      "the next map of that pa opens the new extent and maps it (rc %ld, bytes ok %d, opens +%lu)", (long)r, okg,
 		      (unsigned long)(s0.dax_opens - s1.dax_opens));
 	}
-	/* 2e. P-DX3 + P-PT2: the split runs (one shadow run over two extents) are evicted like any run and mapped again
+	/* 2e. the split runs (one shadow run over two extents) are evicted like any run and mapped again
 	   per extent, each page from its own file */
 	{
 		const int ne = um_skas_pt_evict(as);
@@ -476,7 +476,7 @@ int main(void)
 		ops.uthread_destroy(t2);
 		ops.as_destroy(a2);
 	}
-	/* 5. P-DX3: a split map whose SECOND mmap fails in the stub (extent D's file is a directory: ENODEV) must not
+	/* 5. a split map whose SECOND mmap fails in the stub (extent D's file is a directory: ENODEV) must not
 	   leave the first part mapped in a task that keeps running while XNU believes the range unmapped: the stub op
 	   error kills the task before it runs user code again. The engine may queue the ops for the task's next resume
 	   (ring mode), so the task's thread is run after the map: it must end UM_UEV_DEAD, with the stub gone (a task

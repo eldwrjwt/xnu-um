@@ -8,7 +8,7 @@
  *     idle, no AppKit. It works with or without the clipboard (clip=0).
  *   - Each switch runs in a child ("umresize --set W H") with plain CoreGraphics. Never in this process:
  *     CoreGraphics stops updating the display state of a process that reconfigured the display, so a follower
- *     that switches itself sees only its first change (gpu STATUS round 18, boots 194-200).
+ *     that switches itself sees only its first change.
  *   - The next child is pre-started ("umresize --warm": spawned, CoreGraphics loaded, not yet connected to
  *     WindowServer) and gets the size on a pipe, so spawn and framework loading are off the request's path. It is
  *     started only while no switch runs; a warm child that fails is retried once in a fresh --set child.

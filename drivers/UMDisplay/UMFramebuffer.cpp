@@ -6,12 +6,12 @@
  * Adds what IOBootFramebuffer lacks: several modes (setDisplayMode), EDID (DDC), VBL interrupts.
  *
  * Lifecycle (IOGraphics-600 IOFramebuffer.cpp): start() attaches display0 (the boot console's instance when the
- * machine layer has one, P-G1) so the mode queries work before open(); IOFramebuffer::start() then registers the
+ * machine layer has one) so the mode queries work before open(); IOFramebuffer::start() then registers the
  * service. IOFramebuffer::open() (first IOFramebufferUserClient, i.e. WindowServer, or IODisplayWrangler) calls
  * enableController(), which hooks the host interrupt and programs the current mode.
  * VRAM = display0's framebuffers, which live in guest RAM shared with the host (the host scans them out).
  *
- * Status: built as UMDisplay.kext (build-kexts.sh) against Apple's binary IOGraphicsFamily from the system KC (P-G3).
+ * Status: built as UMDisplay.kext (build-kexts.sh) against Apple's binary IOGraphicsFamily from the system KC.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: kext
@@ -32,7 +32,7 @@
 #include "umfb_scanout.h"
 #include <pexpert/pexpert.h>
 
-/* umfb_hwcursor=1 (default, A/B-verified boots 92/93): hardware cursor on the host cursor plane; 0: IOFramebuffer draws the
+/* umfb_hwcursor=1 (default): hardware cursor on the host cursor plane; 0: IOFramebuffer draws the
    cursor into the framebuffer */
 #define UMFB_HWCURSOR_DEFAULT 1
 static bool
@@ -58,7 +58,7 @@ vblMaskFollowsState(void)
 	return v != 0;
 }
 
-/* guest uptime for the boot timeline (gpu STATUS round 7: kext start -> first vblank) */
+/* guest uptime for the boot timeline (kext start -> first vblank) */
 static unsigned long long
 um_uptime_ms(void)
 {
@@ -424,7 +424,7 @@ public:
 	virtual IOReturn getAttribute(IOSelect attribute, uintptr_t *value) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn setCursorImage(void *cursorImage) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn setCursorState(SInt32 x, SInt32 y, bool visible) APPLE_KEXT_OVERRIDE;
-	/* F1 scanout hook (umfb_scanout.h) */
+	/* scanout hook (umfb_scanout.h) */
 	virtual IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *p1, void *p2,
 	    void *p3, void *p4) APPLE_KEXT_OVERRIDE;
 
@@ -476,7 +476,7 @@ OSDefineMetaClassAndStructors(UMFramebuffer, IOFramebuffer)
  * "Intel" = IG, "AMD", "NVDA", "AppleParavirt" = APV; anything else is dropped. Its IOPresentment path (display
  * pipe flips, "useIOP") is taken only for a known vendor whose useIOP_on<vendor> preference is set (static read).
  * This empty subclass gives UMFramebuffer the APV name so that path can be enabled with useIOP_onAPV. A personality
- * IOClass selected it (build-kexts.sh UMFB_IOCLASS, removed with UMGPU); no personality does now.
+ * IOClass can select it (build-kexts.sh UMFB_IOCLASS); no personality does.
  */
 class UMAppleParavirtFramebuffer : public UMFramebuffer
 {
@@ -580,7 +580,7 @@ UMFramebuffer::stop(IOService *provider)
 	}
 }
 
-/* display0: the boot console's instance (P-G1; the host has one display0 and refuses a second open), else our own */
+/* display0: the boot console's instance (the host has one display0 and refuses a second open), else our own */
 bool
 UMFramebuffer::attachDisplay(void)
 {
@@ -686,7 +686,7 @@ UMFramebuffer::programPrimary(uint32_t idx)
 }
 
 /*
- * F1 step 4: primary plane from guest pages (an IOSurface the display pipe flips), see umfb_scanout.h. The sg table
+ * Primary plane from guest pages (an IOSurface the display pipe flips), see umfb_scanout.h. The sg table
  * lives in the display0 shm (sg_offset, sg_max entries); the host maps the runs zero-copy (display.c pages_remap).
  */
 IOReturn
@@ -778,12 +778,12 @@ UMFramebuffer::handleIrq(IOInterruptEventSource *src, int count)
 	/*
 	 * Connect change only when the connection really changed (connected / modes[]). A host that also
 	 * flags HOTPLUG when it acknowledges our own mode switch must not look like a replug: IOFramebuffer
-	 * would re-probe and WindowServer set the mode again, forever (boot32: IOFBSetDisplayModeAndDepth
-	 * every 17-35 ms).
+	 * would re-probe and WindowServer set the mode again, forever (IOFBSetDisplayModeAndDepth many times a
+	 * second).
 	 */
 	/* A change that arrives while IOFramebuffer has the connect interrupt off is held (fHotplugSig keeps the old
-	   value) and delivered when setInterruptState turns it back on: consuming it here lost every viewer resize
-	   after the first (gpu STATUS round 18, boot192). */
+	   value) and delivered when setInterruptState turns it back on: consuming it here would lose every viewer resize
+	   after the first. */
 	if ((st & UMDISP_IRQ_HOTPLUG) && fShm && (fShm->host_flags & UMDISP_HOST_RESIZE)) {
 		publishPreferred();   /* the session's follower (umresize) wakes on the property change */
 	}
@@ -994,8 +994,8 @@ UMFramebuffer::getApertureRange(IOPixelAperture aperture)
 		return NULL;
 	}
 	/* The current mode's pixels only, page-rounded; IOFramebuffer asks again after every mode set. The full
-	   fb_size (sized for the largest mode) made WindowServer's mapping touch all 8 MB at enable: boot44 had 4112 KiB
-	   of resident, all-zero pages past the 1280x800 picture. getVRAMRange still reports the whole buffer. */
+	   fb_size (sized for the largest mode) would make WindowServer's mapping touch all 8 MB at enable: resident,
+	   all-zero pages past the picture. getVRAMRange still reports the whole buffer. */
 	uint32_t m = fMode < fShm->nmodes ? fMode : 0;
 	uint64_t used = (uint64_t)fShm->modes[m].width * 4 * fShm->modes[m].height;
 	used = (used + PAGE_MASK) & ~(uint64_t)PAGE_MASK;
@@ -1014,7 +1014,7 @@ UMFramebuffer::getVRAMRange(void)
 bool
 UMFramebuffer::isConsoleDevice(void)
 {
-	return fBootDev;   /* the kernel's video console (PE_state.video, P-G1) draws into our fb 0 */
+	return fBootDev;   /* the kernel's video console (PE_state.video) draws into our fb 0 */
 }
 
 IOReturn
@@ -1060,7 +1060,7 @@ UMFramebuffer::getAttributeForConnection(IOIndex connectIndex, IOSelect attribut
 	case kConnectionChanged:
 		/* IOFramebuffer::processConnectChange asks this once per connect change it processes, before it re-reads
 		   the modes: nothing to probe here (modes[] and the EDID are already in shared memory); logged so a
-		   delivered but unprocessed change shows (gpu STATUS round 18) */
+		   delivered but unprocessed change shows */
 		fConnChecks++;
 		IOLog("UMFramebuffer: IOFramebuffer processes connect change (%u of %u delivered)\n", fConnChecks, fHotplugs);
 		return kIOReturnSuccess;
@@ -1153,7 +1153,7 @@ UMFramebuffer::setInterruptState(void *iref, UInt32 state)
 		fIES->interruptOccurred(NULL, NULL, 0);
 	}
 	/* the host raises an interrupt only for bits in irq_mask: a disabled VBL handler must not cost a host
-	   interrupt, a guest wakeup and a work-loop pass 60 times a second (gpu STATUS round 10) */
+	   interrupt, a guest wakeup and a work-loop pass 60 times a second */
 	if (fShm && s->proc && vblMaskFollowsState()) {
 		uint32_t bit = s == &fIrq[0] ? UMDISP_IRQ_VSYNC : UMDISP_IRQ_HOTPLUG;
 		if (s->enabled) {
@@ -1167,7 +1167,7 @@ UMFramebuffer::setInterruptState(void *iref, UInt32 state)
 }
 
 /*
- * Hardware cursor (round 11). IOFramebuffer's own path (IOGraphics-600 IOFramebuffer.cpp): with
+ * Hardware cursor. IOFramebuffer's own path (IOGraphics-600 IOFramebuffer.cpp): with
  * kIOHardwareCursorAttribute set it calls setCursorImage(frame) when the cursor image changes and setCursorState(x, y)
  * on every move, with x/y already the top-left of the converted image (hotspot and its padding applied). Without it,
  * every move is a software lift/drop in the framebuffer: framebuffer writes, host damage, and a full-surface sink

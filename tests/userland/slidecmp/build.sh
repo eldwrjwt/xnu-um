@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Build slidecmp (P-PERF5 b strict, test 2) for the macOS 26 x86_64 guest. Run in xnu-um-dev:
+# Build slidecmp for the macOS 26 x86_64 guest. Run in xnu-um-dev:
 #   tests/userland/slidecmp/build.sh OUTDIR   -> OUTDIR/slidecmp (clang-19 + ld64.lld-19 against a stub libSystem
 #                                                with the real install name, ad-hoc signed; the tests/bench method)
 set -euo pipefail

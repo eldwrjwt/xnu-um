@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # sctab.sh [SETTLE 60 [SECS 8 [KSECS 3]]]: which syscalls and Mach traps one fork+exec makes with um_ws on, and what
-# each costs (coordinator 12-27 14:4x). machdep.um.ws=3 (shimstudy's ws7 kernel), warm-up, then
+# each costs. machdep.um.ws=3, warm-up, then
 #   1. an untraced `scorebench phase forkexec SECS` window ("@@PERF tg mark fe-0/1", host skas stats blocks: round
 #      trips per class and their mean time; @@WSC counters on each side),
 #   2. the same op for KSECS under kdrec (MACH + BSD syscalls, traps, faults, sched, DYLD; no option) into

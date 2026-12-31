@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # User processes on arm64: design notes
 
-Not implemented. These notes come from reading Linux 6.12; nothing here was tested.
+Not implemented and not tested. The notes are about Linux 6.12.
 
 - **System calls:** do not use `PTRACE_SYSEMU`. Linux overwrites x7 during the stop, and macOS passes an eighth
   argument there. Use a seccomp filter that answers with SIGSYS: the signal frame has all registers, and `si_call_addr`

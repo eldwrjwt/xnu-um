@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# docker-args-check.sh FILE: allowlist check of extra `docker run` options for a guest container (proposed
-# tools/docker-args-check.sh, used by run-macos.sh XNU_UM_DOCKER_ARGS_FILE; docker agent, 2026-12-25).
+# docker-args-check.sh FILE: allowlist check of extra `docker run` options for a guest container (used by run-macos.sh
+# XNU_UM_DOCKER_ARGS_FILE).
 # FILE holds one option per line, always in --name=value form (or a bare --no-healthcheck). Exit 0 if every line is
 # allowed; otherwise print "docker-args-check: refused: LINE (why)" for the first bad line and exit 1.
 # Allowed: --label, --cpus, --cpuset-cpus, --cpu-shares, --pids-limit, --memory-reservation, --blkio-weight,

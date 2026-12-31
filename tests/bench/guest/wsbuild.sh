@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# wsbuild.sh ORDER [SETTLE 60 [WSECS 60]]: build-type CLI load for um_ws (coordinator 12-27 14:3x (1)): many different
+# wsbuild.sh ORDER [SETTLE 60 [WSECS 60]]: build-type CLI load for um_ws: many different
 # short programs (about 20 binaries, about 540 execs per pass: generate sources with awk, then per file sed, grep, tr,
 # cut, sort, uniq, wc, cksum, cp, cmp, head, tail, gzip, basename; then find, xargs, cat, paste, bc, tar, diff, ls,
 # stat, date, env, id, uname), not one binary repeated. ORDER = the machdep.um.ws value of each pass, e.g.
@@ -10,7 +10,7 @@
 # ("@@PERF loopstart tgs-bN WSECS", "@@PERF tg mark bN-0/1") for the host poller (gc/thrcsw4.py: container CPU, PSI,
 # memory), timed by scorebench time, with machdep.um.ws_st / machdep.um.fastfault / machdep.um.stats read just outside
 # the window. Each pass writes into its own new directory /private/var/tmp/xnu-um-perf/wsb-<boot time>/pN (guest only).
-# FE ["3 0 0 3"] / FES [6] (4th / 5th arguments, coordinator 14:5x): after the passes, one forkexec window per value
+# FE ["3 0 0 3"] / FES [6] (4th / 5th arguments): after the passes, one forkexec window per value
 # of FE (machdep.um.ws set, 2 s untimed warm-up, then `scorebench phase forkexec FES` between "@@PERF tg mark feK-0/1",
 # lines "@@PERF tg win feK ws=W forkexec ...", @@WSC counters around). machdep.um.ws_us is logged at the start.
 # Nothing is deleted.

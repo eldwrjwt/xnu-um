@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""test_run_macos_layers.py [SCRATCH_DIR]: tests for tools/run-macos.sh's overlay layer stack (rootfs agent).
+"""test_run_macos_layers.py [SCRATCH_DIR]: tests for tools/run-macos.sh's overlay layer stack.
 
 A throwaway layer tree M (a new mktemp dir under SCRATCH_DIR [$K/scratch/rootfs]: run-macos requires every layer under
-$K; nothing is deleted, AGENTS.md) with stand-in layers: root, xnu-um-A/B (mount_hostfs + the P-CS3 link), warm-A/B
+$K; nothing is deleted, AGENTS.md) with stand-in layers: root, xnu-um-A/B (mount_hostfs + the link), warm-A/B
 (.base), autologin-A/B (user.plist, kcpassword, .base). run-macos runs with M=... LAYERS_ONLY=1, which prints the
 resolved stack ("run-macos: lowers ...") and stops before anything is written or started.
 1. a fresh run gets the current stack (autologin:warm:xnu-um:root);
 2. an existing upper keeps the stack in its lowers file when warm/xnu-um are switched to new versions and the
-   autologin symlink still points at a layer made on the old ones (the in-flight A/B case: this used to exit with
-   "was made on ...; rebuild it" before the pin was read), and when autologin is switched too;
+   autologin symlink still points at a layer made on the old ones (the pin is read first, so this must not exit with
+   "was made on ...; rebuild it"), and when autologin is switched too;
 3. an AUTOLOGIN upper booted without AUTOLOGIN=1 still refuses; OVL_FRESH=1 moves the upper aside (mv) and takes
    the current stack.
 Run: python3 -I -B tools/macos-root/test_run_macos_layers.py. Env RUN_MACOS= tests another copy of the script.

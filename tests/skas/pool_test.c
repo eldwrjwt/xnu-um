@@ -1,6 +1,6 @@
 /*
- * The pool of ready address spaces switches off after 8 failures in a row and back on by itself (prom24, coordinator
- * 28 Dec; it used to stay off until restart, skas_x86_64.c pool_main):
+ * The pool of ready address spaces switches off after 8 failures in a row and back on by itself (skas_x86_64.c
+ * pool_main):
  *   1. pool=4 warm: as_create + uthread_create ("fork") times are a queue pop; the cold time comes from a child
  *      process with the pool off (a burst past the pool is not cold: the pool thread refills during it)
  *   2. the process runs out of fds (soft RLIMIT_NOFILE lowered, the table filled with dups), the pool is drained:

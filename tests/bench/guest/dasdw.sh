@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/dasdw.sh [DUR_S [STEP_S [EXTRA,..]]]: post-login background CPU (perf agent, coordinator 2026-12-24: GPU boot
-# 245 saw dasd at 497 ms/s and BackgroundShortcutRunner at 330 ms/s minutes after login). Does it decay, or is it a
-# spin we cause (failing power-source / thermal / battery query, timer, missing XPC peer)?
+# tests/bench/guest/dasdw.sh [DUR_S [STEP_S [EXTRA,..]]]: post-login background CPU (dasd and BackgroundShortcutRunner
+# stay busy minutes after login). Does it decay, or is it a spin we cause (failing power-source / thermal / battery
+# query, timer, missing XPC peer)?
 # Waits for the Dock, then every STEP_S [30] s for DUR_S [1200] s: "@@PERF dw t=<uptime> load=.." and the cumulative
 # CPU time of dasd, BackgroundShortcutRunner, siriactionsd, and the top 6 by CPU. At the end: power-source state
 # (pmset, ioreg IOPMPowerSource), and the most frequent unified-log messages of dasd, BackgroundShortcutRunner and

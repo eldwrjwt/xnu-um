@@ -10,24 +10,24 @@ usage: autologin.py record LAYER LOWER...          user's record with an empty p
        autologin.py uaprefs LAYER LOWER...         the user's Accessibility preferences: "Reduce transparency" on
                                                    (com.apple.universalaccess reduceTransparency, opaque menu bar,
                                                    Dock and sidebars: no glass/blur materials for the software
-                                                   compositor to render; GPU agent boot 254)
+                                                   compositor to render)
        autologin.py ourfile LAYER SRC REL MODE SHA256 LOWER...
                                                    one of our own files (built under $K, never an Apple binary) at REL,
                                                    root:wheel MODE (octal), only if SRC's sha256 is SHA256 and no LOWER
-                                                   has REL (e.g. the GPU agent's umclipd LaunchAgent)
+                                                   has REL (e.g. the umclipd LaunchAgent)
        autologin.py webkitseed LAYER UPPER[,UPPER...] LOWER...
                                                    WebKit's compiled sandbox profiles (the user's DARWIN_USER_CACHE_DIR
                                                    com.apple.WebKit.*.Sandbox/CompiledSandbox) from a seed boot's UPPER
-                                                   (Safari launched once), with their directories' metadata (perf P-PERF18)
+                                                   (Safari launched once), with their directories' metadata
        autologin.py iconseed LAYER UPPER LOWER...  iconservices' icon store (/Library/Caches/com.apple.iconservices.store
                                                    records, *.isdata) and the user's icon caches (DARWIN_USER_CACHE_DIR
                                                    com.apple.iconservices/{store.index,__cache_info__}, com.apple.dock.iconcache)
                                                    from a seed boot's UPPER (one login + a Finder pass over the app folders), so
-                                                   a first login does not render every icon again (metal agent, coordinator)
+                                                   a first login does not render every icon again
        autologin.py userseed LAYER UPPER REPORT    the user state of a seed boot's UPPER after the first-login wave
                                                    (everything but secrets, security policy, identity / per-device
                                                    state and per-run files: USER_EXCLUDE), hard-linked; LAYER's own
-                                                   files win; REPORT = the paths left out (rootfs us0/us1, 25 Dec)
+                                                   files win; REPORT = the paths left out
 
 macOS's own auto-login, nothing patched: loginwindow logs in `autoLoginUser` (/Library/Preferences/
 com.apple.loginwindow.plist) with the password in /etc/kcpassword. guiuser.py's `user` has no password at all
@@ -184,8 +184,8 @@ def wallpaper(layer, image, lowers):
         return {"Type": "linked", "Linked": {"LastSet": when, "LastUse": when, "Content": {
             "Choices": [choice], "Shuffle": "$null", "EncodedOptionValues": options}}}
     bp = lambda x: plistlib.dumps(x, fmt=plistlib.FMT_BINARY)
-    # as WallpaperAgent itself stores a picture from /System/Library/Desktop Pictures (captured from the agent after
-    # NSWorkspace setDesktopImageURL, 23 Dec): ImageChoiceConfiguration systemDesktopPicture (an `imageFile` choice
+    # as WallpaperAgent itself stores a picture from /System/Library/Desktop Pictures (as captured from it after
+    # NSWorkspace setDesktopImageURL): ImageChoiceConfiguration systemDesktopPicture (an `imageFile` choice
     # fails to decode, NSCocoaErrorDomain 4865, and falls back to the aerial), no Files, and the picker's options
     # (fill colour, placement Crop). Linked: the same picture as desktop and idle wallpaper, so no aerial is loaded
     image_choice = {"Provider": "com.apple.wallpaper.choice.image", "Files": [],
@@ -249,10 +249,8 @@ ICON_USER = ("com.apple.iconservices/store.index", "com.apple.iconservices/__cac
 
 
 def iconseed(layer, upper, lowers):
-    """Records are named by a name-based UUID of their icon descriptor. Correction (rootfs, 28 Dec): NOT the same names
-    or bytes in two boots of one stack: two fresh roots on build B rendered the same 26-image family at Safari's launch
-    with 1 of 25 names in common and no byte-identical image, and missed the B store's copies of it; the descriptor
-    holds some per-boot or per-root input (open, scratch/rootfs/is.P4m2 icon tests). Hits go through the user's index.
+    """Records are named by a name-based UUID of their icon descriptor. The names and bytes are NOT the same in two
+    boots of one stack: the descriptor holds some per-boot or per-root input. Hits go through the user's index.
     __cache_info__ keys the user's index to ProductBuildVersion and language only. Half-written *.tmp, whiteouts and
     anything but regular files are skipped"""
     rels = []
@@ -278,7 +276,7 @@ def iconseed(layer, upper, lowers):
                 p = os.path.join(upper, rel)
                 if os.path.lexists(p) and stat.S_ISREG(os.lstat(p).st_mode):
                     rels.append(rel)
-    # the LaunchServices databases of the same boot (metal, 24 Dec: icon unit names derive from LS records, so the
+    # the LaunchServices databases of the same boot (icon unit names derive from LS records, so the
     # store, its index and the csstores must come from one boot to match)
     nuser = len(rels)
     for a in sorted(os.listdir(os.path.join(upper, base))) if os.path.isdir(os.path.join(upper, base)) else []:
@@ -303,7 +301,7 @@ def iconseed(layer, upper, lowers):
            ", ".join("/".join(r.split("/")[2:4]) for r in rels[nuser:]) or "none", upper, total))
 
 
-# userseed (coordinator, 25 Dec: rootfs us0/us1): the first-login state of the seed boots, so a fresh overlay does not
+# userseed: the first-login state of the seed boots, so a fresh overlay does not
 # run the first-login wave again (UserAccountUpdater plugins, Settings' IndexSettings, iconservicesagent filling the
 # store, IntelligencePlatform, corespotlightd). Left out, as never shared between VMs: (1) mkwarm.py's per-run EXCLUDE
 # (cmd jobs, LEAN seed, logs, tmp, run state); (2) secrets and security policy (keychains, TCC, SystemPolicyConfiguration,
@@ -324,12 +322,12 @@ USER_EXCLUDE = (
     "Users/user/Library/Application Support/com.apple.ProtectedCloudStorage", "Users/user/Library/Trial",
     "Users/user/Library/Preferences/ByHost", "Users/user/Library/Messages", "Users/user/Library/Assistant",
     "Users/user/Library/Biome/sync", "Library/Preferences/com.apple.loginwindow.plist",
-    # (6) per-run diagnostics caches: coresymbolicationd's symbol cache is 112 KB after a quiet first login (cv1) but
-    # 657 MB after a seed boot whose stalls were spindumped (autologin-20261225-065220)
+    # (6) per-run diagnostics caches: coresymbolicationd's symbol cache is ~100 KB after a quiet first login but can
+    # be hundreds of MB after a seed boot whose stalls were spindumped
     "System/Library/Caches/com.apple.coresymbolicationd", "private/var/db/spindump",
     "private/var/db/DumpPanic", "private/var/db/reportmemoryexception", "private/var/db/systemstats",
     "private/var/db/uuidtext", "Library/OSAnalytics",
-    # (7) security policy and key material at system level (rootfs audit of autologin-20261225-065220, 25 Dec):
+    # (7) security policy and key material at system level:
     # the system keychain's key, authorization db, SecurityAgent, kext / system-extension policy and the AuxKC that
     # kernelmanagerd builds, Background Task Management's approvals, MDM / managed client state
     "private/var/db/SystemKeys", "private/var/db/auth.db", "private/var/db/auth.db-shm", "private/var/db/auth.db-wal",
@@ -486,8 +484,8 @@ SEED_DENYLIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed-d
 
 
 def seed_denied(paths, listf=SEED_DENYLIST):
-    """[(path, run, reason)] for each seed source under an ovl/<run>/ that seed-denylist.txt names (coordinator
-    25 Dec: a run root that had a metald kill may hold blank icons and must never feed a layer). Lines: RUN reason"""
+    """[(path, run, reason)] for each seed source under an ovl/<run>/ that seed-denylist.txt names (a run root that
+    may hold blank icons must never feed a layer). Lines: RUN reason"""
     deny = {}
     try:
         for l in open(listf):

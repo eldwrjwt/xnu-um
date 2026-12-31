@@ -97,7 +97,7 @@ umhfs_tree_put(struct umhfs_tree *t)
 }
 
 /*
- * The tree of a new mount of export ex: the export, or with a host that reports one, the host's tree id (P-H10),
+ * The tree of a new mount of export ex: the export, or with a host that reports one, the host's tree id,
  * which several exports may share.
  */
 static uint64_t
@@ -695,7 +695,7 @@ umhfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		    VOL_CAP_FMT_CASE_PRESERVING | VOL_CAP_FMT_FAST_STATFS | VOL_CAP_FMT_2TB_FILESIZE |
 		    VOL_CAP_FMT_HIDDEN_FILES | VOL_CAP_FMT_64BIT_OBJECT_IDS |
 		    /* fsgetpath()/volfs: umhfs_vget resolves ids of vnodes still in the node hash (the
-		       common case for a just-stat'ed file); unknown ids give ENOENT (P-CS3). */
+		       common case for a just-stat'ed file); unknown ids give ENOENT. */
 		    VOL_CAP_FMT_PATH_FROM_ID |
 		    (um->um_case_sensitive ? VOL_CAP_FMT_CASE_SENSITIVE : 0);
 		c->valid[VOL_CAPABILITIES_FORMAT] =
@@ -807,7 +807,7 @@ umhfs_vget(mount_t mp, ino64_t ino, vnode_t *vpp, __unused vfs_context_t ctx)
 
 	*vpp = NULLVP;
 	if ((uint64_t)ino == UMHFS_ROOT_PARENTID) {
-		return ENOENT;                  /* the root's parent (P-PERF11): not an object */
+		return ENOENT;                  /* the root's parent: not an object */
 	}
 	ino = (ino64_t)umhfs_fileid_in(um, (uint64_t)ino);   /* guest file ID -> host inode */
 	lck_mtx_lock(um->um_lock);
@@ -960,7 +960,7 @@ umhostfs_boot_init(void)
 	}
 
 	if (umhostfs_root_requested(&export_id) && !umhfs_root_published) {
-		/* P-CS1: the root device is a real IOMedia (umhostfs_rootdev.cpp; its thread publishes the nub); the
+		/* the root device is a real IOMedia (umhostfs_rootdev.cpp; its thread publishes the nub); the
 		   dummy bdevsw slot is the fallback */
 		umhfs_root_published = 1;
 		if (umhostfs_publish_root_media() != 0) {

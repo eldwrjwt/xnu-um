@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Compile-check the xnu-um display kernel drivers for x86_64 with the flags of the xnu-build agent's XNU
-# objects (xnu/build/um-cc.py, UM-COMPONENT: kext = built like an out-of-tree kext against Kernel.framework).
+# Compile-check the xnu-um display kernel drivers for x86_64 with the flags of the XNU objects (xnu/build/um-cc.py,
+# UM-COMPONENT: kext = built like an out-of-tree kext against Kernel.framework).
 # Fails if any warning or error points into drivers/UMDisplay sources (vendored IOGraphics and
 # XNU headers are exempt). Run inside xnu-um-xnubuild (needs xnu/out/x86_64 from `xnu/build/build.sh compile`):
 #   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w /k/xnu-um \

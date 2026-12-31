@@ -1,10 +1,10 @@
 /*
- * smtsib: Linux only. Does a busy SMT sibling explain the guest's 16-target indirect-call gap (natspeed icall-0.06 at
- * 1.19-1.26x Linux while int and the memory chases are 0.95-1.05x; P-PERF29 addendum B)? Hypothesis: the tight
+ * smtsib: Linux only. Does a busy SMT sibling explain why natspeed's icall-0.06 (indirect calls to 16 targets) is
+ * slower in the guest while int and the memory chases are not? Hypothesis: the tight
  * indirect-call loop is front-end bound and shares the core's front end with the sibling hyperthread, where the ring
  * host has spinning threads; the int chain and the chase are latency bound and would not care.
  *   smtsib CPU SIB [ROUNDS 7]   benchmark thread pinned to CPU, sibling thread pinned to SIB
- * Arms, interleaved per round (coordinator 12-26 12:3x): idle (no thread on SIB), pause (SIB spins on a volatile flag
+ * Arms, interleaved per round: idle (no thread on SIB), pause (SIB spins on a volatile flag
  * with pause, like host/user/skas/x86_64/skas_x86_64.c's MR_DONE spin), busy (SIB runs a plain integer loop). In every arm:
  *   icall16   natspeed's icall-0.06 loop: 20M indirect calls in random order to 16 one-instruction functions, one per page
  *   int       natspeed's int chain: 200M xorshift + multiply steps

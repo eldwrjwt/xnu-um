@@ -1,29 +1,26 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# vcpuexit.py LOG...: dead-vCPU check for xnu-um boot logs (standard check for every timed boot, 2026-12-26).
+# vcpuexit.py LOG...: dead-vCPU check for xnu-um boot logs.
 #
 # Reads the host's exit lines "xnu-um: vCPU N: X irq batches, ..., K kfaults; kick signals S sent" and flags a boot
-# where one vCPU took < 10% of the irq batches of the reference vCPU: the busiest vCPU other than vCPU 0 when the
-# boot has 3+ vCPUs (vCPU 0 also takes the device interrupts), else vCPU 0. Over 1321 boot logs (2026-12-23..26) the
-# ratio has a gap between 10% and 15%: the 22 boots below it are boots where one vCPU stopped taking work (all but
-# three already from the start of boot: kfaults 0-18 against 100-900 for a working vCPU). See docs/known-issues.md.
+# where one vCPU took < 10% of the irq batches of the reference vCPU: the busiest vCPU other than vCPU 0 when the boot
+# has 3+ vCPUs (vCPU 0 also takes the device interrupts), else vCPU 0. Healthy boots stay above 15%; below 10% one
+# vCPU has stopped taking work, mostly from the start of boot, and has almost no kfaults. See docs/known-issues.md.
 #
 # Output per log: "OK" or "DEAD-VCPU", the ratio, and v<N>:<irq batches>/<kfaults>/<kick signals> for each vCPU.
 # A log without 2+ vCPU exit lines prints "NO-EXIT-LINES" (1-vCPU boot, or the host did not reach its exit).
-# In-process mode (um_inproc=1) serves guest timers on vCPU 0. The timer probe tlat ("@@TL <phase> <class> n <N> ..." lines)
-# then adds one vCPU 0 interrupt per wake-up, which made two healthy vCPUs look starved (cm-fast-l1, 2026-12-27: 540560 of
-# vCPU 0's 612107). Those wake-ups are taken off vCPU 0 for the all-starved rule only, in-process logs only; the output
-# says so ("probe N"). The comparison of the other vCPUs with each other is unchanged.
+# In-process mode (um_inproc=1) serves guest timers on vCPU 0. The timer probe tlat ("@@TL <phase> <class> n <N> ..."
+# lines) then adds one vCPU 0 interrupt per wake-up, which makes healthy vCPUs look starved. Those wake-ups are taken
+# off vCPU 0 for the all-starved rule only, in-process logs only; the output says so ("probe N"). The comparison of
+# the other vCPUs with each other is unchanged.
 #
-# Fast-mode rule (in-process logs whose host prints "xnu-um: vCPU N: last kick sent X us before the end, last taken Y us
-# before the end[; one is still on its way]", 2026-12-27). Irq batches do not measure work there: vCPU 0 takes every
-# guest timer, so the app vCPUs take 2-6% of its batches while they work (kf132-b0/b20: vCPU 1 and 2 took kicks until
-# 0.4-3.5 s before the end of a 420 s boot, yet the all-starved ratio was 0.030), and a lightly loaded 4-vCPU boot puts
-# one vCPU under 10% of another (ho3a: vCPU 3 took kicks until 4.6 s before the end). So the verdict there is by
-# last activity instead, per vCPU: DEAD if it never took a kick (taken -1), if it took none in the last
-# max(60 s, 25% of the boot) (boot length = the last memlog second), if a kick sent more than 5 s before the end is
-# still on its way (lost), or if a vCPU with an exit line has no kick line while the others do (never kicked). Over 174
-# in-process logs with the line (2026-12-27), the largest last-taken age of any vCPU was 20 s. The irq-batch ratio is
-# still printed, as a hint ("ratio hint"). Ring-mode logs, and in-process logs without the line, keep the rules above.
+# Fast-mode rule (in-process logs whose host prints "xnu-um: vCPU N: last kick sent X us before the end, last taken Y
+# us before the end[; one is still on its way]"). Irq batches do not measure work there: vCPU 0 takes every guest
+# timer, so the app vCPUs take only a few percent of its batches while they work, and a lightly loaded 4-vCPU boot
+# puts one vCPU under 10% of another. So the verdict there is by last activity instead, per vCPU: DEAD if it never
+# took a kick (taken -1), if it took none in the last max(60 s, 25% of the boot) (boot length = the last memlog
+# second), if a kick sent more than 5 s before the end is still on its way (lost), or if a vCPU with an exit line has
+# no kick line while the others do (never kicked). The irq-batch ratio is still printed, as a hint ("ratio hint").
+# Ring-mode logs, and in-process logs without the line, keep the rules above.
 #
 # Exit status: 1 if any log is DEAD-VCPU, else 0. A flagged timed boot is reported separately and rerun.
 # Logs are untrusted data: bounded line reads, regex parsing only. Run with python3 -I.

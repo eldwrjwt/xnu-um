@@ -1,11 +1,11 @@
 /*
- * xnu-um host: unit test of P-CR1 (core/hostthread.c), so that every host thread can report a crash. Linked like
+ * xnu-um host: unit test of core/hostthread.c, so that every host thread can report a crash. Linked like
  * xnu-um (dynamic, exported interposers):
  *   - pthread_sigmask/sigprocmask never block SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGTRAP; other signals still block;
  *   - the global (dlsym RTLD_DEFAULT) pthread_sigmask/pthread_create are ours, so dlopen'ed libraries bind to them;
  *   - a new thread has an alternate signal stack;
  *   - in a child: a thread that blocks every signal and then overflows its stack still runs the SA_ONSTACK SIGSEGV
- *     handler (exit 42), where before P-CR1 the kernel killed the process (SIGSEGV, no handler);
+ *     handler (exit 42), where otherwise the kernel kills the process (SIGSEGV, no handler);
  *   - the same for a NULL write on an all-blocked thread (exit 43).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

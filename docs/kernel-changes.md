@@ -5,7 +5,7 @@ change it in three ways:
 
 | way | where | size |
 |---|---|---|
-| patches to Apple's files | `xnu/patches/um`, `xnu/patches/unixnu`, and a few edits in `xnu/build/prepare-src.sh` | 65 files, about 4,200 lines added, 45 removed (31 Dec 2026) |
+| patches to Apple's files | `xnu/patches/um`, `xnu/patches/unixnu`, and a few edits in `xnu/build/prepare-src.sh` | about 65 files; almost only added lines |
 | replaced files: our version takes the place of an Apple object | `xnu/machine/um` | the machine layer |
 | added code | `xnu/machine/um`, `drivers`, `xnu/stubs` | drivers, stand-ins, stubs |
 
@@ -139,8 +139,8 @@ are most likely to need:
 
 Switches for logs are in [debugging.md](debugging.md).
 
-Switches that only tests need exist in test builds only (`UM_TESTS=1` in the environment of the build). Such an image says
-`TEST BUILD` at the start, and `xnu/build/check-product.sh` refuses it.
+Switches that only tests need exist in test builds only (`UM_TESTS=1` in the environment of the build). Such an image
+says `TEST BUILD` at the start, and `xnu/build/check-product.sh` refuses it.
 
 Some code is in the tree but off, and was never shown to help or to be complete: `um_native_anon`, `um_shape_b`,
 `um_user_release`, `um_uc_ahead`, `um_fault_around`.

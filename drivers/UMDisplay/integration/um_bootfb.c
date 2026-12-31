@@ -76,7 +76,7 @@ um_bootfb_fill(boot_args *a)
 	um_bootfb_info = di;
 }
 
-/* P-G2 driver KPI: the display0 instance the boot console uses, so UMFramebuffer does not open a second one */
+/* driver KPI: the display0 instance the boot console uses, so UMFramebuffer does not open a second one */
 bool
 um_bootfb_device(struct um_dev_info *out)
 {

@@ -31,7 +31,7 @@ $(B)/x86_64/test_fdres: test_fdres.c $(SRC)
 $(B)/x86_64/test_rdfault: test_rdfault.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -DHOSTFS_TEST_FAULT -pthread -o $@ test_rdfault.c $(filter %.c,$(SRC))
 
-# P-FD2: a regular file keeps one fd
+# a regular file keeps one fd
 $(B)/x86_64/test_fdone: test_fdone.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_fdone.c $(filter %.c,$(SRC))
 

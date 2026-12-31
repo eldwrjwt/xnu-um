@@ -1,5 +1,5 @@
 #!/bin/sh
-# cliidle.sh [SETTLE 60 [IDLE 120]]: CLI boot check for the vCPU-count default (coordinator 00:0x: CPUS=2 vs CPUS=4).
+# cliidle.sh [SETTLE 60 [IDLE 120]]: CLI boot check of the number of vCPUs (CPUS=2 vs CPUS=4).
 # Boot time comes from the host monitor (shell=, iokit_quiet=); this script gives the quiet idle window and memory:
 # memmark settle; SETTLE s; memmark idle0; "@@PERF loopstart idle IDLE" (perfrec cpu-idle.json); IDLE s; memmark idle1;
 # top CPU processes; "@@PERF cliidle done". Read-only.

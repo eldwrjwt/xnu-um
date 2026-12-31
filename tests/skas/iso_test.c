@@ -1,5 +1,5 @@
 /*
- * Isolation tests (P-S7 review): what a hostile task can do to the SKAS engine, in ptrace and in ring mode.
+ * Isolation tests (review): what a hostile task can do to the SKAS engine, in ptrace and in ring mode.
  *   1. raw Linux syscalls: from its own code, and by jumping onto every stub syscall instruction (exit_group(42)
  *      must never run); futex at the ring gadgets with a foreign address or another op must trap
  *   2. a corrupted ring slot (bad ucontext / siginfo / fpstate pointers, bad XSAVE magic, a fpstate running past the
@@ -10,7 +10,7 @@
  *      second task running beside it: the host survives, the second task sees only correct events
  *   5. forged mailbox results (the result page is task-writable): as_map never returns an error the stub
  *      invented; uthread_create never adopts a tid that is not a thread of the task's own stub
- *   6. forged userfaultfd results (P-G7 write tracking): the host never takes or closes a stub fd that is not the
+ *   6. forged userfaultfd results (write tracking): the host never takes or closes a stub fd that is not the
  *      stub's userfaultfd, no stub that is still alive keeps a userfaultfd, and tracking stays on for other tasks
  * Usage: iso_test [ring] [spin=<ns>] [sspin=<ns>]   (XNU_UM_SKAS_RUN also selects the mode)
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

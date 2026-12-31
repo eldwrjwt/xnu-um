@@ -1,5 +1,5 @@
 /*
- * Forged-stop tests (26 Dec): can a task make the host believe its only uthread stopped, keep running user code, and
+ * Forged-stop tests: can a task make the host believe its only uthread stopped, keep running user code, and
  * so reach a page the kernel already gave away or made read-only? (fstop_blob_x86_64.S)
  *
  *   stop    [rounds]  the thread fakes a stop and reads the victim; the host unmaps it and writes a marker into the

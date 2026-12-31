@@ -1,6 +1,6 @@
 /*
- * spawnprice: native Linux prices of the fast-mode (inproc) spawn candidates (perf 2026-12-27 10:5x, coordinator: which
- * part of the 15-18 ms Linux time per guest fork+exec belongs to what). Linux only, no root, no host settings.
+ * spawnprice: native Linux prices of the fast-mode (inproc) spawn candidates (which
+ * part of the Linux time per guest fork+exec belongs to what). Linux only, no root, no host settings.
  *   spawnprice fork    MAPS ITERS   fork + child _exit + waitpid, the parent holding MAPS shared mappings
  *   spawnprice forkt   MAPS ITERS   the same, the child touching one page of each mapping before it exits
  *   spawnprice fork2   MAPS ITERS   two processes per spawn: the child forks a grandchild and reaps it first
@@ -12,10 +12,10 @@
  *                                   memfd (mmap MAP_FIXED): the inproc kernel-window fault, natively
  *   spawnprice pingpong SPIN ITERS  a request / reply round trip between two processes through one shared page and
  *                                   futex wait / wake (the ring stub <-> vCPU hand-off, natively); the waiter spins
- *                                   SPIN iterations before it sleeps (0 = sleep at once) (perf 11:5x)
+ *                                   SPIN iterations before it sleeps (0 = sleep at once)
  *   spawnprice stublife PAGES ITERS [MAPS 110]  a ring stub's life: fork from a small parent, map MAPS shared windows
  *                                   and read-fault PAGES pages, SIGKILL + wait4: fork, setup and exit/teardown CPU
- *   spawnprice sig 0 ITERS          signal delivery + sigreturn (tgkill self, empty handler) (perf 13:3x)
+ *   spawnprice sig 0 ITERS          signal delivery + sigreturn (tgkill self, empty handler)
  * Shared mappings are 16-page memfd windows with an unmapped page between them (so no two merge), populated in the
  * parent. Output: "@@SP OP arg=A iters=I maps=M wall_us=W/op cpu_self_us=S/op cpu_child_us=C/op" (CPU from getrusage:
  * self = user+sys of this process, child = user+sys of reaped children). No timing in the child loops.
@@ -326,7 +326,7 @@ static void op_pingpong(long spin, long iters)
 	       (double)t / 1e3 / (double)iters, (double)s / 1e3 / (double)iters, (double)ru_ns(RUSAGE_CHILDREN) / 1e3 / (double)iters);
 	fflush(stdout);
 }
-/* stublife PAGES ITERS [MAPS]: one ring stub's life, natively (perf 13:3x). A small parent forks a child (fork price:
+/* stublife PAGES ITERS [MAPS]: one ring stub's life, natively. A small parent forks a child (fork price:
    the parent's CPU); the child maps MAPS shared memfd windows of PAGES/MAPS pages each and read-faults every page
    (fault-around fills up to 16 PTEs per fault), reports its own CPU and minor faults (getrusage SELF) through a
    pipe and blocks; the parent SIGKILLs it (as the host's as_kill does) and reaps it with wait4: exit and mm teardown

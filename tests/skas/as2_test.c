@@ -1,5 +1,5 @@
 /*
- * P-AS2 test: the as_batch2 entry barrier, the engine alone (no XNU). One task with two uthreads (nut = 2, so P-AS1
+ * The as_batch2 entry barrier, the engine alone (no XNU). One task with two uthreads (nut = 2, so the engine
  * defers its as ops). A helper thread (the kernel thread that took the pmap flush) calls as_batch2 with an UNMAP of a
  * page the task has mapped; the engine stalls between its barrier and the batch (XNU_UM_AS2_TEST_STALL_US, the
  * take-to-enter window made wide). As soon as the helper's entered word reads 0, the sibling uthread is resumed and

@@ -22,20 +22,14 @@ line is logged with its CLOCK_MONOTONIC arrival time in DIR/marks.tsv (the workl
 With PERFREC_STUBS=1 it starts as soon as the VM's kernel process exists (PERFREC_CONT_EARLY=1, the default; 0 = at the
 first profstart / loopstart; PERFREC_STUBS=0 always starts there, see pearly2), because perf aborts (rc 255, "couldn't open /proc/PID/status") when a process exits while it
 synthesizes the existing tasks, which races on a busy boot; later processes inherit the events.
-PERFREC_STUBS=0 (the default since 2026-12-26 06:3x, the cheap recorder): the kernel process only (perf record -p).
+PERFREC_STUBS=0 (the default, the cheap recorder): the kernel process only (perf record -p).
 PERFREC_STUBS=1: also every stub (perf record -u in the VM's pid namespace, i.e. only that VM's processes); costs more,
 see "Recorder cost" below. PERFREC_HZ: the sampling rate of both recorders (default 999; 199 is enough for shares).
-Recorder cost (rcost 2026-12-26, host-verified; one CLI boot per arm, ring CPUS=3 MEM=1G lane 0, guest
-tests/bench/guest/rcost.sh 3 30, /usr/bin/time real, median [range] of 3 reps; runs 20261226-065401/065556/065758/070046):
-    recorder                      find4 (4 x find /System)     sh8 (8 shell loops)
-    none                          9.33 s [8.81-10.05]          5.38 s [5.36-6.03]
-    kernel only (STUBS=0, 999 Hz) 10.26 s [10.04-10.28] +10%   6.44 s [6.32-7.64] +20%
-    stubs (STUBS=1, 999 Hz)       13.32 s [12.62-14.07] +43%   6.78 s [6.76-6.91] +26%
-    stubs at 199 Hz               12.89 s [11.83-13.14] +38%   6.90 s [6.89-7.37] +28%
-  find4 guest user time is 13.7-14.2 s without a recorder and 21.7-24.5 s with the stub recorder.
-  199 Hz costs about as much as 999 Hz, so the cost is not the sampling rate (inferred: it comes from the events on
-  every task, at switches and at inheritance on every fork and exec). Take absolute times from boots with no recorder;
-  recorded boots give shares only, and process-heavy shares (find) are inflated by about 1.4x.
+Recorder cost: the kernel-only recorder makes a find or shell-loop workload about 10-20% slower, the stub recorder
+about 25-45% slower, and guest user time in a find then reads up to 1.7x too high. 199 Hz costs about as much as 999
+Hz, so the cost is not the sampling rate (it probably comes from the events on every task, at switches and at
+inheritance on every fork and exec). Take absolute times from boots with no recorder; recorded boots give shares only,
+and process-heavy shares (find) are inflated.
 Any mode: "@@PERF profstart" .. "@@PERF profstop" also gives DIR/cpu-all.json (host CPU of the whole pass).
 """
 import argparse, json, os, subprocess, threading, time
@@ -248,10 +242,10 @@ def docker_args_bad(d):
 
 def rec_argv(a, name, extra, perf):
     """docker argv (fixed list, built here only) + image + the perf argv; None if the docker list is refused"""
-    # pinned to bootslot's general cpus (26 Dec: unpinned recorders ran on the timing lane during pair A)
+    # pinned to bootslot's general cpus (an unpinned recorder can run on a timing lane)
     d = [os.path.join(a.k, "xnu-um", "tools", "drun.sh"), "--memory=512m", "--memory-swap=512m", "--network=none",
          "--cpuset-cpus=" + os.environ.get("XNU_UM_GEN_CPUS", "6,7,14,15"), f"--pid=container:{a.container}", "-u", f"{os.getuid()}:{os.getgid()}", "--security-opt", "seccomp=unconfined",
-         "-v", f"{a.run_dir}:/out"] + list(extra) + ["--name", name]   # only the run dir (27 Dec: was the work root)
+         "-v", f"{a.run_dir}:/out"] + list(extra) + ["--name", name]   # only the run dir
     bad = docker_args_bad(d)
     if bad:
         if getattr(a, "marks", None):
@@ -279,8 +273,8 @@ def window(a, op, secs, cg, kpid_ns):
     # host CPU of the whole VM (container cgroup: kernel process + stubs, user + system) in each 1 s step
     per_s, u_prev, t_prev = [], cg_usage(cg), t0
     # last-seen thread values (1 s polls): a thread that exits inside the window (e.g. the find of a short readprof
-    # window) is gone from the closing snapshot; without these its CPU, run delay and switches were lost (perf
-    # 2026-12-27 08:3x: w3 / r1 stub rows missed find's stub). Up to 1 s of a vanished thread's last activity is lost.
+    # window) is gone from the closing snapshot; these keep its CPU, run delay and switches. Up to 1 s of a vanished
+    # thread's last activity is lost.
     # A thread that exits while its process lives is then in both its row and that process's stubs-gone row.
     ls_s, ls_c = {}, {}
     while time.time() - t0 < dur - 0.05:

@@ -1,5 +1,5 @@
 /*
- * RS_MMD test (P-MBX1 open item). P-PERF3 queues the as ops of a task whose only ring uthread is stopped and sends
+ * RS_MMD test. The engine queues the as ops of a task whose only ring uthread is stopped and sends
  * them with its next resume; the stub's ring handler waits until the mm thread reports that batch in RS_MMD before
  * the task's code runs. The kernel has already reused the pages of a queued unmap when as_unmap returned. This test
  * shows whether the task's code can still read such a page through its old address:

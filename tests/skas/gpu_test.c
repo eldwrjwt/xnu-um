@@ -1,5 +1,5 @@
 /*
- * P-G8 GPU memory window, engine side: guest-physical GPU-window pages backed by their own memfd (not the RAM memfd).
+ * GPU memory window, engine side: guest-physical GPU-window pages backed by their own memfd (not the RAM memfd).
  *   - um_skas_set_gpu() before um_skas_install: every stub holds the GPU memfd; 8 shuffled per-page maps of a window
  *     run become ONE VMA of that memfd at offset pa - win_pa, and the stub sees the bytes the host wrote there
  *   - read/write: a task's store to a window page lands in the GPU memfd (the host/helper sees it at once)

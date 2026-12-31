@@ -1,14 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# sccount.sh [SETTLE 90 [FESECS 10 [all|fe|full|u]]]: host syscall counts for fast mode's forkexec and find-warm (coordinator 12-27
-# 10:4x). The host side (scratch/perf/gc/tgwatch.sh) starts tests/bench/tgcount on the VM's container cgroup at each
+# sccount.sh [SETTLE 90 [FESECS 10 [all|fe|full|u]]]: host syscall counts for fast mode's forkexec and find-warm. The
+# host side (scratch/perf/gc/tgwatch.sh) starts tests/bench/tgcount on the VM's container cgroup at each
 # "@@PERF loopstart tg-OP SECS" and stops it at "@@PERF tg mark OP-1". The guest waits ATTACH s after loopstart, so the
 # tracer is attached before the command starts; at "@@PERF tg mark OP-0" tgcount snapshots its counts (the window is
 # final minus snapshot). Between the two traced windows an untraced find ("loopstart tgs-find-u": per-thread schedstat
 # only, gc/thrsched.py). Counts only (ptrace slows every thread). Same commands as gapprof.sh,
 # both primed first. Writes no files. Nothing is deleted.
 P=/Library/xnu-um/perf; SB=$P/scorebench
-SETTLE=${1:-90}; FE=${2:-10}; ONLY=${3:-all}; ATTACH=10   # fe: the forkexec window only (perf 11:1x); full: also an untraced forkexec window (11:4x)
+SETTLE=${1:-90}; FE=${2:-10}; ONLY=${3:-all}; ATTACH=10   # fe: the forkexec window only; full: also an untraced forkexec window
 echo "@@PERF tg begin settle=$SETTLE fesecs=$FE only=$ONLY attach=$ATTACH ncpu=$(/usr/sbin/sysctl -n hw.ncpu) logical=$(/usr/sbin/sysctl -n hw.logicalcpu) physical=$(/usr/sbin/sysctl -n hw.physicalcpu) active=$(/usr/sbin/sysctl -n hw.activecpu)"
 sleep "$SETTLE"
 $SB phase forkexec 2 | sed 's/^@@PERF sc /@@PERF tg prime /'
@@ -27,7 +27,7 @@ win() {   # win TAG CMD...
 	echo "@@PERF tg mark $tag-1"
 	sleep 5
 }
-[ "$ONLY" = u ] || win forkexec $SB phase forkexec "$FE"   # u: untraced windows only (perf 12:2x)
+[ "$ONLY" = u ] || win forkexec $SB phase forkexec "$FE"   # u: untraced windows only
 if [ "$ONLY" = fe ]; then
 	echo "@@PERF tg done"
 	exit 0

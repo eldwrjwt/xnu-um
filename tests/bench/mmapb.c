@@ -1,5 +1,5 @@
 /*
- * mmapb: offscreen-surface churn (perf agent; GPU found CoreAnimation's software renderer doing mmap(N MB) + memset +
+ * mmapb: offscreen-surface churn (CoreAnimation's software renderer does mmap(N MB) + memset +
  * munmap per render). One source for the macOS 26 guest (build.sh, stub libSystem) and the Linux host (native
  * reference). For each N in MB (default 0.25 1 4 8), ITER timed iterations (median, min, max, us):
  *   mmap        mmap(N) alone (the mapping is then unmapped, untimed)

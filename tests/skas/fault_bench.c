@@ -1,5 +1,5 @@
 /*
- * P-PERF3 microbenchmark of the user page-fault path, the engine alone (no XNU): a task writes one byte to each of
+ * microbenchmark of the user page-fault path, the engine alone (no XNU): a task writes one byte to each of
  * N fresh pages; every write faults (UM_UEV_FAULT), the host zero-fills a RAM page through its physmap (as XNU's
  * zero-fill does), as_map's that one page at the fault address and resumes. Then the task writes every page twice
  * more and reports the TSC time of pass 2 (first re-touch) and pass 3.

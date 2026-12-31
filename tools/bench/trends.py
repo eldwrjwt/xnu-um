@@ -38,8 +38,8 @@ HIGHER_BETTER = {"MB/s"}
 
 
 def on_lane(r, src):
-    """the boot ran on the pinned timing lane (bootslot XNU_UM_BOOT_TIMED, from 2026-12-23 ~17:00): bench.sh's
-    lane meta, or the "timing lane acquired" line in the run's driver.log (bench.sh copies from before the meta)"""
+    """the boot ran on the pinned timing lane (bootslot XNU_UM_BOOT_TIMED): bench.sh's
+    lane meta, or the "timing lane acquired" line in the run's driver.log (runs without the meta)"""
     m = r.get("meta") or {}
     if m.get("lane"):
         return True
@@ -66,14 +66,14 @@ def lane_kind(r, src):
 
 
 def stack_cap(r):
-    """the run's xnu-um layer (date-time of its name; UMMetal.bundle from xnu-um-20261223-223150) and the container
+    """the run's xnu-um layer (date-time of its name) and the container
     memory cap override (XNU_UM_JOB_MB; run-macos default MEM+1536 = 2560 MiB for GUI at MEM=1G)"""
     m = r.get("meta") or {}
     lay = re.search(r"layer/xnu-um-(\d{8}-\d{6})", m.get("lowers") or "")
     return (lay.group(1)[4:] if lay else "?"), (m.get("job_mb") or "default")
 
 
-NM_ON_HOSTS = ("1fa48f3390e0",)   # shared host with N:M uthreads on by default (coordinator 2026-12-23 23:40)
+NM_ON_HOSTS = ("1fa48f3390e0",)   # shared host with N:M uthreads on by default
 
 
 def nm_mark(rs):
@@ -130,9 +130,9 @@ def main():
     except OSError:
         pass
     # the monitor saw another perf guest up during the run (contention samples from 5 s to cmd_end). Profiling boots
-    # are left to excluded.tsv: their own perf recorder containers (xnu-um-perf-rec-*) were counted before 06:58 UTC.
-    # Timing-lane runs are not excluded: since 2026-12-23 20:40 there is no global guest lock, two lane boots run at
-    # once on disjoint pinned cpus by design (bootslot), and their isolation is the lane.
+    # are left to excluded.tsv: older contention samples count their own perf recorder containers (xnu-um-perf-rec-*).
+    # Timing-lane runs are not excluded: there is no global guest lock, two lane boots run at once on disjoint pinned
+    # cpus by design (bootslot), and their isolation is the lane.
     for r in guests:
         end = get(r, ("boot", "cmd_end")) or 1e9
         if r["meta"].get("profile") != "prof" and r["meta"].get("id") not in excl and not on_lane(r, src) and any(
@@ -146,7 +146,7 @@ def main():
         img = r.get("images") or {}
         key = ((get(img, ("kernel", "sha256")) or "?")[:12], (get(img, ("host", "sha256")) or "?")[:12],
                r["meta"].get("mode", "?"), r["meta"].get("profile", "?"),
-               # mem and cpus in the key (P-PERF27: a GUI desktop at 1G is memory-short, 10-27% slower launches than
+               # mem and cpus in the key (a GUI desktop at 1G is memory-short, 10-27% slower launches than
                # 2G): runs of different sizes never share a column
                " ".join(x for x in (r["meta"].get("bootargs_extra", ""), r["meta"].get("extra_env", ""),
                                     "mem=%s cpus=%s" % (r["meta"].get("mem", "?"), r["meta"].get("cpus", "?"))) if x))
@@ -243,9 +243,9 @@ def main():
         out.append("")
         out.append("Load average and other VMs come from the monitor's samples during each run (every 30 s, plus the "
                    "memory samples). A high load or another perf guest means the row's times are inflated: rows marked "
-                   "CONTENDED (load1 above 4) are not valid for comparisons; since 2026-12-23 13:15 bench.sh boots run "
-                   "alone (XNU_UM_BOOT_EXCLUSIVE=1), and from about 17:00 on the pinned timing lane (4 cpus, rows marked "
-                   "\"(lane)\"): lane rows are a new baseline, not comparable with the unpinned rows above them. "
+                   "CONTENDED (load1 above 4) are not valid for comparisons; bench.sh boots run "
+                   "alone (XNU_UM_BOOT_EXCLUSIVE=1) on the pinned timing lane (4 cpus, rows marked "
+                   "\"(lane)\"): lane rows are not comparable with the older unpinned rows above them. "
                    "private = memory.current - (file - shmem) - slab_reclaimable: without the shared host page cache "
                    "and dentry/inode slab, which are charged to whichever VM touched the files first.")
         out.append("")
@@ -256,7 +256,7 @@ def main():
         m = r["meta"]
         if "desktop.sh" in (m.get("cmd") or "") and r.get("micro"):
             img = r.get("images") or {}
-            # before 2026-12-23 23:00 desktop.sh reported a launch with no window in 20 s as -1 ms: leave it out
+            # older desktop.sh runs report a launch with no window in 20 s as -1 ms: leave it out
             r = dict(r, micro={k: v for k, v in r["micro"].items()
                                if not (k.startswith("app_") and isinstance(v, dict) and (v.get("v") or 0) < 0)})
             desk.setdefault(((get(img, ("kernel", "sha256")) or "?")[:12], (get(img, ("host", "sha256")) or "?")[:12],
@@ -295,10 +295,10 @@ def main():
         out.append("")
         out.append("App times: `open -a` to the first on-screen layer-0 window >= 50x50 of the app or of a process "
                    "started after the open (appwin polls every 20 ms); warm = median of the relaunches after a quit; paused = "
-                   "warm relaunches with iconservicesagent, ReportCrash and coresymbolicationd SIGSTOPped (runs from "
-                   "2026-12-23 20:45 on; before that only ReportCrash was stopped). "
+                   "warm relaunches with iconservicesagent, ReportCrash and coresymbolicationd SIGSTOPped (older "
+                   "runs stopped only ReportCrash). "
                    "Desktop ready / login complete: loginwindow KeyMilestones ContinueAfterDesktopReady / LoginComplete in guest "
-                   "uptime s (AUTOLOGIN has no LoginwindowUIShown; desktop.sh from 2026-12-23 21:30). "
+                   "uptime s (AUTOLOGIN has no LoginwindowUIShown; older runs have none of these). "
                    "Idle: 300 s from 60 s after the Dock runs; guest CPU = all guest processes (proc_taskinfo) in % of "
                    "one CPU; host CPU = the VM container's cgroup, sampled each second (perfrec cpu-idle.json).")
         out.append("")

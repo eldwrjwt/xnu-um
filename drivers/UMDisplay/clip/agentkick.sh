@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent. Copyright (c) 2026 xnu-um contributors.
 # agentkick: start the xnu-um GUI agents (org.xnu-um.umresize, org.xnu-um.umclipd) as soon as the console user's
 # GUI domain has loaded them, instead of waiting for launchd's speculative RunAtLoad launch, which comes 40-90 s
-# after Finder on a busy 2-vCPU guest (gpu STATUS round 18, boots 207-208).
+# after Finder on a busy 2-vCPU guest.
 # Installed as /Library/xnu-um/agentkick.sh (root:wheel 0755), run once at boot by the LaunchDaemon
 # org.xnu-um.agentkick.plist from private/var/db/ManagedConfigurationFiles/BackgroundTaskServices/LaunchDaemons/
 # (bootstrapped with the system domain). It only kickstarts two fixed labels in the console user's domain; the
