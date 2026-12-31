@@ -16,7 +16,7 @@ snap() {
 	/usr/bin/vm_stat | /usr/bin/awk -v L="$1" '/Translation faults/ {f=$3} /Pages zero filled/ {z=$4}
 	    /Pages copy-on-write/ {c=$3} END {gsub(/\./, "", f); gsub(/\./, "", z); gsub(/\./, "", c);
 	    printf "@@PERF g1 snap %s vm faults=%s zerofill=%s cow=%s\n", L, f, z, c}'
-	for s in machdep.um.native machdep.um.fdefer machdep.um.fa machdep.um.fastfault machdep.um.kfaults machdep.um.spin_yield machdep.um.cpustate; do
+	for s in machdep.um.native machdep.um.fa machdep.um.fastfault machdep.um.kfaults machdep.um.spin_yield machdep.um.cpustate; do
 		echo "@@PERF g1 snap $1 sysctl $(/usr/sbin/sysctl $s 2>&1 | tr '\n' ' ')"
 	done
 	echo "@@PERF g1 snap $1 stats $(/usr/sbin/sysctl -x machdep.um.stats 2>&1 | tr '\n' ' ')"

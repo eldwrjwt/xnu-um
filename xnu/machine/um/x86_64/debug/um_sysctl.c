@@ -465,24 +465,7 @@ um_sysctl_fa SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, fa, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_fa, "A", "fault-around: one-pass calls, pages entered in one pass, ranges left to vm_fault()");
-/* P-PERF14 E: AS batches sent after UM_LOCK is released (um_pmap.c um_q_flush_locked / um_unlock_send) */
-extern uint64_t um_fdefer_st[14];
 extern uint64_t um_tsc_hz;
-static int
-um_sysctl_fdefer SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	char buf[448];
-	uint64_t us = (um_tsc_hz ? um_tsc_hz : 1000000000ull) / 1000000;
-	int n = scnprintf(buf, sizeof(buf), "unlocked:%llu locked:%llu xwait:%llu enterwait:%llu enterwait_us:%llu "
-	    "xwait_us:%llu enterwait_max_us:%llu xwait_max_us:%llu stolen:%llu xstolen:%llu ownerstolen:%llu entered:%llu naps:%llu napwakes:%llu",
-	    um_fdefer_st[0], um_fdefer_st[1], um_fdefer_st[2], um_fdefer_st[3], um_fdefer_st[4] / us, um_fdefer_st[5] / us,
-	    um_fdefer_st[6] / us, um_fdefer_st[7] / us, um_fdefer_st[8], um_fdefer_st[9], um_fdefer_st[10], um_fdefer_st[11],
-	    um_fdefer_st[12], um_fdefer_st[13]);
-	return SYSCTL_OUT(req, buf, (size_t)n + 1);
-}
-SYSCTL_PROC(_machdep_um, OID_AUTO, fdefer, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_fdefer, "A", "AS batches sent after unlock, under the lock, waits for another vCPU's batch");
 /* P-PERF10 (b) lockless copyio (um_pmap.c um_pmap_user_access_fast) */
 void um_cio_stats(uint64_t out[6]);
 extern uint64_t um_cio_bounce_st[2];    /* um_copyio.c: pageable kernel side copied through a bounce buffer */
@@ -761,10 +744,8 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_race_repl, CTLFLAG_RD | CTLFLAG_LOCKED, &
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_freed, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_freed, "DAX pagers freed, extent given back (dax_pagers - dax_freed = live)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_map_novref, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_map_novref, "first DAX mappings without the vnode usecount (vnode going away)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relmapped, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_relmapped, "pages still mapped when their extent went back to the host");
-extern uint64_t um_daxrel_st[3];
-SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relheld, CTLFLAG_RD | CTLFLAG_LOCKED, &um_daxrel_st[0], "extent releases whose scan ended with the pmap lock held");
-SYSCTL_QUAD(_machdep_um, OID_AUTO, q_behind, CTLFLAG_RD | CTLFLAG_LOCKED, &um_daxrel_st[1], "ops not parked behind a batch in flight");
-SYSCTL_QUAD(_machdep_um, OID_AUTO, q_behind_dax, CTLFLAG_RD | CTLFLAG_LOCKED, &um_daxrel_st[2], "of those, the batch maps DAX window pages");
+extern uint64_t um_daxrel_st;
+SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relheld, CTLFLAG_RD | CTLFLAG_LOCKED, &um_daxrel_st, "extent releases whose scan ended with the pmap lock held");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relbusy, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_relbusy, "pv chunks kept at release: a mapping still in them");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_nohead, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_nohead, "window pages entered without pv heads");
 

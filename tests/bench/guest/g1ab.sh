@@ -7,7 +7,7 @@
 #   3. memmark settle; SETTLE s; snapshot "settle".
 #   4. Per app: cold + WARMN warm launches (appwin launch, 60 s timeout, 5 s hold), each between memmarks
 #      "l-APP-KIND-0" / "l-APP-KIND-1" (CPU and memory per launch window from mem.jsonl) and kernel snapshots
-#      before / after (Translation faults, zero fills, machdep.um.native / fdefer / fa / fastfault).
+#      before / after (Translation faults, zero fills, machdep.um.native / fa / fastfault).
 #      "@@PERF g1 launch KIND APP ... window_ms=..."; "@@PERF g1 hang APP KIND" when alive without a window.
 #   5. snapshot "end"; memmark end; "@@PERF g1 done". "@@PERF g1 ps dock|end PID PPID UTIME TIME COMM" lines at dock and end.
 # Snapshot lines: "@@PERF g1 snap LABEL vm faults=F zerofill=Z cow=C" and "@@PERF g1 snap LABEL sysctl NAME: VALUE".
@@ -22,7 +22,7 @@ snap() {
 	/usr/bin/vm_stat | /usr/bin/awk -v L="$1" '/Translation faults/ {f=$3} /Pages zero filled/ {z=$4}
 	    /Pages copy-on-write/ {c=$3} END {gsub(/\./, "", f); gsub(/\./, "", z); gsub(/\./, "", c);
 	    printf "@@PERF g1 snap %s vm faults=%s zerofill=%s cow=%s\n", L, f, z, c}'
-	for s in machdep.um.native machdep.um.fdefer machdep.um.fa machdep.um.fastfault machdep.um.kfaults machdep.um.spin_yield machdep.um.cpustate; do
+	for s in machdep.um.native machdep.um.fa machdep.um.fastfault machdep.um.kfaults machdep.um.spin_yield machdep.um.cpustate; do
 		echo "@@PERF g1 snap $1 sysctl $(/usr/sbin/sysctl $s 2>&1 | tr '\n' ' ')"
 	done
 	# u64[5]: as_batch calls, as_batch ops, ref/mod-emulation faults, vm_fault user faults, fault-around (machine)

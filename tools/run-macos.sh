@@ -81,9 +81,9 @@
 #                                 adds the boot-arg um_sysrw=1 (k128c+)
 #   um_cow_priv=0 (boot-arg)      turns off private copy-on-write pages; the launcher passes um_cow_priv=1 with the ring
 #                                 engine since 26 Dec (k128c)
-#   um_flush_defer=1 (boot-arg)   the old, faster send of host unmaps after the pmap lock is dropped. It has a data-loss
-#                                 gap (27 Dec: a late write can reach a page that already has a new owner), so the
-#                                 launcher passes um_flush_defer=0 to every kernel that has it. Tests only
+#   um_flush_defer=0 (boot-arg)   for older kernels, which can lose writes without it (host unmaps sent after the pmap lock
+#                                 was dropped). The launcher passes it to every kernel that has the switch; kernels since
+#                                 31 Dec have none. Remove when no kernel with that default is left in the pair list
 #   um_pvlock=0 (boot-arg)        turns off parking vCPUs that wait for a kernel lock. The launcher passes um_pvlock=1 with
 #                                 the ring engine when kernel (k130c+) and HOSTBIN (prom18+, not a wrapper) support it
 #   XNU_UM_AS_DEFER=0|1           passed to the host unchanged (test hooks / P-PERF24 R1 R2 / P-AS2; rc10+ for the
@@ -954,7 +954,7 @@ if [ -n "$UM_CSR" ]; then case " $* " in *" um_csr="*) ;; *) BA="$BA um_csr=$UM_
 if [ "$SKASRUN" = ring ]; then
 	case " $* " in *" um_cow_priv="*) ;; *) BA="$BA um_cow_priv=1" ;; esac
 	KH=$KERNEL_H; case "$KH" in /k/*) KH=$K${KH#/k} ;; /*) ;; *) KH=$R/$KH ;; esac
-	# late-write gap (header, um_flush_defer): send unmaps under the pmap lock (permanent default, 2026-12-27)
+	# for older kernels (header); remove when no kernel with that default is left in the pair list
 	if grep -aqF um_flush_defer "$KH" 2>/dev/null; then
 		case " $BA $* " in *" um_flush_defer="*) ;; *) BA="$BA um_flush_defer=0" ;; esac
 	fi

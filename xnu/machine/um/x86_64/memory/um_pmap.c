@@ -171,13 +171,6 @@ struct um_pmap_ext {
 	uint32_t              nrun;                /* vCPUs inside uthread_run on this pmap (um_pmap_user_enter) */
 	uint32_t              rw_skip;             /* B5: 0 not looked up, 1 rewrite allowed, 2 original pages (um_sysrw_orig) */
 	volatile uint32_t     lk;                  /* P-PERF17: this pmap's spin lock, taken with um_pmap_rw shared */
-	/* P-PERF14 E: a flushed batch waiting for, or in, its as_batch outside UM_LOCK (um_q_flush_locked) */
-	uint32_t              qf_busy;             /* P-AS2: UM_QF_FREE / FLUSHED / SENDING / STOLEN (see um_q_flush_locked) */
-	volatile uint32_t     qf_entered;          /* P-AS2: 1 from the flush until the host registered qf (as_batch2) */
-	uint32_t              qf_cpu;              /* the vCPU that sends it */
-	volatile uint32_t     qf_nap;              /* P-AS2b: vCPUs parked in the host waiting for qf (bit per vCPU) */
-	struct um_pmap_ext   *qf_next;             /* that vCPU's list of pending batches (um_fpend) */
-	struct umq            qf;
 	/* P-G1 (G1.8 step 2): native ranges, sorted by va, disjoint, never overlapping a leaf (see um_nr_*) */
 	struct umnr_set       nr;
 	bool                  nr_ever;             /* had a range once: pmap_destroy tells um_native.c */
@@ -264,10 +257,8 @@ static TUNABLE(bool, um_pmlock_split, "um_pmlock_split", true);
  * lock and every vCPU's breadcrumb: on xnu-um the debugger "NMI" is an ordinary interrupt, so an owner spinning
  * with interrupts off never shows its own backtrace (P-PERF17 4-vCPU shutdown panic).
  */
-enum { UM_LKW_NONE, UM_LKW_QF_WAIT, UM_LKW_CIO_QUIESCE, UM_LKW_AS_SEND_LOCKED, UM_LKW_KMEM_OP, UM_LKW_QF_WAIT_SENT,
-       UM_LKW_AS_SEND_UNLOCKED, UM_LKW_LOCK_SPIN, UM_LKW_N };
-static const char *const um_lkw_name[UM_LKW_N] = { "-", "qf_wait", "cio_quiesce", "as_send_locked", "kmem_op",
-	                                           "qf_wait_sent", "as_send_unlocked", "lock_spin" };
+enum { UM_LKW_NONE, UM_LKW_CIO_QUIESCE, UM_LKW_AS_SEND_LOCKED, UM_LKW_KMEM_OP, UM_LKW_LOCK_SPIN, UM_LKW_N };
+static const char *const um_lkw_name[UM_LKW_N] = { "-", "cio_quiesce", "as_send_locked", "kmem_op", "lock_spin" };
 static struct {
 	uint32_t w, line;               /* breadcrumb, and the UM_LOCK site line while spinning (lock_spin) */
 	uint64_t arg, t;                /* arg: the vCPU / AS waited for; t: TSC at the start of the wait */
@@ -437,8 +428,7 @@ um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
  * spinning on this lock with interrupts masked: deadlock (k102: owner vCPU 0 "NMI pending on cpus: 0 1"; k111c4a:
  * owner in pmap_clear_refmod; k113r1: no owner, WW set by vCPU 0 inside an interrupt, il 1). As in xnu's rule for a
  * spin lock that is ever taken with interrupts off: every acquisition masks interrupts first, and they stay masked
- * until the lock is released and the deferred batches (um_unlock_send) are sent, since a qf_wait spinner waits for
- * those. The saved state is per vCPU (a vCPU holds this lock at most once).
+ * until the lock is released. The saved state is per vCPU (a vCPU holds this lock at most once).
  */
 static bool um_lk_ie[UM_MAX_CPUS];
 
@@ -621,19 +611,28 @@ um_nest_wend(struct um_pmap_ext *g)
 	__atomic_store_n(&g->nestseq, g->nestseq + 1, __ATOMIC_RELEASE);
 }
 
-/*
- * P-PERF14 E: the host round trips of flushed AS batches run after the global lock is released (um_q_flush_locked,
- * um_unlock_send). k89 GUI boots spent 14% of on-CPU fault time spinning on this lock, mostly behind as_batch calls
- * made under it.
- */
-static struct um_pmap_ext *um_fpend[UM_MAX_CPUS];  /* per vCPU: batches flushed under the lock, sent at UM_UNLOCK */
-static void um_unlock_send(volatile uint32_t *pl);
+/* pl NULL: the lock is held exclusive, else shared with pmap lock *pl. Interrupts and preemption come back last */
+static inline void
+um_unlock(volatile uint32_t *pl)
+{
+	bool ie = um_lk_ie[cpu_number()];
+
+	if (pl == NULL) {
+		um_lock_drop();
+	} else {
+		um_lock_drop_sh(pl);
+	}
+	if (ie) {
+		(void)um_irq_set_enabled(true);
+	}
+	enable_preemption();
+}
 
 #define UM_LOCK()    um_lock_take(__LINE__)
-#define UM_UNLOCK()  do { um_cio_quiesce(); um_unlock_send(NULL); } while (0)
+#define UM_UNLOCK()  do { um_cio_quiesce(); um_unlock(NULL); } while (0)
 /* P-PERF17: shared global lock + x's lock, for paths that touch only x (see um_pmap_rw) */
 #define UM_LOCK_SH(x)   um_lock_take_sh(__LINE__, &(x)->lk)
-#define UM_UNLOCK_SH(x) do { um_cio_quiesce(); um_unlock_send(&(x)->lk); } while (0)
+#define UM_UNLOCK_SH(x) do { um_cio_quiesce(); um_unlock(&(x)->lk); } while (0)
 
 /* pmap_lock_phys_page: hashed spin locks, independent of the pmap lock */
 #define UM_PHYS_LOCKS 64
@@ -1197,79 +1196,6 @@ um_reserve(uint32_t ntbl, uint32_t npv, bool canwait)
  * ====================================================================================== */
 uint64_t um_stat_as_batch_calls, um_stat_as_batch_ops;     /* machdep.um.stats (um_sysctl.c) */
 
-/*
- * P-PERF14 E (boot-arg um_flush_defer, default 0 since 27 Dec: send and wait for the ack under the lock. 1 loses
- * writes: a page-wide operation can finish while another vCPU's UNMAP is still on its way, so guest threads keep
- * writing to a page that was already cleaned or freed. 1 is for tests only). With 1, um_q_flush_locked moves the
- * queued ops of x into x->qf and puts x on this vCPU's pending list; UM_UNLOCK releases the lock and then, still with
- * preemption off, sends every pending batch (um_unlock_send). So each batch has reached the host before the function
- * that flushed it returns, as before, and only the round trip itself has left the lock. Order per AS: x->qf holds
- * at most one batch; a second flush of x waits under the lock until the first is applied (another vCPU: it is
- * sending it right now, with preemption off, and needs no lock for that), or sends it itself first (this vCPU, still
- * under the lock: the old behaviour). um_pmap_user_enter waits for a batch in flight before the run, and pmap
- * destroy before as_destroy. Batches of different ASes may now reach the host concurrently; the host serializes
- * them per AS (skas as->lock).
- */
-static TUNABLE(bool, um_flush_defer, "um_flush_defer", false);
-uint64_t um_fdefer_st[14];      /* [0] batches sent after unlock [1] sent under the lock (same x again) [2] waits for
-                                 * another vCPU's batch of the same x [3] user_enter / destroy waits; TSC cycles:
-                                 * [4] [3]'s total, [5] [2]'s total, [6] [3]'s max, [7] [2]'s max; P-AS2: [8] batches
-                                 * a waiter sent itself (stolen), [9] stolen by a second flusher, [10] owner found its
-                                 * batch stolen, [11] enter waits that ended on *entered (host registered the batch); P-AS2b: [12] naps
-                                 * (a waiter parked its vCPU in the host), [13] parked vCPUs woken by a sender */
-
-/*
- * P-AS2b (coordinator, perf M1 20261224-173148): a user_enter / destroy wait spins at most um_qf_spin_us, then parks
- * its vCPU in the host (cpu_idle, at most um_qf_nap_us each time) so that the host CPU goes to the thread that is
- * doing the work being waited for (a stub mm thread running the as_batch, or the sending vCPU) instead of a pause
- * loop on it. Whoever moves qf to FREE or STOLEN wakes the parked vCPUs. The *entered end (host side, as_batch2) has
- * no wake: it is seen at the next nap deadline. um_qf_spin_us=0: spin only (the k122l behaviour, for the A/B).
- */
-static TUNABLE(uint32_t, um_qf_spin_us, "um_qf_spin_us", 20);
-static TUNABLE(uint32_t, um_qf_nap_us, "um_qf_nap_us", 50);
-
-/*
- * P-AS2 (runtime + machine, 12-24). qf_busy states. FLUSHED: in qf, on the owner vCPU's um_fpend list, not sent.
- * Whoever wins cmpxchg FLUSHED -> SENDING sends it: the owner in um_unlock_send, a waiter in um_q_wait_sent or a second
- * flusher in um_q_flush_locked. So nobody waits for an owner that the host descheduled before its as_batch call. A
- * stealer leaves STOLEN; only the owner (the list holder) sets FREE, after which x may be freed (pmap_destroy waits for
- * FREE). With the host's as_batch2, a resume only has to wait until the host registered the batch (qf_entered 0):
- * from then on the host runs no user code of the AS before the ops. qf_entered is set to 1 at the flush, before
- * FLUSHED is published, so a waiter never reads a stale 0.
- */
-#define UM_QF_FREE      0u
-#define UM_QF_FLUSHED   1u
-#define UM_QF_SENDING   2u
-#define UM_QF_STOLEN    3u
-static TUNABLE(bool, um_as_batch2_on, "um_as_batch2", true);
-static int64_t (*um_as_b2)(um_as_t as, const struct um_as_op *ops, uint32_t n, volatile uint32_t *entered);
-
-/* P-AS2b: x's slot just went FREE or STOLEN: wake the vCPUs parked on it */
-static inline void
-um_qf_wake(struct um_pmap_ext *x)
-{
-	if (__probable(__atomic_load_n(&x->qf_nap, __ATOMIC_SEQ_CST) == 0)) {
-		return;
-	}
-	uint32_t m = __atomic_exchange_n(&x->qf_nap, 0, __ATOMIC_SEQ_CST);
-	while (m != 0) {
-		uint32_t c = (uint32_t)__builtin_ctz(m);
-		m &= m - 1;
-		um_ops->cpu_kick(c, UM_IRQ_IPI);
-		__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fdefer_st[13], 1, __ATOMIC_RELAXED);
-	}
-}
-
-static inline void
-um_fdefer_time(uint32_t tot, uint32_t max, uint64_t t0)
-{
-	uint64_t d = __builtin_ia32_rdtsc() - t0, m = __atomic_load_n(&um_fdefer_st[max], __ATOMIC_RELAXED);
-
-	__atomic_fetch_add(&um_fdefer_st[tot], d, __ATOMIC_RELAXED);
-	while (d > m && !__atomic_compare_exchange_n(&um_fdefer_st[max], &m, d, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-	}
-}
-
 int um_dax_diag(uint64_t pa, char *buf, size_t sz);     /* um_dax.c */
 bool um_pa_is_dax(uint64_t pa);                         /* um_dax.c */
 
@@ -1304,7 +1230,7 @@ um_pmap_dax_chunk_retire(struct umpv_dchunk **slot, struct umpv_dchunk *d, uint3
 
 /* k115: a window page entered with no pv heads (see um_dax.c um_dax_relscan); last one in um_dax_nohead_last */
 uint64_t um_dax_st_nohead;
-extern uint64_t um_daxrel_st[3];        /* P-DAXREL */
+extern uint64_t um_daxrel_st;           /* P-DAXREL */
 uint64_t um_dax_nohead_last[2];
 
 static inline void
@@ -1318,11 +1244,9 @@ um_dax_nohead_note(uint64_t pa, uint64_t va)
 }
 
 static void
-um_q_send2(struct um_pmap_ext *x, const struct umq *q, volatile uint32_t *entered)
+um_q_send(struct um_pmap_ext *x, const struct umq *q)
 {
-	int64_t r = entered != NULL ?
-	    um_as_b2(x->as, (const struct um_as_op *)(const void *)q->ops, (uint32_t)q->n, entered) :
-	    um_ops->as_batch(x->as, (const struct um_as_op *)(const void *)q->ops, q->n);
+	int64_t r = um_ops->as_batch(x->as, (const struct um_as_op *)(const void *)q->ops, q->n);
 
 	if (__improbable(r < 0)) {
 		/*
@@ -1356,223 +1280,40 @@ um_q_send2(struct um_pmap_ext *x, const struct umq *q, volatile uint32_t *entere
 	}
 }
 
-static inline void
-um_q_send(struct um_pmap_ext *x, const struct umq *q)
-{
-	um_q_send2(x, q, NULL);
-}
-
-/* send x->qf (the caller won FLUSHED -> SENDING); as_batch2 when the host has it */
-static inline void
-um_qf_send(struct um_pmap_ext *x, int site)
-{
-	um_lkw_set(site, x->as);
-	um_q_send2(x, &x->qf, um_as_b2 != NULL ? &x->qf_entered : NULL);
-	um_lkw_clr();
-}
-
-static inline bool
-um_qf_take(struct um_pmap_ext *x)
-{
-	uint32_t f = UM_QF_FLUSHED;
-
-	return __atomic_compare_exchange_n(&x->qf_busy, &f, UM_QF_SENDING, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
-}
-
-static inline uint32_t
-um_qf_state(struct um_pmap_ext *x)
-{
-	return __atomic_load_n(&x->qf_busy, __ATOMIC_ACQUIRE);
-}
-
+/*
+ * Send x's queue to the host and wait for the answer, under the lock. Sending after the lock is dropped was faster and
+ * lost writes: a page-wide operation finished while another vCPU's UNMAP was still on its way, so guest threads kept
+ * writing to a page that was already cleaned or freed (removed 31 Dec 2026, was boot-arg um_flush_defer).
+ */
 static void
 um_q_flush_locked(struct um_pmap_ext *x)
 {
-	uint32_t me;
-
 	if (x->q.n == 0) {
 		return;
 	}
-	if (!x->as_valid) {
-		umq_reset(&x->q);
-		return;
-	}
-	/* atomics: um_q_flush_locked also runs under UM_LOCK_SH (P-PERF17) */
-	__atomic_fetch_add(&um_stat_as_batch_calls, 1, __ATOMIC_RELAXED);
-	__atomic_fetch_add(&um_stat_as_batch_ops, x->q.n, __ATOMIC_RELAXED);
-	if (!um_flush_defer || x->is_kernel) {
+	if (x->as_valid) {
+		/* atomics: um_q_flush_locked also runs under UM_LOCK_SH (P-PERF17) */
+		__atomic_fetch_add(&um_stat_as_batch_calls, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&um_stat_as_batch_ops, x->q.n, __ATOMIC_RELAXED);
 		um_lkw_set(UM_LKW_AS_SEND_LOCKED, x->as);
 		um_q_send(x, &x->q);
 		um_lkw_clr();
-		umq_reset(&x->q);
-		return;
 	}
-	me = (uint32_t)cpu_number();
-	if (um_qf_state(x) != UM_QF_FREE) {
-		if (x->qf_cpu == me) {
-			/* this vCPU's own earlier batch, still on its list (its um_unlock_send has not run yet) */
-			struct um_pmap_ext **pp = &um_fpend[me];
-
-			while (*pp != x) {
-				pp = &(*pp)->qf_next;
-			}
-			*pp = x->qf_next;
-			if (um_qf_take(x)) {
-				um_qf_send(x, UM_LKW_AS_SEND_LOCKED);
-			} else {
-				while (um_qf_state(x) == UM_QF_SENDING) {     /* a waiter stole it and is sending it */
-					__builtin_ia32_pause();
-				}
-			}
-			__atomic_store_n(&x->qf_busy, UM_QF_FREE, __ATOMIC_RELEASE);
-			um_qf_wake(x);
-			__atomic_fetch_add(&um_fdefer_st[1], 1, __ATOMIC_RELAXED);
-		} else {
-			uint64_t t0 = __builtin_ia32_rdtsc();
-			__atomic_fetch_add(&um_fdefer_st[2], 1, __ATOMIC_RELAXED);
-			if (um_qf_take(x)) {
-				um_qf_send(x, UM_LKW_AS_SEND_LOCKED);
-				__atomic_store_n(&x->qf_busy, UM_QF_STOLEN, __ATOMIC_RELEASE);
-				um_qf_wake(x);
-				__atomic_fetch_add(&um_fdefer_st[9], 1, __ATOMIC_RELAXED);
-			}
-			/* the owner takes x off its list and frees the slot */
-			um_lkw_set(UM_LKW_QF_WAIT, x->qf_cpu);
-			while (um_qf_state(x) != UM_QF_FREE) {
-				__builtin_ia32_pause();
-			}
-			um_lkw_clr();
-			um_fdefer_time(5, 7, t0);
-		}
-	}
-	memcpy(x->qf.ops, x->q.ops, (size_t)x->q.n * sizeof(x->q.ops[0]));
-	x->qf.n = x->q.n;
-	x->qf_cpu = me;
-	__atomic_store_n(&x->qf_entered, 1, __ATOMIC_RELAXED);
-	/* qf_busy before q.n = 0: a lockless um_pmap_user_enter that reads q.n == 0 then sees the batch in flight */
-	__atomic_store_n(&x->qf_busy, UM_QF_FLUSHED, __ATOMIC_RELEASE);
-	__atomic_thread_fence(__ATOMIC_RELEASE);
 	umq_reset(&x->q);
-	x->qf_next = um_fpend[me];
-	um_fpend[me] = x;
 }
 
 /*
- * P-DAXREL: every pmap lock hold that began before this call has ended, with um_flush_defer=0 also its host sends.
+ * P-DAXREL: every pmap lock hold that began before this call has ended, and with it its host sends.
  * um_dax_relscan reads the pv lists without the lock: a holder can have removed an entry and not yet told the host.
  */
 void
 um_pmap_settle_sync(void)
 {
 	if (__atomic_load_n(&um_pmap_rw, __ATOMIC_RELAXED) != 0) {
-		os_atomic_inc(&um_daxrel_st[0], relaxed);
+		os_atomic_inc(&um_daxrel_st, relaxed);
 	}
 	UM_LOCK();
 	UM_UNLOCK();
-}
-
-/* pl NULL: the lock is held exclusive, else shared with pmap lock *pl */
-static void
-um_unlock_send(volatile uint32_t *pl)
-{
-	struct um_pmap_ext *x;
-	uint32_t me = (uint32_t)cpu_number();
-	bool ie = um_lk_ie[me];
-
-	/* interrupts stay masked and preemption off (from the take) until the batches are sent: see um_lk_ie */
-	x = um_fpend[me];
-	um_fpend[me] = NULL;
-	if (pl == NULL) {
-		um_lock_drop();
-	} else {
-		um_lock_drop_sh(pl);
-	}
-	while (x != NULL) {
-		struct um_pmap_ext *n = x->qf_next;   /* read first: x may be freed once qf_busy is FREE */
-
-		if (um_qf_take(x)) {
-			um_qf_send(x, UM_LKW_AS_SEND_UNLOCKED);
-			__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fdefer_st[0], 1, __ATOMIC_RELAXED);
-		} else {
-			/* stolen (P-AS2): wait for the stealer's send to finish, then free the slot */
-			while (um_qf_state(x) == UM_QF_SENDING) {
-				__builtin_ia32_pause();
-			}
-			__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fdefer_st[10], 1, __ATOMIC_RELAXED);
-		}
-		__atomic_store_n(&x->qf_busy, UM_QF_FREE, __ATOMIC_RELEASE);
-		um_qf_wake(x);
-		x = n;
-	}
-	if (ie) {
-		(void)um_irq_set_enabled(true);
-	}
-	enable_preemption();
-}
-
-/*
- * A batch of x flushed by another vCPU may still be on its way to the host (no lock held). full (pmap_destroy): until
- * the slot is FREE (x off the owner's list). Else (user_enter): until the batch is in the host's hands: sent (STOLEN
- * or FREE), or SENDING with qf_entered 0 under as_batch2. A batch still FLUSHED is sent here (stolen) rather than
- * waited for.
- */
-static void
-um_q_wait_sent(struct um_pmap_ext *x, bool full)
-{
-	uint32_t st = um_qf_state(x);
-
-	if (__probable(st == UM_QF_FREE || (!full && st == UM_QF_STOLEN))) {
-		return;
-	}
-	uint64_t t0 = __builtin_ia32_rdtsc();
-	const uint64_t spin = (uint64_t)um_qf_spin_us * ((um_tsc_hz ? um_tsc_hz : 1000000000ull) / 1000000);
-	__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fdefer_st[3], 1, __ATOMIC_RELAXED);
-	um_lkw_set(UM_LKW_QF_WAIT_SENT, x->qf_cpu);
-	for (;;) {
-		st = um_qf_state(x);
-		if (st == UM_QF_FREE || (!full && st == UM_QF_STOLEN)) {
-			break;
-		}
-		if (st == UM_QF_FLUSHED) {
-			if (um_qf_take(x)) {
-				/* as um_unlock_send: preemption off and interrupts masked around the host call */
-				disable_preemption();
-				bool ie = um_irq_set_enabled(false);
-				um_qf_send(x, UM_LKW_AS_SEND_UNLOCKED);
-				__atomic_store_n(&x->qf_busy, UM_QF_STOLEN, __ATOMIC_RELEASE);
-				um_qf_wake(x);
-				if (ie) {
-					(void)um_irq_set_enabled(true);
-				}
-				enable_preemption();
-				__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fdefer_st[8], 1, __ATOMIC_RELAXED);
-				um_lkw_set(UM_LKW_QF_WAIT_SENT, x->qf_cpu);
-			}
-			continue;
-		}
-		if (st == UM_QF_SENDING && !full && um_as_b2 != NULL &&
-		    __atomic_load_n(&x->qf_entered, __ATOMIC_ACQUIRE) == 0) {
-			__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fdefer_st[11], 1, __ATOMIC_RELAXED);
-			break;
-		}
-		if (um_qf_spin_us != 0 && __builtin_ia32_rdtsc() - t0 > spin && (uint32_t)cpu_number() < um_ncpus) {
-			/* P-AS2b: park this vCPU in the host until a sender wakes it or the nap deadline */
-			disable_preemption();
-			uint32_t me = (uint32_t)cpu_number();
-			__atomic_fetch_or(&x->qf_nap, 1u << me, __ATOMIC_SEQ_CST);
-			uint32_t st2 = um_qf_state(x);
-			if (st2 == UM_QF_SENDING) {
-				um_ops->cpu_idle(me, um_ops->now_ns() + (uint64_t)um_qf_nap_us * 1000);
-				__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fdefer_st[12], 1, __ATOMIC_RELAXED);
-			}
-			__atomic_fetch_and(&x->qf_nap, ~(1u << me), __ATOMIC_SEQ_CST);
-			enable_preemption();
-			continue;
-		}
-		__builtin_ia32_pause();
-	}
-	um_lkw_clr();
-	um_fdefer_time(4, 6, t0);
 }
 
 uint64_t um_q_mapdrop;                  /* k122u: unsent maps dropped by a later unmap (um_pmap_x86.h umq_push) */
@@ -1641,8 +1382,8 @@ um_q_push_locked(struct um_pmap_ext *x, uint32_t op, uint64_t va, uint64_t pa, u
  */
 static TUNABLE(bool, um_pmap_defer, "um_pmap_defer", true);   /* 0: flush every downgrade (A/B measurement) */
 
-/* P-DAXREL: [0] releases whose scan ended with the pmap lock held, [1] ops not parked behind a batch in flight, [2] and it maps window pages */
-uint64_t um_daxrel_st[3];
+/* P-DAXREL: releases whose scan ended with the pmap lock held */
+uint64_t um_daxrel_st;
 
 static void
 um_q_sync_locked(struct um_pmap_ext *x)
@@ -1654,20 +1395,6 @@ um_q_sync_locked(struct um_pmap_ext *x)
 	 */
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	if (__atomic_load_n(&x->nrun, __ATOMIC_RELAXED) != 0 || !um_pmap_defer) {
-		um_q_flush_locked(x);
-	} else if (__improbable(um_qf_state(x) != UM_QF_FREE) && x->q.n != 0) {
-		/*
-		 * P-DAXREL: never leave an op queued behind x's batch in flight (um_flush_defer != 0). That batch can hold a MAP
-		 * of a DAX window page this caller has just unmapped: no pv entry is left, so um_dax_relscan lets the extent go,
-		 * and the host then refuses the late MAP (as_batch EINVAL panic). The flush applies the older batch first.
-		 */
-		os_atomic_inc(&um_daxrel_st[1], relaxed);
-		for (uint32_t i = 0; i < x->qf.n; i++) {
-			if ((x->qf.ops[i].op & UMQ_OP_MASK) == UMQ_OP_MAP && um_pa_is_dax(x->qf.ops[i].pa)) {
-				os_atomic_inc(&um_daxrel_st[2], relaxed);
-				break;
-			}
-		}
 		um_q_flush_locked(x);
 	}
 }
@@ -1728,9 +1455,6 @@ um_as_additive_init(void)
 	um_as_add = host && um_as_additive ? UMQ_OP_ADDITIVE : 0;
 	printf("xnu-um pmap: additive as ops %s\n", um_as_add ? "on" : !host ? "off (host has no UM_BOOTEXT_AS_ADDITIVE)" :
 	    "off (um_as_additive=0)");
-	um_as_b2 = um_as_batch2_on ? um_hostop_sz(as_batch2) : NULL;
-	printf("xnu-um pmap: P-AS2 as_batch2 %s\n", um_as_b2 != NULL ? "on (resumes wait for host entry only)" :
-	    !um_as_batch2_on ? "off (um_as_batch2=0)" : "off (host has none: full send waits)");
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, um_as_additive_init);
 
@@ -3168,7 +2892,6 @@ pmap_destroy(pmap_t p)
 	if (nr != NULL) {
 		kfree_data(nr, nrcap * sizeof(*nr));
 	}
-	um_q_wait_sent(x, true);
 	if (x->nr_ever) {
 		extern void um_native_pmap_gone(pmap_t pmap);
 		um_native_pmap_gone(p);         /* um_native.c forgets p before it is freed */
@@ -3475,7 +3198,6 @@ um_pmap_user_enter(struct pmap *pmap)
 			UM_UNLOCK();
 		}
 	}
-	um_q_wait_sent(x, false);
 }
 
 /* uthread_run on pmap returned on this vCPU */
