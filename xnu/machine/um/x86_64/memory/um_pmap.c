@@ -77,6 +77,7 @@
 #include "um_pmap_x86.h"
 #include "um_kb.h"
 #include "um_heapf.h"
+#include "um_slot.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -408,6 +409,14 @@ static uint64_t um_rw_ww_t;                     /* when the mark was set */
 static uint32_t um_rw_hard;
 static uint64_t um_rw_barge_st[2];              /* readers that passed a mark; marks made hard */
 
+/*
+ * um_spin_yield=1: the wait for um_pmap_lock gives up its host CPU after 5 us, as every spin lock of XNU does with native
+ * threads (um_lock_spin_timebase). More host threads can be ready than there are CPUs; a waiter that only spins may hold the
+ * CPU that the holder needs. Interrupts stay masked and preemption off: only the host thread steps back once.
+ */
+static TUNABLE(uint32_t, um_spin_yield, "um_spin_yield", 0);
+static bool um_lk_yield;
+
 void
 um_pmap_ip_waits(void)
 {
@@ -415,7 +424,9 @@ um_pmap_ip_waits(void)
 
 	__atomic_store_n(&um_rw_hard_t, um_rw_hard_us * us, __ATOMIC_RELAXED);
 	__atomic_store_n(&um_rw_barge_t, um_rw_barge_us * us, __ATOMIC_RELEASE);
-	printf("xnu-um pmap: readers pass a waiting writer after %u us\n", um_rw_barge_us);
+	__atomic_store_n(&um_lk_yield, um_spin_yield != 0, __ATOMIC_RELAXED);
+	printf("xnu-um pmap: readers pass a waiting writer after %u us, spin then yield %s\n", um_rw_barge_us,
+	    um_spin_yield != 0 ? "on" : "off");
 }
 
 static bool
@@ -445,8 +456,12 @@ um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
 	um_lkw_set(UM_LKW_LOCK_SPIN, pl != NULL ? 0x100000000ull | (uint64_t)(uintptr_t)pl : um_lk_owner_cpu);
 	uint64_t lim = (uint64_t)um_pmlock_tmo * (um_tsc_hz ? um_tsc_hz : 1000000000ull);
 	const bool barge = __atomic_load_n(&um_rw_barge_t, __ATOMIC_RELAXED) != 0;
+	const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
 	for (uint32_t i = 1;; i++) {
 		__builtin_ia32_pause();
+		if (__improbable(yield) && (i & 15) == 0) {
+			(void)um_lock_spin_timebase();
+		}
 		if (pl != NULL) {
 			if (*pl == 0 && __atomic_exchange_n(pl, 1, __ATOMIC_ACQUIRE) == 0) {
 				break;
