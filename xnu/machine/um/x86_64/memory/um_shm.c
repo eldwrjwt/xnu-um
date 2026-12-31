@@ -1400,7 +1400,7 @@ um_shm_sweep(vm_map_t map)
 
 /* ---- start, report ---- */
 
-/* um_kb_enable, at the end of the in-process mode's own block; once */
+/* um_ip_enable, once the in-process mode is on; once */
 void
 um_shm_enable(const struct um_slot_ops_b1 *ops)
 {
