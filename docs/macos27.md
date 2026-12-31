@@ -67,6 +67,8 @@ program turns core dumps off and has a64run fill the arm64 region, then it becom
 | `um_a64hw` | as `um_os27` | the machine names itself as a macOS virtual machine on Apple silicon |
 | `um_sandbox_answers` | 0 | test machines only: further answers of the Sandbox stand-in, see [Stand-ins](#stand-ins). Needs `um_os27=1`. |
 | `um_quarantine_none` | 0 | test machines only: further answers of the quarantine stand-in |
+| `um_iomfb` | 0 | UMIOMFB offers its display, see [iomfb.md](iomfb.md) |
+| `um_pcislot` | 0 | the kernel's part of the PCI slot, see [pci-slot.md](pci-slot.md) |
 | `um_dtdisp` | 0 | a display node in the device tree, which the framebuffer library of macOS 27 counts |
 | `um_a64_memadd` | 0 | MiB added to each memory limit of an arm64 program, for the translator's own memory |
 
