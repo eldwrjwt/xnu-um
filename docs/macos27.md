@@ -10,7 +10,8 @@ kernel's part. **It is for test guests only.** Everything is off by default. A m
   WindowServer. The desktop did not appear: the screen stayed black after three pictures.
 - On this tree the parts were compiled, not booted. Without the fast mode they were never tested.
 - `OS27=1 tools/run-macos.sh` starts such a guest. It was tested without a boot only.
-- The kexts for the desktop, the virtual PCI slot they need and a script that makes the root are not in this tree yet.
+- Not in this tree yet: the kexts for the desktop, the virtual PCI slot they need, and a script that makes the root and
+  Apple's part of the layers.
 
 ## How a program starts
 
@@ -32,6 +33,18 @@ OS27=1 GUI=1 RUN=t27 XNU_UM_JOB_MB=8192 tools/bootslot.sh tools/run-macos.sh    
 `OS27=1` chooses the root and layers in `$WORK/macos27`, the switches below, four kext families of macOS 26 and the list of
 services left out (`tools/macos-root/os27-disabled.plist`). The guest has no network, and the work folder is read-only
 for it. The header of the launcher names each default. The fast mode is chosen as for macOS 26.
+
+Our own layer lies on top of the others and holds only files of ours. `tools/macos-root/mklayer27.py` makes it:
+
+```
+tools/macos-root/launchd-um/build.sh OUT                    # in the xnu-um-dev image: OUT/launchd.um, the first program
+drivers/UMHostFS/tools/mount_hostfs/build.sh OUT            # in the same image: OUT/mount_hostfs
+python3 -I tools/macos-root/mklayer27.py $WORK/macos27 --a64run A64RUN --launchd-um OUT/launchd.um \
+    --mount-hostfs OUT/mount_hostfs
+```
+
+It builds a new `layer/xnu-um-<stamp>` and switches the symlink `layer/xnu-um` to it. `--check` only looks. The first
+program turns core dumps off and has a64run fill the arm64 region, then it becomes `/sbin/launchd`.
 
 ## Switches
 

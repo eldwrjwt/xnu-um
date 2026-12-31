@@ -238,7 +238,8 @@
 #
 #   OS27=1   [0] boot macOS 27 (arm64 programs through the translator, docs/macos27.md) instead of macOS 26. For test guests.
 #            M becomes $K/macos27, with M/root, M/layer and M/ovl as above. Our own layer ($OVL_LAYER [$M/layer/xnu-um])
-#            holds usr/libexec/xnu-um/a64run and the first program usr/appleinternal/sbin/launchd.um. Always K_RO=1.
+#            holds usr/libexec/xnu-um/a64run and the first program usr/appleinternal/sbin/launchd.um;
+#            tools/macos-root/mklayer27.py makes it. Always K_RO=1.
 #            Refused with it: NET=1, OSK=1, AUTOLOGIN=1, SLIDE_SHARE=1, RUNROOT, K_RO=0.
 #            Boot-args: um_os27, um_cs16k, um_a64sr, um_a64exec, um_a64ent, um_a64lv (all 1), um_a64_memadd=64,
 #            launchdsuffix=um, disable_exc_resource=1 (launchd's limits are meant for native code), with GUI=1 also
@@ -247,7 +248,8 @@
 #            Other defaults: MEM 2G (GUI=1: 3G), CPUS 2, TMO 600, XNU_UM_SYSRW 0, no warm and no lean layer. The boot is
 #            refused when bootslot.sh's estimate XNU_UM_JOB_MB is below the container's cap: MEM + 1024, GUI=1: MEM + 5120.
 #     OS27_LAYERS="a b"  layers between ours and the root, top first: names in $M/layer or paths under $K
-#                        [desk27 cx27e cx27d cx27 full27]; empty = none
+#                        [data27 sec27 lang27 desk27 cx27e cx27d cx27 full27]; empty = none.
+#                        Give mklayer27.py --layers the same list
 #     KC_ROOT=DIR        the root whose kernel collections give the kexts [$K/macos26/root]: macOS 27 has none for x86_64
 #     KEXTS              [IOSurface, IOHIDFamily, IOGraphicsFamily, IOPCIFamily]. No Sandbox, AMFI or quarantine kext: the
 #                        kernel's stand-ins answer, so no sandbox is in force. KC=0 loads no kext at all
@@ -363,7 +365,7 @@ case "$OS27" in
 	M=$(realpath -e "$M") && [ -d "$M/root" ] || { echo "run-macos: OS27=1: no macOS 27 root $M/root"; exit 1; }
 	OVL_LAYER=${OVL_LAYER:-$M/layer/xnu-um}
 	[ -d "$OVL_LAYER" ] || { echo "run-macos: OS27=1: no layer $OVL_LAYER (OVL_LAYER)"; exit 1; }
-	for b in ${OS27_LAYERS-desk27 cx27e cx27d cx27 full27}; do
+	for b in ${OS27_LAYERS-data27 sec27 lang27 desk27 cx27e cx27d cx27 full27}; do
 		case "$b" in */*) ;; *) b=$M/layer/$b ;; esac
 		bp=$(realpath -e "$b") && [ -d "$bp" ] || { echo "run-macos: OS27_LAYERS: no folder $b"; exit 1; }
 		case "$bp" in *[:,[:space:]]*) echo "run-macos: OS27_LAYERS: $bp: no colon, comma or space"; exit 1 ;; "$K"/*) ;;

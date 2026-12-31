@@ -58,7 +58,7 @@ for m, layer in (("macos26", "xnu-um-A"), ("macos27", "own-A")):
 OWN = "macos27/layer/own-A/"
 put(OWN + "usr/libexec/xnu-um/a64run")
 put(OWN + "usr/appleinternal/sbin/launchd.um")
-LAYERS = ("desk27", "cx27e", "cx27d", "cx27", "full27")
+LAYERS = ("data27", "sec27", "lang27", "desk27", "cx27e", "cx27d", "cx27", "full27")
 for d in LAYERS + ("other",):
     os.makedirs(os.path.join(K, "macos27/layer", d))
 SCRIPT = os.path.join(T, "tools/run-macos.sh")
@@ -104,6 +104,8 @@ else:
     rc, msg, a = run(OS27="1")
     cmd = a[-1] if a else ""
     check("text: starts", rc == 0 and a, msg[-600:])
+    with open(os.path.join(HERE, "mklayer27.py")) as f:
+        check("mklayer27.py names the same layers", 'LAYERS = "%s"\n' % " ".join(LAYERS) in f.read())
     check("text: layers", stack in a, a)
     check("text: no network", "--network=none" in a and "--network=bridge" not in a, a)
     check("text: work folder read-only", K + ":/k:ro" in a and K + ":/k" not in a, a)
