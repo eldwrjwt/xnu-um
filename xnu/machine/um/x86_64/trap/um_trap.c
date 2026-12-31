@@ -1083,8 +1083,8 @@ kb_ran:
 				if (__improbable(um_hosted_on)) {
 					/* private memory that Linux comes to own on the first touch (um_ho_adopt_map.h). May sleep */
 					(void)um_irq_set_enabled(true);
-					if (um_hosted_touch(th->map, fva, VM_PROT_READ | (facc & (UM_PROT_WRITE | UM_PROT_EXEC))) != 0) {
-						continue;       /* 1: touch it again; 2: the thread is being ended, as stock's KERN_ABORTED */
+					if (um_hosted_touch(th->map, fva, VM_PROT_READ | (facc & (UM_PROT_WRITE | UM_PROT_EXEC)))) {
+						continue;       /* touch it again */
 					}
 					(void)um_irq_set_enabled(false);
 				}

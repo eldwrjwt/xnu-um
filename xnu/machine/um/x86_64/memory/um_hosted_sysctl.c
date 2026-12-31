@@ -11,8 +11,6 @@
 
 #if XNU_UM_TESTS
 int um_hosted_report(char *buf, size_t len);
-int um_hosted_waits_report(char *buf, size_t len);
-int um_nb_reserve_report(char *buf, size_t len);
 int um_hosted_cb_report(char *buf, size_t len);
 int um_hosted_m1_report(char *buf, size_t len);
 int um_hosted_zero_report(char *buf, size_t len);
@@ -39,10 +37,6 @@ um_sysctl_hosted SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, hosted, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     (void *)um_hosted_report, 0, um_sysctl_hosted, "A", "host-owned private memory: objects, bytes charged, conversions by caller");
-SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_waits, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
-    (void *)um_hosted_waits_report, 0, um_sysctl_hosted, "A", "waits for the balloon by cause, the eight longest");
-SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_reserve, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
-    (void *)um_nb_reserve_report, 0, um_sysctl_hosted, "A", "counted pages the balloon keeps for the next process, and why it gave them up");
 SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_cb, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     (void *)um_hosted_cb_report, 0, um_sysctl_hosted, "A", "the last footprint callbacks: process, critical or warning, ledger balance, time");
 SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_m1, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,

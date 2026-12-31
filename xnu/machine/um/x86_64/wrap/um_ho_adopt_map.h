@@ -145,32 +145,26 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 		goto unlock;
 	}
 	memcpy(had, open, sizeof(had));
-	const uint64_t most = want != ~0ull ? um_ho_opening() : 0;
+	const uint64_t most = want != ~0ull ? UM_HO_OPENING : 0;
 	bool near = false, in = false;          /* the page of the fault: must it be there at the end, is it */
 	uint64_t opened = 0;                    /* bytes given that nobody has touched */
-	uint64_t bs = 0, be = 0, less = 0;      /* the first block, offsets, when nothing of its step is XNU's: open still says what is there */
+	uint64_t bs = 0, be = 0, less = 0;      /* near a limit: the only part of its step that is opened, offsets */
 	/* what the program cannot write and what is not there is not charged: Linux shows its zero page (UMNR_ZERO) */
-	const bool ro = um_hosted_exact != 0 && (e->protection & VM_PROT_WRITE) == 0;
-	const uint8_t g0 = want != ~0ull && !ro ? um_ho_grow0() : 0;
+	const bool ro = (e->protection & VM_PROT_WRITE) == 0;
 	if (want != ~0ull) {
 		const uint64_t k = (want - start) >> sh;
-		if (g0 != 0 && (open[k / 64] & (1ull << (k & 63))) == 0) {
-			bs = (want - start) >> g0 << g0;
-			be = MIN(bs + (1ull << g0), size);
-			less = MIN(1ull << sh, size - (k << sh)) - (be - bs);
-		}
 		if (!ro && (open[k / 64] & (1ull << (k & 63))) != 0) {
 			struct um_ho_need n1 = { .last = true };        /* XNU's pages of the step decide its size; only: must the page of the fault be there? */
 			(void)um_ho_ask(PAGE_SIZE, &n1, &near);
 		} else if (!ro) {
-			const uint64_t len = be != 0 ? be - bs : MIN(1ull << sh, size - (k << sh)), q = um_ho_ask(len, need, &near);
+			const uint64_t len = MIN(1ull << sh, size - (k << sh)), q = um_ho_ask(len, need, &near);
 			if (q == 0) {
 				goto unlock;
 			}
 			if (q < len) {          /* only the page of the fault; the rest of the step is a hole */
 				bs = want - start;
 				be = bs + q;
-				less = MIN(1ull << sh, size - (k << sh)) - q;
+				less = len - q;
 			}
 		}
 		open[k / 64] |= 1ull << (k & 63);
@@ -183,7 +177,10 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 			while (b < lim && (had[b / 64] & (1ull << (b & 63))) == 0) {
 				b++;
 			}
-			if (b - a > 1 && um_ho_opening_ok(MIN(b << sh, size) - (a << sh))) {
+			struct um_ho_need n1 = { .last = true };
+			const uint64_t all = MIN(b << sh, size) - (a << sh);
+			bool n2 = false;
+			if (b - a > 1 && um_ho_ask(all, &n1, &n2) == all && !n2) {
 				for (uint64_t i = a; i < b; i++) {
 					open[i / 64] |= 1ull << (i & 63);
 				}
@@ -210,7 +207,7 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 		os_atomic_add(&um_ha_n[UM_HA_N_ZKIB], less >> 10, relaxed);
 	}
 	struct um_nobj *const h = um_ho_make(map0, start, size, VME_ALIAS(e), open, sh, less,
-	    e->needs_copy ? VM_OBJECT_NULL : top, &fresh, need);
+	    e->needs_copy ? VM_OBJECT_NULL : top, &fresh);
 	if (h == NULL) {
 		goto unlock;
 	}
@@ -261,7 +258,7 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 		um_ho_unmake(h, fresh);         /* the old object has it all, and the next fault maps it again */
 		goto unlock;
 	}
-	um_ho_given(h, be != 0 ? g0 : 0);
+	um_ho_given(h);
 	VME_OBJECT_SET(e, fresh, false, 0);
 	VME_OFFSET_SET(e, 0);
 	const bool was_cow = e->needs_copy;
@@ -299,7 +296,7 @@ out:
 	return done;
 }
 
-int
+bool
 um_hosted_touch(vm_map_t map, uint64_t va, vm_prot_t prot)
 {
 	struct um_ho_need need = { 0 };
@@ -307,7 +304,7 @@ um_hosted_touch(vm_map_t map, uint64_t va, vm_prot_t prot)
 	uint64_t s, t;
 	bool nat;
 
-	if (__probable(um_hosted_all == 0) || !um_hosted_on || (prot & VM_PROT_ALLEXEC) != 0 || map == VM_MAP_NULL || map != current_map() ||
+	if (__probable(!um_hosted_on) || (prot & VM_PROT_ALLEXEC) != 0 || map == VM_MAP_NULL || map != current_map() ||
 	    !um_ho_can_adopt(map)) {
 		return false;
 	}
@@ -332,24 +329,15 @@ again:
 	if (nat && um_pmap_hosted_there(vm_map_pmap(map), va, prot)) {
 		return true;                    /* touch it again */
 	}
-	need.why = UM_HO_NEED_NONE;
+	need.fold = false;
 	if (um_ha_adopt(map, s, t, va, prot, &need)) {
 		return true;
 	}
 	/* no lock is held here */
-	if (need.why == UM_HO_NEED_FOLD && folds < 3) {
+	if (need.fold && folds < 3) {
 		need.last = ++folds >= 2;
 		um_ho_slim(map);
 		goto again;
-	}
-	if (need.why == UM_HO_NEED_ROOM) {
-		const int w = um_ho_wait(need.size, need.cause);
-		if (w < 0) {
-			return 2;
-		}
-		if (w > 0) {
-			goto again;
-		}
 	}
 	um_ho_due_again(vm_map_pmap(map));      /* stock brings a page in now: the sweep tries again */
 	return false;
@@ -402,7 +390,7 @@ um_ha_sweep(vm_map_t map)
 void
 um_hosted_sweep(vm_map_t map)
 {
-	if (um_hosted_all != 0 && map == current_map() && um_ho_due(map)) {
+	if (map == current_map() && um_ho_due(map)) {
 		if (um_ho_can_adopt(map) && !vm_map_is_sealed(map)) {
 			um_ha_sweep(map);
 		}
@@ -413,7 +401,7 @@ um_hosted_sweep(vm_map_t map)
 void
 um_hosted_sweep_now(vm_map_t map)
 {
-	if (um_hosted_all != 0 && map == current_map() && um_ho_can_adopt(map) && !vm_map_is_sealed(map)) {
+	if (map == current_map() && um_ho_can_adopt(map) && !vm_map_is_sealed(map)) {
 		um_ha_sweep(map);
 	}
 }

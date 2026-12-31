@@ -668,10 +668,6 @@ um_hand_after_fault(vm_map_t map, uint64_t va)
 		return;
 	}
 	va = trunc_page_64(va);
-	if (!um_hosted_room(PAGE_SIZE)) {
-		ST(6);                          /* stays with XNU; the next write fault of another page asks again */
-		return;
-	}
 	/* room for the range first, while this thread holds nothing and may wait (the growth under the locks may not, and fails
 	   once the array is above the small sizes) */
 	if (!um_pmap_hand_room(vm_map_pmap(map))) {

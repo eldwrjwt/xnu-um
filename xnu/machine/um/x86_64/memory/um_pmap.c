@@ -4120,7 +4120,7 @@ um_pmap_hosted_give(pmap_t pmap, uint64_t va, uint64_t size, uint64_t cookie, vm
 	const uint32_t hw = um_vmprot_to_ump(prot) & (UMP_R | UMP_W);
 	uint64_t st[UMNR_ST] = { 0 };
 	const uint32_t np = (uint32_t)(size >> PAGE_SHIFT);
-	const bool ro = (hw & UMP_W) == 0 && um_hosted_exact != 0;
+	const bool ro = (hw & UMP_W) == 0;
 	uint32_t runs = 1;
 
 	for (uint32_t i = 1; i < np && ro; i++) {

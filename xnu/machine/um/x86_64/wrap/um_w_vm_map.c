@@ -197,11 +197,7 @@ um_hofk_unprepared(vm_map_entry_t e)      /* the preflight: pass 1 has no use fo
 #include "um_fs.h"
 #define vm_object_copy_strategically(o, ...) \
 	((void)(__improbable(um_fs_on) ? um_fs_object_off(o, UM_FW_COPY) : (void)0), vm_object_copy_strategically(o, __VA_ARGS__))
-/* one reader: vm_map_preflight_global_wire_space, whose size is in scope (um_native.c um_nb_wire_count) */
-extern unsigned int um_nb_wire_count(uint64_t size);
-#define vm_page_wire_count um_nb_wire_count(size)
 #include "src/osfmk/vm/vm_map.c"
-#undef vm_page_wire_count
 #undef vm_object_copy_strategically
 #undef um_pmap_prepare
 #undef vm_object_deactivate_pages

@@ -7,7 +7,7 @@
 extern uint32_t um_hosted_bytes;           /* 1: no conversion where stock copies bytes or only looks at the object */
 extern uint64_t um_hosted_bytes_n[3];      /* calls that went without: copyin, overwrite, purgable_control */
 enum { UM_HO_FORK, UM_HO_COPYIN, UM_HO_REMAP, UM_HO_EXTRACT, UM_HO_WIRE, UM_HO_PROTECT, UM_HO_INHERIT, UM_HO_PURGE, UM_HO_ADVICE,
-       UM_HO_OVERWRITE, UM_HO_MOVE, UM_HO_UPL, UM_HO_FAULT, UM_HO_SHARED, UM_HO_LIMIT, UM_HO_NWHY };
+       UM_HO_OVERWRITE, UM_HO_MOVE, UM_HO_UPL, UM_HO_FAULT, UM_HO_SHARED, UM_HO_NWHY };
 extern bool um_hosted_on;
 extern uint32_t um_hosted_arg;          /* asked for at boot (um_hosted=1); um_hosted_on says whether it is on */
 /* the host calls of this mode (um_pmap.c), set by um_hosted_enable; NULL: not there. take and self: both or none */
@@ -67,7 +67,7 @@ extern struct um_fp_ev { int pid; char what; int64_t bytes, limit; uint64_t ns; 
 extern uint32_t um_fp_ev_n;
 extern uint64_t um_fp_cb[4];                    /* um_w_task.c */
 void um_ledger_max_set(ledger_t l, ledger_entry_id_t entry, bool interval, ledger_amount_t v);
-bool um_hosted_ast(void);
+void um_hosted_ast(void);
 struct um_nobj *um_hosted_pmap_owed(pmap_t pmap);      /* um_nreg_lock held: the pmap goes. Then without the lock: */
 void um_hosted_owed_free(struct um_nobj *h);
 bool um_hosted_fatal_limit(void *proc);         /* um_hosted_bsd.c: is one of them fatal? */
@@ -94,7 +94,6 @@ int64_t um_pmap_hosted_anon(pmap_t pmap);
 bool um_hosted_advice_ok(vm_map_t map);        /* free and reuse advice for this map needs no conversion */
 void um_hosted_free(vm_object_t object, uint64_t start, uint64_t size, bool reusable);
 int um_pmap_hosted_present(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t *sum, bool unshared, uint64_t base, uint64_t *bits);
-bool um_hosted_room(uint64_t size);             /* no locks: the VM's total allows size more */
 bool um_hosted_exceeded(bool critical);         /* critical: the limit, else its warning level. A limit's callback for the calling task: is it true? */
 void um_task_check_ledger(task_t task);          /* um_w_task.c: its threads run ledger_ast on their way to user mode */
 uint32_t um_pmap_hosted_list(pmap_t pmap, uint64_t (*r)[4], uint32_t max);
@@ -110,7 +109,6 @@ struct um_hofk_e {                        /* an entry that shows a host-owned ob
 	bool        copy, seen;         /* the child gets it; the loop met it, unchanged */
 };
 struct um_hofk_o {                        /* a record */
-	uint8_t         grow;
 	const void *object;
 	uint64_t    va, size, pa, bytes, seen[4];       /* bytes: of its pieces that the child gets */
 	uint32_t    n;                  /* entries */

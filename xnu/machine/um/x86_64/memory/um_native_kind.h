@@ -52,7 +52,6 @@ struct um_nobj {
 	/* hosted, adopted (um_ho_adopt.h): opened in steps of 1 << sh bytes, 0: whole from the start. seen: steps that are host memory, or were, or that
 	   stock put a page in; a step that is not has never been touched. Object locked exclusive */
 	uint8_t         sh;
-	uint8_t         grow;           /* log2 of the block the next first touch opens (um_hosted_grow_kb), 0: not set. Object locked exclusive */
 	uint64_t        seen[4];
 	uint64_t        fresh;          /* hosted: bytes opened or given up since the last fold, so maybe never touched (um_nreg_lock) */
 	uint32_t        fpass;          /* hosted: the last fold that looked at it (um_nreg_lock) */
