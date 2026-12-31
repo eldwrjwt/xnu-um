@@ -769,15 +769,15 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, schedlat, CTLTYPE_STRING | CTLFLAG_RD | CTLFL
 #endif /* DEVELOPMENT || DEBUG */
 
 /* pages marked in error that a write request met (vm_object_upl_request, vm_pageout.c) */
-extern uint64_t vm_um_upl_err[7];
+extern uint64_t vm_um_upl_err[6];
 
 static int
 um_sysctl_upl_err SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
 	char buf[256];
-	size_t n = (size_t)scnprintf(buf, sizeof(buf), "freed:%llu kept: internal:%llu wired:%llu dirty:%llu laundry:%llu other:%llu off:%llu",
-	    vm_um_upl_err[0], vm_um_upl_err[1], vm_um_upl_err[2], vm_um_upl_err[3], vm_um_upl_err[4], vm_um_upl_err[5], vm_um_upl_err[6]);
+	size_t n = (size_t)scnprintf(buf, sizeof(buf), "freed:%llu kept: internal:%llu wired:%llu dirty:%llu laundry:%llu other:%llu",
+	    vm_um_upl_err[0], vm_um_upl_err[1], vm_um_upl_err[2], vm_um_upl_err[3], vm_um_upl_err[4], vm_um_upl_err[5]);
 
 	return SYSCTL_OUT(req, buf, n + 1);
 }
