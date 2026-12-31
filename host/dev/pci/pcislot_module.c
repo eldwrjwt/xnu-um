@@ -6,7 +6,9 @@
  *   --pci-slot dev=<device executable>[,arg=<one argument>][,mem32=<base>][,pref=<base>][,limit_ms=<ms>][,msi_trace=<n>]
  *              [,gpu=1[,render=/dev/dri/renderD<N>]][,proto=vfio-user[,start_ms=<ms>]]
  *
- * The device program is not part of xnu-um: the user names it with dev=, there is no default.
+ * The device program is not part of xnu-um: the user names it with dev=, there is no default. A key not in this
+ * list, or an item that is not key=value, is refused with one line (slot stays empty): a typing error must not
+ * start a device with other settings than asked.
  *
  * proto=vfio-user (umpci_vfu.c): the device speaks vfio-user (public spec) on its fd 4, a SOCK_STREAM socketpair end;
  * the slot reads its config space, regions and interrupts and shows the kernel the same info as for our own first
@@ -173,6 +175,36 @@ static int parse_base(const char *o, const char *key, uint64_t len, uint64_t *v)
 	return 0;
 }
 
+/* every item of the option is key=value with a key named in the head comment, else one line and 0 */
+static int pcislot_keys_ok(const char *o)
+{
+	static const char *const known[] = { "dev", "arg", "mem32", "pref", "limit_ms", "msi_trace", "gpu", "render",
+		"proto", "start_ms" };
+	const size_t nk = sizeof(known) / sizeof(known[0]);
+
+	for (;;) {
+		const char *e = strchr(o, ',');
+		const size_t l = e ? (size_t)(e - o) : strlen(o);
+		const char *q = memchr(o, '=', l);
+		size_t i = 0;
+
+		if (q == NULL) {
+			um_log("pci-slot: \"%.*s\" refused (not key=value): slot stays empty", (int)l, o);
+			return 0;
+		}
+		while (i < nk && !((size_t)(q - o) == strlen(known[i]) && strncmp(o, known[i], (size_t)(q - o)) == 0))
+			i++;
+		if (i == nk) {
+			um_log("pci-slot: unknown key \"%.*s\" refused (known: dev arg mem32 pref limit_ms msi_trace gpu render "
+			    "proto start_ms): slot stays empty", (int)(q - o), o);
+			return 0;
+		}
+		if (e == NULL)
+			return 1;
+		o = e + 1;
+	}
+}
+
 static void pcislot_install(struct um_hostops *ops)
 {
 	const char *o = um_opt_get("pci-slot", 0);
@@ -185,6 +217,8 @@ static void pcislot_install(struct um_hostops *ops)
 	um_log("pci-slot: refused: no PCI slot on arm64 (its kernel has none): slot stays empty");
 	return;
 #endif
+	if (!pcislot_keys_ok(o))
+		return;
 	if (!um_opt_kv(o, "dev", dev, sizeof(dev)) || dev[0] != '/') {
 		um_log("pci-slot: needs dev=<absolute path>: slot stays empty");
 		return;
