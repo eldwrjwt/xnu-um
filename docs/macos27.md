@@ -68,6 +68,7 @@ program turns core dumps off and has a64run fill the arm64 region, then it becom
 | `um_a64hw` | as `um_os27` | the machine names itself as a macOS virtual machine on Apple silicon |
 | `um_sandbox_answers` | 0 | test machines only: further answers of the Sandbox stand-in, see [Stand-ins](#stand-ins). Needs `um_os27=1`. |
 | `um_quarantine_none` | 0 | test machines only: further answers of the quarantine stand-in |
+| `um_amfi_met` | 0 | test machines only: one answer in place of the AMFI kext. Needs `um_os27=1`. |
 | `um_iomfb` | 0 | UMIOMFB offers its display, see [iomfb.md](iomfb.md) |
 | `um_pcislot` | 0 | the kernel's part of the PCI slot, see [pci-slot.md](pci-slot.md) |
 | `um_dtdisp` | 0 | a display node in the device tree, which the framebuffer library of macOS 27 counts |
@@ -100,7 +101,7 @@ writes the result word) and pretends success for "set profile" (0), "init" (1), 
 (0x16). The quarantine stand-in (`um_quarantine_stub=1`) pretends success for "apply to process" (0x57). Every other
 call gets "no such policy". The log names each new pair of program and call.
 
-Two switches add answers for test machines of macOS 27. Both are off by default, and neither belongs in a release:
+Three switches add answers for test machines of macOS 27. All are off by default, and none belongs in a release:
 
 - `um_sandbox_answers=1` stores and compares the storage class of a folder (0x105, 0x108), issues, consumes and releases
   sandbox extensions (0x5, 0x6, 0x7), and allows writing to a file that is open already (0xc). Without it dirhelper cannot
@@ -110,6 +111,8 @@ Two switches add answers for test machines of macOS 27. Both are off by default,
   says so. Programs of the app sandbox end without that answer. They run without any limit then.
 - `um_quarantine_none=1` says that a process has no quarantine data (0x54) and accepts the name of a responsible process
   (0xb5) without recording it. Without it xpcproxy cannot start some XPC services.
+- `um_amfi_met=1` answers "met" when a program asks AMFI whether another process meets a code requirement (0x66).
+  Nothing is checked. Without it libxpc ends the asking service, analyticsd among them.
 
 Call 0x4 of the Sandbox kext stays unanswered in every case. Many services make it and go on after the error.
 

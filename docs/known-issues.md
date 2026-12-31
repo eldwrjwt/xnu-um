@@ -48,6 +48,8 @@ with no time limit, and the guest hangs. There is no way around it: run only dev
 ### Policy inside the guest
 
 - With `KC=0` Apple's AMFI and Sandbox kexts are not loaded. Our stand-ins for them allow nearly everything.
+- With `um_amfi_met=1` (off by default, macOS 27 test machines only) a service cannot tell a genuine XPC peer from any
+  other program: every process counts as meeting every code requirement.
 - System Integrity Protection is off in the guest (`um_csr=0x6f`).
 - The `AUTOLOGIN=1` layer has a user with an empty password.
 
