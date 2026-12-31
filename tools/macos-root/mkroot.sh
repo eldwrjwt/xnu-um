@@ -396,6 +396,8 @@ EOF2
 	# boots for every request, see the correction in autologin.py iconseed, 28 Dec) and the user's index (keyed to ProductBuildVersion + language) and Dock icon
 	# cache (after AL_SEED_BOOTS, below, plus the LaunchServices csstores); webkitseed copies the caches, the ones the boot lacks from AL_WEBKIT_FROM ("/m/ovl/RUN/upper,...": the GPU
 	# process is often killed before it writes its cache; the files hold no per-boot state). Disk only (~7 MB icons)
+	# The seed boots and their limits (AL_SEED_TMO 2700 s, AL_SEED2_TMO 3000 s) were set on the GPU path (isa drew
+	# the icons in 0:39 CPU with it, 42:35 without): not tried since that path was removed (29 Dec)
 	if [ "${AL_WEBKIT_SEED:-1}" = 1 ] || [ "${AL_ICON_SEED:-1}" = 1 ]; then
 		local ws=$M/build/$v.seed.cmd
 		{
