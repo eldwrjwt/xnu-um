@@ -1127,7 +1127,7 @@ um_dax_detach_locked(um_dax_pager_t p)
  * level: when a live pager of another vnode already holds this exact extent (same host file, same content), use
  * that pager if it carries the signature (or neither vnode does). The validation itself is unchanged. Counted in
  * machdep.um.dax_alias (shared) / dax_alias_own (kept apart: only the new vnode is signed); the first reports
- * print the new vnode's path and the process. Boot-arg um_dax_alias=0 turns the sharing off (reports stay).
+ * print the new vnode's path and the process.
  */
 #ifndef MAXPATHLEN
 #define MAXPATHLEN 1024         /* sys/param.h (not on the osfmk include path) */
@@ -1137,7 +1137,6 @@ um_dax_detach_locked(um_dax_pager_t p)
 #endif
 uint64_t um_dax_st_alias, um_dax_st_alias_own;
 static uint32_t um_dax_alias_reports, um_dax_sr_unsigned_reports;
-static TUNABLE(bool, um_dax_alias, "um_dax_alias", true);
 extern int vn_getpath(struct vnode *vp, char *pathbuf, int *len);
 extern void proc_selfname(char *buf, int size);
 
@@ -1161,10 +1160,10 @@ um_dax_alias_find(struct vnode *vp, uint64_t pa, uint64_t size)
 	if (a != NULL) {
 		avp = a->vp;
 		ablobs = a->had_blobs;
-		share = um_dax_alias && (ablobs || !vp_blobs);
+		share = ablobs || !vp_blobs;
 		if (share) {
 			um_dax_pager_reference((memory_object_t)a);
-		} else if (um_dax_alias && vp_blobs && !ablobs) {
+		} else {
 			/* the older pager is the unsigned one: take it out of the registry (its mappings keep it), so the
 			   next use of its vnode finds this signed pager as the alias */
 			um_dax_ev(a, "detach_alias", size, 0);
