@@ -20,7 +20,6 @@ W = {
     'machine_check': ('osfmk/i386/machine_check.c', 'osfmk'),
     'pal_routines': ('osfmk/i386/pal_routines.c', 'osfmk'),
     'kpc_x86': ('osfmk/x86_64/kpc_x86.c', 'osfmk'),
-    'vm_map': ('osfmk/vm/vm_map.c', 'osfmk'),
     'bsd_kern': ('osfmk/kern/bsd_kern.c', 'osfmk'),
     'prng_random': ('osfmk/prng/prng_random.c', 'osfmk'),
     'pe_kprintf': ('pexpert/i386/pe_kprintf.c', 'pexpert'),
