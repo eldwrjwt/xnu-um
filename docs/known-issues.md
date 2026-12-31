@@ -51,6 +51,7 @@ without them it can write as well. See [architecture.md](architecture.md#isolati
 | **A virtual CPU does nothing.** In a few boots one virtual CPU is hardly used from the start. The cause is not known. | The guest runs, but slower. | `host/tests/vcpuexit.py LOG` finds such boots. Boot again. |
 | **"Library missing".** A program that needs its own copy of the shared library region, for example after `chroot`, cannot get it. | The program stops. | None. See [hostfs.md](hostfs.md#limits). |
 | **Very many mappings of one page.** The kernel holds its page table lock while it visits all of them. | Around a million mappings can bring the watchdog's report of a hold over 20 seconds (estimate). | None. |
+| **A host timer during a stackshot.** With native threads (`um_shape_b`, fast mode) a stackshot or the debugger waits for threads in kernel code, but not for a host timer that enters the kernel on such a thread's slot. Found by reading. | The stackshot can show a moving thread. | None. |
 
 ## Files
 

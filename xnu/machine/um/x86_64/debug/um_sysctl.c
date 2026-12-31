@@ -740,6 +740,22 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_race_repl, CTLFLAG_RD | CTLFLAG_LOCKED, &
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_freed, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_freed, "DAX pagers freed, extent given back (dax_pagers - dax_freed = live)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_map_novref, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_map_novref, "first DAX mappings without the vnode usecount (vnode going away)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relmapped, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_relmapped, "pages still mapped when their extent went back to the host");
+extern uint32_t um_ip_on, um_ip_ring, um_kb_places(void);
+SYSCTL_UINT(_machdep_um, OID_AUTO, ip_on, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ip_on, 0, "in-process mode is on");
+SYSCTL_UINT(_machdep_um, OID_AUTO, ip_ring, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ip_ring, 0,
+    "address spaces of the ring engine made while the in-process mode was on");
+static int
+um_sysctl_kb_places SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	uint32_t n = um_kb_places();
+	return SYSCTL_OUT(req, &n, sizeof(n));
+}
+SYSCTL_PROC(_machdep_um, OID_AUTO, kb_places, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, um_sysctl_kb_places, "IU",
+    "places that threads of in-process programs hold now");
+extern uint64_t um_hf_st[4];            /* um_heapf.c */
+SYSCTL_OPAQUE(_machdep_um, OID_AUTO, heapf, CTLFLAG_RD | CTLFLAG_LOCKED, um_hf_st, sizeof(um_hf_st), "Q",
+    "heap file: pages in, pages out, frames emptied, calls for that");
 extern uint64_t um_daxrel_st;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relheld, CTLFLAG_RD | CTLFLAG_LOCKED, &um_daxrel_st, "extent releases whose scan ended with the pmap lock held");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relbusy, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_relbusy, "pv chunks kept at release: a mapping still in them");

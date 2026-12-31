@@ -75,6 +75,8 @@
 #include "um_private.h"
 #include "um_pmap_core.h"
 #include "um_pmap_x86.h"
+#include "um_kb.h"
+#include "um_heapf.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -162,6 +164,9 @@ struct um_pmap_ext {
 	um_as_t               as;
 	um_as_t               as_pre;              /* made by um_pmap_prepare (fork, exec); installed on first activation */
 	bool                  as_dead;             /* first-run as_create failed: this task is killed, no retry */
+	bool                  ip;                  /* in-process mode: as is a guest process with the kernel mapped */
+	bool                  pre_ip;              /* as_pre is one (written before as_pre) */
+	bool                  ip_no;               /* the program began on the ring and stays there */
 	struct umq            q;
 	uint32_t              nnest, nestcap;      /* nestcap 0: nest == nest_inline, capacity UM_NEST_INLINE */
 	struct umnest_range  *nest;                /* as grand: subord = struct um_pmap_ext * */
@@ -707,7 +712,7 @@ um_pa_is_mirrorable(uint64_t pa)
 {
 	return um_pa_is_ram(pa) || (pa - um_dax_base < um_dax_size) || (pa - um_slide_base < um_slide_size) ||
 	       (um_gpumem_size != 0 && pa - um_gpumem_base < um_gpumem_size + UM_GPU_HOST_MAX) ||
-	       (pa - um_nat_base < um_nat_size);
+	       (pa - um_nat_base < um_nat_size) || um_hf_is_pa(pa);
 }
 
 static inline uint32_t
@@ -1953,6 +1958,27 @@ um_pmap_kslot_peek(uint64_t va)
 	return s != NULL ? (uint64_t)*s : 0;
 }
 
+/* heap file: the host mapping of va was replaced by the file; the table follows */
+uint64_t
+um_pmap_hf_switch(uint64_t va, uint64_t pa)
+{
+	uint64_t old = 0;
+
+	UM_LOCK();
+	umpt_entry_t *s = umpt_slot(&um_kernel_ext.pt, va, false);
+	if (s != NULL && (*s & UMPT_VALID)) {
+		old = umpt_pa(*s);
+		struct umpv_head *h = um_pvhead((ppnum_t)atop_64(old));
+		struct umpv_entry *pv = h != NULL ? umpv_remove(h, &um_kernel_ext, va) : NULL;
+		if (pv != NULL) {
+			um_pv_free(pv);
+		}
+		*s = (*s & ~(umpt_entry_t)UMPT_PA_MASK & ~(umpt_entry_t)UMPT_LAZY) | pa;
+	}
+	UM_UNLOCK();
+	return old;
+}
+
 struct um_kunmap_run;
 static void um_krun_flush(struct um_kunmap_run *r);
 
@@ -2048,7 +2074,8 @@ static inline bool
 um_in_physmap(uint64_t va)
 {
 	uint64_t pm = (uint64_t)(uintptr_t)um_bi.physmap;
-	return va >= pm && um_pa_is_mirrorable(um_bi.phys_base + (va - pm));
+	uint64_t pa = um_bi.phys_base + (va - pm);
+	return va >= pm && um_pa_is_mirrorable(pa) && !um_hf_is_pa(pa);        /* the heap file's window has no alias there */
 }
 
 /* lock-free translation (tables are never freed while the pmap lives) */
@@ -2104,6 +2131,12 @@ um_krun_flush(struct um_kunmap_run *r)
 				    r->end - r->va, (long long)n);
 			}
 			um_klz_st[UM_KLZ_ZAP] += atop_64(r->end - r->va);
+		} else if (__improbable(um_ip_unmap_lazy != NULL)) {
+			/* runs come from pmap_remove only: the owner gave the addresses up. Other processes drop their mapping later,
+			   at the latest before the addresses are mapped again (um_ip_map_wait) */
+			if (um_ip_unmap_lazy((void *)(uintptr_t)r->va, r->end - r->va) < 0) {
+				panic("xnu-um pmap: ip_kmem_unmap_lazy(va 0x%llx, size 0x%llx) failed", r->va, r->end - r->va);
+			}
 		} else {
 			um_kernel_host_unmap(r->va, r->end - r->va);
 		}
@@ -3038,6 +3071,7 @@ um_pmap_census(struct pmap *pmap, uint64_t h[2][UM_CENSUS_B][2])
 }
 
 static uint32_t um_pmap_as_fails;
+uint32_t um_ip_ring;
 
 static void
 um_pmap_as_failed(struct pmap *pmap, int64_t r, const char *when)
@@ -3054,6 +3088,8 @@ um_pmap_as_failed(struct pmap *pmap, int64_t r, const char *when)
  * made here, where a failure (host out of fds or memory) is an ordinary resource shortage for the caller: fork fails
  * with EAGAIN, exec and posix_spawn fail. um_pmap_as installs it on first activation as before (replay from the radix
  * table). Other user pmaps stay lazy: posix_spawn's empty task map never runs, nested pmaps never get an AS.
+ * In-process mode, um_kb_user=* and a place free: the guest process is made here, and the first run installs the same
+ * one. With a name list the new program's name is not known yet: a ring AS, which um_pmap_inproc replaces later.
  */
 int
 um_pmap_prepare(struct pmap *pmap)
@@ -3069,13 +3105,37 @@ um_pmap_prepare(struct pmap *pmap)
 	if (x->as_valid || __atomic_load_n(&x->as_pre, __ATOMIC_ACQUIRE) != 0) {
 		return KERN_SUCCESS;
 	}
-	r = um_ops->as_create(&as);
+	bool ip = __improbable(um_kb_ip_create != NULL) && um_kb_user_all() && um_kb_ip_spare() &&
+	    um_kb_ip_create(&as) >= 0 && as != 0;
+	r = ip ? 0 : um_ops->as_create(&as);
 	if (r < 0 || as == 0) {
 		um_pmap_as_failed(pmap, r, "fork/exec");
 		return KERN_RESOURCE_SHORTAGE;
 	}
+	if (__improbable(um_ip_on)) {
+		x->pre_ip = ip;
+		os_atomic_add(&um_ip_ring, !ip, relaxed);
+	}
 	__atomic_store_n(&x->as_pre, as, __ATOMIC_RELEASE);
 	return KERN_SUCCESS;
+}
+
+/* prepared as a guest process and not run yet, but the first run got no place (or is not wanted): a ring AS then */
+static void
+um_pmap_pre_drop(struct um_pmap_ext *x)
+{
+	um_as_t p = 0;
+
+	UM_LOCK();
+	if (!x->as_valid && x->pre_ip) {
+		p = x->as_pre;
+		x->as_pre = 0;
+		x->pre_ip = false;
+	}
+	UM_UNLOCK();
+	if (p != 0 && __improbable(um_ops->as_destroy(p) == -UM_EINVAL)) {
+		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)p);
+	}
 }
 
 um_as_t
@@ -3083,22 +3143,44 @@ um_pmap_as(struct pmap *pmap)
 {
 	struct um_pmap_ext *x;
 	um_as_t as = 0, spare = 0;
-	bool lost = false;
+	bool lost = false, ip = false, pre;
 
 	if (pmap == PMAP_NULL || pmap == kernel_pmap) {
 		return 0;
 	}
 	x = um_ext(pmap);
+again:
 	if (x->as_valid) {
 		return x->as;
 	}
-	if (__atomic_load_n(&x->as_pre, __ATOMIC_ACQUIRE) == 0) {
+	pre = __atomic_load_n(&x->as_pre, __ATOMIC_ACQUIRE) != 0;
+	if (__improbable(um_kb_ip_create != NULL)) {
+		const bool self = current_map() != NULL && vm_map_pmap(current_map()) == pmap;
+		if (pre && x->pre_ip) {
+			/* only a half can run the threads of a guest process: install it for a wanted thread that has a place */
+			if (!self) {
+				return 0;       /* no caller today: all run on a thread of pmap. The prepared process stays */
+			}
+			if (um_kb_user_want(current_thread()) && um_kb_ip_room()) {
+				ip = true;
+			} else {
+				um_pmap_pre_drop(x);
+				pre = false;    /* and no um_kb_ip_create: it was just refused */
+			}
+		} else if (!pre && self && um_kb_user_want(current_thread()) && um_kb_ip_room()) {
+			ip = um_kb_ip_create(&as) >= 0 && as != 0;
+		}
+	}
+	if (!pre && !ip) {
 		int64_t r;
 
 		if (x->as_dead) {
 			return 0;
 		}
 		r = um_ops->as_create(&as);
+		if (__improbable(um_ip_on)) {
+			os_atomic_inc(&um_ip_ring, relaxed);
+		}
 		if (r < 0 || as == 0) {
 			/*
 			 * No clean error at this point: um_trap_setup finds no AS and kills this task alone. Another thread of the
@@ -3125,11 +3207,27 @@ um_pmap_as(struct pmap *pmap)
 		lost = true;
 	} else {
 		if (x->as_pre != 0) {
+			if (__improbable(x->pre_ip && !ip)) {
+				/* read as a ring AS (or none) above: only a thread with a place may install it */
+				UM_UNLOCK();
+				if (as != 0) {
+					(void)um_ops->as_destroy(as);
+					as = 0;
+				}
+				goto again;
+			}
 			spare = as;
 			as = x->as_pre;
 			x->as_pre = 0;
+			ip = x->pre_ip;
+			x->pre_ip = false;
+		} else if (__improbable(as == 0)) {
+			UM_UNLOCK();    /* another thread of the task dropped the prepared one (um_pmap_pre_drop) */
+			ip = false;
+			goto again;
 		}
 		x->as = as;
+		x->ip = ip;
 		x->as_valid = true;
 		umq_reset(&x->q);
 		um_replay_locked(x);
@@ -3143,6 +3241,74 @@ um_pmap_as(struct pmap *pmap)
 		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)spare);
 	}
 	return x->as;
+}
+
+um_as_t
+um_pmap_ip(struct pmap *pmap)
+{
+	struct um_pmap_ext *x = (pmap == PMAP_NULL || pmap == kernel_pmap) ? NULL : um_ext(pmap);
+
+	return x != NULL && x->ip && x->as_valid ? x->as : 0;
+}
+
+/* pmap's threads run in-process, now or from their first run: a new thread needs a place */
+bool
+um_pmap_ip_any(struct pmap *pmap)
+{
+	struct um_pmap_ext *x = (pmap == PMAP_NULL || pmap == kernel_pmap) ? NULL : um_ext(pmap);
+
+	return x != NULL && (x->as_valid ? x->ip : __atomic_load_n(&x->as_pre, __ATOMIC_ACQUIRE) != 0 && x->pre_ip);
+}
+
+/*
+ * A program that began on the ring (no place, or more than one thread by now) stays there: its other threads have uthreads
+ * in the ring address space, so a later thread must not replace it. set: note that; returns the note.
+ */
+bool
+um_pmap_ip_no(struct pmap *pmap, bool set)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+
+	if (set) {
+		os_atomic_store(&x->ip_no, true, relaxed);
+	}
+	return os_atomic_load(&x->ip_no, relaxed);
+}
+
+/*
+ * Replace the pmap's ring address space by a new guest process and mirror the pmap into it. The caller is the task's only
+ * thread, in thread context on a vCPU, interrupts on, its uthread released.
+ */
+bool
+um_pmap_inproc(struct pmap *pmap)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	um_as_t as = 0, old, pre;
+	bool had;
+
+	if (um_kb_ip_create(&as) < 0 || as == 0) {
+		return false;
+	}
+	UM_LOCK();
+	had = x->as_valid;
+	old = x->as;
+	pre = x->as_pre;        /* prepared but not installed */
+	x->as_pre = 0;
+	x->pre_ip = false;
+	x->as = as;
+	x->ip = true;
+	x->as_valid = true;
+	umq_reset(&x->q);
+	um_replay_locked(x);
+	um_q_flush_locked(x);
+	UM_UNLOCK();
+	if (had && __improbable(um_ops->as_destroy(old) == -UM_EINVAL)) {
+		panic("xnu-um pmap: as_destroy(%llu): stale handle (in-process swap)", (unsigned long long)old);
+	}
+	if (pre != 0 && __improbable(um_ops->as_destroy(pre) == -UM_EINVAL)) {
+		panic("xnu-um pmap: as_destroy(%llu): stale handle (in-process swap)", (unsigned long long)pre);
+	}
+	return true;
 }
 
 void
@@ -3672,6 +3838,11 @@ um_enter_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, 
 			um_klazy_install_flush(&lrun);
 			return false;
 		}
+		if (__improbable(um_hf_size != 0) &&
+		    (x->is_kernel && um_hf_va(va) && um_hf_is_pa(pa) ? va - um_hf_base != pa - um_hf_pa :
+		    (x->is_kernel && um_hf_va(va)) || um_hf_is_pa(pa))) {
+			um_hf_bad(x->is_kernel ? "kernel enter" : "user enter", va, pa);
+		}
 		umpt_entry_t old = *slot;
 		bool same = (old & UMPT_VALID) && umpt_pa(old) == pa;
 		struct umpv_head *h = um_pvhead((ppnum_t)atop_64(pa));
@@ -3758,6 +3929,9 @@ static int
 um_enter_user_sh(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, uint32_t fault, bool wired,
     unsigned int options, uint32_t cache)
 {
+	if (__improbable(um_hf_is_pa(pa))) {
+		um_hf_bad("user enter", va, pa);
+	}
 	/*
 	 * The caller's look at x->grands before the lock is only a hint: pmap_nest links a grand under UM_LOCK. With a grand, a change of x
 	 * also goes into the grand's queue, which x's lock does not cover, and the grand has to be flushed: exclusive.
@@ -3906,6 +4080,9 @@ pmap_enter_options(
 		} else {
 			um_sidt_rewrite_page((uint8_t *)um_phystokv(pa));      /* um_sidt.c */
 		}
+	}
+	if (__improbable(um_ip_map_wait != NULL) && x->is_kernel) {
+		um_ip_map_wait(vaddr, (uint64_t)npages * PAGE_SIZE);    /* sleeps for other processes: not under UM_LOCK */
 	}
 
 	for (;;) {

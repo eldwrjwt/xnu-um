@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <pthread.h>
 #include <signal.h>
+#include <um/hostops_b.h>
 #define IP_PHYS   0x18000000000ull   /* physmap and the windows after it (right above the kernel window) */
 #define IP_HOST   0x1a000000000ull   /* the host program: text, data, bss */
 #define IP_VDSO   0x1a03f000000ull   /* vdso + vvar, moved here so that a guest process can keep them */
@@ -23,7 +24,7 @@
 #define IP_TRIM   0x1b900000000ull   /* mappings while a trim replaces them (klk) */
 #define IP_HOA    0x1ba00000000ull   /* host-owned pages on their way in or out (as->lock) */
 #define IP_KTMP   0x1bc00000000ull   /* kernel mappings while they are made (inproc.c um_ip_kmmap) */
-#define IP_END    0x1c000000000ull   /* user maps must stay out of [UM_KWIN_BASE, IP_END) */
+#define IP_END    UM_IP_END          /* user maps must stay out of [UM_KWIN_BASE, IP_END) */
 
 /* first thing in main: data and bss become shared memory; argv and the environment are copied to the shared heap */
 void um_ip_share_self(int argc, char ***argv);

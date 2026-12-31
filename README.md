@@ -74,7 +74,7 @@ With macOS 26.6.2 (25G83):
 | ✅ | Desktop with automatic login, Dock, Finder and applications |
 | ✅ | Display over VNC, keyboard, mouse, clipboard, screen resize |
 | ✅ | Outgoing network through NAT, no incoming connections |
-| 🚧 | **Fast mode:** programs and kernel in one address space. The host half is here, the kernel half is being merged |
+| 🚧 | **Fast mode:** programs and kernel in one address space. Boots to a shell and runs programs; off by default, some parts still to be merged |
 | 🚧 | **arm64 programs** on an x86_64 host through a [translator](translator/README.md). In the tree, for test guests only |
 | 🚧 | **macOS 27.** Not in this tree yet |
 | ❌ | GPU and Metal: macOS draws in software, and programs that need Metal fail |

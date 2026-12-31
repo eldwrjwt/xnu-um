@@ -47,13 +47,14 @@ uint32_t um_nslots;
 uint32_t um_allow_cpus;
 int      um_shape_b;
 
-static const struct um_slot_ops_b1 *um_slot_ops;   /* B0 prefix = struct um_slot_ops */
+const struct um_slot_ops_b1 *um_slot_ops;   /* B0 prefix = struct um_slot_ops */
 static thread_t um_slot_thread;           /* current_thread() of host-originated callouts */
 static bool     um_slot_live;             /* entry registered */
 /* B1 entry test (boot-arg um_slot_stress=1, host XNU_UM_SLOT_STRESS=T): many host threads enter at once, so each
    slot gets its own callout thread (a thread is never current on two CPUs), and UM_SLOT_KIND_STRESS is accepted */
 static uint32_t um_slot_stress;
 static thread_t um_slot_threads[UM_MAX_CPUS];
+static thread_t um_slot_parked[UM_MAX_CPUS];     /* never run: a slot's current_thread() once its thread has left it */
 static uint64_t um_slot_kind[2];          /* entries by kind, under um_slot_lock */
 static volatile uint64_t um_slot_pc[UM_MAX_CPUS];   /* per slot, updated without a lock: a second owner loses updates */
 
@@ -351,6 +352,102 @@ um_slot_exit_check(cpu_data_t *cdp, thread_t th)
 
 extern uint64_t um_smr_barrier_slot_count(void);   /* um_w_smr.c */
 
+/*
+ * A stackshot or the debugger halts the running CPUs (mp_kdp_enter: an IPI to each, cpu_running only) and then clears
+ * not_in_kdp for the whole kernel: lookups skip their locks, others assert. A half's slot is not cpu_running and got no
+ * IPI, so its thread went on inside the kernel and met that state (vm_map_region_recurse_64: assert(not_in_kdp)).
+ * So: um_slot_dbg_stop (um_w_debug.c, before mp_kdp_enter: the vCPUs still run) raises um_slot_dbg_want and waits until
+ * no slot is in kernel code; a half that comes back to a slot waits here (busy = 2) until um_slot_dbg_go. User code goes
+ * on running. A half may spin on something the caller holds (interrupts are off there, mp_rendezvous_lock is taken), so
+ * the wait is bounded; then a stackshot is refused (KERN_OPERATION_TIMED_OUT, XNU's own error path) and never runs beside
+ * a half. A panic goes on. A half that blocks on a mutex gives its slot up first, so it does not count; a half held back
+ * here may own a mutex, which nobody in the debugger takes. The busy word is set by a locked cmpxchg before want is read,
+ * and want is raised before busy is read, so one side always sees the other.
+ */
+#define UM_SLOT_DBG_US 200000u
+static uint32_t um_slot_dbg_want;
+static uint32_t um_slot_dbg_slot;     /* the slot the last refusal waited for */
+static uint64_t um_slot_dbg_n, um_slot_dbg_late, um_slot_dbg_held;   /* stops, timed out, halves held back */
+static uint64_t um_slot_dbg_max;      /* longest wait (abs) */
+
+bool um_slot_dbg_stop(bool is_stackshot);
+void um_slot_dbg_go(void);
+
+static void
+um_slot_dbg_wait(uint32_t slot)
+{
+	os_atomic_inc(&um_slot_dbg_held, relaxed);
+	do {
+		os_atomic_store(&um_slot_busy[slot], 2, seq_cst);
+		while (os_atomic_load(&um_slot_dbg_want, seq_cst) != 0) {
+			if (UM_SLOT_OPS_HAS(um_slot_ops, host_yield)) {
+				um_slot_ops->host_yield();
+			} else {
+				__builtin_ia32_pause();
+			}
+		}
+		os_atomic_store(&um_slot_busy[slot], 1, seq_cst);
+	} while (os_atomic_load(&um_slot_dbg_want, seq_cst) != 0);
+}
+
+/* interrupts masked, one caller at a time (DebuggerLock). false = refused, nothing is stopped */
+bool
+um_slot_dbg_stop(bool is_stackshot)
+{
+	if (um_shape_b < UM_SHAPE_B1 || um_slot_ops == NULL) {
+		return true;
+	}
+	const uint32_t me = (uint32_t)cpu_number();
+	uint64_t t0 = mach_absolute_time(), lim, dt;
+	bool late = false;
+
+	nanoseconds_to_absolutetime(UM_SLOT_DBG_US * 1000ull, &lim);
+	os_atomic_inc(&um_slot_dbg_want, seq_cst);
+	if (me >= um_ncpus) {
+		os_atomic_store(&um_slot_busy[me], 2, seq_cst);     /* a second caller must not wait for this one */
+	}
+	for (uint32_t i = um_ncpus; i < um_nslots && !late; i++) {
+		while (os_atomic_load(&um_slot_busy[i], seq_cst) == 1) {
+			__builtin_ia32_pause();
+			if (mach_absolute_time() - t0 > lim) {
+				late = true;
+				um_slot_dbg_slot = i;
+				break;
+			}
+		}
+	}
+	dt = mach_absolute_time() - t0;
+	um_slot_dbg_n++;
+	um_slot_dbg_late += late;
+	if (dt > um_slot_dbg_max) {
+		um_slot_dbg_max = dt;
+	}
+	if (late) {
+		kprintf("xnu-um: %s: a kernel half on slot %u did not leave the kernel in %u us (%llu times so far): %s\n",
+		    is_stackshot ? "stackshot" : "debugger", um_slot_dbg_slot, UM_SLOT_DBG_US, um_slot_dbg_late,
+		    is_stackshot ? "refused" : "going on");
+		if (is_stackshot) {
+			um_slot_dbg_go();
+			return false;
+		}
+	}
+	return true;
+}
+
+void
+um_slot_dbg_go(void)
+{
+	if (um_shape_b < UM_SHAPE_B1 || um_slot_ops == NULL) {
+		return;
+	}
+	const uint32_t me = (uint32_t)cpu_number();
+
+	os_atomic_dec(&um_slot_dbg_want, seq_cst);
+	if (me >= um_ncpus) {
+		um_slot_dbg_wait(me);           /* another caller may still be at it */
+	}
+}
+
 /* B1 kernel halves (um_kb.h): a kernel thread's host thread claims a slot for as long as the thread runs */
 uint32_t
 um_slot_kb_claim(void)
@@ -359,6 +456,9 @@ um_slot_kb_claim(void)
 
 	if (!os_atomic_cmpxchg(&um_slot_busy[slot], 0, 1, acquire)) {
 		os_atomic_inc(&um_slot_conflicts, relaxed);
+	}
+	if (__improbable(os_atomic_load(&um_slot_dbg_want, seq_cst) != 0)) {
+		um_slot_dbg_wait(slot);
 	}
 	os_atomic_inc(&um_slot_kb_claims, relaxed);
 	um_x86_set_gsbase((uint64_t)(uintptr_t)cpu_datap((int)slot));
@@ -408,6 +508,49 @@ um_slot_lq_note(uint32_t slot)
 		thread_call_enter_delayed_with_leeway(um_slot_lq_tc, NULL,
 		    mach_absolute_time() + NSEC_PER_SEC, 100 * NSEC_PER_MSEC, THREAD_CALL_DELAY_LEEWAY);
 	}
+}
+
+/* the slot's thread is about to be handed to someone who may run or free it (terminate queue, run queue). What the
+   slot still does in the kernel (the wakeup, the release) must have a live current_thread(), as after a stock context
+   switch: thread_unblock's current_proc() on a freed thread is a zone_require_ro panic */
+void um_slot_kb_park(uint32_t slot);
+void
+um_slot_kb_park(uint32_t slot)
+{
+	if (um_slot_parked[slot] != THREAD_NULL) {
+		cpu_datap((int)slot)->cpu_active_thread = um_slot_parked[slot];
+	}
+}
+
+/* machdep.um.slot "parked N bad M": how many placeholders are not what they must be: a kernel task thread that waits for
+   ever, on no queue, bound to nothing, without locks, stack or CPU time (racy read: all fields are constant when M is 0) */
+extern void *get_bsdtask_info(task_t t);
+uint32_t um_slot_parked_bad(uint32_t *n);
+uint32_t
+um_slot_parked_bad(uint32_t *n)
+{
+	uint32_t bad = 0;
+
+	*n = 0;
+	for (uint32_t i = um_ncpus; i < um_nslots; i++) {
+		thread_t th = um_slot_parked[i];
+		if (th == THREAD_NULL) {
+			continue;
+		}
+		++*n;
+		thread_ro_t ro = get_thread_ro(th);
+		uint32_t w = (ro->tro_task != kernel_task) << 0 | (ro->tro_proc != get_bsdtask_info(kernel_task)) << 1 |
+		    (th->state != (TH_WAIT | TH_UNINT)) << 2 | (th->__runq.runq != PROCESSOR_NULL) << 3 |
+		    (th->bound_processor != PROCESSOR_NULL) << 4 | (th->rwlock_count != 0) << 5 |
+		    (th->kernel_stack != 0) << 6 | (recount_thread_time_mach(th) != 0) << 7 |
+		    (th->started != 0) << 8 | (th->map != kernel_map) << 9 | (th->wait_timer_armed != 0) << 10;
+		if (w != 0) {
+			if (bad++ == 0) {
+				printf("xnu-um: slot %u: placeholder thread not as expected: 0x%x\n", i, w);
+			}
+		}
+	}
+	return bad;
 }
 
 /* the half's thread has left the slot (parked, terminated or moved to a vCPU); interrupts masked */
@@ -697,6 +840,14 @@ um_slot_cpus_registered(void)
 		if (kb != 0 || PE_parse_boot_arg_str("um_kb_user", kbu, sizeof(kbu))) {
 			if (UM_SLOT_OPS_HAS(um_slot_ops, kb_thread_create) && UM_SLOT_OPS_HAS(um_slot_ops, kb_futex_wait) &&
 			    UM_SLOT_OPS_HAS(um_slot_ops, kb_futex_wake)) {
+				for (uint32_t i = um_ncpus; i < um_nslots; i++) {
+					if (kernel_thread_create(um_slot_thread_never, NULL, MAXPRI_KERNEL, &um_slot_parked[i]) != KERN_SUCCESS) {
+						panic("xnu-um: no placeholder thread for slot %u", i);
+					}
+					thread_set_thread_name(um_slot_parked[i], "um_slot_parked");
+					um_slot_parked[i]->reserved_stack = 0;  /* it never runs: give the stack back */
+					stack_free(um_slot_parked[i]);
+				}
 				um_kb_enable(kb, um_slot_ops);
 				uint32_t smrt = 0;      /* boot-arg um_kb_smrt=SECONDS: the SMR test on halves (um_w_smr.c) */
 				(void)PE_parse_boot_argn("um_kb_smrt", &smrt, sizeof(smrt));
@@ -757,6 +908,10 @@ um_slot_snapshot(char *buf, int len)
 	    um_slot_conflicts, um_slot_bad, um_slot_early, um_slot_mismatch, counter_load(&um_slot_counter), seq,
 	    cl ? um_slot_sum_ns / cl : 0, um_slot_max_ns, (unsigned)real_ncpus,
 	    (unsigned long)(um_slot_lq_freed >> 10), um_slot_stress, k0, k1, pcs);
+	if (um_shape_b >= UM_SHAPE_B1 && n > 0 && n < len) {
+		n += snprintf(buf + n, len - n, " dbg_stops %llu late %llu held %llu max_us %llu", um_slot_dbg_n,
+		    um_slot_dbg_late, um_slot_dbg_held, um_slot_dbg_max / 1000);
+	}
 	if (um_shape_b >= UM_SHAPE_B1 && n > 0 && n < len) {
 		n += snprintf(buf + n, len - n, " b1 procinit %u max_cpus %d host_pcount %u relbad %llu trescan %llu tkick %u "
 		    "tarm %llu tfire %llu tlate_avg_us %llu tlate_max_us %llu tlate_over1ms %llu smr_sync_us %llu lock_yields %llu",

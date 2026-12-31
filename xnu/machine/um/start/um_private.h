@@ -47,6 +47,7 @@ extern const struct um_boot_ext *um_bext;
 char *um_boot_ext_args(void);
 extern struct um_boot_info        um_bi;          /* copy taken at entry */
 extern uint32_t                   um_ncpus;
+extern uint32_t                   um_ip_on;     /* in-process mode, 0 or 1; read it with __improbable on hot paths */
 
 /* Validates the table (version/size, mandatory entries) and stores it. Never returns on error. */
 void um_hostops_attach(const struct um_hostops *ops, const struct um_boot_info *bi);
@@ -101,6 +102,12 @@ struct pmap;
 um_as_t um_pmap_as(struct pmap *pmap);   /* 0: no AS (host creation failed); the caller kills the task */
 /* fork / exec: make the host AS now; KERN_RESOURCE_SHORTAGE if the host cannot (osfmk/vm/vm_map.c, bsd mach_loader.c) */
 int     um_pmap_prepare(struct pmap *pmap);
+/* in-process mode */
+um_as_t um_pmap_ip(struct pmap *pmap);              /* the address space if it is a guest process, else 0 */
+bool    um_pmap_ip_any(struct pmap *pmap);          /* um_pmap_ip, or prepared to be one */
+bool    um_pmap_ip_no(struct pmap *pmap, bool set); /* this program stays on the ring */
+bool    um_pmap_inproc(struct pmap *pmap);          /* replace a ring address space by a guest process */
+extern uint32_t um_ip_ring;     /* address spaces of the ring engine made while the mode is on */
 /* resolve a host fault that is only a ref/mod emulation or a stale host mirror: true = retry user */
 bool    um_pmap_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access);
 void    um_pmap_nested_fault_done(struct pmap *pmap, uint64_t va, uint32_t access);

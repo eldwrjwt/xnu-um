@@ -108,9 +108,9 @@ In the normal mode every system call needs two thread switches. The fast mode av
 mapped into every guest process, and a program enters the kernel by a stack switch in its own thread. Threads of macOS
 are then real Linux threads.
 
-What is in this tree is the host half (`host/user/fast`, built with `make -C host fast`, switched on with
-`XNU_UM_INPROC=1`, x86_64 only). The kernel half is in progress and not merged. A kernel built from this tree cannot
-use it.
+The host half is `host/user/fast`, built with `make -C host fast` and switched on with `XNU_UM_INPROC=1` (x86_64 only). The
+kernel half is switched on with the boot-args `um_shape_b=2 um_kb_user=* um_inproc=1`; `um_heapf=3` adds the heap file. The
+kernel refuses the mode together with `um_pvlock=1`. It is off by default, and parts of it are still to be merged.
 
 | | normal mode | fast mode |
 |---|---|---|

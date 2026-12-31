@@ -6,15 +6,36 @@
  * UM-COMPONENT: osfmk
  */
 #include "um_pv.h"
-/* xnu-um: machine_thread_destroy also frees the thread's host uthread (um_trap.c) */
+/* xnu-um: machine_thread_destroy also frees the thread's host uthread (um_trap.c). In-process mode: a new thread gets a pair and
+   a stack at its creation, and gives its place back at its end (um_kb.h) */
 #define machine_thread_destroy um_stock_machine_thread_destroy
+#define machine_thread_create um_stock_machine_thread_create
 #include "src/osfmk/i386/pcb_native.c"
 #undef machine_thread_destroy
+#undef machine_thread_create
+#include "um_kb.h"
+void machine_thread_create(thread_t thread, task_t task, bool first_thread);
+void
+machine_thread_create(thread_t thread, task_t task, bool first_thread)
+{
+	um_stock_machine_thread_create(thread, task, first_thread);
+	if (__improbable(um_kb_ip_create != NULL) && !first_thread && um_kb_ip_prepare(task)) {
+		/* its first wakeup makes its host thread, at splsched, and can then only take a free stack; without one the
+		   thread would start on a vCPU and move later (as kernel_thread_create: a stack now) */
+		stack_alloc(thread);
+	}
+}
 void um_trap_thread_gone(thread_t thread);
 void machine_thread_destroy(thread_t thread);
 void
 machine_thread_destroy(thread_t thread)
 {
 	um_trap_thread_gone(thread);     /* idempotent; fpu_free() also calls it */
+	if (__improbable(um_kb_ip_create != NULL)) {
+		um_kb_ip_unreserve(thread);
+		if (thread->kernel_stack != 0) {        /* a creation that failed */
+			stack_free(thread);
+		}
+	}
 	um_stock_machine_thread_destroy(thread);
 }

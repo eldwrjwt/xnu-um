@@ -318,8 +318,21 @@ um_uthr_lock_drop(boolean_t ie)
 static struct um_uregs um_cpu_uregs[UM_MAX_CPUS];
 static struct um_uevent um_cpu_uev[UM_MAX_CPUS];
 /* shape B B2 user halves (um_kb_user): per pair, the slot can change across the host call */
-static struct um_uregs um_kb_uregs[UM_KB_MAX_PAIRS];
-static struct um_uevent um_kb_uev[UM_KB_MAX_PAIRS];
+struct um_kb_xfer { struct um_uregs regs; struct um_uevent ev; };
+static struct um_kb_xfer *um_kb_xfer[UM_KB_NCHUNK];
+
+bool
+um_kb_trap_grow(uint32_t chunk)
+{
+	struct um_kb_xfer *x = kalloc_data(sizeof(*x) * UM_KB_CHUNK, Z_WAITOK | Z_ZERO);
+
+	if (x != NULL && ((uintptr_t)x & 63) != 0) {    /* the vector state in um_uregs needs it */
+		kfree_data(x, sizeof(*x) * UM_KB_CHUNK);
+		x = NULL;
+	}
+	um_kb_xfer[chunk] = x;
+	return x != NULL;
+}
 
 static inline uint32_t
 um_uthr_bucket(thread_t th)
@@ -812,6 +825,32 @@ um_user_loop(void)
 			continue;
 		}
 
+		if (__improbable(um_kb_ip_create != NULL)) {
+			if (kbi >= 0) {
+				if (um_kb_ip_leave(kbi)) {
+					continue;       /* exec: now on a vCPU, start over there */
+				}
+			} else if (um_pmap_ip(e->pmap) != 0) {
+				e->kb_tried = NULL;     /* an adoption missed: only a half can run this thread */
+			} else if (e->kb_tried != e->pmap && um_kb_user_want(th)) {
+				/* a program on the ring that should be a guest process, and can be while it has one thread */
+				pmap = e->pmap;
+				(void)um_irq_set_enabled(true);
+				if (um_pmap_ip_no(pmap, get_threadtask(th)->thread_count > 1) || !um_kb_ip_room()) {
+					(void)um_pmap_ip_no(pmap, true);
+					e->kb_tried = pmap;
+					continue;
+				}
+				um_uthr_release_host(e);
+				if (!um_pmap_inproc(pmap)) {
+					printf("xnu-um: inproc: no guest process for thread %llu: it stays on the ring\n",
+					    thread_tid(th));
+					(void)um_pmap_ip_no(pmap, true);
+					e->kb_tried = pmap;
+				}
+				continue;
+			}
+		}
 		if (__improbable(um_kb_user_on) && kbi < 0 && e->kb_tried != e->pmap) {
 			/* B2: first return to user in this address space (exec) on a vCPU: move to a half if named */
 			e->kb_tried = e->pmap;
@@ -834,8 +873,15 @@ um_user_loop(void)
 			(void)um_irq_set_enabled(false);
 		}
 		cpu = (uint32_t)cpu_number();
-		regs = kbi >= 0 ? &um_kb_uregs[kbi] : &um_cpu_uregs[cpu];
-		ev = kbi >= 0 ? &um_kb_uev[kbi] : &um_cpu_uev[cpu];
+		if (__improbable(kbi >= 0)) {
+			struct um_kb_xfer *x = &um_kb_xfer[(uint32_t)kbi / UM_KB_CHUNK][(uint32_t)kbi % UM_KB_CHUNK];
+
+			regs = &x->regs;
+			ev = &x->ev;
+		} else {
+			regs = &um_cpu_uregs[cpu];
+			ev = &um_cpu_uev[cpu];
+		}
 		pmap = e->pmap;
 		ifps = th->machine.ifps;
 
@@ -1023,6 +1069,9 @@ kb_ran:
 			/* P-S4: SIGBUS (BUS_ADRERR) on a DAX page = the host file shrank under the mapping: Darwin's
 			   answer to an access past EOF is EXC_BAD_ACCESS / KERN_MEMORY_ERROR (SIGBUS), this task only */
 			extern bool um_dax_user_sigbus(pmap_t pmap, uint64_t va);
+			if (ev->host_signo == 7 && ev->host_code == 2) {
+				ss->cr2 = ev->esr;      /* si_addr of the program's handler: else that of the thread's last page fault */
+			}
 			if (ev->host_signo == 7 && ev->host_code == 2 && um_dax_user_sigbus(pmap, ev->esr)) {
 				(void)um_irq_set_enabled(true);
 				i386_exception(EXC_BAD_ACCESS, KERN_MEMORY_ERROR, (mach_exception_subcode_t)ev->esr);

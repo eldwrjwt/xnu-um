@@ -73,7 +73,29 @@ void     um_kb_user_kick(struct thread *t);
 bool     um_kb_user_want(struct thread *th);
 void     um_kb_user_adopt(uint32_t shift);   /* shift: idle-unpair backoff (um_kb_idle) */
 void     um_kb_note_repair(void);
-#define UM_KB_MAX_PAIRS 64u         /* = UM_KB_MAX in um_w_sched_prim.c (per-pair transport buffers in um_trap.c) */
+/* the pair table grows by chunks and never shrinks; um_trap.c has the transport buffers of each chunk */
+#define UM_KB_CHUNK   32u
+#define UM_KB_NCHUNK  2048u
+bool     um_kb_trap_grow(uint32_t chunk);    /* um_trap.c: buffers for the chunk's pairs (thread context, may block) */
+
+/*
+ * In-process mode. A guest process has the kernel mapped; every thread of its program runs on a native thread (a half) in
+ * that process and nowhere else. So each such thread holds a place, a pair that is there for it, from its creation (or its
+ * program's exec or fork) to its end. um_kb_ip_create is NULL when the mode is off, and nothing below is used then.
+ */
+extern int64_t (*um_kb_ip_create)(uint64_t *);                  /* host: a new guest process (ip_as_create) */
+extern int64_t (*um_ip_unmap_lazy)(void *va, uint64_t size);    /* host: ip_kmem_unmap_lazy, NULL: unmap at once */
+extern void (*um_ip_map_wait)(uint64_t va, uint64_t size);      /* host: ip_kmem_map_wait, before the pmap lock */
+#define UM_KB_RES     0x80000000u              /* thread machine.specFlags: the thread has a place */
+struct task;
+bool     um_kb_ip_prepare(struct task *task);  /* thread creation, no locks held: pairs for the places; true = in-process */
+bool     um_kb_ip_refuse(struct thread *th, struct task *task);        /* task locked: no place left, the creation fails */
+void     um_kb_ip_unreserve(struct thread *th);
+bool     um_kb_ip_spare(void);                 /* is there a place for one more thread? takes none */
+bool     um_kb_ip_room(void);                  /* a place for the current thread; false: its program starts on the ring */
+bool     um_kb_user_all(void);                 /* um_kb_user=*: every program, whatever its name */
+bool     um_kb_ip_leave(int idx);              /* its half belongs to another address space (exec): move to a vCPU */
+uint32_t um_kb_places(void);                   /* places taken now */
 
 __END_DECLS
 
