@@ -233,7 +233,7 @@ _Static_assert(__builtin_offsetof(struct um_boot_ext, nslots) == 1152 &&
                                         task's host process can run user code again: its stubs have exited, or they
                                         are parked and never resumed. A host that cannot make sure of this aborts the
                                         VM. Absent: a dead task may still write pages XNU has freed, and the kernel
-                                        re-punches marked pages (um_zero_mode 1). */
+                                        zeroes every page it hands out. */
 
 /* P-PCI1 (gpu, 2026-12-29): one generic PCI slot, as pci_slot_info reports it. Fields are only ever appended: the kernel
    reads a field only below out->size. The kernel sets out->size to its buffer size before the call; the host fills

@@ -136,9 +136,9 @@ struct umpv_entry {
 #define UMPV_SHADOWED   0x0040u   /* arm64: an instruction-rewritten shadow copy exists */
 #define UMPV_DISCARDED  0x0080u   /* free-page reporting: the host copy was discarded while the page was free
                                      (um_freerep.c); cleared by pmap_recycle_page when the page is freed again, so a
-                                     page is reported once per free. It is only a "no need to report again" hint: it
-                                     stays set while the page is in use (there is no grab hook), so it must never be
-                                     used to skip zeroing */
+                                     page is reported once per free. It stays set while the page is in use (there is
+                                     no grab hook), so zeroing may be skipped only for a page just taken off the
+                                     free queue, and only through um_pmap_zero_ok() */
 #define UMPV_CACHE_SHIFT 8u       /* bits 8..15: cache attributes (VM_WIMG_*) */
 #define UMPV_CACHE_MASK  (0xffu << UMPV_CACHE_SHIFT)
 

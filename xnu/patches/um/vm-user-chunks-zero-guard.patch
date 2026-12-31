@@ -1,0 +1,52 @@
+xnu-um: a new owner may skip zeroing a page only when the page is sure to be zero.
+
+Free-page reporting gives the host copy of a free page back; the page then reads as zero. The chunk code of
+vm-user-chunks.patch and vm-user-chunks-ahead-cow-watch.patch used that mark (um_pmap_discarded) to save the memset. The
+mark alone is not enough: the host process of a killed program can live a little longer and write to a page that XNU has
+freed and reported already. The next owner then saw that data. um_pmap_discarded also says yes for a page without a
+record.
+The two places now ask um_pmap_zero_ok (machine/um/x86_64/memory/um_pmap.c). It says yes only for a marked page with a
+record, and only when the host promises that a program reported dead cannot write any more (UM_BOOTEXT_STUB_GONE).
+Otherwise the page is zeroed. The chunk choice in vm_resident.c keeps um_pmap_discarded: it only prefers pages that
+cost no host memory.
+XNU_UM only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -5231,7 +5231,7 @@
+  *    object, not purgeable, no owner), whose aligned window of vm_um_uchunk_pages() pages (64 KiB) lies inside the
+  *    map entry and has no resident page, takes a whole free aligned physical chunk (vm_um_uchunk_take; only while
+  *    free memory is well above vm_page_free_target). Page i of the window gets chunk page i: the other pages are
+- *    inserted zeroed (pages whose host copy is discarded, um_pmap_discarded, already read as zero and are not
++ *    inserted zeroed (pages that um_pmap_zero_ok accepts already read as zero and are not
+  *    touched, so they cost no host memory until used), entered rw (referenced + modified, so the window has one host
+  *    protection), and queued like zero-fill pages. Under memory pressure the pageout daemon reclaims them as usual.
+  *  - vm_um_fault_near(): any other zero-fill, COW-copy or decompression page of a user fault is swapped for the
+@@ -5242,7 +5242,7 @@
+ extern unsigned vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer, bool resident_ok);
+ extern unsigned vm_um_uchunk_take_next(vm_page_t *pages, ppnum_t prefer);
+ extern vm_page_t vm_um_grab_near(ppnum_t pn);
+-extern bool um_pmap_discarded(ppnum_t pn);                          /* machine/um: host copy discarded (zero) */
++extern bool um_pmap_zero_ok(ppnum_t pn);        /* machine/um: free page just grabbed, sure to read as zero */
+ static TUNABLE(bool, vm_um_uchunk_on, "um_uchunk", true);
+ static TUNABLE(bool, vm_um_unear_on, "um_unear", true);
+ #define VM_UM_UC_MAX 64
+@@ -5274,7 +5274,7 @@
+ 		return m;
+ 	}
+ 	os_atomic_inc(&vm_um_uc_fault_st[6], relaxed);
+-	if (zero && !um_pmap_discarded(want)) {
++	if (zero && !um_pmap_zero_ok(want)) {
+ 		vm_page_zero_fill(n);
+ 	}
+ 	vm_page_release(m, VMP_RELEASE_NONE);
+@@ -5336,7 +5336,7 @@
+ 		ppnum_t ppn = VM_PAGE_GET_PHYS_PAGE(p);
+ 		int tof = DBG_ZERO_FILL_FAULT;
+ 
+-		if (!um_pmap_discarded(ppn)) {
++		if (!um_pmap_zero_ok(ppn)) {
+ 			vm_page_zero_fill(p);
+ 			if (i != skip) {
+ 				os_atomic_inc(&vm_um_uc_fault_st[3], relaxed);

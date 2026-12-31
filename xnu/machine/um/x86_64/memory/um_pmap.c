@@ -4850,6 +4850,17 @@ um_pmap_discarded(ppnum_t pn)
 	return h == NULL || (__atomic_load_n(&h->attrs, __ATOMIC_RELAXED) & UMPV_DISCARDED) != 0;
 }
 
+/* May the new owner of a page just taken off the free queue use it without a memset (vm_fault.c)? Only when its host copy was
+   given back, and the host promises that a program reported dead cannot write to it after that. */
+bool um_pmap_zero_ok(ppnum_t pn);
+bool
+um_pmap_zero_ok(ppnum_t pn)
+{
+	struct umpv_head *h = um_pvhead(pn);
+	return h != NULL && (__atomic_load_n(&h->attrs, __ATOMIC_RELAXED) & UMPV_DISCARDED) != 0 &&
+	       UM_BEXT_HAS(flags) && (um_bext->flags & UM_BOOTEXT_STUB_GONE) != 0;
+}
+
 /* free-page reporting (um_freerep.c): mark a free page (held by the caller) discarded; true if it was not yet */
 bool um_pmap_discard_mark(ppnum_t pn);
 bool

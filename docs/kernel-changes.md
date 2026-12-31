@@ -99,6 +99,7 @@ change the kernel's address range and the places that pack a pointer into fewer 
 |---|---|
 | `vfs-cache-enter-if-gen` | a slow lookup could enter a name that was removed or created in the meantime |
 | `vm-upl-err-free` | data written to a page could be lost when an earlier read of it had failed |
+| `vm-user-chunks-zero-guard` | a reused page could hold data that a killed program wrote late |
 | `vm-balance-inactive-age` | skip the "was this page used" check while memory is plentiful; here it costs a host call and a fault |
 | `work-interval-priv-shipped-rule` | the rule of the released macOS kernel, which differs from the published source; without it programs stopped at the first scroll |
 | `vnode-cap` | at most 24576 files in memory, because each can cost a file descriptor on the host |

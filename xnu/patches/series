@@ -57,3 +57,4 @@ um/um-pmap-prepare.patch
 um/vm-upl-err-free.patch
 um/vm-fault-wired-dax.patch
 um/vm-fault-unwire-dax.patch
+um/vm-user-chunks-zero-guard.patch
