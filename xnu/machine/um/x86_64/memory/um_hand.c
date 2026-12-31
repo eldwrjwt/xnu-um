@@ -61,7 +61,7 @@
 #include "um_hosted.h"
 #include "um_hand.h"
 
-const uint32_t um_hand_arg = 0;
+TUNABLE(uint32_t, um_hand_arg, "um_hand", 0);
 #if XNU_UM_TESTS
 static TUNABLE_STR(um_hand_name, 64, "um_hand_name", "");
 extern const char *proc_best_name(struct proc *);
@@ -126,6 +126,18 @@ um_hand_enable(const struct um_slot_ops_b1 *ops)
 	printf("xnu-um hand: on: written shared-region copies go to the process's host process\n");
 #endif
 }
+
+/* without the in-process mode um_ip_enable does not run: the one line comes from here */
+static void
+um_hand_start(void)
+{
+	uint32_t ip = 0;
+
+	if (um_hand_arg && (!PE_parse_boot_argn("um_inproc", &ip, sizeof(ip)) || ip == 0)) {
+		printf("xnu-um hand: off (um_hand=1 needs um_inproc=1 and um_hosted=1)\n");
+	}
+}
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, um_hand_start);
 
 uint64_t
 um_hand_bytes(void)

@@ -5,7 +5,7 @@
 #include <mach/mach_types.h>
 #include <vm/pmap.h>
 
-extern const uint32_t um_hand_arg;      /* asked for at boot (um_hand=1); um_hand_on says whether it is on */
+extern uint32_t um_hand_arg;            /* asked for at boot (um_hand=1); um_hand_on says whether it is on */
 extern bool um_hand_on;                 /* the hooks below do something */
 struct um_slot_ops_b1;
 void um_hand_enable(const struct um_slot_ops_b1 *ops);     /* um_ip_enable, after um_hosted_enable */
