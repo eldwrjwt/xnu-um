@@ -706,13 +706,38 @@ extern uint64_t um_slide_base, um_slide_size;   /* P-S9 slide window (um_slide.c
  */
 extern uint64_t um_gpumem_base, um_gpumem_size;
 extern uint64_t um_nat_base, um_nat_size;       /* um_native.c (P-G1) */
-#define UM_GPU_HOST_MAX (1ull << 30)
+/* BAR2: the PCI slot's memory BAR, the last window (um_pcislot.c um_pcimem_early_window); 0/0 without one.
+   Entered unmanaged like the GPU window (no pv heads); in the physmap like RAM, so phystokv is linear. */
+extern uint64_t um_pcimem_base, um_pcimem_size;
+#define UM_GPU_HOST_MAX (1ull << 30)            /* = um_pcislot.c UM_PCIMEM_GPU_HOST_MAX */
 static inline bool
 um_pa_is_mirrorable(uint64_t pa)
 {
 	return um_pa_is_ram(pa) || (pa - um_dax_base < um_dax_size) || (pa - um_slide_base < um_slide_size) ||
 	       (um_gpumem_size != 0 && pa - um_gpumem_base < um_gpumem_size + UM_GPU_HOST_MAX) ||
-	       (pa - um_nat_base < um_nat_size) || um_hf_is_pa(pa);
+	       (pa - um_pcimem_base < um_pcimem_size) || (pa - um_nat_base < um_nat_size) || um_hf_is_pa(pa);
+}
+
+/*
+ * Which mirrorable window pa lies in (0: none). A range is one window when both ends are in the same one: two
+ * mirrorable ends alone would also pass a range over the unmirrored gap between two windows (the gap before the
+ * memory BAR, or register BARs). native before the GPU claim: the native window may begin inside the GPU window's
+ * UM_GPU_HOST_MAX claim, and a native range must stay one window.
+ */
+static inline uint32_t
+um_pa_mirror_win(uint64_t pa)
+{
+	return um_pa_is_ram(pa) ? 1 : (pa - um_dax_base < um_dax_size) ? 2 : (pa - um_slide_base < um_slide_size) ? 3 :
+	       (pa - um_nat_base < um_nat_size) ? 4 :
+	       (um_gpumem_size != 0 && pa - um_gpumem_base < um_gpumem_size + UM_GPU_HOST_MAX) ? 5 :
+	       (pa - um_pcimem_base < um_pcimem_size) ? 6 : um_hf_is_pa(pa) ? 7 : 0;
+}
+
+static inline bool
+um_pa_range_one_win(uint64_t pa, uint64_t size)
+{
+	const uint32_t w = um_pa_mirror_win(pa);
+	return w != 0 && size != 0 && pa + size - 1 >= pa && um_pa_mirror_win(pa + size - 1) == w;
 }
 
 static inline uint32_t
@@ -2074,8 +2099,9 @@ static inline bool
 um_in_physmap(uint64_t va)
 {
 	uint64_t pm = (uint64_t)(uintptr_t)um_bi.physmap;
-	uint64_t pa = um_bi.phys_base + (va - pm);
-	return va >= pm && um_pa_is_mirrorable(pa) && !um_hf_is_pa(pa);        /* the heap file's window has no alias there */
+	uint64_t pa = um_bi.phys_base + (va - pm);      /* wraps; below the physmap only a memory BAR below RAM is linear */
+	/* the heap file's window has no alias there */
+	return (va >= pm || pa - um_pcimem_base < um_pcimem_size) && um_pa_is_mirrorable(pa) && !um_hf_is_pa(pa);
 }
 
 /* lock-free translation (tables are never freed while the pmap lives) */
@@ -2554,8 +2580,8 @@ um_pmap_native_map(pmap_t pmap, uint64_t va, uint64_t size, uint64_t pa, vm_prot
 	struct um_pmap_ext *x = um_ext(pmap);
 	uint32_t hw = um_vmprot_to_ump(prot) & (UMP_R | UMP_W);
 
-	if (pmap == kernel_pmap || size == 0 || ((va | size | pa) & PAGE_MASK) != 0 || !um_pa_is_mirrorable(pa) ||
-	    !um_pa_is_mirrorable(pa + size - 1) || hw == 0) {
+	if (pmap == kernel_pmap || size == 0 || ((va | size | pa) & PAGE_MASK) != 0 || !um_pa_range_one_win(pa, size) ||
+	    hw == 0) {
 		return KERN_INVALID_ARGUMENT;
 	}
 	if (!um_nr_room(x, true)) {

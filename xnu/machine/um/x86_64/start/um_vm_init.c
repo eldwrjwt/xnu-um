@@ -230,7 +230,11 @@ i386_vm_init(uint64_t   maxmem,
 		physmap_max += gpu;
 		/* P-G1: then the native anonymous window (um_native.c; from boot_ext only) */
 		extern uint64_t um_native_early_window(uint64_t prev_end);
-		physmap_max += um_native_early_window(um_bi.phys_base + um_bi.phys_size + dax + slide + gpu);
+		uint64_t nat = um_native_early_window(um_bi.phys_base + um_bi.phys_size + dax + slide + gpu);
+		physmap_max += nat;
+		/* BAR2: then the PCI slot's memory BAR (um_pcislot.c), the last window, or none */
+		extern uint64_t um_pcimem_early_window(uint64_t prev_end);
+		physmap_max += um_pcimem_early_window(um_bi.phys_base + um_bi.phys_size + dax + slide + gpu + nat);
 	}
 
 	pmap_memory_region_count = pmap_memory_region_current = 0;
