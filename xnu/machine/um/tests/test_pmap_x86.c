@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stddef.h>
 #include <string.h>
-#include "../x86_64/um_pmap_x86.h"
+#include "um_pmap_x86.h"
 #include "um/hostops.h"
 
 static int fails;

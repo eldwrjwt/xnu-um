@@ -3,7 +3,11 @@
 """Generate x86_64/um_pv_proc_reg.h: osfmk/i386/proc_reg.h with its privileged-inline block
 (lines between '#ifndef ASSEMBLER' and '#endif  /* ASSEMBLER */') replaced by x86_64/um_proc_reg.h.
 Same include guard (_I386_PROC_REG_H_) so a TU that includes it first gets the paravirtual helpers
-for every later #include <i386/proc_reg.h>.  Usage: gen-pv-proc-reg.py <xnu src root> <out>"""
+for every later #include <i386/proc_reg.h>.  Usage: gen-pv-proc-reg.py <xnu src root> <out>
+
+The committed um_pv_proc_reg.h was made from Apple's unpatched proc_reg.h. The source root must be that one: with
+patches/um/x86-proc-reg-paravirt.patch applied (xnu/src after prepare-src.sh) the output differs. compile.sh does not
+compare this file."""
 import sys
 src, out = sys.argv[1], sys.argv[2]
 L = open(src + '/osfmk/i386/proc_reg.h').read().split('\n')

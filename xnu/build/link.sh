@@ -3,8 +3,11 @@
 # Link the xnu-um kernel image: an MH_DYLIB, no libSystem, -undefined error, exporting _um_kernel_entry.
 #
 # Inputs:  XNU objects (component filelists of compile.sh)        minus  xnu/config/exclude-<arch>.txt
-#          + machine layer  xnu/machine/um/<arch>/*.{c,cpp,s,S} (+ xnu/machine/um/*.c arch-neutral)  [UM_USE_MACHINE=1]
-#          + xnu/stubs/common/*.c, xnu/stubs/<arch>/*.c (hand-written temporary stubs, entry stub)
+#          + machine layer  every source below xnu/machine/um (without the other architecture's folder)  [UM_USE_MACHINE=1]
+#          + every source below xnu/stubs/common and xnu/stubs/<arch> (hand-written temporary stubs, entry stub)
+#          + the drivers' sources
+#          Subfolders are read. A source that is not to be compiled must be in config/link-not-compiled.txt; the link
+#          stops when any other source was compiled not at all or twice, or when two sources would write one object.
 #          + generated UM-STUBs for everything still undefined
 # Auto-exclusion: an XNU object that defines a symbol the machine layer (or a hand stub) also defines is dropped
 # (UM_AUTO_EXCLUDE=1); what else it defined becomes a generated stub unless provided elsewhere.
@@ -23,7 +26,7 @@ fi
 B=$OBJROOT/$XNU_OBJDIR
 # scratch links (testing a change to another agent's files without touching them or the shared product):
 # UM_LINK_WORK (work dir), UM_LINK_IMAGE (output image), UM_MACHINE_DIR (a copy of xnu/machine/um; its ../../src must
-# resolve to xnu/src, e.g. via a symlink, because machine TUs include XNU sources relatively)
+# resolve to xnu/src, e.g. via a symlink, because machine TUs include XNU sources as "src/...")
 W=${UM_LINK_WORK:-$OUT/link}
 MD=${UM_MACHINE_DIR:-$X/machine/um}
 mkdir -p "$W/um" "$LOGS"
@@ -61,7 +64,8 @@ say "xnu objects: $(wc -l < "$W/xnu.objs")"
 # machine-layer headers that stock XNU objects include through patched XNU headers (patches/um): editing them needs
 # `build.sh compile` (make rebuilds what depends on them), a link alone would mix old and new inlines.
 if [ "$UM_ARCH" = x86_64 ]; then
-	for h in "$X/machine/um/x86_64/um_proc_reg.h"; do
+	md_proc_reg=$(um_md um_proc_reg.h)
+	for h in "$md_proc_reg"; do
 		# compile.sh records the header content it built with; without that record fall back to mtimes
 		stale=0
 		if [ -f "$B/um-md-headers.sha256" ]; then
@@ -77,31 +81,65 @@ if [ "$UM_ARCH" = x86_64 ]; then
 fi
 
 # 2. our objects
-compile_dir() {   # dir tag  -- parallel (JOBS), incremental (um-cc.py: content-hash stamps, per-object lock)
+NOTC=$X/config/link-not-compiled.txt
+src_rel() { case $1 in "$MD"/*) printf '%s\n' "xnu/machine/um/${1#"$MD"/}" ;; *) printf '%s\n' "${1#"$R"/}" ;; esac; }
+list_sources() {   # dir  -- every source below dir, without the other architecture and config/link-not-compiled.txt
+	local f rel pat skip
+	find "$1" -xtype f \( -name '*.c' -o -name '*.cpp' -o -name '*.s' -o -name '*.S' -o -name '*.cc' -o -name '*.cxx' -o -name '*.m' \
+		-o -name '*.mm' \) | sort | while read -r f; do
+		rel=$(src_rel "$f"); skip=0
+		case $rel in
+		xnu/machine/um/"$UM_ARCH"/*|xnu/stubs/"$UM_ARCH"/*) ;;
+		xnu/machine/um/x86_64/*|xnu/machine/um/arm64/*|xnu/stubs/x86_64/*|xnu/stubs/arm64/*) continue ;;
+		esac
+		while read -r pat _; do
+			case $pat in ''|'#'*) continue ;; esac
+			# shellcheck disable=SC2254
+			case $rel in $pat) skip=1; break ;; esac
+		done < "$NOTC"
+		[ $skip = 1 ] || printf '%s\n' "$f"
+	done
+}
+compile_dir() {   # dir tag [folder to leave out]  -- parallel (JOBS), incremental (um-cc.py: content-hash stamps, per-object lock)
 	local d=$1 tag=$2
-	shopt -s nullglob
-	local srcs=("$d"/*.c "$d"/*.cpp "$d"/*.s "$d"/*.S)
-	shopt -u nullglob
+	local srcs dup
+	list_sources "$d" > "$W/$tag.sources"
+	if [ -n "${3:-}" ]; then
+		grep -vF -- "$3/" "$W/$tag.sources" > "$W/$tag.sources.t" || true; mv "$W/$tag.sources.t" "$W/$tag.sources"
+	fi
+	mapfile -t srcs < "$W/$tag.sources"
+	dup=$(sed 's|.*/||' "$W/$tag.sources" | sort | uniq -d)
+	[ -z "$dup" ] || { say "ERROR: $tag: two sources of one name would write one object:" $dup; exit 1; }
 	[ ${#srcs[@]} -gt 0 ] || { say "$tag: no sources ($d)"; return 0; }
 	for s in "${srcs[@]}"; do printf '%s\0%s\0' "$s" "$W/um/$tag-$(basename "$s").o"; done \
-		| B="$B" UMCC="$X/build/um-cc.py" xargs -0 -n2 -P "${JOBS:-8}" sh -c \
-			'if python3 "$UMCC" "$B" "$0" "$1" > "$1.log" 2>&1; then
+		| B="$B" UMCC="$X/build/um-cc.py" INC="$inc" xargs -0 -n2 -P "${JOBS:-8}" sh -c \
+			'if python3 "$UMCC" "$B" "$0" "$1" $INC > "$1.log" 2>&1; then
 				if grep -q "^um-cc: up to date" "$1.log"; then echo "CACHED $0 $1"; else echo "OK $0 $1"; fi
 			 else echo "FAIL $0 $1"; fi' > "$W/$tag.results"
+	awk '{print $2}' "$W/$tag.results" >> "$W/um.compiled"
 	sort -k3 "$W/$tag.results" | while read -r st s o; do
 		cat "$o.log" >> "$LOG"
 		case $st in OK|CACHED) echo "$o" >> "$W/um.objs" ;; FAIL) echo "$s" >> "$W/um.failed" ;; esac
 	done
 	say "$tag: $(grep -c '^OK' "$W/$tag.results" || true) compiled, $(grep -c '^CACHED' "$W/$tag.results" || true) up to date, $(grep -c '^FAIL' "$W/$tag.results" || true) failed ($d)"
 }
-: > "$W/um.objs"; : > "$W/um.failed"
+: > "$W/um.objs"; : > "$W/um.failed"; : > "$W/um.compiled"; roots=("$X/stubs"); inc=
 compile_dir "$X/stubs/common" stubs-common
 compile_dir "$X/stubs/$UM_ARCH" stubs-$UM_ARCH
 if [ "$UM_USE_MACHINE" = 1 ]; then
 	: > "$W/machine.objs.start"
 	n0=$(wc -l < "$W/um.objs")
-	compile_dir "$MD" machine
+	# quoted includes of the machine layer: its own headers by name, Apple's sources as "src/...", drivers as "drivers/..."
+	other=arm64; [ "$UM_ARCH" = arm64 ] && other=x86_64
+	find "$MD" \( -path "$MD/tests" -o -path "$MD/$other" \) -prune -o -name '*.h' -print | sort > "$W/machine.headers"
+	dup=$(sed 's|.*/||' "$W/machine.headers" | sort | uniq -d)
+	[ -z "$dup" ] || { say "ERROR: two headers of one name below machine/um:" $dup; exit 1; }
+	inc="$(sed 's|/[^/]*$||' "$W/machine.headers" | sort -u | sed 's/^/-iquote/' | tr '\n' ' ')"
+	inc="$inc-iquote$(cd "$MD/../.." && pwd) -iquote$R"
+	compile_dir "$MD" machine "$MD/$UM_ARCH"
 	compile_dir "$MD/$UM_ARCH" machine-$UM_ARCH
+	inc=
+	roots+=("$MD")
 fi
 # corecrypto (com.apple.kec.corecrypto equivalent): built from a LOCAL source that is never copied into xnu-um (Apple
 # corecrypto Internal Use License: no redistribution; drivers/UMCoreCrypto/README.md). UM_CORECRYPTO=auto (default:
@@ -126,14 +164,35 @@ fi
 # in-kernel drivers (drivers/<Name>/INTEGRATION.md). The kext-only entry points are left out of the static image.
 python3 "$X/build/kexts/gen-builtin-kexts.py" --check >> "$LOG" 2>&1 || { say "builtin-kexts table is stale (run xnu/build/kexts/gen-builtin-kexts.py)"; exit 1; }
 for drv in ${UM_DRIVERS:-UMHostFS UMPthread UMStorageFamily UMBuiltinKexts} $CC_DRV; do
-	[ -d "$R/drivers/$drv" ] || continue
+	[ -d "$R/drivers/$drv" ] || { say "ERROR: no folder drivers/$drv"; exit 1; }
 	if [ -f "$R/drivers/$drv/tools/gen-personalities.py" ]; then
 		python3 "$R/drivers/$drv/tools/gen-personalities.py" --check >> "$LOG" 2>&1 || { say "$drv: generated personalities are stale (run drivers/$drv/tools/gen-personalities.py)"; exit 1; }
 	fi
 	tag=drv-$(echo "$drv" | tr 'A-Z' 'a-z')
 	compile_dir "$R/drivers/$drv" "$tag"
+	roots+=("$R/drivers/$drv")
 	grep -v -- "$tag-[a-z_]*_kext\.c\.o\$" "$W/um.objs" > "$W/um.objs.t" || true; mv "$W/um.objs.t" "$W/um.objs"
 done
+# every source exactly once: what lies in the source folders against what was handed to the compiler
+for d in "${roots[@]}"; do list_sources "$d"; done | sort > "$W/um.want"
+sort "$W/um.compiled" > "$W/um.got"
+if ! cmp -s "$W/um.want" "$W/um.got"; then
+	say "ERROR: sources not compiled exactly once (< never, > twice or unexpected; exceptions: config/link-not-compiled.txt):"
+	diff "$W/um.want" "$W/um.got" | grep '^[<>]' | tee -a "$LOG"
+	exit 1
+fi
+if [ -z "${UM_MACHINE_DIR:-}" ]; then   # a line that matches no file is out of date
+	while read -r pat _; do
+		case $pat in ''|'#'*) continue ;; esac
+		hit=0
+		while read -r f; do
+			# shellcheck disable=SC2254
+			case $(src_rel "$f") in $pat) hit=1; break ;; esac
+		done < <(find "${roots[@]}" -type f)
+		[ $hit = 1 ] || { say "ERROR: config/link-not-compiled.txt: nothing matches $pat"; exit 1; }
+	done < "$NOTC"
+fi
+say "sources: $(wc -l < "$W/um.got"), each compiled once"
 # Every TU under stubs/, machine/um/ and drivers/ must compile: a dropped TU (e.g. um_platform.cpp -> no
 # UMPlatformExpert) would otherwise ship silently. Exceptions only by name in config/link-optional-tus.txt.
 OPT=$X/config/link-optional-tus.txt
@@ -207,6 +266,8 @@ GEN=$GD/um_stubs_auto.c
 UM_ALIAS_LISTS="$B/all-alias.exp:$X/config/um-alias.exp" python3 "$X/build/gen-stubs.py" "$UM_ARCH" "$W/pre.objs" "$W/excluded.objs" "$GEN" "$GD/um_stubs_auto.json" | tee -a "$LOG"
 python3 "$X/build/um-cc.py" "$B" "$GEN" "$W/um/um_stubs_auto.o" "${GENI[@]}" >> "$LOG" 2>&1 || { say "generated stubs failed to compile"; tail -20 "$LOG"; exit 1; }
 cat "$W/pre.objs" > "$W/final.objs"; echo "$W/um/um_stubs_auto.o" >> "$W/final.objs"
+dup=$(sort "$W/final.objs" | uniq -d)
+[ -z "$dup" ] || { say "ERROR: objects listed twice:" $dup; exit 1; }
 
 # 4b. strict privileged-instruction scan of everything that goes into the image (XNU kept objects + um objects).
 # Fails the link on any hit not covered by xnu/config/priv-allow-<arch>.txt. UM_PRIV_SCAN=warn: report only; =0: skip.

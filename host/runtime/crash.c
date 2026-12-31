@@ -526,7 +526,7 @@ static void dump_all_handler(int sig, siginfo_t *si, void *uc)
    to the container at once: the shutdown "shmem spike" that ends in an OOM kill (EXIT=137). Host-verified with
    scratch/runtime/scripts/coreprobe.c: a 64 MiB sparse memfd mapping is fully allocated by a default dump, 4 KiB with
    coredump_filter 0x31. Memfd mappings count as anonymous shared (filter bit 1), so drop that bit; private memory,
-   ELF headers and private huge pages stay in the core. Inherited by the stubs, the zygote and helpers (metald).
+   ELF headers and private huge pages stay in the core. Inherited by the stubs, the zygote and helpers.
    XNU_UM_CORE_SHARED=1 keeps the kernel default. */
 static void core_policy(void)
 {

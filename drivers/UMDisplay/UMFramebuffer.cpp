@@ -28,7 +28,7 @@
 #include <libkern/OSAtomic.h>
 
 #include <um/dev_display.h>
-#include "../UMGPU/um_kdev.h"
+#include "um_kdev.h"
 #include "umfb_scanout.h"
 #include <pexpert/pexpert.h>
 
@@ -474,10 +474,9 @@ OSDefineMetaClassAndStructors(UMFramebuffer, IOFramebuffer)
 /*
  * CoreDisplay classifies every IOFramebuffer by its class name (IOObjectCopyClass, case-insensitive substring):
  * "Intel" = IG, "AMD", "NVDA", "AppleParavirt" = APV; anything else is dropped. Its IOPresentment path (display
- * pipe flips, "useIOP") is taken only for a known vendor whose useIOP_on<vendor> preference is set (static read,
- * host/backends/gpu/DISPLAYPIPE.md section 11). This empty subclass gives UMFramebuffer the APV name so that path can
- * be enabled with useIOP_onAPV. Selected by the personality IOClass (build-kexts.sh UMFB_IOCLASS); matching on
- * "UMFramebuffer" (UMGPU's notifier) still finds it.
+ * pipe flips, "useIOP") is taken only for a known vendor whose useIOP_on<vendor> preference is set (static read).
+ * This empty subclass gives UMFramebuffer the APV name so that path can be enabled with useIOP_onAPV. A personality
+ * IOClass selected it (build-kexts.sh UMFB_IOCLASS, removed with UMGPU); no personality does now.
  */
 class UMAppleParavirtFramebuffer : public UMFramebuffer
 {

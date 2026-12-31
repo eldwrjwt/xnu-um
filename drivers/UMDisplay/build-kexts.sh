@@ -1,10 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Build the kext form of the xnu-um display/GPU drivers (P-G3): x86_64 MH_KEXT_BUNDLEs for the host's kxld-style
+# Build the kext form of the xnu-um display drivers (P-G3): x86_64 MH_KEXT_BUNDLEs for the host's kxld-style
 # binder (`xnu-um --kext-dir $OUT --kext org.xnu-um.UMDisplay`, host/loader/kext.c), linked against Apple's
-# binary com.apple.iokit.IOGraphicsFamily (IOFramebuffer, IOAccelerator) at load time.
+# binary com.apple.iokit.IOGraphicsFamily (IOFramebuffer) at load time.
 #   $OUT/UMDisplay.kext/Contents/{Info.plist,MacOS/UMDisplay}   UMFramebuffer.cpp + umdisplay_kext.c
-#   $OUT/UMGPU.kext/Contents/{Info.plist,MacOS/UMGPU}           UMGPU.cpp + umgpu_kext.c
 #   $OUT/UMHID.kext/Contents/{Info.plist,MacOS/UMHID}           hid/UMHIDDevice.cpp + hid/umhid_kext.c (IOHIDFamily)
 #   $OUT/UMPlatform.kext/Contents/{Info.plist,MacOS/UMPlatform} ../UMPlatform/KextAudit.cpp (KextAudit stand-in)
 # The *_personalities.cpp / *_startup.c files are the builtin form only (personalities come from Info.plist here).
@@ -42,23 +41,6 @@ build() {   # name plist-dir include-dirs ("A -isystem B", no spaces in paths) s
 		objs+=("$o")
 	done
 	cp "$R/drivers/$pdir/kext/Info.plist" "$b/Contents/Info.plist"
-	# UMFB_IOCLASS=UMAppleParavirtFramebuffer: personality IOClass for UMDisplay (CoreDisplay vendor class; see the
-	# subclass comment in UMFramebuffer.cpp). Default: UMFramebuffer
-	if [ "$name" = UMDisplay ] && [ -n "${UMFB_IOCLASS:-}" ]; then
-		sed -i "/<key>IOClass<\/key>/{n;s|<string>UMFramebuffer</string>|<string>$UMFB_IOCLASS</string>|}" "$b/Contents/Info.plist"
-		grep -q "<string>$UMFB_IOCLASS</string>" "$b/Contents/Info.plist" || { echo "FAIL $name: UMFB_IOCLASS not applied"; return 1; }
-		# and UMFramebuffer attaches to the UMDisplayDevice nub (an AGDC, in UMIAF2Probe.kext: IAF2_PROBE=1 is
-		# required), with the IOAcceleratorFamily2 driver: one GPU for AppleGPUWrangler (DISPLAYPIPE.md section 12)
-		[ "${IAF2_PROBE:-0}" = 1 ] || { echo "FAIL $name: UMFB_IOCLASS needs IAF2_PROBE=1 (UMDisplayDevice)"; return 1; }
-		python3 - "$b/Contents/Info.plist" <<'PYEOF' || { echo "FAIL $name: UMDisplayDevice provider not applied"; return 1; }
-import sys
-p = sys.argv[1]; s = open(p).read()
-old = '<key>IOProviderClass</key>\n\t\t\t<string>IOResources</string>\n\t\t\t<key>IOResourceMatch</key>\n\t\t\t<string>IOKit</string>'
-assert s.count(old) == 1
-s = s.replace(old, '<key>IOProviderClass</key>\n\t\t\t<string>UMDisplayDevice</string>')
-open(p, 'w').write(s)
-PYEOF
-	fi
 	if ! "$LD" -kext -arch x86_64 -platform_version macos 26.0 26.0 \
 		-sectcreate __TEXT __info_plist "$b/Contents/Info.plist" \
 		-o "$b/Contents/MacOS/$name" "${objs[@]}" > "$OUT/obj/$name/ld.log" 2>&1; then
@@ -79,12 +61,6 @@ PYEOF
 }
 
 build UMDisplay UMDisplay "$IOG" drivers/UMDisplay/UMFramebuffer.cpp drivers/UMDisplay/umdisplay_kext.c || rc=1
-build UMGPU UMGPU "$IOG -isystem $R/drivers/UMGPU/third_party/IOSurface" drivers/UMGPU/UMGPU.cpp drivers/UMGPU/umgpu_kext.c || rc=1
 build UMHID UMDisplay/hid "$HID -isystem $IOG" drivers/UMDisplay/hid/UMHIDDevice.cpp drivers/UMDisplay/hid/umhid_kext.c || rc=1
 build UMPlatform UMPlatform "$IOG" drivers/UMPlatform/KextAudit.cpp drivers/UMPlatform/umplatform_kext.c || rc=1
-# F1 step 1 (DISPLAYPIPE.md section 10): link probe for the generated IOAcceleratorFamily2 declarations; opt-in
-if [ "${IAF2_PROBE:-0}" = 1 ]; then
-	build UMIAF2Probe UMGPU/iaf2probe "$IOG -isystem $R/drivers/UMGPU/third_party/IOAccelFamily2 -isystem $R/drivers/UMGPU/third_party/AGDC" \
-		drivers/UMGPU/iaf2probe/UMIAF2Probe.cpp drivers/UMGPU/iaf2probe/umiaf2probe_kext.c || rc=1
-fi
 exit $rc

@@ -119,7 +119,6 @@ static int track_pages(void *ctx, uint64_t pa, uint64_t len)
 	return um_phys_track(pa, len);
 }
 
-/* also used by host/backends/gpu/gpu_module.c */
 void umdev_env_from_info(struct umdev_env *e, const struct um_dev_info *info)
 {
 	memset(e, 0, sizeof(*e));

@@ -28,9 +28,6 @@ usage: autologin.py record LAYER LOWER...          user's record with an empty p
                                                    (everything but secrets, security policy, identity / per-device
                                                    state and per-run files: USER_EXCLUDE), hard-linked; LAYER's own
                                                    files win; REPORT = the paths left out (rootfs us0/us1, 25 Dec)
-       autologin.py gpubundle LAYER BUNDLE EXPORT  drivers/UMMetal's UMMetal.bundle at /Library/GPUBundles (desktop
-                                                   only: in the xnu-um layer SecurityAgent loads it and the login
-                                                   window restarts every ~10 s; mklayer.gpu_bundle)
 
 macOS's own auto-login, nothing patched: loginwindow logs in `autoLoginUser` (/Library/Preferences/
 com.apple.loginwindow.plist) with the password in /etc/kcpassword. guiuser.py's `user` has no password at all
@@ -538,13 +535,6 @@ def main():
         userseed(os.path.abspath(a[1]), os.path.abspath(a[2]), os.path.abspath(a[3]))
     elif len(a) >= 7 and a[0] == "ourfile":
         ourfile(os.path.abspath(a[1]), os.path.abspath(a[2]), a[3], int(a[4], 8), a[5], [os.path.abspath(p) for p in a[6:]])
-    elif len(a) == 4 and a[0] == "gpubundle":
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import mklayer
-        lay = os.path.abspath(a[1])
-        if os.path.lexists(os.path.join(lay, mklayer.GPU_BUNDLE_REL)):
-            sys.exit("autologin: %s already has %s" % (lay, mklayer.GPU_BUNDLE_REL))
-        print("autologin: " + mklayer.gpu_bundle(os.path.abspath(a[3]), lay, os.path.abspath(a[2])))
     else:
         sys.exit(__doc__.split("\n\n")[1])
 

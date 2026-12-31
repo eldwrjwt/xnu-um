@@ -141,7 +141,7 @@ static void prelock_checks(uint64_t ram_bytes)
 	const char *home = getenv("HOME"), *c = getenv("PROBE_CFG"), *msc = getenv("MESA_SHADER_CACHE_DISABLE");
 	rep(ne == 3 && c && !strcmp(c, "yes") && home && !strcmp(home, "/nonexistent") && msc && !strcmp(msc, "1"),
 	    "env-only-cfg-and-defaults", "%d variables, PROBE_CFG=%s HOME=%s", ne, c ? c : "-", home ? home : "-");
-	/* CONFIG: {irq eventfd, doorbell eventfd} over SCM_RIGHTS, before the lock (as metald does) */
+	/* CONFIG: {irq eventfd, doorbell eventfd} over SCM_RIGHTS, before the lock */
 	char buf[64] = "", cbuf[CMSG_SPACE(2 * sizeof(int))];
 	struct iovec iov = { buf, sizeof(buf) - 1 };
 	struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = cbuf, .msg_controllen = sizeof(cbuf) };

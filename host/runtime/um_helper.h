@@ -1,14 +1,14 @@
 /*
- * xnu-um host runtime: sandboxed helper processes (P-MTL2: xnu-um-metald). Two halves:
+ * xnu-um host runtime: sandboxed helper processes (P-MTL2; today only the tests' test-helper-probe). Two halves:
  *   - runtime side (helper.c, linked into xnu-um): spawn, fd hand-over, rlimits, namespaces, supervision;
  *   - helper side (sandbox.c, linked into the helper executable): um_sandbox_early() / um_sandbox_lock().
  * The helper is a separate executable (it may contain GPL code); only these BSD files are shared with it.
  *
  * File descriptors in the helper (fixed; everything else is closed before execve):
  *   0 /dev/null, 1 and 2 the runtime's stderr (helper log lines go to the VM log),
- *   3 control socket, SOCK_SEQPACKET (UM_HELPER_FD_CTL; = MTLD_CTL_FD of host/backends/metal/metald_proto.h):
+ *   3 control socket, SOCK_SEQPACKET (UM_HELPER_FD_CTL):
  *     one message per packet, SCM_RIGHTS allowed both ways. This is how the RAM memfd, eventfds etc. normally travel.
- *   4.. cfg->fds[0..nfds) in order (optional; metald uses none).
+ *   4.. cfg->fds[0..nfds) in order (optional).
  * Environment: cfg->env, then HOME=/nonexistent and MESA_SHADER_CACHE_DISABLE=1 (unless cfg->env sets them), then,
  * only with pass_host_env, the host's VK_*, MESA_*, LP_*, GALLIUM_*, XNU_UM_*, LD_LIBRARY_PATH and TZ (debugging).
  *
@@ -27,7 +27,7 @@
 #define UM_HELPER_MSG_MAX  65536  /* largest control message either side sends */
 
 struct um_helper_cfg {
-	const char *name;             /* argv[0] and log prefix, e.g. "xnu-um-metald" */
+	const char *name;             /* argv[0] and log prefix, e.g. "test-helper-probe" */
 	const char *path;             /* NULL: $XNU_UM_<NAME>_PATH (name without "xnu-um-", upper case, '-' -> '_'),
 	                                 else <directory of the running xnu-um>/<name> */
 	const char *const *argv;      /* extra arguments (NULL-terminated), may be NULL */

@@ -3,7 +3,7 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include <stdio.h>
-#include "../x86_64/um_x2apic_core.h"
+#include "um_x2apic_core.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)

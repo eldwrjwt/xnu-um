@@ -201,7 +201,7 @@ int64_t um_slide_discard(uint64_t pa, uint64_t size)
  * [g_gpu_pa, g_gpu_pa + g_gpu_size) is the kernel's GPU allocator range (boot_ext.gpu_base/gpu_size), and
  * [g_gpu_pa + g_gpu_size, g_gpu_end) the host part for device shared windows (um_gpu_host_alloc, UM_DEV_SHM_GPU).
  * Both are backed by g_gfd ("xnu-um-gpu") at offset pa - g_gpu_pa and mapped RW linearly in the physmap after the
- * slide window. It is the only guest memory a GPU helper process (xnu-um-metald) ever receives: never guest RAM.
+ * slide window. It is the only guest memory a helper process may receive: never guest RAM.
  * Sparse; XNU_UM_GPU_MB (default 512, 0 = off), XNU_UM_GPU_HOST_MB (default 32). */
 static int g_gfd = -1;
 static uint64_t g_gpu_pa, g_gpu_size, g_gpu_end, g_gpu_host_next;

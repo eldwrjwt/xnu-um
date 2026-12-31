@@ -10,8 +10,7 @@
 #        linkcheck [root|run/NAME]: hard-link metadata vs the payload (also run by import and layout)
 #        layout   writable run root $M/run/$RUN for tools/run-macos.sh (RUN=default, DYLD=symlink|copy, FRESH=1 moves the old one aside)
 #        layer    P-MR4 overlay layer for tools/run-macos.sh OVL=<name>: no clone at all. Includes mount_hostfs, built
-#                 from the live tree (GPU_BUNDLE=1 also puts UMMetal.bundle here: then the login window's SecurityAgent
-#                 loads it and loginwindow restarts every ~10 s; the autologin step ships it instead). Versioned: each build goes
+#                 from the live tree. Versioned: each build goes
 #                 into a new $M/layer/$LAYER-<stamp> (LAYER=xnu-um), then the symlink $M/layer/$LAYER is switched to
 #                 it (`ln -sfn` on a temp name, then `mv -T`: one rename(2)); LAYER_SWITCH=0 builds only.
 #                 run-macos.sh resolves the symlink once at boot start and pins it in $M/ovl/NAME/lowers, so running
@@ -33,9 +32,6 @@
 #                 LoginWindow-session agent in that run only, as it needs the login window's SessionAgent) and checked with
 #                 stock `dscl . -authonly`; the user's wallpaper store set to a still picture (AL_WALLPAPER [Solid Colors/Electric Blue.png],
 #                 a file in /System/Library/Desktop Pictures; the 26 MB HEICs miss WallpaperAgent's ~30 s limit here;
-#                 AL_GPU_BUNDLE [1]: UMMetal.bundle in this layer (desktops only; AL_GPU_BUNDLE_SRC=a built bundle),
-#                 paired in autologin-<stamp>.gpu with AL_GPU_METALD="FILE:LABEL ..." + autologin-<stamp>-nogpu (whiteout);
-#                 its wire version (`umtl`) from Info.plist UMTLWireVersion, else AL_GPU_UMTL=X.Y (older bundles);
 #                 AL_WEBKIT_SEED [1]: WebKit CompiledSandbox caches from a Safari seed boot (perf P-PERF18);
 #                 AL_REDUCE_TRANSPARENCY [1]: the user's Accessibility "Reduce transparency" on (+ autologin-<stamp>-glass,
 #                 the whiteout run-macos.sh GLASS=1 mounts to boot with the default glass);
@@ -233,23 +229,8 @@ s_layer() {  # P-MR4: the xnu-um additions as a thin overlayfs layer over root/,
 	mkdir -p "$M/build"
 	"$R/tools/drun.sh" $CAP --name "xnu-um-rootfs-$$-mh" -u "$(id -u):$(id -g)" -v "$(dirname "$R")":/k -v "$M":/m xnu-um-dev:latest \
 	    /k/xnu-um/drivers/UMHostFS/tools/mount_hostfs/build.sh /m/build/mount_hostfs
-	# UMMetal.bundle (metal agent's drivers/UMMetal/build.sh): only with GPU_BUNDLE=1. In this layer every GUI boot has
-	# it, and SecurityAgent's login UI loads it, after which loginwindow restarts every ~10 s and never shows the login
-	# window (24 Dec, host-verified). Desktops get it from the autologin layer (AL_GPU_BUNDLE)
-	local gb=
-	if [ "${GPU_BUNDLE:-0}" = 1 ]; then
-		"$R/tools/drun.sh" $CAP --network=none --name "xnu-um-rootfs-$$-mtl" -u "$(id -u):$(id -g)" -v "$(dirname "$R")":/k \
-		    -v "$M":/m -w /k/xnu-um -e OUT=/m/build/ummetal xnu-um-dev:latest drivers/UMMetal/build.sh
-		gb="--gpu-bundle /m/build/ummetal/UMMetal.bundle"
-	fi
 	dk "python3 -I -B $T/mklayer.py /m/root /m/layer/$v --mount-hostfs /m/build/mount_hostfs/mount_hostfs \
-	      --info-plist /k/xnu-um/drivers/UMHostFS/tools/mount_hostfs/Info.plist $gb"
-	# host pin (run-macos.sh HOST_PIN): the shared metald the bundle is built for, by sha256, in $v.host
-	if [ -n "$gb" ] && [ -f "$R/host/build/x86_64/xnu-um-metald" ]; then
-		printf '%s\n' "# host files this layer was built against (run-macos.sh HOST_PIN); mkroot.sh layer $(date +%F' '%H:%M)" \
-		    "xnu-um-metald $(sha256sum "$R/host/build/x86_64/xnu-um-metald" | cut -d' ' -f1) shared host" > "$M/layer/$v.host.new" &&
-			mv "$M/layer/$v.host.new" "$M/layer/$v.host"
-	fi
+	      --info-plist /k/xnu-um/drivers/UMHostFS/tools/mount_hostfs/Info.plist"
 	if [ "${LAYER_SWITCH:-1}" = 1 ]; then vswap "$name" "$v"; else echo "mkroot: built $M/layer/$v"; echo "mkroot: pointer unchanged (LAYER_SWITCH=0): $M/layer/$name -> $(readlink "$M/layer/$name")"; fi
 }
 s_switch() {  # point $M/layer/$LAYER [xnu-um] at the existing version $TO (e.g. a LAYER_SWITCH=0 build, or an older
@@ -379,41 +360,6 @@ EOF
 	grep -a -q '^autologin: /etc/kcpassword written' "$M/build/$v.log" ||
 		{ echo "mkroot: sysadminctl wrote no /etc/kcpassword (log $M/build/$v.log); not switched"; exit 1; }
 	dk "python3 -I -B $T/autologin.py collect /m/layer/$v /m/ovl/$n/upper /m/layer/$v /m/layer/$warm /m/layer/$base /m/root"
-	# AL_GPU_BUNDLE [1]: drivers/UMMetal's UMMetal.bundle at /Library/GPUBundles, for the desktop only (Dock icons
-	# through Metal; WindowServer and Finder refuse it, dlopen 57). Not in the xnu-um layer: the login window's
-	# SecurityAgent would load it there (see the layer step). Added after
-	# the build boot, which needs the login window. Pinned to the shared metald it is built for ($v.host)
-	# The bundle is AL_GPU_BUNDLE_SRC (a built UMMetal.bundle under $K, e.g. the metal agent's build-devNN), else built
-	# from the live drivers/UMMetal. $v.gpu pairs it with the metalds it is verified with, AL_GPU_METALD="FILE:LABEL ..."
-	# [the shared metald at build time]: run-macos.sh (GPU_PAIR) uses the bundle only with one of those and otherwise
-	# mounts $v-nogpu (a whiteout of the bundle, mklean.py nogpu-hide.txt) over this layer
-	if [ "${AL_GPU_BUNDLE:-1}" = 1 ]; then
-		local gb gm gf gl
-		if [ -n "${AL_GPU_BUNDLE_SRC:-}" ]; then
-			gb=$(realpath -e "$AL_GPU_BUNDLE_SRC") || exit 1
-			case "$gb" in "$(dirname "$R")"/*) ;; *) echo "mkroot: AL_GPU_BUNDLE_SRC must be under $(dirname "$R")"; exit 1 ;; esac
-			gb=/k${gb#"$(dirname "$R")"}
-		else
-			"$R/tools/drun.sh" $CAP --network=none --name "xnu-um-rootfs-$$-mtl" -u "$(id -u):$(id -g)" -v "$(dirname "$R")":/k \
-			    -v "$M":/m -w /k/xnu-um -e OUT=/m/build/ummetal xnu-um-dev:latest drivers/UMMetal/build.sh
-			gb=/m/build/ummetal/UMMetal.bundle
-		fi
-		dk "python3 -I -B $T/autologin.py gpubundle /m/layer/$v $gb /m/root"
-		{
-			echo "# UMMetal.bundle / metald pair of $v (mkroot.sh autologin $(date +%F' '%H:%M); run-macos.sh GPU_PAIR)"
-			echo "bundle $(sha256sum "$M/layer/$v/Library/GPUBundles/UMMetal.bundle/Contents/MacOS/UMMetal" | cut -d' ' -f1) $([ -n "${AL_GPU_BUNDLE_SRC:-}" ] && basename "$(dirname "$AL_GPU_BUNDLE_SRC")" || echo live-tree)"
-			for gm in ${AL_GPU_METALD:-$R/host/build/x86_64/xnu-um-metald:shared-host}; do
-				gf=${gm%%:*}; gl=${gm#*:}
-				echo "metald $(sha256sum "$gf" | cut -d' ' -f1) $gl"
-			done
-			# the bundle's UMTL wire version, for run-macos.sh's metald --compat pairing (metal h23+)
-			gl=$(awk -F'[<>]' 'k { if ($2 == "string") print $3; exit } $2 == "key" && $3 == "UMTLWireVersion" { k = 1 }' \
-			    "$M/layer/$v/Library/GPUBundles/UMMetal.bundle/Contents/Info.plist")
-			if [ -n "$gl" ]; then echo "umtl $gl Info.plist"; elif [ -n "${AL_GPU_UMTL:-}" ]; then echo "umtl $AL_GPU_UMTL AL_GPU_UMTL"; fi
-		} > "$M/layer/$v.gpu.new" && mv "$M/layer/$v.gpu.new" "$M/layer/$v.gpu"
-		dk "python3 -I -B $T/mklean.py $T/nogpu-hide.txt /m/layer/$v-nogpu /m/layer/$v /m/layer/$warm /m/layer/$base /m/root"
-		printf '%s\n' "$v" > "$M/layer/$v-nogpu.base"
-	fi
 	# AL_AGENTS [1]: the GPU agent's guest agents (drivers/UMDisplay/clip, our code; build.sh OUTDIR gives the same
 	# shas): umclipd (clipboard) and umresize (viewer-resize follower) LaunchAgents for Aqua sessions, and agentkick, a
 	# run-once root daemon that kickstarts both as soon as a console user exists (launchd's speculative RunAtLoad
@@ -445,15 +391,13 @@ EOF2
 	#   stops growing (3 equal samples 20 s apart, at most AL_ICON_WAIT [300] s: with Finder windows open it never
 	#   settles, 5-8 min of CPU in 10 min on h10 and h14); then the Dock and Finder have drawn. Before that it opens
 #   Terminal, TextEdit, System Settings and the home folder (their first windows block on isa: Terminal 240 s);
-#   M2V_DIR passes through to this boot (perf P-PERF21: with translator fallbacks isa clears its own store);
 	# - WebKit: opens Safari until the GPU, WebContent and Networking caches exist (at most AL_WEBKIT_TRIES [4]).
 	# Then autologin.py iconseed copies the store records (named by a UUID of the icon descriptor; NOT stable across
 	# boots for every request, see the correction in autologin.py iconseed, 28 Dec) and the user's index (keyed to ProductBuildVersion + language) and Dock icon
 	# cache (after AL_SEED_BOOTS, below, plus the LaunchServices csstores); webkitseed copies the caches, the ones the boot lacks from AL_WEBKIT_FROM ("/m/ovl/RUN/upper,...": the GPU
 	# process is often killed before it writes its cache; the files hold no per-boot state). Disk only (~7 MB icons)
-	# Both seed boots run with GPU_PAIR=strict (AL_SEED_GPU_PAIR): without a paired metald next to HOSTBIN, run-macos.sh
-	# silently boots the -nogpu whiteout, and isa then renders on the CPU (27 Dec relayer build, pinned HOSTBIN without
-	# xnu-um-metald: seed1 0 records at the count, seed2 isa 42:35 CPU for 253 records; with the GPU 0:39 for 1265)
+	# The seed boots and their limits (AL_SEED_TMO 2700 s, AL_SEED2_TMO 3000 s) were set on the GPU path (isa drew
+	# the icons in 0:39 CPU with it, 42:35 without): not tried since that path was removed (29 Dec)
 	if [ "${AL_WEBKIT_SEED:-1}" = 1 ] || [ "${AL_ICON_SEED:-1}" = 1 ]; then
 		local ws=$M/build/$v.seed.cmd
 		{
@@ -488,7 +432,6 @@ EOF2
 		echo 'sync; sleep 5; }'
 		} > "$ws"
 		(cd "$R" && OVL_LAYER=$M/layer/$base OVL_WARM_LAYER=$M/layer/$warm OVL_LEAN_LAYER=$M/layer/${LEAN_VERSION:-${BUILT_LEAN:-lean}} OVL_AUTOLOGIN_LAYER=$M/layer/$v AUTOLOGIN=1 \
-		    GPU_PAIR=${AL_SEED_GPU_PAIR:-strict} \
 		    GUI=1 OSK=1 MEM=${AL_MEM:-1G} OVL=$n-seed OVL_FRESH=1 TMO=${AL_SEED_TMO:-2700} CMD_TIMEOUT=0 CMD="$(cat "$ws")" \
 		    tools/bootslot.sh env OVL="$n-seed" tools/run-macos.sh --log "$M/build/$v.seed.log" $MKBA) ||
 			{ echo "mkroot: seed boot failed (log $M/build/$v.seed.log); not switched"; exit 1; }
@@ -506,7 +449,6 @@ EOF2
 				mv "$M/build/$v.seed.log" "$M/build/$v.seed.try1.log"
 				tries=2
 				(cd "$R" && OVL_LAYER=$M/layer/$base OVL_WARM_LAYER=$M/layer/$warm OVL_LEAN_LAYER=$M/layer/${LEAN_VERSION:-${BUILT_LEAN:-lean}} OVL_AUTOLOGIN_LAYER=$M/layer/$v AUTOLOGIN=1 \
-				    GPU_PAIR=${AL_SEED_GPU_PAIR:-strict} \
 				    GUI=1 OSK=1 MEM=${AL_MEM:-1G} OVL=$n-seed OVL_FRESH=1 TMO=${AL_SEED_TMO:-2700} CMD_TIMEOUT=0 CMD="$(cat "$ws")" \
 				    tools/bootslot.sh env OVL="$n-seed" tools/run-macos.sh --log "$M/build/$v.seed.log" $MKBA) ||
 					{ echo "mkroot: repeated seed boot failed (log $M/build/$v.seed.log); not switched"; exit 1; }
@@ -536,7 +478,6 @@ echo "seed2: $(rec) records"
 sync; sleep 5; }
 EOF2
 			(cd "$R" && OVL_LAYER=$M/layer/$base OVL_WARM_LAYER=$M/layer/$warm OVL_LEAN_LAYER=$M/layer/${LEAN_VERSION:-${BUILT_LEAN:-lean}} OVL_AUTOLOGIN_LAYER=$M/layer/$v AUTOLOGIN=1 \
-			    GPU_PAIR=${AL_SEED_GPU_PAIR:-strict} \
 			    GUI=1 OSK=1 MEM=${AL_MEM:-1G} OVL=$n-seed OVL_FRESH=0 TMO=${AL_SEED2_TMO:-3000} CMD_TIMEOUT=0 CMD="$(cat "$ws2")" \
 			    tools/bootslot.sh env OVL="$n-seed" tools/run-macos.sh --log "$M/build/$v.seed2.log" $MKBA) ||
 				{ echo "mkroot: 2nd seed boot failed (log $M/build/$v.seed2.log); not switched"; exit 1; }

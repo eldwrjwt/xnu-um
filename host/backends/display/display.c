@@ -53,11 +53,6 @@ struct umdisp_dev {
 	uint32_t path_key;         /* last scanout path + mode, to log path changes once (scanout_path()) */
 	struct umin_dev *input;    /* gets the absolute-pointer range on mode changes (d->lock) */
 	uint64_t frames_written;
-	/* external (GPU present) override for the primary plane */
-	uint32_t *ext;
-	uint32_t ext_w, ext_h;
-	uint32_t ext_gen;          /* primary req_gen when the present happened */
-	int ext_valid;
 	struct umdisp_sdl *sdl;
 	/* P0 accounting and damage */
 	struct umdisp_perf perf;
@@ -438,17 +433,12 @@ static const uint32_t *compose(struct umdisp_dev *d, uint32_t W, uint32_t H)
 	int cursor = c->enable && c->width <= UMDISP_CURSOR_MAX && c->height <= UMDISP_CURSOR_MAX && c->width && c->height;
 	uint8_t *tmp = NULL;
 	uint32_t w = 0, h = 0, st = 0, fmt = 0;
-	const uint8_t *px = d->ext_valid ? NULL : plane_pixels(d, &s->planes[0], &tmp, &w, &h, &st, &fmt);
+	const uint8_t *px = plane_pixels(d, &s->planes[0], &tmp, &w, &h, &st, &fmt);
 	if (px && !tmp && !cursor && fmt == UMDISP_FMT_XRGB8888 && w == W && h == H && st == W * 4 &&
 	    s->planes[0].x == 0 && s->planes[0].y == 0) {
 		d->nzerocopy++;
 		scanout_path(d, 1, W, H);
 		return d->view = (const uint32_t *)(const void *)px;
-	}
-	if (d->ext_valid && d->ext && !cursor && d->ext_w == W && d->ext_h == H) {
-		d->nzerocopy++;
-		scanout_path(d, 2, W, H);
-		return d->view = d->ext;    /* GPU-presented image, already packed XRGB8888 */
 	}
 	if (!d->frame && !(d->frame = calloc((size_t)W * H, 4))) {
 		free(tmp);
@@ -457,10 +447,8 @@ static const uint32_t *compose(struct umdisp_dev *d, uint32_t W, uint32_t H)
 	d->ncomposed++;
 	scanout_path(d, 3, W, H);
 	memset(d->frame, 0, (size_t)W * H * 4);
-	d->perf.copy_bytes += (uint64_t)W * H * 4 * (d->ext_valid || px ? 2 : 1) + (cursor ? (uint64_t)c->width * c->height * 4 : 0);
-	if (d->ext_valid)
-		blit(d->frame, W, H, (const uint8_t *)d->ext, d->ext_w, d->ext_h, d->ext_w * 4, UMDISP_FMT_XRGB8888, 0, 0, 0);
-	else if (px)
+	d->perf.copy_bytes += (uint64_t)W * H * 4 * (px ? 2 : 1) + (cursor ? (uint64_t)c->width * c->height * 4 : 0);
+	if (px)
 		blit(d->frame, W, H, px, w, h, st, fmt, s->planes[0].x, s->planes[0].y, 0);
 	free(tmp);
 	if (cursor) {
@@ -1045,14 +1033,8 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 	int cursor = c->enable && c->width <= UMDISP_CURSOR_MAX && c->height <= UMDISP_CURSOR_MAX && c->width && c->height;
 	uint8_t *tmp = NULL;
 	uint32_t w = 0, h = 0, st = 0, fmt = 0;
-	const uint8_t *px;
+	const uint8_t *px = plane_pixels(d, p, &tmp, &w, &h, &st, &fmt);
 	int32_t x0 = p->x, y0 = p->y;
-	if (d->ext_valid && d->ext) {
-		px = (const uint8_t *)d->ext;
-		w = d->ext_w; h = d->ext_h; st = w * 4; fmt = UMDISP_FMT_XRGB8888; x0 = 0; y0 = 0;
-	} else {
-		px = plane_pixels(d, p, &tmp, &w, &h, &st, &fmt);
-	}
 	d->perf.consumed++;
 
 	/* damage */
@@ -1313,8 +1295,6 @@ void umdisp_tick(struct umdisp_dev *d)
 			p->latched_vblank = vb;
 			__atomic_store_n(&p->done_gen, rg, __ATOMIC_RELEASE);
 			irq |= UMDISP_IRQ_FLIP;
-			if (i == UMDISP_PLANE_PRIMARY && d->ext_valid && rg != d->ext_gen)
-				d->ext_valid = 0;   /* guest flipped: drop the GPU-presented override */
 		}
 	}
 
@@ -1527,34 +1507,6 @@ void umdisp_notify(struct umdisp_dev *d, uint32_t queue)
 		umdisp_tick(d);   /* no vsync thread: latch immediately */
 }
 
-void umdisp_present_external(struct umdisp_dev *d, uint32_t plane, const void *pixels, uint32_t w,
-                             uint32_t h, uint32_t stride, uint32_t fmt)
-{
-	if (plane != UMDISP_PLANE_PRIMARY || w == 0 || h == 0 || w > 16384 || h > 16384)
-		return;
-	pthread_mutex_lock(&d->lock);
-	if (d->ext_w != w || d->ext_h != h) {
-		free(d->ext);
-		d->ext = malloc((size_t)w * h * 4);
-		d->ext_w = w;
-		d->ext_h = h;
-	}
-	if (d->ext) {
-		/* the one copy on this path (the GPU image is the caller's and is reused after return); it also
-		   converts to packed XRGB8888 with X = 0, so compose() can scan d->ext out without another pass */
-		for (uint32_t y = 0; y < h; y++) {
-			const uint32_t *src = (const uint32_t *)((const uint8_t *)pixels + (size_t)y * stride);
-			uint32_t *dst = d->ext + (size_t)y * w;
-			for (uint32_t x = 0; x < w; x++)
-				dst[x] = to_xrgb(src[x], fmt) & 0x00ffffffu;
-		}
-		d->ext_valid = 1;
-		d->ext_gen = d->shm->planes[0].req_gen;
-		d->perf.copy_bytes += (uint64_t)w * h * 4;
-	}
-	pthread_mutex_unlock(&d->lock);
-}
-
 const uint32_t *umdisp_last_frame(struct umdisp_dev *d, uint32_t *w, uint32_t *h)
 {
 	pthread_mutex_lock(&d->lock);
@@ -1609,7 +1561,6 @@ void umdisp_destroy(struct umdisp_dev *d)
 	free(d->tile_dirty);
 	free(d->trk_rows);
 	free(d->frame);
-	free(d->ext);
 	pages_unmap(d);
 	free(d->share_segs);
 	pthread_mutex_destroy(&d->lock);

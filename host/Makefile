@@ -147,7 +147,7 @@ $(B)/test-opsize: $(call obj,tests/test_opsize.c runtime/opsize.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 # P-MTL2 helper spawn (runtime/helper.c) and the helper-side sandbox (runtime/sandbox.c, linked into helper programs
-# such as xnu-um-metald, never into xnu-um); the probe must sit next to test-helper
+# (today only test-helper-probe), never into xnu-um); the probe must sit next to test-helper
 $(B)/test-helper: $(call obj,tests/test_helper.c runtime/helper.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 $(B)/test-helper-probe: $(call obj,tests/helper_probe.c runtime/sandbox.c)
@@ -198,17 +198,16 @@ clean:
 
 $(B)/obj/runtime/ipsync.c.o: CFLAGS_COMMON += -fno-builtin
 
-# fast mode: inproc's module set (hostfs, smc, skas, display, gpu Metal slots, metal launcher), objects in their own
+# fast mode: inproc's module set (hostfs, smc, skas, display; no net), objects in their own
 # directory (-fPIC, ipsync.h forced in)
 FAST_MODULES := backends/hostfs.c backends/hostfs_util.c backends/hostfs/hostfs_module.c backends/smc/smc.c \
-	backends/smc/smc_module.c skas/x86_64/skas_x86_64.c skas/x86_64/stub.S skas/skas_module.c backends/gpu/umgpu_core.c \
-	backends/gpu/umgpu_exec.c backends/gpu/umgpu_vk.c backends/gpu/gpu_module.c backends/display/display.c \
+	backends/smc/smc_module.c skas/x86_64/skas_x86_64.c skas/x86_64/stub.S skas/skas_module.c \
+	backends/display/display.c \
 	backends/display/input.c backends/display/png.c backends/display/edid.c backends/display/inscript.c \
-	backends/display/sdl.c backends/display/share.c backends/display/vnc.c backends/display/display_module.c \
-	backends/metal/umtl_gpuhook.c backends/metal/umtl_launch.c
+	backends/display/sdl.c backends/display/share.c backends/display/vnc.c backends/display/display_module.c
 fast:
 	$(MAKE) B=$(B)/fast UM_FAST=1 "MODULE_SRCS=$(FAST_MODULES)" MODULE_LDLIBS=-pthread \
-	  MODULE_CFLAGS='-DUMGPU_MTL_ONLY -fPIC -include runtime/ipsync.h' INTERPOSE_CFLAGS= \
+	  MODULE_CFLAGS='-fPIC -include runtime/ipsync.h' INTERPOSE_CFLAGS= \
 	  INTERPOSE_LDFLAGS='-Wl,-e,um_ip_start,-z,norelro,-z,noexecstack' STATIC=-static-pie HOSTTHREAD_TEST= $(B)/fast/xnu-um
 	@# guest processes share these locks: no fast-mode object may call the C library's own (process-private) ones
 	@if find $(B)/fast/obj -name '*.o' -exec nm -u {} + | grep -E ' U (pthread_(cond|mutex|rwlock|once)|sem_)'; then \

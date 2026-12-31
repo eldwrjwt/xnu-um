@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Sources below xnu/machine/um, xnu/stubs and the linked drivers that link.sh does not compile by themselves.
+# Every other source there must be compiled exactly once, or the link stops. One shell glob per line, relative to
+# xnu-um/ (* also matches /), then the reason. A line that matches nothing is an error,
+# also when a link leaves out folders (UM_USE_MACHINE=0 or a shorter UM_DRIVERS list).
+xnu/machine/um/tests/*                 programs for tests, not kernel code
+xnu/stubs/generated/*                  written and compiled later in link.sh (step 4)
+drivers/UMHostFS/tools/*               programs that run in user mode
+drivers/UMPthread/src/*                Apple sources, included by the umpthread_*.c files
+drivers/UMStorageFamily/src/*          Apple sources, included by the umsf_*.cpp files

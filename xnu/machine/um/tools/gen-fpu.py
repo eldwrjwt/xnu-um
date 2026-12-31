@@ -362,6 +362,12 @@ um_fpu_prepare_send(uint8_t *img, uint32_t size)
 }
 '''
 
+# a thread's FP state may still be in the trap layer: fetch it before the saved copy is set, read or duplicated
+for tail in ('\tpcb = THREAD_TO_PCB(thr_act);\n', '\tassert(thr_act != THREAD_NULL);\n'):
+    sub('\tstate = (x86_float_state64_t *)tstate;\n\n' + tail,
+        '\tstate = (x86_float_state64_t *)tstate;\n\tum_trap_fp_sync(thr_act);\n\n' + tail)
+sub('\tif (ppcb->ifps == NULL) {\n\t\treturn;\n\t}\n', '\tif (ppcb->ifps == NULL) {\n\t\treturn;\n\t}\n\tum_trap_fp_sync(parent);\n')
+
 lic_end = s.index('@APPLE_OSREFERENCE_LICENSE_HEADER_END@')
 lic_end = s.index('*/', lic_end) + 2
 s = (s[:lic_end] + '''
@@ -383,6 +389,7 @@ s = (s[:lic_end] + '''
 _Static_assert(UM_XSTATE_FP == 1 && UM_XSTATE_AVX == 2 && UM_XSTATE_AVX512 == 3, "xstate_t values");
 struct thread;
 extern void um_trap_fp_changed(struct thread *thread);
+extern void um_trap_fp_sync(struct thread *thread);
 extern void um_trap_thread_gone(struct thread *thread);
 extern void um_x86_cpuid(uint32_t leaf, uint32_t subleaf, uint32_t r[4]);
 void *um_fpu_thread_image(struct thread *thread);

@@ -9,7 +9,7 @@
 #include <string.h>
 #include <cpuid.h>
 #include <um/hostops.h>
-#include "../x86_64/um_fpu_core.h"
+#include "um_fpu_core.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)

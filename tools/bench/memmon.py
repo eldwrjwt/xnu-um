@@ -11,8 +11,7 @@ Follows the console log. Takes a sample every --every seconds (label "p") and on
       pagetables / slab / sock / percpu (bytes). anon + shmem is the gate's "host memory" (shared pages counted once).
   kinds: per process kind, summed over its processes: n, threads, fds, maps (VMA count), and from smaps_rollup
       rss, pss_anon, pss_shmem, pss_file, private_dirty (bytes). Kinds: kernel (the xnu-um process at the root of the
-      VM's process tree), stubs (skas-spawner processes, plus any other xnu-um process), metald (xnu-um-metald),
-      xlat (the shader translator, xnu-um-xlat / m2v), and other:NAME.
+      VM's process tree), stubs (skas-spawner processes, plus any other xnu-um process) and other:NAME.
       Guest RAM is the shmem (memfd) the kernel maps: cg shmem counts it once; per-kind pss_shmem splits it.
 Stops at the host's "EXIT=" line or DIR/driver.done. Read-only on the VM (reads /proc and cgroupfs only).
 """
@@ -82,8 +81,7 @@ def sample(cg, label):
     kinds = {}
     for p, d in info.items():
         n = d.get("Name", "?")
-        kind = "kernel" if p == kern else "stubs" if p in stubs else "metald" if n == "xnu-um-metald" else \
-            "xlat" if n in ("m2v", "xnu-um-xlat") else "other:" + n
+        kind = "kernel" if p == kern else "stubs" if p in stubs else "other:" + n
         x = kinds.setdefault(kind, {"n": 0, "threads": 0, "fds": 0, "maps": 0, "rss": 0, "pss_anon": 0,
                                     "pss_shmem": 0, "pss_file": 0, "private_dirty": 0})
         x["n"] += 1

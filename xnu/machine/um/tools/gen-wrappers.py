@@ -131,6 +131,6 @@ for name, (src, comp) in W.items():
     for d in sorted(set(defs)):
         k, _, v = d.partition('=')
         lines.append('#define %s %s  /* per-object flag of the stock build */' % (k, v or '1'))
-    lines += ['#include "um_pv.h"'] + PRE.get(name, []) + ['#include "../../../src/%s"' % src] + POST.get(name, []) + ['']
+    lines += ['#include "um_pv.h"'] + PRE.get(name, []) + ['#include "src/%s"' % src] + POST.get(name, []) + ['']
     open(os.path.join(outdir, 'um_w_%s.c' % name), 'w').write('\n'.join(lines))
     print(name, defs)

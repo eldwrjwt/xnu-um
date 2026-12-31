@@ -31,7 +31,7 @@
 #include <IOKit/hid/IOHIDKeys.h>
 
 #include <um/dev_input.h>
-#include "../../UMGPU/um_kdev.h"
+#include "../um_kdev.h"
 
 #define UMHID_REPORT_KBD 1
 #define UMHID_REPORT_PTR 2
