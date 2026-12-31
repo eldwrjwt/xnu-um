@@ -3454,7 +3454,8 @@ um_pmap_pieces(pmap_t pmap)
  *  - a delete: what is still queued goes first, then the record, then the memory;
  *  - fewer rights: as a delete, and the call returns when Linux has done it;
  *  - more rights: Linux first, then the record, so a thread that finds the right in the record finds it in Linux too.
- * x->ho_out counts what is between its two steps, for a clone fork: the record does not tell what the clone would get.
+ * x->ho_out counts what is between its two steps, for a clone fork: the record does not tell what the clone would get. Whoever raised it
+ * lowers it: after um_ho_apply, and for more rights only once the record has them.
  */
 int64_t (*um_hosted_take_op)(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present);
 int64_t (*um_hosted_present_op)(um_as_t as, const uint64_t (*r)[2], uint32_t n);
@@ -3507,8 +3508,14 @@ um_ho_apply(struct um_pmap_ext *x, um_as_t as, const struct um_ho_op *v, uint32_
 		um_nr_unlock(x, own);
 		ok = false;
 	}
-	__atomic_fetch_sub(&x->ho_out, 1, __ATOMIC_RELEASE);
 	return ok;
+}
+
+/* the change that um_ho_out_locked counted is in the records and in Linux */
+static inline void
+um_ho_in(struct um_pmap_ext *x)
+{
+	__atomic_fetch_sub(&x->ho_out, 1, __ATOMIC_RELEASE);
 }
 
 #include "um_fs_pmap.h"         /* file mappings that belong to Linux: records with UMNR_FILE */
@@ -3957,6 +3964,7 @@ um_pmap_hosted_cut(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint6
 		const um_as_t as = x->as;
 		um_nr_unlock(x, own);
 		(void)um_ho_apply(x, as, &v, 1);
+		um_ho_in(x);
 	} else {
 		if (e != 0) {
 			um_nr_remove_locked(x, s, e, true);     /* no leaf lies inside a host-owned piece */
@@ -4185,11 +4193,12 @@ um_ho_raise_locked(struct um_pmap_ext *x, bool *own, uint32_t i, uint32_t hw)
 	const bool ok = um_ho_apply(x, as, &v, 1);
 	*own = um_nr_lock(x);
 	const uint32_t k = umnr_first(&x->nr, r.va);
-	if (!ok || k >= x->nr.n || x->nr.r[k].va != r.va || x->nr.r[k].end != r.end || x->nr.r[k].pa != r.pa || x->nr.r[k].flags != r.flags) {
-		return false;
+	const bool same = ok && k < x->nr.n && x->nr.r[k].va == r.va && x->nr.r[k].end == r.end && x->nr.r[k].pa == r.pa && x->nr.r[k].flags == r.flags;
+	if (same) {
+		x->nr.r[k].hw = hw;
 	}
-	x->nr.r[k].hw = hw;
-	return true;
+	um_ho_in(x);
+	return same;
 }
 
 /*
@@ -6258,6 +6267,7 @@ um_pmap_remove_own(struct um_pmap_ext *x, uint64_t s, uint64_t e, bool del, bool
 		UM_UNLOCK_SH(x);
 		if (n != 0) {
 			(void)um_ho_apply(x, as, v, n);
+			um_ho_in(x);
 		}
 		s = to;
 	}
@@ -6423,6 +6433,7 @@ pmap_protect_options(
 		um_nr_unlock(x, own);
 		if (n != 0) {
 			(void)um_ho_apply(x, as, v, n);
+			um_ho_in(x);
 		}
 	}
 }
