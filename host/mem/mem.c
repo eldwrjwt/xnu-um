@@ -292,7 +292,7 @@ static uint64_t gpu_window_open(uint64_t want)
 }
 
 /* ---------------- PCI slot memory window (the slot device's own memfd, below RAM) ----------------
- * With --pci-slot on x86_64, in normal mode, the window is guest pa [PCIMEM_PA, PCIMEM_PA + PCIMEM_WIN) = the slot's
+ * With --pci-slot on x86_64, the window is guest pa [PCIMEM_PA, PCIMEM_PA + PCIMEM_WIN) = the slot's
  * pref window, below 4 GiB and below RAM (macOS's PCI configurator places no BAR above 4 GiB when CPUID reports a
  * VMM). Its VA is physmap - (phys_base - PCIMEM_PA), the VA XNU's own linear phystokv (physmap_base + pa) gives: the
  * physmap reservation starts that much lower, and the lead stays PROT_NONE, so no other mapping can land there and
@@ -300,8 +300,13 @@ static uint64_t gpu_window_open(uint64_t want)
  * device's memfd (um_pcimem_attach): RW at the window base, len = the BAR. The runtime never creates, grows or
  * empties that memfd: it is the device's (sealed SHRINK+SEAL, on tmpfs: umpci_host.c), and the slot empties it once
  * the device has ended. Never executable. Outside the window clamp: the exit report counts its pages (st_blocks), and
- * the cgroup peak counts them too. Fast mode reserves no window (its physmap has a fixed place), and the slot does
- * not offer the BAR there (um_pcimem_ip_ok). */
+ * the cgroup peak counts them too.
+ * Fast mode, only with XNU_UM_INPROC_PCIMEM=1 (default 0): the physmap has a fixed place right above the kernel
+ * window, so the lead cannot go below it. The reservation stays at IP_PHYS and RAM starts pci_lead above it. Guest
+ * processes get the window as they get the RAM: attached before the first one is cloned, and key_all (inproc.c)
+ * gives it the kernel's key with everything else in [UM_KWIN_BASE, IP_END), the PROT_NONE lead included. A task's
+ * own mappings are made by skas where XNU's pmap says. Without the switch the layout is the one without a slot,
+ * and the slot must not offer the BAR (um_pcimem_ip_ok). */
 #define PCIMEM_WIN       (1ull << 30)
 #define PCIMEM_PA        0x80000000ull   /* = pcislot_module.c's default pref window */
 static uint64_t g_pci_pa, g_pci_len;
@@ -309,7 +314,13 @@ static uint8_t *g_pci_va;
 static int g_pci_fd = -1;
 static int g_pci_want;
 
-int um_pcimem_ip_ok(void) { return !um_ip_on; }
+int um_pcimem_ip_ok(void)
+{
+	if (!um_ip_on)
+		return 1;
+	const char *e = getenv("XNU_UM_INPROC_PCIMEM");
+	return e && e[0] == '1' && !e[1];
+}
 /* before um_physmem_init (runtime.c: when --pci-slot is given) */
 void um_pcimem_request(int on) { g_pci_want = on && um_pcimem_ip_ok(); }
 

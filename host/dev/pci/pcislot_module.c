@@ -50,8 +50,9 @@
  * type: write-back, coherent, everywhere (one MAP_SHARED tmpfs file; the kernel's cache attributes are not applied),
  * so a WC or UC request gets WB. When the device ends (exits, dies, is killed or closed), the slot empties the whole
  * memfd once the device is reaped: every mapping reads zeros, nothing is unmapped, nothing gets SIGBUS. The exit
- * report gives its KiB now, at death and after the emptying. In fast mode the memory BAR is not offered (one log
- * line). UM_PCI_SLOT_GONE is set once the slot is dead, before the emptying, and every info call reports it: the
+ * report gives its KiB now, at death and after the emptying. In fast mode the memory BAR is offered only with
+ * XNU_UM_INPROC_PCIMEM=1 (default 0): the in-process engine then maps this one memfd within the window (mem.c),
+ * and the info's flags carry UM_PCI_SLOT_IPMEM; without it, one log line. UM_PCI_SLOT_GONE is set once the slot is dead, before the emptying, and every info call reports it: the
  * kernel makes no new BAR2 mapping after that.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -66,7 +67,12 @@
 #define PCISLOT_PREF_LEN  UMPCI_MEMORY_MAX
 #define PCISLOT_WIN_END   0xfec00000ull /* every window ends at or below it (the x86 APIC range up to 4 GiB stays clear) */
 
-/* um_pci_slot_info.flags bit, host and kernel side (the kernel's um_pcislot.c), until hostops.h has it */
+#include "inproc.h"
+
+/* um_pci_slot_info.flags bits, host and kernel side (the kernel's um_pcislot.c), until hostops.h has them */
+#ifndef UM_PCI_SLOT_IPMEM
+#define UM_PCI_SLOT_IPMEM 1u    /* fast mode: the in-process engine maps the memory BAR (no withdrawal) */
+#endif
 #ifndef UM_PCI_SLOT_GONE
 #define UM_PCI_SLOT_GONE  2u    /* the device is gone: BAR2 reads zeros, no new mapping may be made */
 #endif
@@ -268,7 +274,7 @@ static void pcislot_install(struct um_hostops *ops)
 	if (g_slot.memfd_map != NULL) {
 		int arc = 0;
 		if (!um_pcimem_ip_ok())
-			no_mem = "fast mode (no in-process mapping of it)";
+			no_mem = "fast mode without XNU_UM_INPROC_PCIMEM=1 (no in-process mapping of it)";
 		else if (!um_pcimem_reserved(&wpa, &wsz))
 			no_mem = "no PCI memory window was reserved";
 		else if (g_slot.memfd_len > wsz)
@@ -289,6 +295,8 @@ static void pcislot_install(struct um_hostops *ops)
 	}
 	if (g_slot.memfd_map != NULL && !no_mem) {
 		umpci_info_build(&g_slot, mem32, PCISLOT_MEM32_LEN, wpa, wsz, wpa, g_line, &g_info);
+		if (um_ip_on)
+			g_info.flags |= UM_PCI_SLOT_IPMEM;
 		__atomic_store_n(&g_slot.bar2_offered, 1, __ATOMIC_RELEASE);
 	} else {
 		umpci_info_build(&g_slot, mem32, PCISLOT_MEM32_LEN, pref, PCISLOT_PREF_LEN, 0, g_line, &g_info);
