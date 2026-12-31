@@ -2,7 +2,7 @@ xnu-um (k122u, spin lock mixed interrupt-state check, diagnostic only).
 With boot-arg um_lkmix=1, usimple_lock and usimple_lock_nopreempt (simple_lock, lck_spin_lock) call um_lk_mix_note(),
 which records whether each lock is taken with interrupts enabled or masked and prints the first locks seen in both.
 On xnu-um the debugger "NMI" is an ordinary interrupt, so such a lock can deadlock mp_kdp_enter (ap4, um_uthr_lock).
-Off by default: one predictable branch. Machine agent, 2026-12-25.
+Only in test builds (XNU_UM_TESTS=1), off by default. Machine agent, 2026-12-25.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/i386/locks_i386.c
@@ -11,7 +11,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	hw_lock_init(&l->interlock);
  }
  
-+#if XNU_UM
++#if XNU_UM && XNU_UM_TESTS
 +/* machine/um um_intr.c (k122u): boot-arg um_lkmix=1 checks every usimple_lock for mixed interrupt state */
 +extern bool um_lkmix_all;
 +extern void um_lk_mix_note(const void *l, uintptr_t pc);
@@ -24,7 +24,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
  	OBTAIN_PC(pc);
  	USLDBG(usld_lock_pre(l, pc));
-+#if XNU_UM
++#if XNU_UM && XNU_UM_TESTS
 +	if (__improbable(um_lkmix_all)) {
 +		um_lk_mix_note(l, (uintptr_t)__builtin_return_address(0));
 +	}
@@ -36,7 +36,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
  	OBTAIN_PC(pc);
  	USLDBG(usld_lock_pre(l, pc));
-+#if XNU_UM
++#if XNU_UM && XNU_UM_TESTS
 +	if (__improbable(um_lkmix_all)) {
 +		um_lk_mix_note(l, (uintptr_t)__builtin_return_address(0));
 +	}

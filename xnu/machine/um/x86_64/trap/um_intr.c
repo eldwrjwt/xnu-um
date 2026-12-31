@@ -73,13 +73,15 @@ um_irq_set_enabled(bool enable)
  * masked never acks: "mp_kdp_enter() timed-out ... expected 3 acks but received 2" plus a spin lock timeout (ap4,
  * um_uthr_lock; P-PERF17 um_pmap_lock). um_lk_mix_note() records which states each lock was taken in (a table hashed
  * by lock address: best effort, a collision only forgets) and prints the first locks it sees in both, with the call
- * sites. The um-owned spin locks call it at every acquisition; boot-arg um_lkmix=1 also checks every usimple_lock
- * (locks_i386.c, patch um-lkmix.patch). Counter: machdep.um.lkmix_mixed.
+ * sites. The um-owned spin locks call it at every acquisition; in test builds (XNU_UM_TESTS=1) boot-arg
+ * um_lkmix=1 also checks every usimple_lock (locks_i386.c, patch um-lkmix.patch). Counter: machdep.um.lkmix_mixed.
  */
 #include <kern/startup.h>
 #include <kern/misc_protos.h>
 
+#if XNU_UM_TESTS
 TUNABLE(bool, um_lkmix_all, "um_lkmix", false);
+#endif /* XNU_UM_TESTS */
 #define UM_LKMIX_N 4096u
 static struct {
 	uint64_t w;                     /* lock address << 2 | states seen (1 enabled, 2 masked) */

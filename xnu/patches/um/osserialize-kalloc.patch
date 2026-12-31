@@ -6,7 +6,7 @@ property read then costs no VM map entry, object, populate or kernel pmap enter/
 of io_get samples). Larger buffers keep the kmem path; growth across the limit moves the bytes. kmem_realloc_guard
 moves every page to a new range on each grow, so kmem-sized buffers now at least double (um_osser_grow, default 1)
 instead of the stock linear 4 KiB steps (O(n^2) page moves). Boot-args: um_osser_kalloc=0 (kmem always),
-um_osser_grow=0 (linear growth). DEVELOPMENT: OSSerialize_um_selftest() (sysctl machdep.um.osser_selftest)
+um_osser_grow=0 (linear growth). Test builds (XNU_UM_TESTS=1): OSSerialize_um_selftest() (sysctl machdep.um.osser_selftest)
 round-trips XML and binary dictionaries with OSData of sizes around KHEAP_MAX_SIZE; OSSerialize_um_timing() (sysctl
 machdep.um.osser_timing) times binary serializations of 12 KiB .. 1 MiB, linear vs geometric. Machine agent, 2026-12-25.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
@@ -122,7 +122,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  	return (*callback)(target, ref, s);
  }
 +
-+#if XNU_UM && (DEVELOPMENT || DEBUG)
++#if XNU_UM && XNU_UM_TESTS
 +#include <libkern/c++/OSUnserialize.h>
 +/*
 + * xnu-um P-KM1 (a) selftest (sysctl machdep.um.osser_selftest, machine/um/x86_64/um_sysctl.c): a dictionary with one
@@ -186,9 +186,9 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +	    (unsigned)OSSERIALIZE_UM_KALLOC_MAX, maxcap, OSSerialize_um_kalloc ? "on" : "off");
 +	return (int)fails;
 +}
-+#endif /* XNU_UM && (DEVELOPMENT || DEBUG) */
++#endif /* XNU_UM && XNU_UM_TESTS */
 +
-+#if XNU_UM && (DEVELOPMENT || DEBUG)
++#if XNU_UM && XNU_UM_TESTS
 +/*
 + * xnu-um P-KM1 (a2) timing selftest (sysctl machdep.um.osser_timing): binary serialization (as IOUserClient's
 + * is_io_registry_entry_get_properties_bin: binaryWithCapacity(4096)) of a dictionary of 3000-byte OSData entries,
@@ -258,4 +258,4 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +	}
 +	return fails;
 +}
-+#endif /* XNU_UM && (DEVELOPMENT || DEBUG) */
++#endif /* XNU_UM && XNU_UM_TESTS */

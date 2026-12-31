@@ -34,7 +34,10 @@ static umsmc_read_fn
 umsmc_host(void)
 {
 #ifdef UM_HOSTOPS_SMC
-	if (um_ops != NULL && um_ops->version >= 6 && um_ops->size >= sizeof(struct um_hostops)) {
+	/* the table may be shorter than this header's (hostops.h: the end is optional): it only has to reach the one entry
+	 * used here. NULL there means no SMC; start() checks that. */
+	if (um_ops != NULL && um_ops->version >= 6 &&
+	    um_ops->size >= __builtin_offsetof(struct um_hostops, smc_read_key) + sizeof(um_ops->smc_read_key)) {
 		return um_ops->smc_read_key;
 	}
 #endif
@@ -128,7 +131,7 @@ UMSMC::start(IOService *provider)
 	if (!IOService::start(provider)) {   /* not AppleSMC::start: that one drives the hardware */
 		return false;
 	}
-	setProperty("xnu-um,smc", "virtual Apple SMC: host key table (host/backends/smc), no user client");
+	setProperty("xnu-um,smc", "virtual Apple SMC: host key table (host/dev/smc), no user client");
 	registerService();
 	IOLog("UMSMC: AppleSMC published on %s (host key table)\n", provider->getName());
 	return true;

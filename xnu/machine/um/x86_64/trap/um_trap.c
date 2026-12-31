@@ -278,13 +278,15 @@ SIMPLE_LOCK_DECLARE(um_uthr_lock, 0);
  * debugger entry timed out (ap4, k122s: "Spinlock[um_uthr_lock] timeout" and "expected 3 acks but received 2"). As for
  * um_pmap_lock (P-PERF17): every acquisition masks interrupts first and restores the caller's state after the release.
  * Nothing under the lock blocks or allocates.
- * Repro knob (never set by default): um_uthr_hold_us=N holds the lock N us on every acquisition made with interrupts
- * enabled by the caller, which widens the window from a few ns to N us.
+ * Repro knob, test builds only (XNU_UM_TESTS=1): um_uthr_hold_us=N holds the lock N us on every acquisition made with
+ * interrupts enabled by the caller, which widens the window from a few ns to N us.
  */
 /* B5 rewrite support (kernel side), boot-arg um_sysrw [0]: 0 = k126b run path (no UM_UREGS_FPOK, no fp_live) */
 extern bool um_sysrw_on;
 TUNABLE(bool, um_sysrw_on, "um_sysrw", false);
+#if XNU_UM_TESTS
 static TUNABLE(uint32_t, um_uthr_hold_us, "um_uthr_hold_us", 0);
+#endif /* XNU_UM_TESTS */
 
 static inline boolean_t
 um_uthr_lock_take(void)
@@ -292,6 +294,7 @@ um_uthr_lock_take(void)
 	boolean_t ie = ml_set_interrupts_enabled(FALSE);
 
 	simple_lock(&um_uthr_lock, LCK_GRP_NULL);
+#if XNU_UM_TESTS
 	if (__improbable(um_uthr_hold_us != 0) && ie) {
 		uint64_t end, d;
 		nanoseconds_to_absolutetime((uint64_t)um_uthr_hold_us * 1000u, &d);
@@ -300,6 +303,7 @@ um_uthr_lock_take(void)
 			__builtin_ia32_pause();
 		}
 	}
+#endif /* XNU_UM_TESTS */
 	return ie;
 }
 

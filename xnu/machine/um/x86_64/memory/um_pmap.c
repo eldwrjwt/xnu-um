@@ -331,7 +331,7 @@ um_lock_stuck(uint32_t line, uint64_t t0)
 		}
 	}
 	/*
-	 * The owner's own state: the host runtime's SIGUSR2 handler (host/runtime/crash.c, "kill -USR2 <pid>") signals
+	 * The owner's own state: the host runtime's SIGUSR2 handler (host/core/crash.c, "kill -USR2 <pid>") signals
 	 * every vCPU thread with SIGRTMIN+4 and prints its pc and frame chain. That works whatever the owner is doing
 	 * (interrupts off, inside a host op), unlike the debugger IPI. Raised on this process with the raw syscalls
 	 * (no host op exists for it); the handler then runs on some host thread, so give it time before the panic.
@@ -4576,9 +4576,11 @@ pmap_is_referenced(ppnum_t pn)
 }
 
 /*
- * Diagnostic (boot-arg um_refclr_diag=1): who clears REF on mapped pages (each clear costs a ref-emulation fault on
- * the next access, where hardware would only set the A bit). machdep.um.refclr: the callers 2 and 3 frames up.
+ * Diagnostic, test builds only (boot-arg um_refclr_diag=1): who clears REF on mapped pages (each clear costs a
+ * ref-emulation fault on the next access, where hardware would only set the A bit). machdep.um.refclr: the callers 2
+ * and 3 frames up.
  */
+#if XNU_UM_TESTS
 static TUNABLE(bool, um_refclr_diag, "um_refclr_diag", false);
 #define UM_REFCLR_N 12
 uint64_t um_refclr_pc[UM_REFCLR_N][3];          /* pc2, pc3, count (under UM_LOCK) */
@@ -4598,6 +4600,7 @@ um_refclr_note(void)
 		}
 	}
 }
+#endif /* XNU_UM_TESTS */
 
 /*
  * Second-write refaults: vm_page_balance_inactive (vm_pageout.c) keeps the inactive queue at its target by moving
@@ -4671,9 +4674,11 @@ pmap_clear_refmod_options(ppnum_t pn, unsigned int mask, unsigned int options, v
 	UM_LOCK();
 	if ((h = um_pvhead(pn)) != NULL) {
 		uint32_t clr = ((mask & VM_MEM_REFERENCED) ? UMPV_REF : 0) | ((mask & VM_MEM_MODIFIED) ? UMPV_MOD : 0);
+#if XNU_UM_TESTS
 		if (um_refclr_diag && (clr & UMPV_REF) && (h->attrs & UMPV_REF) && h->first != NULL) {
 			um_refclr_note();
 		}
+#endif /* XNU_UM_TESTS */
 		h->attrs &= ~clr;
 		if (options & (PMAP_OPTIONS_SET_REUSABLE | PMAP_OPTIONS_CLEAR_REUSABLE)) {
 			um_reusable_locked(pn, h, (options & PMAP_OPTIONS_SET_REUSABLE) != 0);
@@ -5767,11 +5772,13 @@ pmap_ce_free_acceleration_buffer(uint8_t *data, size_t size)
 }
 
 /*
- * Boot-arg um_nest_selftest=1: regression test for the nest table (k39 panic "too many nested fragments").
+ * Test builds only, boot-arg um_nest_selftest=1: regression test for the nest table (k39 panic "too many nested
+ * fragments").
  * Nests a 1 GiB range of one subord into a grand, unnests every other 2 MiB piece (256 pieces, so 256 fragments
  * and table growth well past UM_NEST_INLINE), checks every piece with the lookup, unnests the rest and destroys
  * both pmaps (grand links must be gone). Prints one PASS/FAIL line. Runs once at STARTUP(LOCKDOWN).
  */
+#if XNU_UM_TESTS
 static TUNABLE(bool, um_nest_selftest, "um_nest_selftest", false);
 
 static void
@@ -5828,6 +5835,7 @@ um_nest_selftest_init(void)
 	}
 }
 STARTUP(LOCKDOWN, STARTUP_RANK_LAST, um_nest_selftest_init);
+#endif /* XNU_UM_TESTS */
 
 /*
  * machdep.um.ptcensus (diagnostic, read-only; numbers for the radix-table note, P-PERF20 follow-up): the tables of every

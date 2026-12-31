@@ -74,6 +74,9 @@ um_kernel_entry(const struct um_hostops *ops, const struct um_boot_info *bi)
 	}
 	um_hostops_attach(um_a64_hostops_resign(ops), bi);
 	um_early_puts("xnu-um: XNU xnu-12377.121.6 arm64e DEVELOPMENT: um_kernel_entry (machine layer)\n");
+#if XNU_UM_TESTS
+	um_early_puts("xnu-um: TEST BUILD (XNU_UM_TESTS=1), not for promotion\n");
+#endif /* XNU_UM_TESTS */
 	um_early_putx("xnu-um: vCPUs ", um_ncpus);
 	um_early_putx("xnu-um: RAM bytes ", um_bi.phys_size);
 	um_early_putx("xnu-um: host page ", um_bi.host_page_size);
