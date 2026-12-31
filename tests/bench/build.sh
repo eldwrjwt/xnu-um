@@ -50,6 +50,9 @@ mv -f "$O/darwin/manythreads.tmp" "$O/darwin/manythreads"
 $CC -c "$D/memlimit.c" -o "$O/darwin/memlimit.o"   # macOS only (memory at and beyond the container's limit)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/memlimit.tmp" "$O/darwin/memlimit.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/memlimit.tmp" "$O/darwin/memlimit"
+$CC -c "$D/manymaps.c" -o "$O/darwin/manymaps.o"   # macOS only (more mappings than Linux allows a process)
+$LD -execute -e _main -adhoc_codesign -o "$O/darwin/manymaps.tmp" "$O/darwin/manymaps.o" "$O/darwin/libSystem.B.dylib"
+mv -f "$O/darwin/manymaps.tmp" "$O/darwin/manymaps"
 clang-19 -O2 -Wall -Wextra -Werror -pthread -o "$O/linux/scorebench.tmp" "$D/scorebench.c"
 mv -f "$O/linux/scorebench.tmp" "$O/linux/scorebench"
 clang-19 -O2 -Wall -Wextra -Werror -pthread -o "$O/linux/hostcost.tmp" "$D/hostcost.c"   # host unit costs (Linux kernel split)

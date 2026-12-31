@@ -1,0 +1,228 @@
+/*
+ * manymaps CASE N: programs that need more mappings in Linux than it allows a process (vm.max_map_count, 65530 unless
+ * changed).
+ *   copies N    N pages of shared memory, written in a scattered order, so that each lies somewhere else in guest RAM.
+ *               Then four threads and a child write and check all of them. Nothing may be lost, and nothing ends.
+ *   rights N    N pages of private memory: every other page read-only, then all writable again, then every third one
+ *               unmapped. What stays must have its content.
+ *   pieces N    a child does "rights" with so many pages that its memory alone is over the limit: XNU may end it
+ *               (SIGKILL), or it finishes. This program and the guest go on.
+ *   change N    two threads go over N scattered pages of shared memory again and again, so that mappings are given back
+ *               all the time. Two others take a page of shared memory, give it back, and take private memory, mostly at
+ *               the same address: what they write there must stay until they unmap it.
+ * Lines: "@@ML ..."; the last one of a case has PASS or FAIL.
+ * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+#include "darwin.h"
+int mprotect(void *, size_t, int);
+#define PG 512ul                        /* words of a page */
+static struct { volatile uint64_t bad, stop, turns, same, passes; } *g;
+static uint64_t *m;
+static size_t n;
+
+static uint64_t now_us(void)
+{
+	static struct mach_timebase_info tb;
+	if (tb.denom == 0)
+		(void)mach_timebase_info(&tb);
+	return mach_absolute_time() * tb.numer / tb.denom / 1000;
+}
+
+static size_t gcd(size_t a, size_t b)
+{
+	while (b != 0) {
+		const size_t t = a % b;
+		a = b;
+		b = t;
+	}
+	return a;
+}
+
+static size_t far_step(void)            /* i * step % n visits every page, neighbours far apart */
+{
+	size_t s = n / 3 * 2 + 1;
+	while (gcd(s, n) != 1)
+		s++;
+	return s;
+}
+
+/* thread k of 5 owns word k + 1 of each page; word 0 stays */
+static void *work(void *arg)
+{
+	const size_t k = (size_t)arg, s = far_step();
+	uint64_t bad = 0;
+
+	for (uint64_t r = 1; r <= 3; r++)
+		for (size_t i = 0, j = k * (n / 5); i < n; i++, j = (j + s) % n) {
+			uint64_t *const p = m + j * PG;
+			bad += p[0] != ~j || p[k + 1] != (r == 1 ? 0 : j * 8 + r - 1);
+			p[k + 1] = j * 8 + r;
+		}
+	__atomic_fetch_add(&g->bad, bad, __ATOMIC_RELAXED);
+	return arg;
+}
+
+static int copies(void)
+{
+	const size_t s = far_step();
+	pthread_t th[4];
+	int st = -1;
+	const uint64_t t0 = now_us();
+
+	m = mmap(NULL, n * PG * 8, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	if (m == MAP_FAILED)
+		return 1;
+	for (size_t i = 0, j = 0; i < n; i++, j = (j + s) % n)
+		m[j * PG] = ~j;
+	const uint64_t t1 = now_us();
+	const pid_t c = fork();
+	if (c == 0) {
+		(void)work((void *)4);
+		_exit(0);
+	}
+	for (size_t k = 0; k < 4; k++)
+		if (pthread_create(&th[k], NULL, work, (void *)k) != 0)
+			return 1;
+	for (int k = 0; k < 4; k++)
+		(void)pthread_join(th[k], NULL);
+	const int w = c < 0 || waitpid(c, &st, 0) != c || st != 0;
+	dprintf(1, "@@ML copies: written in %lu ms, checked in %lu ms, wrong %lu, child %d\n", (t1 - t0) / 1000,
+	    (now_us() - t1) / 1000, g->bad, st);
+	(void)munmap(m, n * PG * 8);
+	return w || g->bad != 0;
+}
+
+static void *walk(void *arg)
+{
+	const size_t s = far_step();
+	uint64_t bad = 0;
+
+	for (size_t j = (size_t)arg * (n / 2); g->stop == 0; __atomic_fetch_add(&g->passes, 1, __ATOMIC_RELAXED))
+		for (size_t i = 0; i < n && g->stop == 0; i++, j = (j + s) % n)
+			bad += m[j * PG] != ~j;
+	__atomic_fetch_add(&g->bad, bad, __ATOMIC_RELAXED);
+	return arg;
+}
+
+static void *swap(void *arg)
+{
+	const size_t sz = 4 * PG * 8;
+	uint64_t bad = 0, same = 0, k = 1;
+
+	for (; g->stop == 0; k++) {
+		uint64_t *const a = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+		if (a == MAP_FAILED)
+			_exit(20);
+		for (size_t i = 0; i < 4; i++)
+			a[i * PG] = 1;
+		(void)munmap(a, sz);
+		uint64_t *const b = mmap(a, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (b == MAP_FAILED)
+			_exit(20);
+		same += a == b;
+		for (size_t i = 0; i < 4; i++) {
+			bad += b[i * PG] != 0;
+			b[i * PG] = k + i;
+		}
+		if (k % 16 == 0)
+			usleep(200);
+		for (size_t i = 0; i < 4; i++)
+			bad += b[i * PG] != k + i;
+		(void)munmap(b, sz);
+	}
+	__atomic_fetch_add(&g->bad, bad, __ATOMIC_RELAXED);
+	__atomic_fetch_add(&g->same, same, __ATOMIC_RELAXED);
+	__atomic_fetch_add(&g->turns, k - 1, __ATOMIC_RELAXED);
+	return arg;
+}
+
+static int change(void)
+{
+	const size_t s = far_step();
+	pthread_t th[4];
+
+	m = mmap(NULL, n * PG * 8, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	if (m == MAP_FAILED)
+		return 1;
+	for (size_t i = 0, j = 0; i < n; i++, j = (j + s) % n)
+		m[j * PG] = ~j;
+	for (size_t k = 0; k < 4; k++)
+		if (pthread_create(&th[k], NULL, k < 2 ? walk : swap, (void *)(k % 2)) != 0)
+			return 1;
+	for (int i = 0; i < 20; i++)
+		usleep(1000000);
+	g->stop = 1;
+	for (int k = 0; k < 4; k++)
+		(void)pthread_join(th[k], NULL);
+	dprintf(1, "@@ML change: %lu turns, %lu at the same address, %lu passes, wrong %lu\n", g->turns, g->same, g->passes,
+	    g->bad);
+	(void)munmap(m, n * PG * 8);
+	return g->bad != 0 || g->same < g->turns / 10 || g->passes < 4;
+}
+
+static int rights(void)
+{
+	uint64_t bad = 0;
+	const uint64_t t0 = now_us();
+
+	m = mmap(NULL, n * PG * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (m == MAP_FAILED)
+		return 1;
+	for (size_t i = 0; i < n; i++)
+		m[i * PG] = ~i;
+	for (size_t i = 0; i < n; i += 2)
+		bad += mprotect(m + i * PG, PG * 8, PROT_READ) != 0;
+	for (size_t i = 0; i < n; i++)
+		bad += m[i * PG] != ~i;
+	for (size_t i = 1; i < n; i += 2)
+		m[i * PG + 1] = i;
+	const uint64_t t1 = now_us();
+	for (size_t i = 0; i < n; i += 2)
+		bad += mprotect(m + i * PG, PG * 8, PROT_READ | PROT_WRITE) != 0;
+	for (size_t i = 0; i < n; i += 3)
+		bad += munmap(m + i * PG, PG * 8) != 0;
+	for (size_t i = 0; i < n; i++) {
+		if (i % 3 != 0) {
+			bad += m[i * PG] != ~i || m[i * PG + 1] != (i % 2 != 0 ? i : 0);
+			m[i * PG + 2] = i;
+		}
+	}
+	dprintf(1, "@@ML rights: %lu ms, then %lu ms, wrong %lu\n", (t1 - t0) / 1000, (now_us() - t1) / 1000, bad);
+	(void)munmap(m, n * PG * 8);
+	return bad != 0;
+}
+
+static int pieces(void)
+{
+	int st = -1;
+	const pid_t c = fork();
+
+	if (c == 0)
+		_exit(rights());
+	if (c < 0 || waitpid(c, &st, 0) != c)
+		return 1;
+	dprintf(1, "@@ML pieces: child status %d\n", st);
+	return st != 0 && (st & 0177) != 9;
+}
+
+int main(int argc, char **argv)
+{
+	int bad = 1;
+
+	n = argc == 3 ? (size_t)strtol(argv[2], NULL, 10) : 0;
+	g = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	if (n < 16 || n > 1u << 20 || g == MAP_FAILED) {
+		dprintf(2, "usage: manymaps copies PAGES | rights PAGES | pieces PAGES | change PAGES\n");
+		return 2;
+	}
+	if (strcmp(argv[1], "copies") == 0)
+		bad = copies();
+	else if (strcmp(argv[1], "rights") == 0)
+		bad = rights();
+	else if (strcmp(argv[1], "pieces") == 0)
+		bad = pieces();
+	else if (strcmp(argv[1], "change") == 0)
+		bad = change();
+	dprintf(1, "@@ML %s %lu: %s\n", argv[1], n, bad ? "FAIL" : "PASS");
+	return bad != 0;
+}
