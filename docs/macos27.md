@@ -9,7 +9,8 @@ kernel's part. **It is for test guests only.** Everything is off by default. A m
 - On an earlier base of this tree, with the fast mode on, macOS 27 test guests started `launchd`, its services and
   WindowServer. The desktop did not appear: the screen stayed black after three pictures.
 - On this tree the parts were compiled, not booted. Without the fast mode they were never tested.
-- The launcher, the kexts and the root for macOS 27 are not in this tree yet.
+- `OS27=1 tools/run-macos.sh` starts such a guest. It was tested without a boot only.
+- The kexts for the desktop, the virtual PCI slot they need and a script that makes the root are not in this tree yet.
 
 ## How a program starts
 
@@ -20,6 +21,17 @@ kernel's part. **It is for test guests only.** Everything is off by default. A m
 3. The loader adds a64run from `/usr/libexec/xnu-um/a64run` high in the address space. The first instruction is a64run's.
 4. The arm64 shared library cache lies in a second shared region at 0x180000000. The first root process fills it once
    after the start; until then no arm64 program runs. The native region stays beside it.
+
+## Starting a guest
+
+```
+OS27=1 RUN=t27 XNU_UM_JOB_MB=3072 tools/bootslot.sh tools/run-macos.sh          # text
+OS27=1 GUI=1 RUN=t27 XNU_UM_JOB_MB=8192 tools/bootslot.sh tools/run-macos.sh    # desktop, needs the missing kexts
+```
+
+`OS27=1` chooses the root and layers in `$WORK/macos27`, the switches below, four kext families of macOS 26 and the list of
+services left out (`tools/macos-root/os27-disabled.plist`). The guest has no network, and the work folder is read-only
+for it. The header of the launcher names each default. The fast mode is chosen as for macOS 26.
 
 ## Switches
 

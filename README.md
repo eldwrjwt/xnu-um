@@ -76,7 +76,7 @@ With macOS 26.6.2 (25G83):
 | ✅ | Outgoing network through NAT, no incoming connections |
 | 🚧 | **Fast mode:** programs and kernel in one address space. Boots to a shell and runs programs; off by default, some parts still to be merged |
 | 🚧 | **arm64 programs** on an x86_64 host through a [translator](translator/README.md). In the tree, for test guests only |
-| 🚧 | **macOS 27.** The [kernel's part](docs/macos27.md) is in this tree, off by default; launcher and kexts are not |
+| 🚧 | **macOS 27.** The [kernel's part](docs/macos27.md) and the launcher's (`OS27=1`) are in this tree, off by default; kexts and root are not |
 | ❌ | GPU and Metal: macOS draws in software, and programs that need Metal fail |
 | ❌ | Audio, camera, Bluetooth, USB, sleep; iMessage, FaceTime and phone features |
 
