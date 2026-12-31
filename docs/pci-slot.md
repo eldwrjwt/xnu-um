@@ -24,8 +24,9 @@ publishes the slot's one function, its BARs at the kernel's fixed addresses and 
 as on a real Mac.
 
 With `PCI_SLOT` the launcher mounts the program's file alone, read-only, at `/pci-slot/NAME` in the container; the
-rest of its folder is not added. The container has no GPU node. The launcher does not load UMPCIBridge for you, except
-with `OS27=1 GUI=1`; name it in `KEXT_BUNDLES`, with `KEXTS_ADD=com.apple.iokit.IOPCIFamily` for macOS 26.
+rest of its folder is not added, so the program must not need libraries from there. The container has no GPU node. The
+launcher does not load UMPCIBridge for you, except with `OS27=1 GUI=1`; name it in `KEXT_BUNDLES`, with
+`KEXTS_ADD=com.apple.iokit.IOPCIFamily` for macOS 26.
 
 ## The device program
 

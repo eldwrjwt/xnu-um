@@ -150,7 +150,8 @@ else:
     put("dev/my-device", b"\x7fELF", 0o755)
     put("dev/neighbour")
     put("dev/plain")
-    put("dev/a b", b"\x7fELF", 0o755)
+    for p in ("dev/a b", "dev/x\ny/z", "dev/x,y/z", 'dev/x"y/z'):
+        put(p, b"\x7fELF", 0o755)
     put("bin/wrapper", b"#!/bin/sh\nexec /k/xnu-um/host/build/x86_64/xnu-um \"$@\"\n", 0o755)
     put("bin/slot-wrapper", b"#!/bin/sh\nexec /k/xnu-um/host/build/x86_64/xnu-um --pci-slot dev=/x \"$@\"\n", 0o755)
     put("arm/uname", b"#!/bin/sh\necho aarch64\n", 0o755)
@@ -181,7 +182,8 @@ else:
         for word, extra, env in (
                 ("no file", (), {"PCI_SLOT": K + "/dev/none"}), ("no file", (), {"PCI_SLOT": K + "/dev"}),
                 ("not executable", (), {"PCI_SLOT": K + "/dev/plain"}),
-                ("only letters", (), {"PCI_SLOT": K + "/dev/a b"}),
+                ("only letters", (), {"PCI_SLOT": K + "/dev/a b"}), ("no file", (), {"PCI_SLOT": K + "/dev/x,y/z"}),
+                ("line break", (), {"PCI_SLOT": K + "/dev/x\ny/z"}), ("quote", (), {"PCI_SLOT": K + '/dev/x"y/z'}),
                 ("not key=value", (), {"PCI_SLOT": dev + ",gpu"}), ("not key=value", (), {"PCI_SLOT": dev + ","}),
                 ("not key=value", (), {"PCI_SLOT": dev + ",arg=$(id)"}),
                 ("not key=value", (), {"PCI_SLOT": dev + ",arg=a;b"}),

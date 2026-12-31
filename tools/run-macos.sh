@@ -453,7 +453,7 @@ if [ -n "${PCI_SLOT:-}" ]; then
 	    "${XDG_RUNTIME_DIR:-/run}/xnu-um/slide-seed"; do
 		[ ! "$PCIF" -ef "$f" ] || pcino "refused (holds a secret): $PCIF"
 	done
-	case "$PCIF" in *[,\"]*) pcino "$PCIF: no comma or quote" ;; esac
+	case "$PCIF" in *[,\"$'\n']*) pcino "$PCIF: no comma, quote or line break" ;; esac
 	[[ ${PCIF##*/} =~ ^[A-Za-z0-9._+-]+$ ]] || pcino "${PCIF##*/}: only letters, digits and ._+- in the name"
 	PCIO="--pci-slot dev=/pci-slot/${PCIF##*/}"
 	case "$PCI_SLOT" in *,*)
