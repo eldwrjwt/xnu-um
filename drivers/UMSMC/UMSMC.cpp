@@ -34,7 +34,10 @@ static umsmc_read_fn
 umsmc_host(void)
 {
 #ifdef UM_HOSTOPS_SMC
-	if (um_ops != NULL && um_ops->version >= 6 && um_ops->size >= sizeof(struct um_hostops)) {
+	/* the table may be shorter than this header's (hostops.h: the end is optional): it only has to reach the one entry
+	 * used here. NULL there means no SMC; start() checks that. */
+	if (um_ops != NULL && um_ops->version >= 6 &&
+	    um_ops->size >= __builtin_offsetof(struct um_hostops, smc_read_key) + sizeof(um_ops->smc_read_key)) {
 		return um_ops->smc_read_key;
 	}
 #endif
