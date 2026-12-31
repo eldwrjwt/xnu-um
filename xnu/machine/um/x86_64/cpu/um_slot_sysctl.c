@@ -30,6 +30,29 @@ um_sysctl_slot SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_machdep_um, OID_AUTO, slot, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY,
     0, 0, um_sysctl_slot, "A", "shape B: claim-on-entry slot census");
 
+#if XNU_UM_TESTS
+int um_ypc_read(char *buf, int len);
+static int
+um_sysctl_yieldpc SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	static char buf[32768];
+	static int busy;
+
+	if (req->oldptr == USER_ADDR_NULL) {    /* a read clears the counts: not for the size alone */
+		return SYSCTL_OUT(req, NULL, sizeof(buf));
+	}
+	if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) {
+		return EBUSY;
+	}
+	int e = SYSCTL_OUT(req, buf, (size_t)um_ypc_read(buf, (int)sizeof(buf)) + 1);
+	__atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
+	return e;
+}
+SYSCTL_PROC(_machdep_um, OID_AUTO, yieldpc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, um_sysctl_yieldpc, "A", "tests: who gave up the CPU in a spin wait");
+#endif /* XNU_UM_TESTS */
+
 /* only a root write runs the test, not a read: "sysctl -a" reads every node, for any user */
 static int
 um_sysctl_slot_test SYSCTL_HANDLER_ARGS

@@ -289,7 +289,7 @@ static struct {
 	uint32_t w, line;               /* breadcrumb, and the UM_LOCK site line while spinning (lock_spin) */
 	uint64_t arg, t;                /* arg: the vCPU / AS waited for; t: TSC at the start of the wait */
 } __attribute__((aligned(64))) um_lk_where[UM_MAX_CPUS];
-#define UM_LKS_N 128
+#define UM_LKS_N 256
 struct um_lks {
 	uint32_t line, pad;
 	uint64_t acq, cont, spin, hold, maxhold;
@@ -614,8 +614,18 @@ um_lock_take_sh(uint32_t line, volatile uint32_t *pl)
 		cont = true;
 	}
 	if (__improbable(__atomic_exchange_n(pl, 1, __ATOMIC_ACQUIRE) != 0)) {
+#if XNU_UM_TESTS
+		/* tests: the wait for the pmap's own lock as a row of its own, line + 100000 */
+		const uint64_t tp = __builtin_ia32_rdtsc();
+#endif
 		um_lock_spin(line, t0, false, pl);
 		cont = true;
+#if XNU_UM_TESTS
+		struct um_lks *sp = um_lk_site_of(line + 100000);
+		__atomic_fetch_add(&sp->acq, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&sp->cont, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&sp->spin, __builtin_ia32_rdtsc() - tp, __ATOMIC_RELAXED);
+#endif
 	}
 	struct um_lks *s = um_lk_site_of(line);
 	uint64_t now = __builtin_ia32_rdtsc();

@@ -731,6 +731,70 @@ um_slot_timer_note(uint64_t deadline)
 	}
 }
 
+#if XNU_UM_TESTS
+/* who waits: the return addresses above each yield, counted (machdep.um.yieldpc). Racy inserts may split a row, no more */
+#define UM_YPC_N 1024u
+#define UM_YPC_D 6u
+static struct { uint64_t key, n; uint32_t pc[UM_YPC_D]; } um_ypc[UM_YPC_N];
+static uint64_t um_ypc_lost;
+
+static void __attribute__((noinline))
+um_ypc_note(void)
+{
+	const uint64_t *fp = __builtin_frame_address(0), base = um_bi.kernel_va;
+	const uint64_t lo = (uint64_t)(uintptr_t)fp;
+	uint32_t pc[UM_YPC_D] = { 0 };
+	uint64_t k = 14695981039346656037ull;
+
+	for (uint32_t i = 0; i < UM_YPC_D; i++) {
+		pc[i] = (uint32_t)(fp[1] - base);
+		k = (k ^ pc[i]) * 1099511628211ull;
+		const uint64_t nx = fp[0];
+		if (nx <= (uint64_t)(uintptr_t)fp || nx - lo > 8192 || (nx & 7) != 0) {
+			break;
+		}
+		fp = (const uint64_t *)(uintptr_t)nx;
+	}
+	k |= 1;
+	for (uint32_t i = 0; i < 32; i++) {
+		const uint32_t s = (uint32_t)((k >> 32) + i) & (UM_YPC_N - 1);
+		uint64_t have = os_atomic_load(&um_ypc[s].key, relaxed);
+		if (have == 0 && os_atomic_cmpxchg(&um_ypc[s].key, 0, k, relaxed)) {
+			for (uint32_t j = 0; j < UM_YPC_D; j++) {
+				um_ypc[s].pc[j] = pc[j];
+			}
+			have = k;
+		}
+		if (have == k || os_atomic_load(&um_ypc[s].key, relaxed) == k) {
+			os_atomic_inc(&um_ypc[s].n, relaxed);
+			return;
+		}
+	}
+	os_atomic_inc(&um_ypc_lost, relaxed);
+}
+
+/* "lost N" then "count:offset,offset,..." per row above one part in 500; the counts start again */
+int um_ypc_read(char *buf, int len);
+int
+um_ypc_read(char *buf, int len)
+{
+	uint64_t sum = 0;
+	int n = snprintf(buf, (size_t)len, "lost %llu", os_atomic_xchg(&um_ypc_lost, 0, relaxed));
+
+	for (uint32_t s = 0; s < UM_YPC_N; s++) {
+		sum += um_ypc[s].n;
+	}
+	for (uint32_t s = 0; s < UM_YPC_N; s++) {
+		const uint64_t c = os_atomic_xchg(&um_ypc[s].n, 0, relaxed);
+		if (c > sum / 500 && n < len - 100) {
+			n += snprintf(buf + n, (size_t)(len - n), " %llu:%x,%x,%x,%x,%x,%x", c, um_ypc[s].pc[0], um_ypc[s].pc[1], um_ypc[s].pc[2],
+			    um_ypc[s].pc[3], um_ypc[s].pc[4], um_ypc[s].pc[5]);
+		}
+	}
+	return n + snprintf(buf + n, (size_t)(len - n), " all %llu", sum);
+}
+#endif /* XNU_UM_TESTS */
+
 /* hw_spin_should_keep_spinning reads the timebase once per spin iteration (well under 1 us apart). A gap above
    2 us starts a new spin; 5 us into one, yield the host CPU, then count again. Every XNU spin loop goes through it:
    hw_lock / lck_spin / simple_lock, lck_ticket, bit locks, hw_wait_while_equals. */
@@ -747,6 +811,9 @@ um_lock_spin_timebase(void)
 			} else if (now - um_spin_start[c] > um_spin_yield_abs) {
 				um_spin_start[c] = now;
 				os_atomic_inc(&um_lock_yields, relaxed);
+#if XNU_UM_TESTS
+				um_ypc_note();
+#endif
 				um_lock_yield_fn();
 			}
 			um_spin_last[c] = now;
