@@ -46,11 +46,31 @@
 #define UM_MOUNT_ATTR_RDONLY 0x1u
 #define UM_MOUNT_ATTR_NOSUID 0x2u
 #define UM_MOUNT_ATTR_NODEV  0x4u
+#define UM_MOUNT_ATTR_NOEXEC 0x8u
 struct um_mount_attr { uint64_t attr_set, attr_clr, propagation, userns_fd; };
+/* the root's two optional directories (rw_dir, ro_dir): open_tree and move_mount (Linux 5.2), openat2 (5.6); the
+   same numbers on x86_64 and arm64 */
+#ifndef SYS_open_tree
+#define SYS_open_tree 428
+#endif
+#ifndef SYS_move_mount
+#define SYS_move_mount 429
+#endif
+#ifndef SYS_openat2
+#define SYS_openat2 437
+#endif
+#define UM_OPEN_TREE_CLONE           1u
+#define UM_MOVE_MOUNT_F_EMPTY_PATH   0x4u
+#define UM_RESOLVE_NO_MAGICLINKS     0x02u
+#define UM_RESOLVE_NO_SYMLINKS       0x04u
+#ifndef STATX_ATTR_MOUNT_ROOT
+#define STATX_ATTR_MOUNT_ROOT 0x2000
+#endif
+struct um_open_how { uint64_t flags, mode, resolve; };
 
 extern char **environ;
 
-enum { ROP_DIR, ROP_FILE, ROP_BIND, ROP_DEV, ROP_LINK };
+enum { ROP_DIR, ROP_FILE, ROP_BIND, ROP_DEV, ROP_LINK, ROP_RWDIR, ROP_RODIR };
 #define ROOT_OPS_MAX 192
 #define ROOT_BUF     32768
 
@@ -71,7 +91,13 @@ struct um_helper {
 	int spawned, spawn_err;
 	const char *spawn_why;
 	/* cfg->root: the plan build_root makes in the parent; the child only runs it (raw syscalls, no allocation) */
-	struct root_op { int kind; unsigned long flags; const char *src, *dst; } rops[ROOT_OPS_MAX];
+	struct root_op {
+		int kind;
+		unsigned long flags;
+		const char *src, *dst;
+		dev_t dev;              /* ROP_RWDIR / ROP_RODIR: the directory the parent checked */
+		ino_t ino;
+	} rops[ROOT_OPS_MAX];
 	int nrops, nbinds, ndevs;
 	const char *rbase;          /* where the root tmpfs is mounted in the child's own mount namespace */
 	char rbuf[ROOT_BUF];
@@ -107,6 +133,49 @@ static int child_write_file_ok(const char *path, const char *s)
 	ssize_t n = write(fd, s, strlen(s));
 	close(fd);
 	return n == (ssize_t)strlen(s) ? 0 : -1;
+}
+
+/* ROP_RWDIR / ROP_RODIR in the child: open o->src without following any symlink, take only the directory the parent
+   checked (same device and inode), check owner and mode again on this descriptor, clone a bind of it (open_tree),
+   set the flags on the clone, move it to o->dst, then read the flags back from o->dst. 0, or -1 with errno set. */
+static int child_dir(const struct root_op *o)
+{
+	const int rw = o->kind == ROP_RWDIR;
+	struct um_open_how how = { O_PATH | O_DIRECTORY | O_CLOEXEC, 0, UM_RESOLVE_NO_SYMLINKS | UM_RESOLVE_NO_MAGICLINKS };
+	struct stat st;
+	struct statx sx;
+	struct statvfs v;
+	int fd = (int)syscall(SYS_openat2, AT_FDCWD, o->src, &how, sizeof(how)), t = -1, ok = 0;
+	if (fd < 0)
+		return -1;
+	errno = EPERM;
+	if (fstat(fd, &st) || !S_ISDIR(st.st_mode) || st.st_dev != o->dev || st.st_ino != o->ino)
+		goto out;
+	if (rw ? (st.st_uid != getuid() || (st.st_mode & 07777) != 0700) : (st.st_mode & 022) != 0)
+		goto out;
+	if (!rw && (statx(fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &sx) ||
+	            !(sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) || (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT)))
+		goto out;
+	struct um_mount_attr ma = { UM_MOUNT_ATTR_NOSUID | UM_MOUNT_ATTR_NODEV | (rw ? UM_MOUNT_ATTR_NOEXEC : UM_MOUNT_ATTR_RDONLY),
+	                            rw ? UM_MOUNT_ATTR_RDONLY : 0, 0, 0 };
+	t = (int)syscall(SYS_open_tree, fd, "", UM_OPEN_TREE_CLONE | O_CLOEXEC | AT_EMPTY_PATH);
+	if (t < 0 || syscall(SYS_mount_setattr, t, "", AT_EMPTY_PATH, &ma, sizeof(ma)) ||
+	    syscall(SYS_move_mount, t, "", AT_FDCWD, o->dst, UM_MOVE_MOUNT_F_EMPTY_PATH))
+		goto out;
+	errno = EPERM;
+	const unsigned long want = ST_NOSUID | ST_NODEV | (rw ? ST_NOEXEC : ST_RDONLY);
+	if (statvfs(o->dst, &v) || (v.f_flag & want) != want || (rw && (v.f_flag & ST_RDONLY)))
+		goto out;
+	ok = 1;
+out:
+	{
+		const int e = errno;
+		if (t >= 0)
+			close(t);
+		close(fd);
+		errno = e;
+	}
+	return ok ? 0 : -1;
 }
 
 /* cfg->root, in the child's own mount namespace: run the parent's plan (build_root), then pivot_root into it.
@@ -151,6 +220,11 @@ static void child_root(const struct um_helper *h, int sp, struct child_report *r
 			break;
 		case ROP_LINK:
 			if (symlink(o->src, o->dst))
+				child_fail(sp, r, 8);
+			break;
+		case ROP_RWDIR:
+		case ROP_RODIR:
+			if (child_dir(o))
 				child_fail(sp, r, 8);
 			break;
 		}
@@ -360,7 +434,8 @@ static int rop(struct um_helper *h, int kind, unsigned long flags, const char *s
 			return 0;                   /* the same directory or mount-point file again */
 		if (o->kind == kind && (kind == ROP_BIND || kind == ROP_DEV) && !strcmp(o->src, src))
 			return 0;                   /* two entries resolving to one path */
-		if ((kind == ROP_BIND && (o->kind == ROP_DIR || o->kind == ROP_FILE)) || (kind == ROP_DEV && o->kind == ROP_FILE))
+		if ((kind == ROP_BIND && (o->kind == ROP_DIR || o->kind == ROP_FILE)) || (kind == ROP_DEV && o->kind == ROP_FILE) ||
+		    ((kind == ROP_RWDIR || kind == ROP_RODIR) && o->kind == ROP_DIR))
 			continue;                   /* its own mount point */
 		return -EEXIST;                 /* two different things at one path */
 	}
@@ -476,6 +551,65 @@ static int root_dev(struct um_helper *h, const char *e)
 	return r;
 }
 
+/* a plain path for rw_dir / ro_dir / rw_at: absolute, not "/", no "." or ".." component, no "//", no slash at the end */
+static int plain_path(const char *p)
+{
+	const size_t n = strlen(p);
+	if (p[0] != '/' || n < 2 || n >= 4096 || p[n - 1] == '/' || strstr(p, "//"))
+		return 0;
+	for (const char *c = p; (c = strchr(c, '/')); c++)
+		if ((c[1] == '.' && (c[2] == '/' || !c[2])) || (c[1] == '.' && c[2] == '.' && (c[3] == '/' || !c[3])))
+			return 0;
+	return 1;
+}
+
+/* rw_dir (rw 1) or ro_dir (rw 0): the parent's check (um_helper.h), once, on one descriptor; the op keeps its device
+   and inode for the child's own check. at: where inside the root (rw_at, or the path itself). */
+static int root_dir(struct um_helper *h, const char *path, const char *at, int rw, const char **why)
+{
+	struct um_open_how how = { O_PATH | O_DIRECTORY | O_CLOEXEC, 0, UM_RESOLVE_NO_SYMLINKS | UM_RESOLVE_NO_MAGICLINKS };
+	struct stat st;
+	struct statx sx;
+	struct statvfs v;
+	*why = rw ? "minimal root: the read-write directory is not a plain absolute path" :
+	            "minimal root: the read-only directory is not a plain absolute path";
+	if (!plain_path(path) || !plain_path(at))
+		return -EINVAL;
+	*why = rw ? "minimal root: the read-write directory is missing, or a symlink lies on its path" :
+	            "minimal root: the read-only directory is missing, or a symlink lies on its path";
+	int fd = (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how)), r = -EPERM;
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &st) || !S_ISDIR(st.st_mode)) {
+		*why = "minimal root: an optional directory is not a directory";
+	} else if (rw && (st.st_uid != getuid() || (st.st_mode & 07777) != 0700)) {
+		*why = "minimal root: the read-write directory is not ours with mode 0700";
+	} else if (rw && (fstatvfs(fd, &v) || (v.f_flag & ST_RDONLY))) {
+		*why = "minimal root: the read-write directory lies on a read-only mount";
+	} else if (!rw && (st.st_mode & 022)) {
+		*why = "minimal root: the read-only directory is writable by group or others";
+	} else if (!rw && (statx(fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &sx) ||
+	                   !(sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) || (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT))) {
+		*why = "minimal root: the read-only directory is the root of a mount (or that is not known)";
+	} else {
+		r = 0;
+	}
+	close(fd);
+	if (r)
+		return r;
+	*why = "minimal root: plan too large, or an optional directory at a path the root already uses";
+	const char *src = rstr(h, path, NULL), *dst = rstr(h, at, NULL);
+	if (!src || !dst)
+		return -E2BIG;
+	if ((r = rdirs(h, dst)) || (r = rop(h, ROP_DIR, 0, NULL, dst)) ||
+	    (r = rop(h, rw ? ROP_RWDIR : ROP_RODIR, 0, src, dst)))
+		return r;
+	h->rops[h->nrops - 1].dev = st.st_dev;
+	h->rops[h->nrops - 1].ino = st.st_ino;
+	*why = NULL;
+	return 0;
+}
+
 /* the plan for cfg->root; h->path becomes the executable's resolved path (bound at the same path inside) */
 static int build_root(struct um_helper *h, const char **why)
 {
@@ -512,6 +646,14 @@ static int build_root(struct um_helper *h, const char **why)
 	for (const char *const *p = rt->dev; p && *p; p++, h->ndevs++)
 		if ((r = root_dev(h, *p)))
 			return r;
+	/* the two optional directories; with neither the plan is the same as without them */
+	*why = "minimal root: rw_dir and rw_at go together";
+	if (!rt->rw_dir != !rt->rw_at)
+		return -EINVAL;
+	if (rt->rw_dir && (r = root_dir(h, rt->rw_dir, rt->rw_at, 1, why)))
+		return r;
+	if (rt->ro_dir && (r = root_dir(h, rt->ro_dir, rt->ro_dir, 0, why)))
+		return r;
 	/* the base: an existing directory of the host's tree, hidden only inside the child's own mount namespace, with
 	   no source under it (the tmpfs would hide it) */
 	static const char *const bases[] = { "/mnt", "/media", "/srv", "/opt", "/run", "/tmp", NULL };
@@ -524,7 +666,8 @@ static int build_root(struct um_helper *h, const char **why)
 		int clash = 0;
 		for (int i = 0; i < h->nrops; i++) {
 			const char *s = h->rops[i].src;
-			if ((h->rops[i].kind == ROP_BIND || h->rops[i].kind == ROP_DEV) &&
+			const int k = h->rops[i].kind;
+			if ((k == ROP_BIND || k == ROP_DEV || k == ROP_RWDIR || k == ROP_RODIR) &&
 			    !strncmp(s, bases[b], l) &&
 			    (s[l] == '/' || !s[l]))
 				clash = 1;
@@ -545,8 +688,9 @@ static int build_root(struct um_helper *h, const char **why)
 
 static const char *rop_name(int k)
 {
-	static const char *const n[] = { "mkdir", "create", "bind read-only", "bind device", "symlink" };
-	return k >= 0 && k < 5 ? n[k] : "?";
+	static const char *const n[] = { "mkdir", "create", "bind read-only", "bind device", "symlink",
+	                                 "bind the read-write directory at", "bind the read-only directory at" };
+	return k >= 0 && k < 7 ? n[k] : "?";
 }
 
 static void spawn_done(struct um_helper *h, int err, const char *why)
@@ -789,6 +933,11 @@ int um_helper_spawn(const struct um_helper_cfg *cfg, struct um_helper **out, con
 		um_log("%s: minimal root: the executable, %d read-only entries, /dev/null and %d device(s), RLIMIT_NOFILE %u; "
 		       "left out (not on this host): %s", h->name, h->nbinds, h->ndevs,
 		       cfg->rlimit_nofile ? cfg->rlimit_nofile : 64, h->rmissing[0] ? h->rmissing : "none");
+	if (cfg->root && cfg->root->rw_dir)
+		um_log("%s: minimal root: %s read-write (nosuid, nodev, noexec) at %s", h->name, cfg->root->rw_dir,
+		       cfg->root->rw_at);
+	if (cfg->root && cfg->root->ro_dir)
+		um_log("%s: minimal root: %s read-only (nosuid, nodev)", h->name, cfg->root->ro_dir);
 	live_set(h, 1);
 	*out = h;
 	return 0;

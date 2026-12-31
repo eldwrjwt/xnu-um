@@ -39,7 +39,18 @@
        never bound through this list;
      - /dev/null, and each dev[] entry (a character device; the caller checks which kind), bound at its path with
        nosuid and noexec, read-write;
-   then the root tmpfs is remounted read-only. No /proc, /sys, /tmp, /home, and nothing writable but the devices.
+     - rw_dir (optional, NULL: none): one directory, bound read-write, nosuid, nodev, noexec at rw_at (absolute). It
+       must be ours (the runtime's uid) with mode 0700 exactly, on a mount that is not read-only;
+     - ro_dir (optional, NULL: none): one directory, bound read-only, nosuid, nodev (not noexec: it may hold
+       libraries) at its own path. It must not be "/" or the root of a mount, nor writable by group or others.
+     Both are given as plain paths: absolute, no symlink in any component, no "." or ".." component, no "//", no
+     slash at the end. The parent checks each once (an open without following any symlink, then owner, mode and
+     kind on that descriptor) and keeps its device and inode; the child opens the path again the same way, takes
+     only that same directory, checks owner and mode again on its own descriptor, binds from that descriptor
+     (open_tree, mount_setattr, move_mount) and reads the flags back from the new mount: any difference, or a flag
+     not in force, fails the spawn. With neither given the root is exactly as without these fields;
+   then the root tmpfs is remounted read-only. No /proc, /sys, /tmp, /home, and nothing writable but the devices
+   and rw_dir.
    Entries that do not exist are left out and named in one log line (never replaced by a wider bind). Fails closed:
    any mount step failing, or the switch of the root, ends the child before execve and fails the spawn. Refused
    (-EPERM) when the runtime runs as uid 0: with the identity uid map the helper would keep its capabilities. */
@@ -49,6 +60,9 @@ struct um_helper_root {
 	const char *const *ro;        /* NULL-terminated, absolute paths, at most UM_HELPER_ROOT_MAX_RO */
 	const char *const *dev;       /* NULL-terminated, absolute paths, at most UM_HELPER_ROOT_MAX_DEV, may be NULL */
 	const char *const *links;     /* NULL-terminated, absolute paths, at most UM_HELPER_ROOT_MAX_RO, may be NULL */
+	const char *rw_dir;           /* NULL, or one read-write directory (above), bound at rw_at */
+	const char *rw_at;            /* where rw_dir appears in the root, e.g. "/cache"; needed with rw_dir */
+	const char *ro_dir;           /* NULL, or one more read-only directory (above), at its own path */
 };
 
 struct um_helper_cfg {

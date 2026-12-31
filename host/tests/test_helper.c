@@ -131,6 +131,136 @@ static ino_t ns_ino(const char *path)
 	return stat(path, &st) ? 0 : st.st_ino;
 }
 
+/* the libraries a dynamic probe needs, as the PCI slot's root lists them */
+static const char *const g_libs[] = { "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib64",
+	"/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu", "/lib/ld-linux-aarch64.so.1", "/etc/ld.so.cache", NULL };
+static const char *const g_links[] = { "/lib", NULL };
+
+/* one probe in a minimal root; 0 and the probe's result, or the spawn's -errno */
+static int root_spawn(const struct um_helper_root *rt, const char *const *argv, struct st *s)
+{
+	const char *why = NULL;
+	st_init(s);
+	struct um_helper_cfg c = { .name = "test-helper-probe", .argv = argv, .watch_fd = -1, .require_ns = 1, .root = rt,
+	                           .on_msg = on_msg, .on_exit = on_exit_cb, .ctx = s };
+	int r = um_helper_spawn(&c, &s->h, &why);
+	if (r) {
+		printf("  root spawn refused: %d (%s)\n", r, why ? why : "?");
+		return r;
+	}
+	CHECK(wait_for(s, &s->done), "root probe did not finish");
+	CHECK(wait_for(s, &s->exited), "root probe: no on_exit");
+	um_helper_stop(s->h);
+	return 0;
+}
+
+static int copy_file(const char *from, const char *to, mode_t mode)
+{
+	char b[65536];
+	int i = open(from, O_RDONLY | O_CLOEXEC), o = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode), r = 0;
+	ssize_t n;
+	while (i >= 0 && o >= 0 && (n = read(i, b, sizeof(b))) > 0)
+		if (write(o, b, (size_t)n) != n)
+			r = -1;
+	r = i < 0 || o < 0 ? -1 : r;
+	if (i >= 0)
+		close(i);
+	if (o >= 0)
+		close(o);
+	return r;
+}
+
+/* 6: no optional directory (the root as before); cache and drv; the refusals */
+static void root_cases(void)
+{
+	char exe[4096], base[4096], cache[4200], c755[4200], link[4200], drv[4200], d775[4200], f[4300], top[256];
+	struct st s;
+	ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	CHECK(n > 0, "readlink /proc/self/exe");
+	if (n <= 0)
+		return;
+	exe[n] = 0;
+	*strrchr(exe, '/') = 0;
+	snprintf(top, sizeof(top), "%.*s", (int)strcspn(exe + 1, "/"), exe + 1);
+	CHECK(strlen(exe) <= 2048, "test directory path too long");
+	if (strlen(exe) > 2048)
+		return;
+	snprintf(base, sizeof(base), "%.2048s/rootdirs-XXXXXX", exe);
+	CHECK(mkdtemp(base) != NULL, "mkdtemp %s", base);
+	snprintf(cache, sizeof(cache), "%s/cache", base);
+	snprintf(c755, sizeof(c755), "%s/cache755", base);
+	snprintf(link, sizeof(link), "%s/link", base);
+	snprintf(drv, sizeof(drv), "%s/drv", base);
+	snprintf(d775, sizeof(d775), "%s/drv775", base);
+	CHECK(mkdir(cache, 0700) == 0 && mkdir(c755, 0700) == 0 && chmod(c755, 0755) == 0 && symlink("cache", link) == 0 &&
+	      mkdir(drv, 0700) == 0 && chmod(drv, 0755) == 0 && mkdir(d775, 0700) == 0 && chmod(d775, 0775) == 0,
+	      "root case dirs under %s", base);
+	snprintf(f, sizeof(f), "%s/f", drv);
+	int fd = open(f, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	CHECK(fd >= 0 && write(fd, "DRV", 3) == 3, "drv file");
+	if (fd >= 0)
+		close(fd);
+	snprintf(f, sizeof(f), "%s/test-helper-probe", exe);
+	char prog[4300];
+	snprintf(prog, sizeof(prog), "%s/prog", cache);
+	CHECK(copy_file(f, prog, 0700) == 0, "copy the probe into the cache dir");
+
+	/* a: neither: only the executable's top directory, /dev and the library entries; no /cache */
+	struct um_helper_root r0 = { .ro = g_libs, .links = g_links };
+	const char *a0[] = { "root", "none", top, "dev", "usr", "lib", "lib64", "etc", NULL };
+	CHECK(root_spawn(&r0, a0, &s) == 0 && s.probe_fails == 0 && WIFEXITED(s.wstatus) && WEXITSTATUS(s.wstatus) == 0,
+	      "root without optional dirs: %d probe failures, status %#x", s.probe_fails, s.wstatus);
+
+	/* b: cache at /cache, drv at its path */
+	struct um_helper_root r1 = { .ro = g_libs, .links = g_links, .rw_dir = cache, .rw_at = "/cache", .ro_dir = drv };
+	const char *a1[] = { "root", "dirs", drv, NULL };
+	CHECK(root_spawn(&r1, a1, &s) == 0 && s.probe_fails == 0 && WIFEXITED(s.wstatus) && WEXITSTATUS(s.wstatus) == 0,
+	      "root with cache and drv: %d probe failures, status %#x", s.probe_fails, s.wstatus);
+	char t[16] = "";
+	snprintf(f, sizeof(f), "%s/t", cache);
+	fd = open(f, O_RDONLY | O_CLOEXEC);
+	CHECK(fd >= 0 && read(fd, t, 8) == 8 && !memcmp(t, "cache-ok", 8), "the probe's /cache/t is not in the directory");
+	if (fd >= 0)
+		close(fd);
+
+	/* c: refusals (each spawn fails, no process) */
+	const char *ax[] = { "root", "none", NULL };
+	struct um_helper_root rb = r1;
+	rb.rw_dir = c755;
+	CHECK(root_spawn(&rb, ax, &s) == -EPERM, "cache mode 0755 not refused");
+	rb.rw_dir = link;
+	CHECK(root_spawn(&rb, ax, &s) == -ELOOP, "cache as a symlink not refused with ELOOP");
+	char slash[4300];
+	snprintf(slash, sizeof(slash), "%s/", cache);
+	rb.rw_dir = slash;
+	CHECK(root_spawn(&rb, ax, &s) == -EINVAL, "cache with a slash at the end not refused");
+	const char *const foreign[] = { "/root", "/var/cache/ldconfig", "/var/cache/apt/archives/partial",
+		"/var/lib/apt/lists/partial", "/var/lib/private", NULL };
+	const char *fo = NULL;
+	struct stat st;
+	for (int i = 0; foreign[i] && !fo; i++)
+		if (lstat(foreign[i], &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 07777) == 0700 && st.st_uid != getuid())
+			fo = foreign[i];
+	CHECK(fo != NULL, "no 0700 directory of another owner on this host to test the owner check with");
+	if (fo) {
+		rb.rw_dir = fo;
+		CHECK(root_spawn(&rb, ax, &s) == -EPERM, "cache of another owner (%s) not refused", fo);
+	}
+	rb.rw_dir = cache;
+	rb.rw_at = NULL;
+	CHECK(root_spawn(&rb, ax, &s) == -EINVAL, "rw_dir without rw_at not refused");
+	rb = r1;
+	rb.ro_dir = "/";
+	CHECK(root_spawn(&rb, ax, &s) == -EINVAL, "drv / not refused");
+	rb.ro_dir = "/proc";
+	CHECK(root_spawn(&rb, ax, &s) == -EPERM, "drv at a mount root (/proc) not refused");
+	rb.ro_dir = d775;
+	CHECK(root_spawn(&rb, ax, &s) == -EPERM, "drv writable by the group not refused");
+	rb.ro_dir = "/usr/lib/x86_64-linux-gnu";
+	CHECK(access(rb.ro_dir, F_OK) || root_spawn(&rb, ax, &s) == -EEXIST, "drv at a path the root already binds not refused");
+	printf("minimal root: optional directories checked under %s\n", base);
+}
+
 int main(void)
 {
 	const char *rn = getenv("XNU_UM_TEST_REQUIRE_NS");
@@ -171,6 +301,7 @@ int main(void)
 	       (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6, (int)um_helper_pid(s.h),
 	       um_helper_isolated(s.h));
 	CHECK(um_helper_isolated(s.h) || !require_ns, "not isolated");
+	const int isolated = um_helper_isolated(s.h);
 	if (um_helper_isolated(s.h)) {
 		char p[64];
 		snprintf(p, sizeof(p), "/proc/%d/ns/net", (int)um_helper_pid(s.h));
@@ -252,6 +383,12 @@ int main(void)
 	struct um_helper_cfg c5 = { .name = "sleep", .path = "/bin/sleep", .fds = many, .nfds = 5, .watch_fd = -1 };
 	r = um_helper_spawn(&c5, &h4, &why);
 	CHECK(r == -EINVAL && !h4, "5 inherited fds accepted: %d", r);
+
+	/* 6. the minimal root's optional directories (um_helper.h rw_dir, ro_dir): needs the namespaces */
+	if (!isolated && !require_ns)
+		printf("minimal root: skipped (no namespaces here; XNU_UM_TEST_REQUIRE_NS=1 runs it)\n");
+	else
+		root_cases();
 out:
 	close(leak);
 	printf("test-helper: %d checks, %d failures\n", checks, fails);

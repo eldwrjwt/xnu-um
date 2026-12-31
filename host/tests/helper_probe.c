@@ -5,11 +5,13 @@
  * "ok <name>" or "FAIL <name>: <detail>"; the last one is "done <failures>".
  *   test-helper-probe full <ram-bytes>   all checks
  *   test-helper-probe exec               lock, then execve: the sandbox must kill the process (SIGSYS)
+ *   test-helper-probe root none|dirs ... inside a minimal root, no lock: what the root holds (root_mode)
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
 #include "um_helper.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -29,6 +31,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -277,6 +280,74 @@ static void postlock_checks(uint64_t ram_bytes)
 	rep(!strcmp(in, "hello-helper"), "ctl-recv", "'%s'", in);
 }
 
+/* "root" mode: started inside a minimal root (no lock). argv: root none ALLOWED... | root dirs DRVDIR.
+ *   none: "/" holds only names among ALLOWED, and no /cache;
+ *   dirs: /cache is writable, nosuid, nodev, noexec (a program in it neither runs nor maps executable); DRVDIR is
+ *         read-only, nosuid, nodev and shows the test's file; "/" itself is read-only. */
+static int root_mode(int argc, char **argv)
+{
+	struct stat st;
+	struct statvfs v;
+	char b[256];
+	if (argc > 2 && !strcmp(argv[2], "ran-from-cache")) {
+		rep(0, "cache-exec", "a program in /cache ran");
+		say("done 1");
+		return 1;
+	}
+	if (argc > 2 && !strcmp(argv[2], "none")) {
+		DIR *d = opendir("/");
+		struct dirent *e;
+		int bad = 0;
+		rep(d != NULL, "root-opendir", "errno %d", errno);
+		while (d && (e = readdir(d))) {
+			int ok = !strcmp(e->d_name, ".") || !strcmp(e->d_name, "..");
+			for (int i = 3; i < argc && !ok; i++)
+				ok = !strcmp(e->d_name, argv[i]);
+			if (!ok) {
+				bad++;
+				rep(0, "root-entry", "unexpected /%s", e->d_name);
+			}
+		}
+		if (d)
+			closedir(d);
+		rep(bad == 0, "root-entries", "%d unexpected", bad);
+		EXPECT_ERR("no-cache", stat("/cache", &st), ENOENT);
+	} else if (argc > 3 && !strcmp(argv[2], "dirs")) {
+		const char *drv = argv[3];
+		int fd = open("/cache/t", O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+		rep(fd >= 0 && write(fd, "cache-ok", 8) == 8, "cache-write", "errno %d", errno);
+		if (fd >= 0)
+			close(fd);
+		rep(statvfs("/cache", &v) == 0 && (v.f_flag & (ST_NOSUID | ST_NODEV | ST_NOEXEC)) == (ST_NOSUID | ST_NODEV | ST_NOEXEC) &&
+		    !(v.f_flag & ST_RDONLY), "cache-flags", "flags %#lx", (unsigned long)v.f_flag);
+		fd = open("/cache/prog", O_RDONLY | O_CLOEXEC);
+		void *m = fd >= 0 ? mmap(NULL, 4096, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+		rep(fd >= 0 && m == MAP_FAILED && errno == EPERM, "cache-no-exec-map", "fd %d errno %d", fd, errno);
+		if (m != MAP_FAILED)
+			munmap(m, 4096);
+		if (fd >= 0)
+			close(fd);
+		char *av[] = { "prog", "root", "ran-from-cache", NULL };
+		EXPECT_ERR("cache-no-exec", execve("/cache/prog", av, av + 3), EACCES);
+		snprintf(b, sizeof(b), "%s/new", drv);
+		EXPECT_ERR("drv-no-write", open(b, O_CREAT | O_WRONLY | O_CLOEXEC, 0600), EROFS);
+		rep(statvfs(drv, &v) == 0 && (v.f_flag & (ST_RDONLY | ST_NOSUID | ST_NODEV)) == (ST_RDONLY | ST_NOSUID | ST_NODEV),
+		    "drv-flags", "flags %#lx", (unsigned long)v.f_flag);
+		snprintf(b, sizeof(b), "%s/f", drv);
+		char c[8] = "";
+		fd = open(b, O_RDONLY | O_CLOEXEC);
+		rep(fd >= 0 && read(fd, c, 3) == 3 && !memcmp(c, "DRV", 3), "drv-read", "errno %d", errno);
+		if (fd >= 0)
+			close(fd);
+		EXPECT_ERR("root-no-write", open("/x", O_CREAT | O_WRONLY | O_CLOEXEC, 0600), EROFS);
+	} else {
+		rep(0, "root-args", "usage: root none ALLOWED... | root dirs DRVDIR");
+	}
+	snprintf(b, sizeof(b), "done %d", g_fail);
+	say(b);
+	return g_fail ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *mode = argc > 1 ? argv[1] : "full";
@@ -289,6 +360,8 @@ int main(int argc, char **argv)
 		say("done 1");
 		return 1;
 	}
+	if (!strcmp(mode, "root"))
+		return root_mode(argc, argv);
 	if (!strcmp(mode, "exec")) {
 		const char *what;
 		struct um_sandbox_cfg cfg = { -1, 0, 0 };
