@@ -9,8 +9,17 @@
  *  - Only fixed-width scalars, pointers and the plain structs below. No struct passed by value.
  *  - Return convention for int64_t results: >= 0 success, < 0 is -(DARWIN errno). The host translates
  *    Linux errno -> Darwin errno before returning (see um_errno_linux_to_darwin in host/core).
- *  - Host functions may be called from any vCPU host thread with "kernel interrupts" disabled or
- *    enabled; none of them call back into the kernel except where stated (irq_entry, cpu_entry).
+ *  - Context: the tag beside each entry, [..], names the WIDEST context the kernel may call it from:
+ *      IRQ     from an interrupt, with interrupts masked and spin locks held. Short; waits for no guest thread.
+ *      SPIN    with a spin lock held and interrupts masked, not from an interrupt. A Linux call that can take
+ *              microseconds or wait for a lock of the host.
+ *      SLEEP   only from a thread that may block: interrupts on, no spin lock held.
+ *      BOOT    once, while the kernel starts.
+ *      IDLE    only from the CPU's idle loop.   POLL  not from an interrupt, no spin lock held: it runs irq_entry, which
+ *              may switch threads.   ANY  anywhere; does not return.
+ *    The tags come from reading both sides; nothing checks them. docs/interface.md lists the entries by subject.
+ *  - The host calls the kernel only through the entries it registered (set_*_entry, set_preempt_trampoline, cpu_start,
+ *    kb_thread_create*).
  *  - x18: the kernel image is built not to rely on x18 across host calls (Darwin reserves it, Linux
  *    code may clobber it).
  *  - Versioned: bump UM_HOSTOPS_VERSION on any layout change; the kernel refuses a mismatch.
@@ -177,14 +186,14 @@ struct um_slot_ops {                 /* append-only; size says what is present *
 	/* Claim a free slot in [ncpus, nslots) for the calling host thread and bind it: from now on cpu_self() returns
 	   the slot and kernel faults / traps (P-M6, P-M9) on this thread are dispatched for it, as on a vCPU thread.
 	   All taken: waits (futex on a generation word) unless UM_SLOT_NOWAIT. Never returns a vCPU slot. */
-	uint32_t (*slot_claim)(uint32_t flags);
+	uint32_t (*slot_claim)(uint32_t flags); /* [SLEEP; IRQ with UM_SLOT_NOWAIT] */
 	/* Unbind and free the slot; wakes one waiter. Only the thread that claimed it may release it. */
-	void     (*slot_release)(uint32_t slot);
+	void     (*slot_release)(uint32_t slot); /* [SPIN] */
 	/* Kernel registers its entry for host-originated slot calls. The host calls it on one of its own non-vCPU
 	   threads with the slot already claimed and bound, and releases the slot after it returns. Kernel interrupts
 	   are masked in the slot (cpus[slot].irq_enabled = 0) and nothing is ever pending there. The entry must not
 	   block. B0 only uses UM_SLOT_KIND_TIMER (the timer thread, at most every 10 ms). */
-	void     (*set_slot_entry)(void (*entry)(uint32_t slot, uint32_t kind));
+	void     (*set_slot_entry)(void (*entry)(uint32_t slot, uint32_t kind)); /* [BOOT] */
 };
 
 /* P-BI1: extended boot parameters (see hostops.boot_ext). Append-only; size tells the kernel what is present.
@@ -260,22 +269,22 @@ struct um_hostops {
 	uint32_t version, size;        /* UM_HOSTOPS_VERSION, sizeof(struct um_hostops) */
 
 	/* --- console / panic --- */
-	void    (*console_write)(const char *buf, uint64_t len);
-	int64_t (*console_read)(char *buf, uint64_t len);        /* non-blocking, 0 = nothing */
-	void    (*host_abort)(const char *msg) __attribute__((noreturn));
+	void    (*console_write)(const char *buf, uint64_t len); /* [SPIN] */
+	int64_t (*console_read)(char *buf, uint64_t len);        /* [SPIN] non-blocking, 0 = nothing */
+	void    (*host_abort)(const char *msg) __attribute__((noreturn)); /* [ANY] */
 
 	/* --- time --- */
-	uint64_t (*now_ns)(void);                                /* CLOCK_MONOTONIC */
-	uint64_t (*wall_ns)(void);                               /* CLOCK_REALTIME */
-	void     (*timer_arm)(uint32_t cpu, uint64_t deadline_ns); /* one-shot, raises UM_IRQ_TIMER on cpu; UINT64_MAX = cancel */
+	uint64_t (*now_ns)(void);                                /* [IRQ] CLOCK_MONOTONIC */
+	uint64_t (*wall_ns)(void);                               /* [IRQ] CLOCK_REALTIME */
+	void     (*timer_arm)(uint32_t cpu, uint64_t deadline_ns); /* [IRQ] one-shot, raises UM_IRQ_TIMER on cpu; UINT64_MAX = cancel */
 
 	/* --- CPUs and interrupts --- */
 	/* Start secondary vCPU 'cpu': host thread calls entry(cpu, arg) on a fresh host stack. */
-	int64_t (*cpu_start)(uint32_t cpu, void (*entry)(uint32_t cpu, void *arg), void *arg);
-	uint32_t (*cpu_self)(void);                              /* which vCPU is the calling host thread */
-	void    (*cpu_kick)(uint32_t cpu, uint32_t irq_line);    /* set pending bit, wake/interrupt target */
-	void    (*cpu_idle)(uint32_t cpu, uint64_t deadline_ns); /* block until any pending bit or deadline (WFI) */
-	void    (*irq_poll)(uint32_t cpu);                       /* deliver pending lines now (calls irq_entry synchronously) */
+	int64_t (*cpu_start)(uint32_t cpu, void (*entry)(uint32_t cpu, void *arg), void *arg); /* [SLEEP] */
+	uint32_t (*cpu_self)(void);                              /* [IRQ] which vCPU is the calling host thread */
+	void    (*cpu_kick)(uint32_t cpu, uint32_t irq_line);    /* [IRQ] set pending bit, wake/interrupt target */
+	void    (*cpu_idle)(uint32_t cpu, uint64_t deadline_ns); /* [IDLE] block until any pending bit or deadline (WFI) */
+	void    (*irq_poll)(uint32_t cpu);                       /* [POLL] deliver pending lines now (calls irq_entry synchronously) */
 	/* registered by the kernel before enabling interrupts; called by the host on the vCPU thread
 	   (from a signal handler on the vCPU's alternate stack, or from irq_poll) with the pending mask it consumed */
 	/* irq_entry (P-RT1): called on the vCPU thread in normal (non-signal) context: either from irq_poll, or, when the IRQ
@@ -290,77 +299,77 @@ struct um_hostops {
 	   red-zone-free code (-mkernel) may be preempted this way (return 0 otherwise).
 	   arm64: the host calls fn() as a plain AAPCS64 function on the interrupted stack (below the red zone) with
 	   irq_enabled = 1, in_irq = 0, then restores the full interrupted state. From irq_poll the return value is ignored. */
-	void    (*set_irq_entry)(int (*irq_entry)(uint32_t cpu, uint64_t lines));
-	void    (*set_preempt_trampoline)(void (*fn)(void));
+	void    (*set_irq_entry)(int (*irq_entry)(uint32_t cpu, uint64_t lines)); /* [BOOT] */
+	void    (*set_preempt_trampoline)(void (*fn)(void)); /* [BOOT] */
 
 	/* --- kernel-side memory helpers (host VA in the kernel process) --- */
 	/* reserve VA for kernel_map backing (PROT_NONE). x86_64: every reservation lies inside the fixed kernel window
 	   [UM_KWIN_BASE, UM_KWIN_END) (P-B1) */
-	void   *(*kmem_reserve)(uint64_t size, uint64_t align);
-	int64_t (*kmem_map_phys)(void *va, uint64_t pa, uint64_t size, uint32_t prot); /* alias RAM pages at va */
-	int64_t (*kmem_unmap)(void *va, uint64_t size);           /* back to PROT_NONE reservation */
-	int64_t (*kmem_protect)(void *va, uint64_t size, uint32_t prot);
-	void    (*icache_sync)(void *va, uint64_t size);
+	void   *(*kmem_reserve)(uint64_t size, uint64_t align); /* [SLEEP] */
+	int64_t (*kmem_map_phys)(void *va, uint64_t pa, uint64_t size, uint32_t prot); /* [SPIN] alias RAM pages at va */
+	int64_t (*kmem_unmap)(void *va, uint64_t size);           /* [SPIN] back to PROT_NONE reservation */
+	int64_t (*kmem_protect)(void *va, uint64_t size, uint32_t prot); /* [SPIN] */
+	void    (*icache_sync)(void *va, uint64_t size); /* [IRQ] */
 
 	/* --- user address spaces (SKAS stub processes) --- */
-	int64_t (*as_create)(um_as_t *out);
-	int64_t (*as_destroy)(um_as_t as);
+	int64_t (*as_create)(um_as_t *out); /* [SLEEP] */
+	int64_t (*as_destroy)(um_as_t as); /* [SLEEP] */
 	/* map 'size' bytes of RAM starting at pa into the stub at user va (MAP_SHARED|MAP_FIXED from the physmem memfd) */
 	/* pa may also lie in a range returned by hfs_dax_map (v6, read-only: UM_PROT_WRITE gives -EACCES). */
-	int64_t (*as_map)(um_as_t as, uint64_t va, uint64_t pa, uint64_t size, uint32_t prot);
-	int64_t (*as_unmap)(um_as_t as, uint64_t va, uint64_t size);
-	int64_t (*as_protect)(um_as_t as, uint64_t va, uint64_t size, uint32_t prot);
+	int64_t (*as_map)(um_as_t as, uint64_t va, uint64_t pa, uint64_t size, uint32_t prot); /* [SPIN] */
+	int64_t (*as_unmap)(um_as_t as, uint64_t va, uint64_t size); /* [SPIN] */
+	int64_t (*as_protect)(um_as_t as, uint64_t va, uint64_t size, uint32_t prot); /* [SPIN] */
 	/* batched form: n triples of the above, applied in order with one stub round trip */
-	int64_t (*as_batch)(um_as_t as, const struct um_as_op *ops, uint32_t n);
+	int64_t (*as_batch)(um_as_t as, const struct um_as_op *ops, uint32_t n); /* [SPIN] */
 
 	/* --- user threads --- */
-	int64_t (*uthread_create)(um_as_t as, um_uthread_t *out);
-	int64_t (*uthread_destroy)(um_uthread_t t);
+	int64_t (*uthread_create)(um_as_t as, um_uthread_t *out); /* [SLEEP] */
+	int64_t (*uthread_destroy)(um_uthread_t t); /* [SLEEP] */
 	/* Run t on the calling vCPU until a trap. regs in/out. Blocks the vCPU thread; returns
 	   UM_UEV_INTERRUPT if an irq became pending for this vCPU (host uses PTRACE_INTERRUPT). */
 	/* x86_64 FP (P-M3): the full XSAVE image travels in regs->xsave both ways; on input xsave_size == 0 means "keep the
 	   stub thread's current FP state". The host preserves the calling vCPU thread's own FP state around the call.
 	   Output regs: cs reported as Darwin USER64_CS (0x2b); cs/fs/gs selectors ignored on input. For `int $0x80` Linux's
 	   ia32 gate truncates rax to its low 32 bits. ev->addr = address of the trapping insn (P-S1). */
-	int64_t (*uthread_run)(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev);
-	void    (*uthread_kick)(um_uthread_t t);                 /* make a running uthread_run return INTERRUPT */
+	int64_t (*uthread_run)(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev); /* [SLEEP] */
+	void    (*uthread_kick)(um_uthread_t t);                 /* [IRQ] make a running uthread_run return INTERRUPT */
 
 	/* --- hostfs (paths are relative to a host export root; never escape it) --- */
-	int64_t (*hfs_root)(uint32_t export_id, um_hfd_t *out);
+	int64_t (*hfs_root)(uint32_t export_id, um_hfd_t *out); /* [SLEEP] */
 	/* hfs_lookup flags: hosts ignore unknown bits (P-H2). UM_HFS_LOOKUP_DIRHINT: the caller expects a directory
 	   (a listing showed one there, or the name is not the last path component); the host may open it for reading
 	   at once. A hint only: handle semantics, attributes, xattrs and errors are the same with or without it. */
-	int64_t (*hfs_lookup)(um_hfd_t dir, const char *name, uint32_t flags, um_hfd_t *out, struct um_hfs_attr *attr);
-	int64_t (*hfs_getattr)(um_hfd_t f, struct um_hfs_attr *attr);
-	int64_t (*hfs_setattr)(um_hfd_t f, const struct um_hfs_attr *attr, uint32_t mask);
-	int64_t (*hfs_read)(um_hfd_t f, uint64_t off, void *buf, uint64_t len);
-	int64_t (*hfs_write)(um_hfd_t f, uint64_t off, const void *buf, uint64_t len);
-	int64_t (*hfs_create)(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, const char *link_target, um_hfd_t *out, struct um_hfs_attr *attr);
-	int64_t (*hfs_remove)(um_hfd_t dir, const char *name, uint32_t is_dir);
-	int64_t (*hfs_rename)(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to, uint32_t flags);
-	int64_t (*hfs_link)(um_hfd_t f, um_hfd_t todir, const char *to);
-	int64_t (*hfs_readlink)(um_hfd_t f, char *buf, uint64_t len);
+	int64_t (*hfs_lookup)(um_hfd_t dir, const char *name, uint32_t flags, um_hfd_t *out, struct um_hfs_attr *attr); /* [SLEEP] */
+	int64_t (*hfs_getattr)(um_hfd_t f, struct um_hfs_attr *attr); /* [SLEEP] */
+	int64_t (*hfs_setattr)(um_hfd_t f, const struct um_hfs_attr *attr, uint32_t mask); /* [SLEEP] */
+	int64_t (*hfs_read)(um_hfd_t f, uint64_t off, void *buf, uint64_t len); /* [SLEEP] */
+	int64_t (*hfs_write)(um_hfd_t f, uint64_t off, const void *buf, uint64_t len); /* [SLEEP] */
+	int64_t (*hfs_create)(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, const char *link_target, um_hfd_t *out, struct um_hfs_attr *attr); /* [SLEEP] */
+	int64_t (*hfs_remove)(um_hfd_t dir, const char *name, uint32_t is_dir); /* [SLEEP] */
+	int64_t (*hfs_rename)(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to, uint32_t flags); /* [SLEEP] */
+	int64_t (*hfs_link)(um_hfd_t f, um_hfd_t todir, const char *to); /* [SLEEP] */
+	int64_t (*hfs_readlink)(um_hfd_t f, char *buf, uint64_t len); /* [SLEEP] */
 	/* fills buf with packed struct um_hfs_dirent records starting at *cookie; updates *cookie; returns bytes */
-	int64_t (*hfs_readdir)(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len);
-	int64_t (*hfs_getxattr)(um_hfd_t f, const char *name, void *buf, uint64_t len);
-	int64_t (*hfs_setxattr)(um_hfd_t f, const char *name, const void *buf, uint64_t len, uint32_t flags);
-	int64_t (*hfs_listxattr)(um_hfd_t f, char *buf, uint64_t len);
-	int64_t (*hfs_removexattr)(um_hfd_t f, const char *name);
-	int64_t (*hfs_fsync)(um_hfd_t f);
-	int64_t (*hfs_statfs)(um_hfd_t f, struct um_hfs_statfs *st);
-	int64_t (*hfs_close)(um_hfd_t f);
+	int64_t (*hfs_readdir)(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len); /* [SLEEP] */
+	int64_t (*hfs_getxattr)(um_hfd_t f, const char *name, void *buf, uint64_t len); /* [SLEEP] */
+	int64_t (*hfs_setxattr)(um_hfd_t f, const char *name, const void *buf, uint64_t len, uint32_t flags); /* [SLEEP] */
+	int64_t (*hfs_listxattr)(um_hfd_t f, char *buf, uint64_t len); /* [SLEEP] */
+	int64_t (*hfs_removexattr)(um_hfd_t f, const char *name); /* [SLEEP] */
+	int64_t (*hfs_fsync)(um_hfd_t f); /* [SLEEP] */
+	int64_t (*hfs_statfs)(um_hfd_t f, struct um_hfs_statfs *st); /* [SLEEP] */
+	int64_t (*hfs_close)(um_hfd_t f); /* [SLEEP] */
 
 	/* --- generic devices: shared-memory rings (block, net, gpu, display, input, audio) --- */
 	/* Opens host device 'name' ("block0", "net0", "gpu0", "display0", "input0", ...). The host returns
 	   a RAM region (pa,size) it shares with the device backend and an irq line. Protocols live in
 	   include/um/dev_*.h. */
-	int64_t (*dev_open)(const char *name, struct um_dev_info *info);
-	void    (*dev_notify)(uint32_t dev_id, uint32_t queue);   /* doorbell: kernel -> host backend */
-	int64_t (*dev_close)(uint32_t dev_id);
+	int64_t (*dev_open)(const char *name, struct um_dev_info *info); /* [SLEEP] */
+	void    (*dev_notify)(uint32_t dev_id, uint32_t queue);   /* [SPIN for net0; else SLEEP] doorbell: kernel -> host backend */
+	int64_t (*dev_close)(uint32_t dev_id); /* [SLEEP] */
 
 	/* --- v3 additions (took reserved slots, no size change) --- */
-	void    (*host_exit)(int32_t status) __attribute__((noreturn)); /* flush console, exit the host process (P-RT3) */
-	int64_t (*cpu_set_base)(uint64_t base); /* x86_64: set calling vCPU thread's %gs base; fallback for hosts without
+	void    (*host_exit)(int32_t status) __attribute__((noreturn)); /* [ANY] flush console, exit the host process (P-RT3) */
+	int64_t (*cpu_set_base)(uint64_t base); /* [IRQ] x86_64: set calling vCPU thread's %gs base; fallback for hosts without
 	                                           FSGSBASE (else the kernel may use wrgsbase). arm64: -ENOSYS (P-RT5) */
 	/* --- v4 additions --- */
 	/* P-M6: kernel-mode page-fault upcall. When a vCPU thread takes SIGSEGV/SIGBUS while executing kernel image/kext
@@ -368,52 +377,52 @@ struct um_hostops {
 	   context as a P-RT1 irq_entry from a signal (interrupted kernel stack, normal context, full state saved), except
 	   irq_enabled is left as it was at the fault. kfault MAY block / context-switch. access = UM_PROT_* from the #PF
 	   error code (arm64: ESR). Return 0 = resolved, retry the faulting insn; nonzero = fatal (crash dump). */
-	void    (*set_kfault_entry)(int (*kfault)(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc));
+	void    (*set_kfault_entry)(int (*kfault)(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc)); /* [BOOT] */
 	/* --- v5 additions --- */
 	/* P-M9: kernel-mode synchronous exception other than #PF (SIGILL ud1/ud2, SIGTRAP int3, SIGFPE #DE) on a vCPU
 	   thread with pc in kernel code inside [UM_KWIN_BASE, UM_KWIN_END). The host calls ktrap on the faulting stack
 	   with the full register file (struct um_uregs layout); trapno = x86 vector (6 #UD, 3 #BP, 0 #DE).
 	   Return 0: resume with *regs (the kernel may advance rip); nonzero: not handled, take the crash path.
 	   May not block. NULL (default) = crash path. */
-	void    (*set_ktrap_entry)(int (*ktrap)(uint32_t cpu, uint32_t trapno, void *regs));
+	void    (*set_ktrap_entry)(int (*ktrap)(uint32_t cpu, uint32_t trapno, void *regs)); /* [BOOT] */
 	/* --- v6 additions (coordinator round 11; optional: NULL or ops->version < 6 = absent) --- */
 	/* P-S5: the kernel no longer needs RAM [pa, pa+size) (free pages). The host may drop its copy (Linux:
 	   fallocate(PUNCH_HOLE|KEEP_SIZE) on the RAM memfd). The range reads as zero afterwards and gets fresh host
 	   memory at the next write. pa and size page-aligned, inside RAM. Returns 0, or -EINVAL / -errno. May block for
 	   hundreds of microseconds: call from a thread, never with interrupts off or spin locks held. */
-	int64_t (*phys_discard)(uint64_t pa, uint64_t size);
+	int64_t (*phys_discard)(uint64_t pa, uint64_t size); /* [SLEEP] */
 	/* P-S4: map [off, off+size) of the open host file f read-only into the DAX window and return its guest-physical
 	   address in *pa (page-aligned; size rounded up to pages, the tail beyond EOF reads zero). The pages are
 	   readable through phystokv and may be passed to as_map without UM_PROT_WRITE (as_map with WRITE: -EACCES).
 	   Mapping the same range again returns the same pa and takes a reference. -ENOTSUP if the file is not
 	   eligible (writable export, not a regular file); then use hfs_read. */
-	int64_t (*hfs_dax_map)(um_hfd_t f, uint64_t off, uint64_t size, uint64_t *pa);
+	int64_t (*hfs_dax_map)(um_hfd_t f, uint64_t off, uint64_t size, uint64_t *pa); /* [SLEEP] */
 	/* P-S4: drop one reference; the window range is unmapped when the last one goes. The caller must have removed
 	   every as_map of it first. */
-	int64_t (*hfs_dax_unmap)(uint64_t pa, uint64_t size);
+	int64_t (*hfs_dax_unmap)(uint64_t pa, uint64_t size); /* [SLEEP] */
 	/* P-T2: size of the host terminal behind the console: (rows << 16) | cols (both 1..65535), or -ENOTTY (Darwin 25)
 	   when neither host fd 0 nor fd 1 is a terminal. Never blocks, takes no locks; callable from any vCPU thread with
 	   interrupts disabled. The kernel polls it at most a few times a second. */
-	int64_t (*console_winsize)(void);
+	int64_t (*console_winsize)(void); /* [SPIN] */
 	/* P-K4: boot milestone notification. UM_BOOT_KEXTS_COPIED: every _PrelinkExecutableSourceAddr /
 	   _UMRegionSourceAddr byte and the um_kext_info table have been copied, so the host may drop them. */
-	void    (*boot_phase)(uint32_t phase);
+	void    (*boot_phase)(uint32_t phase); /* [BOOT] */
 	/* --- v6 extension (P-M11, coordinator 2026-12-23): taken from reserved[], so the version stays 6 and the size is
 	   unchanged. Older hosts leave these zero, so the kernel must test each one for NULL and fall back to
 	   kmem_map_phys. --- */
 	/* Like kmem_map_phys, but no page is present: every access to [va, va+size) faults (SIGBUS -> kfault) until
 	   kmem_pte_install. One host VMA for the whole range. kmem_protect works on it; kmem_unmap or kmem_map_phys over
 	   part of it replace that part. RAM only (not the DAX window). -ENOTSUP: use kmem_map_phys. */
-	int64_t (*kmem_map_lazy)(void *va, uint64_t pa, uint64_t size, uint32_t prot);
+	int64_t (*kmem_map_lazy)(void *va, uint64_t pa, uint64_t size, uint32_t prot); /* [SPIN] */
 	/* Make [va, va+size) of a lazy range present. Contents are kept; holes become zero pages. Pages that are already
 	   present are not an error. Never blocks on locks; callable with interrupts off. */
-	int64_t (*kmem_pte_install)(void *va, uint64_t size);
+	int64_t (*kmem_pte_install)(void *va, uint64_t size); /* [SPIN] */
 	/* Make [va, va+size) of a lazy range absent again (faults on access). Contents are kept. */
-	int64_t (*kmem_pte_zap)(void *va, uint64_t size);
+	int64_t (*kmem_pte_zap)(void *va, uint64_t size); /* [SPIN] */
 	/* --- v6 extension (P-BI1, coordinator 2026-12-23): boot parameters that used to travel as um_* boot-args.
 	   Returns a host-owned, read-only struct valid for the kernel's lifetime. NULL op (older host) = fall back to the
 	   um_* boot-args. Kernels must check ext->size before reading a field (fields are only ever appended). --- */
-	const struct um_boot_ext *(*boot_ext)(void);
+	const struct um_boot_ext *(*boot_ext)(void); /* [BOOT] */
 	/* --- v6 extension (P-SMC1, coordinator 2026-12-23): taken from reserved[]; version and size unchanged. NULL (also
 	   on older hosts, which leave it zero) = the host has no SMC device; the kernel must test it for NULL. --- */
 	/* Apple SMC key read (the equivalent of QEMU's isa-applesmc). key = the 4 ASCII characters, the first one in the
@@ -423,14 +432,14 @@ struct um_hostops {
 	   size: -EINVAL, nothing copied. Unknown key: -ENOENT. Never blocks, takes no locks; callable from any vCPU
 	   thread with interrupts disabled. Values may be secret (OSK0/OSK1): the kernel must not log them or hand them
 	   to user space. */
-	int64_t (*smc_read_key)(uint32_t key, void *buf, uint32_t len);
+	int64_t (*smc_read_key)(uint32_t key, void *buf, uint32_t len); /* [IRQ] */
 	/* --- v6 extension (P-PERF7b, coordinator 2026-12-23): taken from reserved[]; version and size unchanged. NULL (also
 	   on older hosts) = no readdirplus; the kernel must test it for NULL and fall back to hfs_readdir + hfs_lookup. --- */
 	/* hfs_readdir with the attributes of every entry: same cookies, same entries (and hidden ones) as hfs_readdir, but
 	   packed struct um_hfs_direntplus records. attr is what hfs_lookup(dir, name) would return; when it cannot be read
 	   (entry gone, EXDEV under RESOLVE_NO_XDEV, ...) attr_err holds the negative Darwin errno and attr is zero.
 	   "." and ".." carry attr_err = -EINVAL (callers that need them use hfs_lookup). Returns bytes, 0 at the end. */
-	int64_t (*hfs_readdirplus)(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len);
+	int64_t (*hfs_readdirplus)(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len); /* [SLEEP] */
 	/* --- v6 extension (P-M12, coordinator 2026-12-29): the last reserved[] slot; version and size unchanged. NULL
 	   (older hosts leave it zero) = the host only knows set_kfault_entry. --- */
 	/* Like set_kfault_entry, but kfault also gets the faulting context's register file (struct um_uregs GPR part;
@@ -440,7 +449,7 @@ struct um_hostops {
 	   Return 0 = resume with *regs: an unchanged regs retries the faulting instruction. Nonzero = fatal (crash dump),
 	   as before. When both entries are registered the host calls only this one, in-process mode included. Same
 	   context rules as set_kfault_entry. */
-	void    (*set_kfault_entry_regs)(int (*kfault)(uint32_t cpu, uint64_t addr, uint32_t access, struct um_uregs *regs));
+	void    (*set_kfault_entry_regs)(int (*kfault)(uint32_t cpu, uint64_t addr, uint32_t access, struct um_uregs *regs)); /* [BOOT] */
 	/* ===== Appended ops (after reserved[], now used up): the struct grows. RULE: every op from here on is optional on both sides.
 	   The kernel reads them only through um_hostop_sz(field), which is NULL when the field lies beyond ops->size; neither
 	   side may require size >= sizeof(struct um_hostops) (minimum = offsetof(first appended op)). ===== */
@@ -450,30 +459,30 @@ struct um_hostops {
 	/* Look up a committed run: on success 0 and *pa = a read-only DAX-window range of size bytes holding the slid pages
 	   (as hfs_dax_map: phystokv-readable, as_map without UM_PROT_WRITE). -ENOENT: not committed yet. May block (file
 	   open + mmap): call from a thread, never with interrupts off or spin locks held. */
-	int64_t (*slide_share)(const uint8_t key[32], uint64_t size, uint64_t *pa);
+	int64_t (*slide_share)(const uint8_t key[32], uint64_t size, uint64_t *pa); /* [SLEEP] */
 	/* Strict variant (P-PERF5 b): runs are made only by the host tool um-slidegen, never from guest memory. Hosts return
 	   -EROFS and kernels never call it. (Hosts up to prom11 and kernels before slide key v2 (k122y7) still have the publishing path.) */
-	int64_t (*slide_share_commit)(const uint8_t key[32], uint64_t window_pa, uint64_t size, uint64_t *pa);
+	int64_t (*slide_share_commit)(const uint8_t key[32], uint64_t window_pa, uint64_t size, uint64_t *pa); /* [never called] */
 	/* --- P-H6 (hostfs owner, 2026-12-23; optional: NULL, or ops->size too small = absent). hfs_setattr / hfs_write that
 	   also return the object's attributes right after the change, saving the kernel the hfs_getattr that would follow.
 	   Same arguments, results and side effects as hfs_setattr / hfs_write. out must not be NULL. When the op succeeded
 	   (setattr2: 0; write2: bytes > 0) *out is what hfs_getattr would return at that point, or all zero (ino 0) if the
 	   host could not read it (the op's result is unchanged). Otherwise (error, or write2 of 0 bytes) *out is zero. --- */
-	int64_t (*hfs_setattr2)(um_hfd_t f, const struct um_hfs_attr *attr, uint32_t mask, struct um_hfs_attr *out);
-	int64_t (*hfs_write2)(um_hfd_t f, uint64_t off, const void *buf, uint64_t len, struct um_hfs_attr *out);
+	int64_t (*hfs_setattr2)(um_hfd_t f, const struct um_hfs_attr *attr, uint32_t mask, struct um_hfs_attr *out); /* [SLEEP] */
+	int64_t (*hfs_write2)(um_hfd_t f, uint64_t off, const void *buf, uint64_t len, struct um_hfs_attr *out); /* [SLEEP] */
 	/* --- P-H7 (hostfs owner, 2026-12-24; optional: NULL, or ops->size too small = absent). hfs_readdirplus plus the
 	   Finder metadata that getattrlistbulk callers ask for, in struct um_hfs_direntplusx records: same cookies, entries,
 	   attr and attr_err as hfs_readdirplus. When attr_err == 0, xflags says which Darwin xattrs the entry has
 	   (UM_HFS_X_*), finderinfo is com.apple.FinderInfo when it is exactly 32 bytes (else zero) and rsrc_length is the
 	   size of com.apple.ResourceFork (0 if none); all three are what hfs_listxattr / hfs_getxattr on the entry return. --- */
-	int64_t (*hfs_readdirplusx)(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len);
+	int64_t (*hfs_readdirplusx)(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len); /* [SLEEP] */
 	/* --- P-H9 (hostfs owner, 2026-12-24; optional: NULL, or ops->size too small = absent). fsync with Darwin's
 	   levels (how = UM_HFS_FSYNC_*). DATA is fsync(2): the data goes to the device, no cache flush; the device is
 	   the host kernel, so the host only starts writeback (sync_file_range WRITE; directories: nothing; see
 	   host/dev/hostfs/hostfs.c for the XNU_UM_HOSTFS_FSYNC_DATA override). FULL is fcntl F_FULLFSYNC: stable
 	   storage (host fsync). BARRIER is F_BARRIERFSYNC: earlier writes are stable before later ones (host
 	   fdatasync). 0 or a negative Darwin errno; -EINVAL for an unknown how. hfs_fsync stays FULL. --- */
-	int64_t (*hfs_fsync2)(um_hfd_t f, uint32_t how);
+	int64_t (*hfs_fsync2)(um_hfd_t f, uint32_t how); /* [SLEEP] */
 	/* --- P-G1 native window (runtime, 2026-12-24; optional: NULL, ops->size too small, or boot_ext nat_size 0 =
 	   absent). Anonymous memory backed by a host memfd of its own, addressed by guest pa inside
 	   [nat_base, nat_base + nat_size), readable and writable through phystokv like RAM. First touch, from the kernel
@@ -485,33 +494,33 @@ struct um_hostops {
 	   blocks on I/O. 0 or -EINVAL.
 	   phys_discard on native pas punches them (they read zero after). as_map / as_batch take native pas with any
 	   prot: the stub maps the memfd MAP_SHARED at that offset. --- */
-	int64_t (*nat_alloc)(uint64_t size, uint64_t *pa);
-	int64_t (*nat_free)(uint64_t pa, uint64_t size);
-	int64_t (*nat_mincore)(uint64_t pa, uint64_t size, uint8_t *vec);
+	int64_t (*nat_alloc)(uint64_t size, uint64_t *pa); /* [SLEEP] */
+	int64_t (*nat_free)(uint64_t pa, uint64_t size); /* [SLEEP] */
+	int64_t (*nat_mincore)(uint64_t pa, uint64_t size, uint8_t *vec); /* [SLEEP] */
 	/* --- P-AS2 (runtime, 2026-12-24; optional: NULL or ops->size too small = absent; the host fills it only while
 	   its as_batch entry barrier is on). as_batch with an "entered host" word: the kernel stores 1 to *entered
 	   before the call; the host stores 0 (release) once the batch is registered with the AS. From then on, any
 	   uthread of as that is resumed (uthread_run) runs user code only after these ops are applied, whether
 	   as_batch2 has returned yet or not. Return value and op semantics as as_batch (UM_AS_OP_ADDITIVE included).
 	   *entered must stay valid until the call returns. --- */
-	int64_t (*as_batch2)(um_as_t as, const struct um_as_op *ops, uint32_t n, volatile uint32_t *entered);
+	int64_t (*as_batch2)(um_as_t as, const struct um_as_op *ops, uint32_t n, volatile uint32_t *entered); /* [SPIN] */
 	/* --- P-PVL H1 (runtime, 2026-12-24; optional: NULL or ops->size too small = absent). End cpu's cpu_idle
 	   without an interrupt: no pending bit, no signal. A wake that finds cpu outside cpu_idle makes its next
 	   cpu_idle return at once (one token, not counted), so "set waitmask, recheck, cpu_idle" loses no wake.
 	   Callable from any thread and from interrupt context. --- */
-	void    (*cpu_wake)(uint32_t cpu);
+	void    (*cpu_wake)(uint32_t cpu); /* [IRQ] */
 	/* --- P-PVL H2 (optional: NULL or ops->size too small = absent). Park the calling vCPU thread on a word of its
 	   own until lock_park(cpu, 0) or the deadline (now_ns). Interrupts, pending or new, do not end it, and it takes
 	   nothing from cpu_idle / cpu_wake: for a spin-lock waiter with its soft mask off. deadline 0 = wake cpu; a wake
 	   that finds it not parked is kept (one token) and ends its next park at once. Returns 1 = woken, 0 = deadline
 	   (or cpu is not the caller's vCPU). The wake is callable from any thread and from interrupt context. --- */
-	uint32_t (*lock_park)(uint32_t cpu, uint64_t deadline);
+	uint32_t (*lock_park)(uint32_t cpu, uint64_t deadline); /* [SPIN; wake: IRQ] */
 	/* --- P-G1R (runtime, 2026-12-27; optional: NULL or ops->size too small = absent; the host fills it only with a
 	   native window). Bytes of host memory the native window holds now: the window memfd's allocated blocks
 	   (fstat st_blocks * 512, in host pages). Pages a stub or the kernel first touched (a read fault on a hole
 	   allocates too) are counted; punched pages (nat_free, phys_discard) are not; pages swapped out stay counted.
 	   O(1), never blocks. Returns bytes >= 0 (0 with no window), or -UM_DARWIN_EIO if the host cannot read it. --- */
-	int64_t (*nat_resident)(void);
+	int64_t (*nat_resident)(void); /* [IRQ] */
 	/* --- P-G1S (runtime, 2026-12-27, coordinator decision 7a; optional: NULL or ops->size too small = absent; the
 	   host fills it only with a native window). Can this host process's memory be swapped out? 0 = no swap
 	   possible, 1 = swap possible, -UM_DARWIN_EIO = unknown. The kernel keeps native anon on ONLY for exactly 0:
@@ -519,13 +528,13 @@ struct um_hostops {
 	   else SwapTotal > 0 or an active /proc/swaps entry -> 1 (cgroup v1 memsw == mem does not give 0); else both
 	   files read and no host swap -> 0; else -UM_DARWIN_EIO. Evaluated once at host start (known limit: swap
 	   turned on later is not noticed; the effect is uncharged pages, no data loss). O(1), never blocks. --- */
-	int64_t (*nat_swap_state)(void);
+	int64_t (*nat_swap_state)(void); /* [IRQ] */
 	/* --- P-PCI1 (gpu, 2026-12-29; lockcut rev 3; optional: NULL, or ops->size too small, = no slot; an empty slot
 	   changes nothing in the boot layout or any fault path). A generic PCI slot backed by a separate device process
 	   over a SOCK_SEQPACKET socket (no TCP, no listening socket); the device never gets guest RAM. --- */
 	/* Fills *out for slot (0-based). 0, or -ENOENT (Darwin errno, as every op) for no such slot (the bridge then publishes nothing).
 	   Never blocks. */
-	int64_t (*pci_slot_info)(uint32_t slot, struct um_pci_slot_info *out);
+	int64_t (*pci_slot_info)(uint32_t slot, struct um_pci_slot_info *out); /* [IRQ] */
 	/* One register access to a UM_PCI_BAR_TRAP BAR: size 1, 2, 4 or 8, off aligned to size and inside the BAR. A read
 	   fills *val; a write to a UM_PCI_BAR_WAIT BAR waits for the device's acknowledgement, other writes are posted
 	   but never dropped on a live slot. Accesses take turns in arrival
@@ -539,13 +548,13 @@ struct um_hostops {
 	   Callable with kernel interrupts off and spin locks held (it stops the vCPU for its turn wait plus at most the limit). Before the send
 	   the host issues a full fence, so the vCPU's earlier stores (BAR2 among them) reach the device first. Accesses
 	   of one slot reach the device in the order they were made. */
-	int64_t (*pci_mmio)(uint32_t slot, uint32_t bar, uint64_t off, uint32_t size, uint64_t *val, uint32_t write);
+	int64_t (*pci_mmio)(uint32_t slot, uint32_t bar, uint64_t off, uint32_t size, uint64_t *val, uint32_t write); /* [SPIN] */
 	/* The slot's raised MSI/MSI-X vectors since the last take, cleared in the same step: one atomic exchange of the
 	   host's per-slot mask, never a message to the device. The host sets a vector's bit before it kicks irq_line, so
 	   a vector raised after a take brings its own interrupt; repeats before a take merge. The kernel takes once per
 	   interrupt on irq_line, and once right after it registers the line's handler (a kick before that is dropped).
 	   Never blocks; callable with interrupts off. */
-	uint64_t (*pci_msi_take)(uint32_t slot);
+	uint64_t (*pci_msi_take)(uint32_t slot); /* [IRQ] */
 };
 /* Appended ops never move: a kernel and a host built from different headers must agree on every slot. */
 #ifndef __cplusplus
