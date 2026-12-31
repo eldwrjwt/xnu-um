@@ -1,0 +1,231 @@
+xnu-um: posix_spawn record and lockdown mode sysctl.
+
+The spawn attribute record of macOS 27 has 256 bytes, ours 248. It is read once and converted; fields we do not
+support are named in the log. security.mac.lockdown_mode_state_public is the read-only name version 27 asks for. Only
+with um_os27=1.
+XNU_UM on x86_64 only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -103,6 +103,7 @@
+ #include <sys/signal.h>
+ #include <sys/aio_kern.h>
+ #include <sys/lockdown_mode.h>
++#include <sys/um_os27.h>
+ #include <sys/sysproto.h>
+ #include <sys/sysctl.h>
+ #include <sys/persona.h>
+@@ -4343,6 +4344,138 @@
+ 	return 0;
+ }
+ 
++#if XNU_UM && defined(__x86_64__)
++/*
++ * xnu-um, um_os27: macOS 27's posix_spawn attribute record, 256 bytes; ours has
++ * 248. Read as ours, a crash count would become a work loop limit. With
++ * um_os27=1 a record of exactly 256 bytes is read once and converted to ours
++ * here; everything after that works on our record as it always did.
++ *
++ * All 256 bytes. Evidence: the functions of macOS 27's libsystem_kernel that
++ * write them, found in its code (posix_spawnattr_ left out). "same": 26's
++ * function of that name writes the same bytes, and ours has the field there.
++ *
++ *   0..1    psa_flags                     setflags, same
++ *   2..3    flags_padding                 only init (0), same
++ *   4..7    psa_sigdefault                setsigdefault, same
++ *   8..11   psa_sigmask                   setsigmask, same
++ *  12..15   psa_pgroup                    setpgroup, same
++ *  16..31   psa_binprefs[4]               setbinpref_np, setarchpref_np (loops), same
++ *  32..35   psa_pcontrol                  setpcontrol_np, same
++ *  36..39   psa_apptype                   setprocesstype_np, same
++ *  40..55   psa_cpumonitor_percent, _interval     setcpumonitor, same
++ *  56..63   psa_reserved                  only init (1), same
++ *  64..65   psa_jetsam_flags              setjetsam_ext, set_jetsam_ttr_np, same
++ *  66..67   short_padding                 only init (0), same
++ *  68..79   psa_priority, psa_memlimit_active, _inactive  setjetsam_ext, same
++ *  80..87   psa_qos_clamp                 set_qos_clamp_np, same
++ *  88..91   psa_darwin_role               set_darwin_role_np, same
++ *  92..95   psa_thread_limit              set_threadlimit_ext, same
++ *  96..103  psa_max_addr                  set_max_addr_np, same
++ * 104..106  psa_no_smt, psa_4k, psa_tecs  setnosmt_np, set_4k_page_size_np, set_csm_np, same
++ * 107       padding                       never written, same
++ * 108..111  psa_platform                  set_platform_np, same
++ * 112..127  psa_subcpuprefs[4]            setarchpref_np (loop), same
++ * 128..131  psa_options                   bits 0x1, 0x2, 0x4, 0x8 as ours: disable_ptr_auth_a_keys_np,
++ *                                         set_alt_rosetta_np, setdataless_iopolicy_np, set_telemetry_np.
++ *                                         NEW, NOT SUPPORTED: 0x10..0x80, 0x200 set_shared_region_config_np,
++ *                                         0x100 set_shared_region_namespace_np
++ * 132..147  psa_port_, psa_filedesc_ soft and hard limit  set_portlimits_ext, set_filedesclimit_ext, same
++ * 148..151  psa_crash_behavior            set_crash_behavior_np, same
++ * 152..155  psa_dataless_iopolicy         setdataless_iopolicy_np, same
++ * 156..159  padding                       never written, same
++ * 160..167  psa_crash_behavior_deadline   set_crash_behavior_deadline_np, same
++ * 168       psa_launch_type               set_launch_type_np, same
++ * 169..171  padding                       never written (malloc's bytes; ours has psa_sec_flags at 170)
++ * 172..175  security policy, 32 bit       NOT SUPPORTED. set_use_sec_transition_shims_np (26 writes psa_sec_flags,
++ *                                         16 bit, at 170), set_task_security_policy_np. Nothing on x86 reads psa_sec_flags
++ * 176       sanitizers                    NEW, NOT SUPPORTED. set_use_sanitizers_np
++ * 177..179  padding                       never written
++ * 180..187  psa_crash_count, psa_throttle_timeout        set_crash_count_np (26: 172)
++ * 188..195  psa_kqworkloop_soft_limit, _hard_limit       set_kqworklooplimit_ext (26: 180)
++ * 196..199  psa_conclave_mem_limit        set_conclavememlimit_ext (26: 188)
++ * 200..255  seven pointers: port actions, MAC extensions, coalition, persona, cred, subsystem root, conclave id
++ *                                         (26: 192..247). Not used here, as before: the kernel takes them from the
++ *                                         argument record
++ *
++ * The argument record itself did not change: nine pairs of size and pointer, 144
++ * bytes, same order (27's posix_spawn). The sizes it passes are ours, too: file
++ * action 1040 + 8, port action 24 + 8, MAC extension 144 + 8, coalition 48,
++ * persona 88, cred 340, subsystem root 1024, conclave id 128. There is no pair
++ * of its own for launch constraints. What a MAC extension points to belongs to
++ * the policy (AMFI, Sandbox) and was not compared.
++ */
++#define UM_SPAWNATTR27_SIZE     256
++#define UM_SPAWNATTR27_SAME     169     /* bytes 0..168: both the same */
++
++struct um_spawnattr27 {
++	uint8_t         same[UM_SPAWNATTR27_SAME];
++	uint8_t         pad1[3];
++	uint32_t        security_policy;
++	uint8_t         use_sanitizers;
++	uint8_t         pad2[3];
++	uint32_t        crash_count;
++	uint32_t        throttle_timeout;
++	uint32_t        kqworkloop_soft_limit;
++	uint32_t        kqworkloop_hard_limit;
++	uint32_t        conclave_mem_limit;
++	uint8_t         pointers[56];
++};
++
++static_assert(sizeof(struct um_spawnattr27) == UM_SPAWNATTR27_SIZE);
++static_assert(offsetof(struct um_spawnattr27, security_policy) == 172);
++static_assert(offsetof(struct um_spawnattr27, use_sanitizers) == 176);
++static_assert(offsetof(struct um_spawnattr27, crash_count) == 180);
++static_assert(offsetof(struct um_spawnattr27, conclave_mem_limit) == 196);
++static_assert(offsetof(struct um_spawnattr27, pointers) == 200);
++static_assert(sizeof(struct _posix_spawnattr) == 248);
++static_assert(offsetof(struct _posix_spawnattr, psa_options) == 128);
++static_assert(offsetof(struct _posix_spawnattr, psa_launch_type) == UM_SPAWNATTR27_SAME - 1);
++static_assert(offsetof(struct _posix_spawnattr, psa_ports) == 192);
++
++#define UM_SPAWN_OPTIONS_OURS   (PSA_OPTION_PLUGIN_HOST_DISABLE_A_KEYS | PSA_OPTION_ALT_ROSETTA | PSA_OPTION_DATALESS_IOPOLICY | PSA_OPTION_PAGEIN_TELEMETRY)
++
++/* one line per field, the first 300 of a boot */
++static void
++um_spawnattr27_line(proc_t p, const char *what, const char *field, uint32_t a, uint32_t b)
++{
++	static _Atomic uint32_t lines;
++
++	if ((a != 0 || b != 0) && os_atomic_inc_orig(&lines, relaxed) < 300) {
++		printf("um_os27: posix_spawn by %s[%d]: %s: %s 0x%x 0x%x\n", p->p_comm, proc_getpid(p), what, field, a, b);
++	}
++}
++
++static __attribute__((noinline)) int
++um_spawnattr27_copyin(proc_t p, user_addr_t from, struct _posix_spawnattr *sa)
++{
++	struct um_spawnattr27 r;
++	uint32_t options;
++	int error = copyin(from, &r, UM_SPAWNATTR27_SIZE);
++
++	if (error != 0) {
++		return error;
++	}
++	/* *sa is all zero here; what is not set stays zero */
++	memcpy(sa, r.same, UM_SPAWNATTR27_SAME);
++	options = sa->psa_options & ~(uint32_t)UM_SPAWN_OPTIONS_OURS;
++	sa->psa_options &= UM_SPAWN_OPTIONS_OURS;
++	sa->psa_crash_count = r.crash_count;
++	sa->psa_throttle_timeout = r.throttle_timeout;
++	sa->psa_kqworkloop_soft_limit = r.kqworkloop_soft_limit;
++	sa->psa_kqworkloop_hard_limit = r.kqworkloop_hard_limit;
++	sa->psa_conclave_mem_limit = r.conclave_mem_limit;
++
++	um_spawnattr27_line(p, "NOT APPLIED", "security policy", r.security_policy, 0);
++	um_spawnattr27_line(p, "NOT APPLIED", "sanitizers", r.use_sanitizers, 0);
++	um_spawnattr27_line(p, "NOT APPLIED", "shared region options", options, 0);
++	um_spawnattr27_line(p, "converted", "crash count, throttle timeout", sa->psa_crash_count, sa->psa_throttle_timeout);
++	um_spawnattr27_line(p, "converted", "work loop limits", sa->psa_kqworkloop_soft_limit, sa->psa_kqworkloop_hard_limit);
++	um_spawnattr27_line(p, "converted", "conclave limit", sa->psa_conclave_mem_limit, 0);
++	return 0;
++}
++#endif /* XNU_UM && __x86_64__ */
++
+ /*
+  * posix_spawn
+  *
+@@ -4492,7 +4625,13 @@
+ 			 * This is a bit fragile: <rdar://problem/16427422>
+ 			 */
+ 
+-			if ((error = copyin(px_args.attrp, &px_sa, px_sa_offset)) != 0) {
++#if XNU_UM && defined(__x86_64__)
++			if (um_os27 && is_64 && px_args.attr_size == UM_SPAWNATTR27_SIZE) {
++				error = um_spawnattr27_copyin(p, px_args.attrp, &px_sa);
++			} else
++#endif /* XNU_UM && __x86_64__ */
++			error = copyin(px_args.attrp, &px_sa, px_sa_offset);
++			if (error != 0) {
+ 				goto bad;
+ 			}
+ 
+--- a/bsd/kern/lockdown_mode.c
++++ b/bsd/kern/lockdown_mode.c
+@@ -23,6 +23,10 @@
+ #include <libkern/libkern.h>
+ #include <sys/sysctl.h>
+ #include <sys/lockdown_mode.h>
++#include <sys/codesign.h>
++#include <sys/proc.h>
++#include <sys/um_os27.h>
++#include <IOKit/IOBSD.h>
+ #include <IOKit/IOPlatformExpert.h>
+ #include <IOKit/IOKitKeysPrivate.h>
+ 
+@@ -100,6 +104,45 @@
+ 	return lockdown_mode_state;
+ }
+ 
++#if XNU_UM && defined(__x86_64__)
++/*
++ * xnu-um, um_os27: security.mac.lockdown_mode_state_public, the name macOS 27's
++ * libsystem_darwin asks for (and asserts on). Same state as lockdown_mode_state,
++ * never writable. The caller check is macOS 27's: a platform program, or the
++ * entitlement in the signature that was accepted at exec; else EPERM. Without
++ * um_os27=1 the name is not registered and the answer stays ENOENT.
++ */
++#define UM_LOCKDOWN_STATE_ENTITLEMENT "com.apple.developer.lockdown-mode.state"
++
++static int
++um_sysctl_lockdown_mode_state_public(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
++    struct sysctl_req *req)
++{
++	int state;
++
++	if (!csproc_get_platform_binary(current_proc()) &&
++	    !IOCurrentTaskHasEntitlement(UM_LOCKDOWN_STATE_ENTITLEMENT)) {
++		return EPERM;
++	}
++	state = get_lockdown_mode_state();
++	return SYSCTL_OUT(req, &state, sizeof(state));
++}
++
++SYSCTL_PROC(_security_mac, OID_AUTO, lockdown_mode_state_public,
++    CTLFLAG_NOAUTO | CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,
++    NULL, 0, um_sysctl_lockdown_mode_state_public, "I", "Lockdown Mode state, for entitled callers");
++
++__startup_func
++static void
++um_lockdown_mode_state_public_register(void)
++{
++	if (um_os27) {
++		sysctl_register_oid_early(&sysctl__security_mac_lockdown_mode_state_public);
++	}
++}
++STARTUP(SYSCTL, STARTUP_RANK_MIDDLE, um_lockdown_mode_state_public_register);
++#endif /* XNU_UM && __x86_64__ */
++
+ void
+ enable_lockdown_mode(void)
+ {

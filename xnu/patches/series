@@ -65,3 +65,4 @@ um/a64-exec.patch
 um/a64-16k-addresses.patch
 um/a64-exec-static.patch
 um/os27-syscalls.patch
+um/os27-spawn-lockdown.patch
