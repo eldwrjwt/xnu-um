@@ -397,7 +397,7 @@ um_native_register(const void *object, uint64_t pa, uint64_t size, pmap_t pmap, 
 }
 
 /* machdep.um.native (um_sysctl.c); um_nr_st: um_pmap.c native ranges */
-extern uint64_t um_nr_st[4];
+extern uint64_t um_nr_st[12];   /* UMNR_ST */
 int um_native_report(char *buf, size_t len, bool addrs);
 int
 um_native_report(char *buf, size_t len, bool addrs)

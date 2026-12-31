@@ -289,8 +289,10 @@ nr_consistent(const struct umnr_set *s)
 {
 	uint32_t want[NR_PAGES] = { 0 };
 	uint64_t wpa[NR_PAGES] = { 0 };
+	uint32_t nh = 0;
 	for (uint32_t k = 0; k < s->n; k++) {
 		const struct umnr *r = &s->r[k];
+		nh += (r->flags & UMNR_HOSTED) != 0;
 		if (r->va >= r->end || (k > 0 && s->r[k - 1].end > r->va)) {
 			return false;
 		}
@@ -304,7 +306,7 @@ nr_consistent(const struct umnr_set *s)
 			return false;
 		}
 	}
-	return nr_bad == 0;
+	return nr_bad == 0 && nh == s->nh;     /* the count of host-owned ranges follows every insert and drop */
 }
 
 static void
@@ -373,11 +375,102 @@ test_nrange(void)
 	}
 }
 
+/*
+ * Host-owned ranges next to native ones: a page model of which data must still exist. A host-owned page may lose its host
+ * mapping only in a delete or a take; every other sequence keeps it, whatever the room; rights only go down.
+ */
+static void
+test_hosted(void)
+{
+	static struct umnr big[64];
+	const uint64_t PA = 0x40000000ull, HPA = 1ull << 51;
+	uint32_t seed = 4711;
+	uint64_t splits = 0, lowall = 0, refused = 0, st[UMNR_ST] = { 0 };
+
+	for (int round = 0; round < 4000; round++) {
+		struct umnr_set t = { .n = 0, .cap = (uint32_t)(3 + round % 9), .r = big };
+		bool own[NR_PAGES] = { false };
+		memset(nr_host, 0, sizeof(nr_host));
+		/* native [0, 16), host-owned [16, 40), native [40, 64) */
+		CHECK(umnr_add(&t, 0, 16 * P, PA, 7, nr_op, NULL, st) == 0);
+		CHECK(umnr_add_fl(&t, 16 * P, 40 * P, HPA + 5 * P, 3, UMNR_HOSTED, nr_op, NULL, st) == 0);
+		CHECK(umnr_add(&t, 40 * P, 64 * P, PA + 40 * P, 7, nr_op, NULL, st) == 0);
+		for (int i = 16; i < 40; i++) {
+			own[i] = true;
+		}
+		for (int k = 0; k < 40; k++) {
+			uint32_t before[NR_PAGES], n0 = t.n;
+			memcpy(before, nr_host, sizeof(before));
+			seed = seed * 1103515245u + 12345u;
+			uint64_t a = (seed >> 8) % NR_PAGES, b = a + 1 + (seed >> 20) % 12;
+			b = b > NR_PAGES ? NR_PAGES : b;
+			uint32_t what = (seed >> 4) % 5;
+			if (what == 0) {                        /* a real unmap */
+				if (umnr_hneed(&t, a * P, b * P) && t.n >= t.cap) {
+					CHECK(!umnr_clip2(&t, a * P, b * P, true, nr_op, NULL, st));
+					CHECK(t.n == n0 && memcmp(before, nr_host, sizeof(before)) == 0);
+					refused++;
+				} else {
+					CHECK(umnr_clip2(&t, a * P, b * P, true, nr_op, NULL, st));
+					for (uint64_t i = a; i < b; i++) {
+						own[i] = false;
+						CHECK(nr_host[i] == 0);
+					}
+				}
+			} else if (what == 1) {                 /* remove without the delete signal */
+				umnr_clip(&t, a * P, b * P, nr_op, NULL, st);
+				for (uint64_t i = a; i < b; i++) {
+					CHECK(nr_host[i] == (own[i] ? 0x100 : 0));
+				}
+			} else if (what == 2) {                 /* take: one piece, no host op from the table */
+				uint32_t i = umnr_first(&t, a * P);
+				if (i < t.n && (t.r[i].flags & UMNR_HOSTED) && t.r[i].va <= a * P) {
+					uint64_t e = t.r[i].end < b * P ? t.r[i].end : b * P;
+					bool full = umnr_hneed(&t, a * P, e) && t.n >= t.cap;
+					CHECK(umnr_hcut(&t, i, a * P, e) == !full);
+					CHECK(memcmp(before, nr_host, sizeof(before)) == 0);
+					for (uint64_t v = a; !full && v < e / P; v++) {
+						own[v] = false;
+						nr_host[v] = 0;         /* the host moved it away */
+					}
+					refused += full;
+				}
+			} else {
+				umnr_protect(&t, a * P, b * P, (seed >> 12) & 3, nr_op, NULL, st);
+			}
+			for (int i = 0; i < NR_PAGES; i++) {
+				if (own[i]) {
+					CHECK(nr_host[i] != 0);         /* the data is still there */
+					CHECK((nr_host[i] & ~before[i]) == 0);     /* never more rights */
+					CHECK(nr_hostpa[i] == HPA + 5 * P + (uint64_t)(i - 16) * P);
+					CHECK(umnr_hosted_in(&t, (uint64_t)i * P, (uint64_t)(i + 1) * P) != NULL);
+				} else {
+					CHECK(umnr_hosted_in(&t, (uint64_t)i * P, (uint64_t)(i + 1) * P) == NULL);
+				}
+			}
+			if (!nr_consistent(&t)) {
+				CHECK(!"hosted random sequence consistent");
+				return;
+			}
+			if (fails > 20) {
+				return;
+			}
+		}
+	}
+	splits = st[2];
+	lowall = st[6];
+	/* the interesting cases did occur */
+	CHECK(splits > 100 && lowall > 100 && refused > 100 && st[4] > 100 && st[5] > 100);
+	printf("hosted: deleted %llu kept %llu splits %llu whole-range %llu refused %llu\n", (unsigned long long)st[4],
+	    (unsigned long long)st[5], (unsigned long long)splits, (unsigned long long)lowall, (unsigned long long)refused);
+}
+
 int
 main(void)
 {
 	test_queue();
 	test_nrange();
+	test_hosted();
 	test_nest();
 	test_nest_many();
 	test_layout();

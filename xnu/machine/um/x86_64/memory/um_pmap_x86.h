@@ -276,15 +276,30 @@ umk_layout_compute(struct umk_layout *l, uint64_t win_base, uint64_t win_end, ui
  * op(ctx, UMQ_OP_*, va, pa, size, prot). When a split finds the array full, the cut-off piece is unmapped instead
  * (always safe: it faults back in through vm_fault) and st[3] counts it.
  * st: [0] added, [1] clips, [2] protect splits, [3] pieces dropped for lack of room.
+ *
+ * Host-owned ranges (UMNR_HOSTED): private anonymous memory of the pmap's own host process.
+ * pa is a cookie, not memory, and the host mapping is the ONLY copy of the data, so such a piece is never unmapped to
+ * save room or to drop rights: it only loses rights (hw may be 0: host PROT_NONE). Only umnr_clip2(del) and umnr_hcut
+ * end it. With no room for a split, a protect lowers the whole range. st[] then needs UMNR_ST entries:
+ * [4] pieces deleted (host unmap), [5] kept with no rights, [6] whole range lowered for lack of room.
  */
 struct umnr {
 	uint64_t va, end, pa;
-	uint32_t hw, pad;
+	uint32_t hw, flags;
 };
+#define UMNR_HOSTED 1u
+/* a mapping of a host file. Alone: shared, the file has the data, so such a piece is cut, lowered and dropped like a native one. With UMNR_HOSTED:
+   private, a host-owned range in every way, but its untouched pages are the file's */
+#define UMNR_FILE   2u
+/* with UMNR_HOSTED: no page of it is there and it has no write right, so the program sees Linux's zero page and none can come: not charged. It never
+   gets the write right: a write drops the piece, and the page is opened as any hole is */
+#define UMNR_ZERO   256u
+#define UMNR_ST     12u
 
 struct umnr_set {
 	uint32_t     n, cap;
 	struct umnr *r;
+	uint32_t     nh;                /* of the n, those with UMNR_HOSTED (umnr_insert and umnr_drop keep it; written under the lock, read as a hint) */
 };
 
 typedef void (*umnr_op_fn)(void *ctx, uint32_t op, uint64_t va, uint64_t pa, uint64_t size, uint32_t prot);
@@ -308,6 +323,7 @@ umnr_first(const struct umnr_set *s, uint64_t va)
 static inline void
 umnr_drop(struct umnr_set *s, uint32_t i)
 {
+	s->nh -= (s->r[i].flags & UMNR_HOSTED) != 0;
 	for (uint32_t j = i; j + 1 < s->n; j++) {
 		s->r[j] = s->r[j + 1];
 	}
@@ -326,15 +342,16 @@ umnr_insert(struct umnr_set *s, uint32_t i, const struct umnr *r)
 	}
 	s->r[i] = *r;
 	s->n++;
+	s->nh += (r->flags & UMNR_HOSTED) != 0;
 	return true;
 }
 
 /* add [va, end) -> pa at hw: 0, -1 if it overlaps a range, -2 if the array is full */
 static inline int
-umnr_add(struct umnr_set *s, uint64_t va, uint64_t end, uint64_t pa, uint32_t hw, umnr_op_fn op, void *ctx,
-    uint64_t st[4])
+umnr_add_fl(struct umnr_set *s, uint64_t va, uint64_t end, uint64_t pa, uint32_t hw, uint32_t flags, umnr_op_fn op,
+    void *ctx, uint64_t st[])
 {
-	struct umnr r = { .va = va, .end = end, .pa = pa, .hw = hw };
+	struct umnr r = { .va = va, .end = end, .pa = pa, .hw = hw, .flags = flags };
 	uint32_t i = umnr_first(s, va);
 
 	if (i < s->n && s->r[i].va < end) {
@@ -348,15 +365,153 @@ umnr_add(struct umnr_set *s, uint64_t va, uint64_t end, uint64_t pa, uint32_t hw
 	return 0;
 }
 
-/* take [a, b) out of every range (host unmap of what was mapped) */
+static inline int
+umnr_add(struct umnr_set *s, uint64_t va, uint64_t end, uint64_t pa, uint32_t hw, umnr_op_fn op, void *ctx, uint64_t st[])
+{
+	return umnr_add_fl(s, va, end, pa, hw, 0, op, ctx, st);
+}
+
+/* the first host-owned range that meets [a, b), or NULL */
+static inline const struct umnr *
+umnr_hosted_in(const struct umnr_set *s, uint64_t a, uint64_t b)
+{
+	for (uint32_t i = umnr_first(s, a); i < s->n && s->r[i].va < b; i++) {
+		if (s->r[i].flags & UMNR_HOSTED) {
+			return &s->r[i];
+		}
+	}
+	return NULL;
+}
+
+/* cutting [a, b) out of the host-owned ranges needs a free slot: it lies strictly inside one */
+static inline bool
+umnr_hneed(const struct umnr_set *s, uint64_t a, uint64_t b)
+{
+	const struct umnr *r = umnr_hosted_in(s, a, b);
+
+	return r != NULL && r->va < a && b < r->end;
+}
+
+/* forget [a, b), which lies in host-owned range i; no host op. false (nothing changed): a split without room */
+static inline bool
+umnr_hcut(struct umnr_set *s, uint32_t i, uint64_t a, uint64_t b)
+{
+	struct umnr *r = &s->r[i];
+
+	if (a == r->va && b == r->end) {
+		umnr_drop(s, i);
+	} else if (a == r->va) {
+		r->pa += b - r->va;
+		r->va = b;
+	} else if (b == r->end) {
+		r->end = a;
+	} else {
+		struct umnr t = *r;
+		t.pa += b - t.va;
+		t.va = b;
+		if (!umnr_insert(s, i + 1, &t)) {
+			return false;
+		}
+		s->r[i].end = a;
+	}
+	return true;
+}
+
+/* [a, b), which lies in host-owned range i, becomes a zero piece, one with a neighbour that is one already. The caller has room for two more */
 static inline void
-umnr_clip(struct umnr_set *s, uint64_t a, uint64_t b, umnr_op_fn op, void *ctx, uint64_t st[4])
+umnr_hzero(struct umnr_set *s, uint32_t i, uint64_t a, uint64_t b)
+{
+	struct umnr r = s->r[i], lo = r, hi = r;
+
+	lo.end = a;
+	hi.pa += b - r.va;
+	hi.va = b;
+	r.pa += a - r.va;
+	r.va = a;
+	r.end = b;
+	r.flags |= UMNR_ZERO;
+	s->r[i] = r;
+	if (hi.end > hi.va) {
+		(void)umnr_insert(s, i + 1, &hi);
+	}
+	if (lo.end > lo.va) {
+		(void)umnr_insert(s, i, &lo);
+		i++;
+	}
+	for (uint32_t k = i + 2; k-- > i;) {    /* with the next one, then with the one before */
+		if (k == 0 || k >= s->n) {
+			continue;
+		}
+		const struct umnr *const p = &s->r[k - 1], *const q = &s->r[k];
+		if (p->end == q->va && p->pa + (p->end - p->va) == q->pa && p->hw == q->hw && p->flags == q->flags) {
+			s->r[k - 1].end = q->end;
+			umnr_drop(s, k);
+		}
+	}
+}
+
+/* lower [a, b), which lies in host-owned range i, to hw & mask; the whole range when there is no room to split it */
+static inline void
+umnr_hlower(struct umnr_set *s, uint32_t i, uint64_t a, uint64_t b, uint32_t mask, umnr_op_fn op, void *ctx, uint64_t st[])
+{
+	struct umnr r = s->r[i], lo = r, hi = r;
+	uint32_t nh = r.hw & mask, need = (a > r.va) + (b < r.end);
+
+	if (nh == r.hw) {
+		return;
+	}
+	if (s->cap - s->n < need) {
+		s->r[i].hw = nh;
+		st[6]++;
+		op(ctx, UMQ_OP_PROTECT, r.va, 0, r.end - r.va, nh);
+		return;
+	}
+	lo.end = a;
+	hi.pa += b - r.va;
+	hi.va = b;
+	r.pa += a - r.va;
+	r.va = a;
+	r.end = b;
+	r.hw = nh;
+	s->r[i] = r;
+	if (hi.end > hi.va) {
+		(void)umnr_insert(s, i + 1, &hi);
+	}
+	if (lo.end > lo.va) {
+		(void)umnr_insert(s, i, &lo);
+	}
+	st[2] += need != 0;
+	op(ctx, UMQ_OP_PROTECT, a, 0, b - a, nh);
+}
+
+/*
+ * take [a, b) out of every range (host unmap of what was mapped). Host-owned pieces are unmapped only with del, else they
+ * stay with no rights. false: a host-owned piece to delete needed a split and there was no room (umnr_hneed tells before).
+ */
+static inline bool
+umnr_clip2(struct umnr_set *s, uint64_t a, uint64_t b, bool del, umnr_op_fn op, void *ctx, uint64_t st[])
 {
 	uint32_t i = umnr_first(s, a);
 
 	while (i < s->n && s->r[i].va < b) {
 		struct umnr *r = &s->r[i];
 		uint64_t cs = r->va > a ? r->va : a, ce = r->end < b ? r->end : b;
+		if (r->flags & UMNR_HOSTED) {
+			if (!del) {
+				st[5]++;
+				umnr_hlower(s, i, cs, ce, 0, op, ctx, st);
+			} else if (umnr_hcut(s, i, cs, ce)) {
+				st[4]++;
+				op(ctx, UMQ_OP_UNMAP, cs, 0, ce - cs, 0);
+			} else {
+				return false;
+			}
+			if (ce == b) {
+				break;          /* the range can go on past b when it was not split */
+			}
+			i = umnr_first(s, ce);
+			continue;
+		}
 		op(ctx, UMQ_OP_UNMAP, cs, 0, ce - cs, 0);
 		st[1]++;
 		if (cs == r->va && ce == r->end) {
@@ -366,7 +521,7 @@ umnr_clip(struct umnr_set *s, uint64_t a, uint64_t b, umnr_op_fn op, void *ctx, 
 		if (cs == r->va) {
 			r->pa += ce - r->va;
 			r->va = ce;
-			return;                 /* r now starts at b */
+			return true;            /* r now starts at b */
 		}
 		if (ce == r->end) {
 			r->end = cs;
@@ -382,13 +537,20 @@ umnr_clip(struct umnr_set *s, uint64_t a, uint64_t b, umnr_op_fn op, void *ctx, 
 			op(ctx, UMQ_OP_UNMAP, t.va, 0, t.end - t.va, 0);
 			st[3]++;
 		}
-		return;
+		return true;
 	}
+	return true;
+}
+
+static inline void
+umnr_clip(struct umnr_set *s, uint64_t a, uint64_t b, umnr_op_fn op, void *ctx, uint64_t st[])
+{
+	(void)umnr_clip2(s, a, b, false, op, ctx, st);
 }
 
 /* lower the host protection of [a, b) to hw & mask */
 static inline void
-umnr_protect(struct umnr_set *s, uint64_t a, uint64_t b, uint32_t mask, umnr_op_fn op, void *ctx, uint64_t st[4])
+umnr_protect(struct umnr_set *s, uint64_t a, uint64_t b, uint32_t mask, umnr_op_fn op, void *ctx, uint64_t st[])
 {
 	uint32_t i = umnr_first(s, a);
 
@@ -398,6 +560,14 @@ umnr_protect(struct umnr_set *s, uint64_t a, uint64_t b, uint32_t mask, umnr_op_
 		uint64_t cs = r->va > a ? r->va : a, ce = r->end < b ? r->end : b;
 		if (nh == r->hw) {
 			i++;
+			continue;
+		}
+		if (r->flags & UMNR_HOSTED) {
+			umnr_hlower(s, i, cs, ce, mask, op, ctx, st);
+			if (ce == b) {
+				break;          /* the range can go on past b when it was not split */
+			}
+			i = umnr_first(s, ce);
 			continue;
 		}
 		uint32_t need = (cs > r->va) + (ce < r->end);

@@ -8,6 +8,8 @@
 #include <kern/kern_types.h>
 #include <kern/locks.h>
 #include <vm/pmap.h>
+/* pmap_remove_options: a real unmap, which also ends host-owned pieces; without it those only lose their rights */
+#define PMAP_OPTIONS_UM_DELETE 0x02000000
 struct um_nobj;
 /* all with the object locked exclusive; e stays registered while the object is locked, except through drop and a full take */
 struct um_nkind {

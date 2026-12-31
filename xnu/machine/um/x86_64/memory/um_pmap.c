@@ -2402,11 +2402,12 @@ um_remove_cb_sh(void *ctx, uint64_t va, umpt_entry_t *slot)
  *  - no leaf lies inside a range: an enter clips the range at that page first (the leaf takes the page over);
  *  - a range only loses access (remove, protect); dropping a piece to the host is always safe (a hole faults into
  *    vm_fault, whose object - the um_native pager - gives the same page back), so when the array has no room for a
- *    split, the cut-off piece is unmapped instead (counted in um_nr_st[3]).
+ *    split, the cut-off piece is unmapped instead (counted in um_nr_st[3]);
+ *  - not so a host-owned range (UMNR_HOSTED): its data is nowhere else. Only a real unmap (PMAP_OPTIONS_UM_DELETE) ends it.
  * Ranges live only in task pmaps that are no one's subord; all access is under UM_LOCK (exclusive), and a pmap
  * with ranges never takes the shared-lock paths.
  */
-uint64_t um_nr_st[4];   /* [0] ranges added, [1] clipped by remove/enter, [2] protect splits, [3] pieces dropped */
+uint64_t um_nr_st[UMNR_ST];     /* [0]-[6] as in um_pmap_x86.h; [7] pmap_remove calls that deleted a host-owned piece. The others belong to um_hosted */
 
 static void
 um_nr_op(void *ctx, uint32_t op, uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
@@ -2420,19 +2421,46 @@ um_nr_clip_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e)
 	umnr_clip(&x->nr, s, e, um_nr_op, x, um_nr_st);
 }
 
+/* remove [s, e) from the ranges; del: host-owned pieces go too (the caller made room), else they stay with no rights */
+static void
+um_nr_remove_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e, bool del)
+{
+	uint64_t n = um_nr_st[4];
+
+	const bool ok = umnr_clip2(&x->nr, s, e, del, um_nr_op, x, um_nr_st);
+	if (__improbable(!ok)) {
+		panic("xnu-um pmap: no room to split a host-owned range for the unmap of 0x%llx-0x%llx", (unsigned long long)s,
+		    (unsigned long long)e);
+	}
+	um_nr_st[7] += um_nr_st[4] != n;
+}
+
+/* a leaf never takes a host-owned page over: its data would be lost. The VM converts the object first */
+static inline void
+um_nr_enter_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e)
+{
+	const struct umnr *r = umnr_hosted_in(&x->nr, s, e);
+
+	if (__improbable(r != NULL)) {
+		panic("xnu-um pmap: enter of 0x%llx-0x%llx into host-owned 0x%llx-0x%llx pa 0x%llx hw %u", (unsigned long long)s,
+		    (unsigned long long)e, (unsigned long long)r->va, (unsigned long long)r->end, (unsigned long long)r->pa, r->hw);
+	}
+	um_nr_clip_locked(x, s, e);
+}
+
 static inline void
 um_nr_protect_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e, uint32_t mask)
 {
 	umnr_protect(&x->nr, s, e, mask, um_nr_op, x, um_nr_st);
 }
 
-/* make room for at least two more ranges (outside the lock); false when !canwait and no memory */
+/* make room for at least so many more ranges (outside the lock); false when !canwait and no memory */
 static bool
-um_nr_room(struct um_pmap_ext *x, bool canwait)
+um_nr_room_n(struct um_pmap_ext *x, uint32_t need, bool canwait)
 {
 	for (;;) {
 		uint32_t cap = __atomic_load_n(&x->nr.cap, __ATOMIC_RELAXED);
-		if (cap - __atomic_load_n(&x->nr.n, __ATOMIC_RELAXED) >= 2) {
+		if (__atomic_load_n(&x->nr.n, __ATOMIC_RELAXED) + need <= cap) {
 			return true;
 		}
 		uint32_t ncap = cap < 8 ? 8 : cap * 2;
@@ -2442,6 +2470,12 @@ um_nr_room(struct um_pmap_ext *x, bool canwait)
 			return false;
 		}
 		UM_LOCK();
+		if (x->destroying && x->nr.r == NULL) {
+			/* pmap_destroy has freed the array (a pin or a record can still name x): nobody would free a new one */
+			UM_UNLOCK();
+			kfree_data(n, ncap * sizeof(*n));
+			return false;
+		}
 		if (x->nr.cap == cap) {
 			if (x->nr.n != 0) {
 				memcpy(n, x->nr.r, x->nr.n * sizeof(*n));
@@ -2461,9 +2495,19 @@ um_nr_room(struct um_pmap_ext *x, bool canwait)
 	}
 }
 
+/* room for two: what one clip or one protect can need */
+static bool
+um_nr_room(struct um_pmap_ext *x, bool canwait)
+{
+	return um_nr_room_n(x, 2, canwait);
+}
+
 static void
 um_nr_replay_locked(struct um_pmap_ext *x)
 {
+	if (__improbable(umnr_hosted_in(&x->nr, 0, ~0ull) != NULL)) {
+		panic("xnu-um pmap: replay of a pmap with host-owned ranges: their data is in the old address space");
+	}
 	umnr_replay(&x->nr, um_nr_op, x);
 }
 
@@ -2541,9 +2585,12 @@ um_pmap_native_ranges(pmap_t pmap, uint64_t *bytes)
 	uint32_t n;
 
 	UM_LOCK();
-	n = x->nr.n;
-	for (uint32_t i = 0; i < n; i++) {
-		b += x->nr.r[i].end - x->nr.r[i].va;
+	n = 0;
+	for (uint32_t i = 0; i < x->nr.n; i++) {
+		if (!(x->nr.r[i].flags & (UMNR_HOSTED | UMNR_FILE))) {
+			b += x->nr.r[i].end - x->nr.r[i].va;
+			n++;
+		}
 	}
 	UM_UNLOCK();
 	*bytes = b;
@@ -2592,12 +2639,12 @@ um_pmap_pins_end(pmap_t pmap)
 }
 
 static void
-um_remove_range_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e)
+um_remove_range_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e, bool del)
 {
 	struct um_remove_ctx c = { .x = x };
 
 	if (__improbable(x->nr.n != 0) && s < e) {
-		um_nr_clip_locked(x, s, e);
+		um_nr_remove_locked(x, s, e, del);
 	}
 	if (x->pt.root == NULL || s >= e) {
 		return;
@@ -2923,7 +2970,7 @@ pmap_destroy(pmap_t p)
 		l->next = fl;
 		fl = l;
 	}
-	um_remove_range_locked(x, 0, ~0ull);
+	um_remove_range_locked(x, 0, ~0ull, true);
 	umq_reset(&x->q);
 	um_cio_quiesce();       /* a lockless copy in a grand may still walk x's tables (looked up before the detach) */
 	umpt_destroy(&x->pt);
@@ -3977,7 +4024,7 @@ pmap_enter_options(
 		}
 		UM_LOCK();
 		if (__improbable(x->nr.n != 0)) {
-			um_nr_clip_locked(x, vaddr, vaddr + (uint64_t)npages * PAGE_SIZE);
+			um_nr_enter_locked(x, vaddr, vaddr + (uint64_t)npages * PAGE_SIZE);
 		}
 		bool ok = um_enter_locked(x, vaddr, pa, uprot, ufault, wired, options, npages, cache);
 		UM_UNLOCK();
@@ -4203,16 +4250,12 @@ pmap_ro_zone_bzero(
 /* ======================================================================================
  * remove / protect / wiring
  * ====================================================================================== */
-void
-pmap_remove_options(
-	pmap_t          map,
-	addr64_t        s64,
-	addr64_t        e64,
-	int             options)
+/* del: a real unmap, which also ends host-owned pieces; else those only lose their rights */
+static void
+um_pmap_remove(pmap_t map, addr64_t s64, addr64_t e64, bool del)
 {
 	struct um_pmap_ext *x;
 
-	(void)options;
 	if (map == PMAP_NULL || s64 >= e64) {
 		return;
 	}
@@ -4231,10 +4274,27 @@ pmap_remove_options(
 			return;
 		}
 	}
-	UM_LOCK();
-	um_remove_range_locked(x, trunc_page_64(s64), round_page_64(e64));
+	for (;;) {
+		UM_LOCK();
+		if (__probable(!del || x->nr.n < x->nr.cap || !umnr_hneed(&x->nr, trunc_page_64(s64), round_page_64(e64)))) {
+			break;
+		}
+		UM_UNLOCK();
+		(void)um_nr_room(x, true);      /* a host-owned range is split, never dropped: this unmap waits for memory */
+	}
+	um_remove_range_locked(x, trunc_page_64(s64), round_page_64(e64), del);
 	um_flush_tree_locked(x);
 	UM_UNLOCK();
+}
+
+void
+pmap_remove_options(
+	pmap_t          map,
+	addr64_t        s64,
+	addr64_t        e64,
+	int             options)
+{
+	um_pmap_remove(map, s64, e64, (options & PMAP_OPTIONS_UM_DELETE) != 0);
 }
 
 void
@@ -4311,11 +4371,12 @@ pmap_protect_options(
 	struct um_protect_ctx c = { 0 };
 
 	(void)arg;
+	(void)options;
 	if (map == PMAP_NULL || sva >= eva) {
 		return;
 	}
 	if (prot == VM_PROT_NONE) {
-		pmap_remove_options(map, sva, eva, (int)options);
+		um_pmap_remove(map, sva, eva, false);   /* never a real unmap, whatever the options say */
 		return;
 	}
 	x = um_ext(map);
