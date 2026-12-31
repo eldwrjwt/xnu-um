@@ -88,9 +88,6 @@ void umdisp_notify(struct umdisp_dev *d, uint32_t queue);
 void umdisp_destroy(struct umdisp_dev *d);
 /* one vblank: latch planes, raise irq; pixel work (compose/scanout) only when a sink consumes this frame. */
 void umdisp_tick(struct umdisp_dev *d);
-/* external present path (its caller, the gpu0 backend, is removed): show these pixels on `plane` until the guest flips again. */
-void umdisp_present_external(struct umdisp_dev *d, uint32_t plane, const void *pixels, uint32_t w,
-                             uint32_t h, uint32_t stride, uint32_t fmt);
 /* the current frame (XRGB8888, stride w*4, X byte undefined; zero-copy: may be the guest fb itself), composed on
    demand. Valid until the next tick. */
 const uint32_t *umdisp_last_frame(struct umdisp_dev *d, uint32_t *w, uint32_t *h);
