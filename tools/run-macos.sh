@@ -329,6 +329,7 @@
 #   XNU_UM_DUMP_ON_TERM=1         dump guest state when `timeout` terminates the run.
 #   --cap-add SYS_PTRACE --security-opt seccomp=unconfined   the SKAS userspace engine uses ptrace.
 set -euo pipefail
+case "${1:-}" in -h|--help) sed -n '4,/^set -euo pipefail$/{/^#/{s/^# \{0,1\}//;p}}' "$0"; exit 0;; esac
 {   # the whole script is parsed before it runs: editing it while a boot is in progress cannot break that boot
 PREP_T0=$EPOCHREALTIME                              # prep time (printed before the guest container starts)
 R=$(cd "$(dirname "$0")/.." && pwd -P)              # -P: the masks and binds below compare resolved paths
