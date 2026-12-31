@@ -103,6 +103,8 @@ extern bool um_cs16k;           /* ubc_subr.c: 16 KiB page signatures, default o
 extern uint64_t um_cs_free_gen; /* ubc_subr.c: raised before signature records are freed */
 uint64_t um_cs16k_sidt_skipped; /* pages of 16 KiB records with a chance match of the um_sidt.c pattern, left unchanged */
 extern void um_cs_validate_fill(struct cs_blob *, memory_object_offset_t, const void *, uint64_t, uint64_t, int *, int *, int *, bool *);
+extern uint32_t um_a64exec_on;  /* um_a64exec.c */
+extern bool um_a64exec_arm64_record(struct cs_blob *, struct vnode *, uint64_t, const uint8_t *, uint64_t, uint64_t);
 extern struct cs_blob *ubc_cs_blob_get(struct vnode *, int, int, long long);   /* cpu_type_t, cpu_subtype_t, off_t */
 
 /* the stock functions, renamed in um_w_vm_map.c / used unrenamed here */
@@ -940,6 +942,10 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 	if (__improbable(large) && sidt) {
 		/* um_cs16k: no rewrite of the checked bytes of a 16 KiB record. Meant for arm64 code, never run by this CPU;
 		   not shown that no x86_64 code has such a record: an open point, see docs/macos27.md */
+		os_atomic_inc(&um_cs16k_sidt_skipped, relaxed);
+		sidt = false;
+	}
+	if (sidt && __improbable(um_a64exec_on != 0) && blobs != NULL && um_a64exec_arm64_record(blobs, vp, off, kva, win_first, win_end)) {
 		os_atomic_inc(&um_cs16k_sidt_skipped, relaxed);
 		sidt = false;
 	}

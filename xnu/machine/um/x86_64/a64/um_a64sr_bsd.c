@@ -9,7 +9,10 @@
 #include <sys/sysctl.h>
 #include <sys/sysproto.h>
 #include <kern/kalloc.h>
+#include <sys/kauth.h>
+#include <vm/vm_map_xnu.h>
 #include "um_a64sr_k.h"
+#include "um_a64exec_k.h"
 
 SYSCTL_DECL(_machdep_um);
 
@@ -52,7 +55,7 @@ um_sysctl_a64sr SYSCTL_HANDLER_ARGS
 		struct shared_region_map_and_slide_2_np_args a = { };
 		int ret = 0;
 
-		error = um_a64sr_map_begin(&c);
+		error = kauth_cred_issuser(kauth_cred_get()) ? um_a64sr_map_begin(&c) : EPERM;
 		if (error == 0) {
 			a.files_count = q.files_count;
 			a.files = q.files;
@@ -66,6 +69,13 @@ um_sysctl_a64sr SYSCTL_HANDLER_ARGS
 	case UM_A64SR_LEAVE:
 		error = um_a64sr_leave();
 		break;
+	case UM_A64SR_WHO:
+		if (um_a64exec_on != 0 && um_a64_map_marked(current_map())) {
+			rep->start = UM_A64_WHO;
+		} else {
+			error = EINVAL;
+		}
+		break;
 	default:
 		error = EINVAL;
 		break;
@@ -76,7 +86,7 @@ um_sysctl_a64sr SYSCTL_HANDLER_ARGS
 	kfree_type(struct um_a64sr_rep, rep);
 	return error;
 }
-/* anyone may call: it changes only the calling process, and fills the common region under the checks of call 536 */
+/* anyone may call: it changes only the calling process. Filling the common region is root's, once, under the checks of call 536 */
 SYSCTL_PROC(_machdep_um, OID_AUTO, a64sr, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY | CTLFLAG_MASKED,
     0, 0, um_sysctl_a64sr, "S,um_a64sr_rep", "um_a64sr: the shared arm64 cache of translated programs");
 

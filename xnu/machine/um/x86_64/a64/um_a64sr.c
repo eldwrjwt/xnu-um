@@ -88,6 +88,7 @@ static LCK_SPIN_DECLARE(um_a64_ctx_lock, &um_a64_grp);
 static struct um_a64_task *um_a64_tasks;
 static struct um_a64_list *um_a64_lists;
 static struct um_a64_ctx *um_a64_ctxs;
+static vm_shared_region_t um_a64_kept;                  /* the filled region, with one reference for ever: nobody can fill another. Written with um_a64_lock */
 
 enum { S_ENTER, S_CHECK, S_EMPTY, S_INSERT, S_LEAVE, S_FORK, S_MAP, S_MAPFAIL, S_PAGE, S_PAGEBAD, S_READ, S_INFO, S_LIVE, S_REGIONS, S_N };
 static _Atomic uint64_t um_a64_st[S_N];
@@ -145,10 +146,45 @@ um_a64_drop(struct um_a64_task *e)
 	}
 }
 
+static int um_a64sr_enter_task(task_t task, vm_map_t map, void *root_dir);
+static int um_a64sr_check_task(task_t task, vm_map_t map, struct um_a64sr_rep *rep);
+
 int
 um_a64sr_enter(void *root_dir)
 {
-	const task_t task = current_task();
+	return um_a64sr_enter_task(current_task(), get_task_map(current_task()), root_dir);
+}
+
+/* without the lock: only from no to yes, and the pointer is not followed */
+bool
+um_a64sr_filled(void)
+{
+	return os_atomic_load(&um_a64_kept, relaxed) != NULL;
+}
+
+int
+um_a64sr_exec(task_t task, vm_map_t map, void *root_dir, struct um_a64sr_rep *rep, bool *in)
+{
+	const vm_shared_region_t sr = vm_shared_region_lookup(root_dir, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, TRUE, PAGE_SHIFT, FALSE, FALSE, 0);
+	int error = 0;
+
+	if (sr == NULL) {
+		return ENOMEM;
+	}
+	*in = sr == os_atomic_load(&um_a64_kept, relaxed);
+	vm_shared_region_deallocate(sr);
+	if (*in) {
+		error = um_a64sr_enter_task(task, map, root_dir);
+	}
+	if (*in && error == 0) {
+		error = um_a64sr_check_task(task, map, rep);
+	}
+	return error;
+}
+
+static int
+um_a64sr_enter_task(task_t task, vm_map_t map, void *root_dir)
+{
 	struct um_a64_task *e;
 	int error = 0;
 
@@ -165,7 +201,7 @@ um_a64sr_enter(void *root_dir)
 		error = ESRCH;          /* being ended by another thread; um_a64sr_end comes later and takes this lock */
 	} else if (*um_a64_find(task) != NULL) {
 		error = EEXIST;
-	} else if (um_a64sr_placeholder(get_task_map(task), sr) != KERN_SUCCESS) {
+	} else if (um_a64sr_placeholder(map, sr) != KERN_SUCCESS) {
 		error = ENOMEM;         /* something lies there */
 	} else {
 		e->next = um_a64_tasks;
@@ -182,7 +218,13 @@ um_a64sr_enter(void *root_dir)
 int
 um_a64sr_check(struct um_a64sr_rep *rep)
 {
-	const task_t task = current_task();
+	return um_a64sr_check_task(current_task(), get_task_map(current_task()), rep);
+}
+
+/* map: the task's own. Exec gives it, because its new task is not running yet */
+static int
+um_a64sr_check_task(task_t task, vm_map_t map, struct um_a64sr_rep *rep)
+{
 	const vm_shared_region_t sr = um_a64_region(task);
 	struct um_a64_task *e;
 	mach_vm_offset_t start = 0;
@@ -202,7 +244,7 @@ um_a64sr_check(struct um_a64sr_rep *rep)
 	if (e == NULL || e->sr != sr) {
 		error = EINVAL;                         /* left meanwhile */
 	} else if (!e->inserted) {
-		if (um_a64sr_submap(get_task_map(task), sr) == KERN_SUCCESS) {
+		if (um_a64sr_submap(map, sr) == KERN_SUCCESS) {
 			e->inserted = true;             /* once per map: it cannot be nested again */
 			ST(S_INSERT);
 		} else {
@@ -320,6 +362,13 @@ um_a64sr_map_begin(struct um_a64_ctx **ctx)
 	if (sr == NULL) {
 		return EINVAL;
 	}
+	lck_mtx_lock(&um_a64_lock);
+	const bool filled = um_a64_kept != NULL;
+	lck_mtx_unlock(&um_a64_lock);
+	if (filled) {
+		vm_shared_region_deallocate(sr);
+		return EEXIST;
+	}
 	c = kalloc_type(struct um_a64_ctx, Z_WAITOK | Z_ZERO | Z_NOFAIL);
 	c->thread = current_thread();
 	c->sr = sr;
@@ -346,6 +395,16 @@ um_a64sr_map_end(struct um_a64_ctx *c, int error)
 	}
 	if (c->list != NULL) {
 		kfree_type(struct um_a64_list, c->list);
+	}
+	lck_mtx_lock(&um_a64_lock);
+	const bool first = um_a64_kept == NULL;
+	if (error == 0 && first) {
+		vm_shared_region_reference(c->sr);
+		os_atomic_store(&um_a64_kept, c->sr, release);
+	}
+	lck_mtx_unlock(&um_a64_lock);
+	if (error != 0 && first) {
+		printf("um_a64sr: the shared arm64 region is still not filled: error %d\n", error);
 	}
 	vm_shared_region_deallocate(c->sr);
 	kfree_type(struct um_a64_ctx, c);

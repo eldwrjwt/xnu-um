@@ -4,17 +4,21 @@
  */
 #ifndef UM_A64SR_K_H
 #define UM_A64SR_K_H
+#include <mach/mach_types.h>
 #include "um_a64sr.h"
 
 struct um_a64_ctx;
 extern uint32_t um_a64sr_on;            /* boot-arg um_a64sr, default 0 */
 
-/* all for the current task; errno */
+/* for the current task, but for um_a64sr_exec; errno */
 int  um_a64sr_enter(void *root_dir);
+bool um_a64sr_filled(void);
 int  um_a64sr_check(struct um_a64sr_rep *rep);
+/* exec: ENTER and CHECK for a task and map that do not run yet, if root_dir's region is the filled one. *in: it was */
+int  um_a64sr_exec(task_t task, vm_map_t map, void *root_dir, struct um_a64sr_rep *rep, bool *in);
 int  um_a64sr_leave(void);
 /* around the stock call 536: between the two, um_a64sr_current() gives this thread the arm64 region */
-int  um_a64sr_map_begin(struct um_a64_ctx **ctx);
+int  um_a64sr_map_begin(struct um_a64_ctx **ctx);       /* the caller has tested for root */
 void um_a64sr_map_end(struct um_a64_ctx *ctx, int error);
 int  um_a64sr_report(char *buf, size_t len);
 #endif
