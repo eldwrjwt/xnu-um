@@ -1,6 +1,6 @@
 /*
  * xnu-um machine-layer test kext: an IOService subclass matched on IOResources, plus a C++ static constructor and a
- * kmod start routine, to check that a host-loaded kext goes through OSKext's prelinked path (P-M7): personality in
+ * kmod start routine, to check that a host-loaded kext goes through OSKext's prelinked path: personality in
  * the catalogue, on-demand load, constructors before kmod start, start(), registerService().
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

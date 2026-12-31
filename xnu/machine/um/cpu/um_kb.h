@@ -1,5 +1,5 @@
 /*
- * xnu-um: shape B stage B1 kernel halves (prototype, off by default).
+ * xnu-um: shape B kernel halves (prototype, off by default).
  *
  * A kernel half is an XNU kernel thread that runs on its own host thread instead of a vCPU. While it runs it holds
  * a slot (a borrowed XNU CPU in [um_ncpus, um_nslots), claimed with UM_SLOT_LOCKED: kernel_task threads may use the
@@ -70,7 +70,7 @@ void     um_recount_light_keep(struct recount_snap *last, struct recount_snap *a
 void     um_recount_light_shift(const struct recount_snap *at);
 void     um_recount_light_settle(struct thread *th, const struct recount_snap *last, const struct recount_snap *at);
 
-/* B2 user halves (DESIGN-B 12, PROTOTYPE): boot-arg um_kb_user=NAME[,NAME...] (or *) at um_shape_b >= 2 pairs the new
+/* User halves (PROTOTYPE): boot-arg um_kb_user=NAME[,NAME...] (or *) at um_shape_b >= 2 pairs the new
    threads of those processes at their first thread_setrun; each then runs its user code from its own host thread
    (um_kb_user_run around the host call, no slot held) instead of a vCPU. Off: one load in um_user_loop. */
 extern bool um_kb_user_on;

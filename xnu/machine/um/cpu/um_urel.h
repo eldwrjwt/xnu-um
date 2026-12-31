@@ -1,5 +1,5 @@
 /*
- * xnu-um: shape D, released user threads (scratch nthreads PROTOTYPE): um_urel.c, used by <arch>/um_trap.c and
+ * xnu-um: shape D, released user threads (PROTOTYPE): um_urel.c, used by <arch>/um_trap.c and
  * um_w_sched_prim.c.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */

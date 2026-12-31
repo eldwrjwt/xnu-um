@@ -1,5 +1,5 @@
 /*
- * xnu-um wrapper TU (scratch nthreads, shape B stage B1 kernel halves step 2 PROTOTYPE): unmodified
+ * xnu-um wrapper TU (shape B kernel halves PROTOTYPE): unmodified
  * osfmk/kern/mpsc_queue.c plus um_kb_mpsc_fn, the address of the static daemon-thread continuation
  * _mpsc_queue_thread_continue, so that um_w_sched_prim.c can recognize an mpsc daemon thread parked at the top of its
  * loop (thread->continuation == um_kb_mpsc_fn; um_kb bit UM_KB_MPSC).

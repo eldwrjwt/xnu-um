@@ -8,7 +8,7 @@
  * corecrypto_aes.c: aes_encrypt_key128 & co, used by TCP Fast Open cookies at net init, among others).
  * Plain byte-oriented software AES: the kernel is built -msoft-float, so AES-NI (xmm) is not used.
  * NOT constant-time (S-box table lookups); acceptable for an interim provider, to be replaced by the
- * real corecrypto kext (DESIGN phase 6). A FIPS-197 known-answer test runs at registration.
+ * real corecrypto provider (drivers/UMCoreCrypto). A FIPS-197 known-answer test runs at registration.
  */
 #include <string.h>
 #include <libkern/crypto/register_crypto.h>

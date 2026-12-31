@@ -1,6 +1,6 @@
 /*
- * Host unit test: P-PERF5 (b) strict run key input (x86_64/um_slide_key.h) against the golden value pinned in
- * host/tests/test_slidegen.c (scratch/runtime/tools/sgkey.py). SHA-256 from host/tools/slidegen/sha256.c.
+ * Host unit test: the strict slide-share run key input (x86_64/um_slide_key.h) against the golden value pinned in
+ * host/tests/test_slidegen.c. SHA-256 from host/tools/slidegen/sha256.c.
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include <stdio.h>

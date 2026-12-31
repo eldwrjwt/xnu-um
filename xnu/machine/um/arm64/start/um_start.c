@@ -1,5 +1,5 @@
 /*
- * xnu-um arm64e boot: _um_kernel_entry (replaces osfmk/arm64/start.s + arm_init()). SECONDARY target, M1 / K1.
+ * xnu-um arm64e boot: _um_kernel_entry (replaces osfmk/arm64/start.s + arm_init()). SECONDARY target.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk
@@ -12,11 +12,11 @@
  * um_a64_arm_init() is osfmk/arm/arm_init.c arm_init() in the same order, without the hardware set-up the host
  * owns: no image rebase (the host loader slid and signed the image), no static_if text patching, no Apple
  * implementation registers, no PAN, no SPTM/PPL. The current thread lives in the vCPU host thread's TLS slot
- * (P-A64-TLS1, um_a64_cswitch.c). The page size the kernel advertises is 16 KiB (PAGE_MAX_SHIFT) whatever the
+ * (um_a64_cswitch.c). The page size the kernel advertises is 16 KiB (PAGE_MAX_SHIFT) whatever the
  * host page size: macOS arm64 binaries are laid out for 16 KiB pages.
- * K1 progress: up to the first kprintf through the stock pexpert path (kernel_startup_initialize_upto(KPRINTF),
+ * Boot gets up to the first kprintf through the stock pexpert path (kernel_startup_initialize_upto(KPRINTF),
  * serial = the host console, um_w_pe_serial.c), then um_fatal. Next: arm_vm_init's counterpart on um_bi's
- * physmap (K2 pmap), the console, machine_startup().
+ * physmap (an arm64 pmap), the console, machine_startup().
  */
 #include "um_a64.h"
 #include <mach/mach_types.h>
@@ -136,7 +136,7 @@ um_a64_arm_init(void)
 	thread->machine.pcpu_data_base_and_cpu_number = ml_make_pcpu_base_and_cpu_number(0, BootCpuData.cpu_number);
 	machine_set_current_thread(thread);
 	if (current_thread() != thread) {
-		um_fatal("xnu-um: arm64: current_thread() does not read back the TLS slot (P-A64-TLS1)");
+		um_fatal("xnu-um: arm64: current_thread() does not read back the TLS slot");
 	}
 	um_early_puts("xnu-um: current thread set (TLS slot)\n");
 	/* as stock: preemption "enabled" so the bootstrap thread can take mutexes; nothing else runs yet */
@@ -154,10 +154,10 @@ um_a64_arm_init(void)
 	processor_bootstrap();
 	um_early_puts("xnu-um: timer_call_init, cpu_init, processor_bootstrap done\n");
 
-	/* stock order: arm_vm_init() comes here; kprintf needs no VM, so K1 takes the KPRINTF step first */
+	/* stock order: arm_vm_init() comes here; kprintf needs no VM, so the KPRINTF step comes first */
 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
 	kprintf("kprintf initialized\n");
-	kprintf("xnu-um: arm64 K1: first kprintf from XNU (%s)\n", "pexpert serial -> host console");
+	kprintf("xnu-um: arm64: first kprintf from XNU (%s)\n", "pexpert serial -> host console");
 
-	um_fatal("xnu-um: arm64 machine layer ends here (K1 next: arm_vm_init counterpart, console, machine_startup)");
+	um_fatal("xnu-um: arm64 machine layer ends here (next: arm_vm_init counterpart, console, machine_startup)");
 }

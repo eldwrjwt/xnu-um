@@ -28,7 +28,7 @@ void um_pcislot_init(void);
 
 /*
  * The fault hook (um_kfault_entry_regs, after the kernel-address check, before every other step).
- * -1: the pa lies in no register window: today's path, regs untouched.
+ * -1: the pa lies in no register window: the normal fault path, regs untouched.
  *  0: decoded, every check passed, the access done (a dead slot's all-ones included): regs written, pc moved.
  *  1: inside a window but refused (decode or check) or the hostop failed: reported here; the caller fails the fault
  *     (um_kfault_fail), regs untouched. Never vm_fault: a device mapping "succeeds" there and the access loops.

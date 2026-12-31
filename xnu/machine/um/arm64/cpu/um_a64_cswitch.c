@@ -4,7 +4,7 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk
  *
- * current_thread() on xnu-um arm64 (P-A64-TLS1, xnu/patches/um/arm64-current-thread-tls-slot.patch) is
+ * current_thread() on xnu-um arm64 (xnu/patches/um/arm64-current-thread-tls-slot.patch) is
  *     mrs Xd, TPIDR_EL0 ; ldr Xd, [Xd, #UM_A64_TLS_KTHREAD]
  * a slot in the static TLS of the vCPU's host thread (host/core main.c um_a64_kthread). TPIDR_EL0 itself is
  * the host's thread pointer and is never written by the kernel. machine_set_current_thread() stores the slot with

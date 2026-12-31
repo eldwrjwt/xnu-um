@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the test kext (MH_KEXT_BUNDLE with its Info.plist in __TEXT,__info_plist; P-M7 interim) in
+# Build the test kext (MH_KEXT_BUNDLE with its Info.plist in __TEXT,__info_plist) in
 # xnu-um-xnubuild from $R: sh xnu/machine/um/tests/kext/build.sh <outdir>
 set -e
 R=$(cd "$(dirname "$0")/../../../../.." && pwd)

@@ -1,5 +1,5 @@
 /*
- * ledgertest [MB]: the per-task footprint ledgers the um pmap keeps (P-PERF20 2c). task_info(TASK_VM_INFO) before and
+ * ledgertest [MB]: the per-task footprint ledgers the um pmap keeps. task_info(TASK_VM_INFO) before and
  * after: touching MB of fresh anonymous memory (phys_footprint and internal grow by MB), madvise MADV_FREE_REUSABLE
  * (footprint back down, reusable up), MADV_FREE_REUSE (footprint up again), munmap (back to the start), and a forked
  * child that touches MB and exits (the parent unchanged). Each step prints "ledgertest: ok|FAIL <step> ..." with the

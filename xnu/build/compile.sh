@@ -7,9 +7,8 @@ set -euo pipefail
 . "$(dirname "$0")/env.sh"
 mkdir -p "$LOGS" "$OUT"
 
-# 0. generated machine/um sources must equal their generator's output (25 Dec: two k122u lines had been added to
-#    x86_64/um_machine_routines.c by hand only, so regenerating would have dropped them). Change the generator, then
-#    regenerate; never edit the generated file.
+# 0. generated machine/um sources must equal their generator's output (a line added to a generated file by hand only
+#    would be lost at the next regeneration). Change the generator, then regenerate; never edit the generated file.
 if [ "$UM_ARCH" = x86_64 ]; then
 	md_proc_reg=$(um_md um_proc_reg.h)
 	for g in machine-routines:um_machine_routines.c trap:um_w_trap.c fpu:um_fpu.c; do
@@ -73,7 +72,7 @@ if [ ! -f "$FAKEROOT/.um-headers" ] || [ "$hdrs_stale" = 1 ] || [ "${UM_FORCE_HD
 fi
 # the exported i386/proc_reg.h includes <um_proc_reg.h> (patches/um/x86-proc-reg-paravirt.patch): install the machine
 # layer's header next to it so kext-style KPI consumers (e.g. drivers/UMHostFS build.sh x86_64-kpi) resolve it.
-# Copied on every run (cheap), so it tracks edits to the machine-layer header. [xnu-machine, coordinator-approved]
+# Copied on every run (cheap), so it tracks edits to the machine-layer header.
 if [ "$UM_ARCH" = x86_64 ]; then
 	for d in Headers PrivateHeaders; do
 		install -m 0644 "$md_proc_reg" \

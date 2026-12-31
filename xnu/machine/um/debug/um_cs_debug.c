@@ -1,5 +1,5 @@
 /*
- * xnu-um: code-signing diagnostics (codesign agent). Off unless boot-arg um_cs_log is set.
+ * xnu-um: code-signing diagnostics. Off unless boot-arg um_cs_log is set.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd

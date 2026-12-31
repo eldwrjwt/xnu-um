@@ -17,7 +17,7 @@
 __BEGIN_DECLS
 
 /*
- * ---------- stable in-kernel driver KPI (P-G2, accepted round 7) ----------
+ * ---------- stable in-kernel driver KPI ----------
  * Drivers (drivers/UM*, linked into the image or built as kexts) may use exactly these, with these names
  * and signatures; they are the driver interface of docs/drivers.md:
  *   um_ops               the host-ops table (include/um/hostops.h), valid from entry
@@ -38,7 +38,7 @@ extern const struct um_hostops   *um_ops;
 /* an op appended after reserved[1] (the table grows; older hosts have a smaller ops->size): NULL when absent */
 #define um_hostop_sz(field) (um_ops->size >= __builtin_offsetof(struct um_hostops, field) + sizeof(um_ops->field) ? \
 	um_ops->field : NULL)
-/* P-BI1 (um_hostops.c): the host's extended boot parameters, NULL on a host without hostops.boot_ext. A field may be
+/* um_hostops.c: the host's extended boot parameters, NULL on a host without hostops.boot_ext. A field may be
    read only when UM_BEXT_HAS(field): the struct is append-only and ext->size says how much the host built. */
 extern const struct um_boot_ext *um_bext;
 #define UM_BEXT_HAS(f) (um_bext != NULL && um_bext->size >= __builtin_offsetof(struct um_boot_ext, f) + sizeof(um_bext->f))

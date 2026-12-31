@@ -1,8 +1,8 @@
 /*
- * ssloop: k122u repro load (um_uthr_lock vs mp_kdp_enter, ap4). Run as root in the guest.
+ * ssloop: repro load for a lock race (um_uthr_lock vs mp_kdp_enter). Run as root in the guest.
  *   ssloop ss SECS        back-to-back stackshots of this process (each one halts every vCPU through mp_kdp_enter)
  *   ssloop thr SECS N     N threads, each creating and joining a trivial pthread in a loop (um_trap_setup inserts,
- *                         um_trap_thread_gone unlinks, with interrupts enabled before k122u)
+ *                         um_trap_thread_gone unlinks, which once ran with interrupts enabled)
  *   ssloop fork SECS      fork + child _exit + waitpid in a loop (new task, first thread, exit)
  * Prints "ssloop: MODE n=COUNT errs=E" at the end.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

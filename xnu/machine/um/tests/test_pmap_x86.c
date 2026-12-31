@@ -1,6 +1,6 @@
 /*
  * Host unit test: x86_64 pmap_um helpers (x86_64/um_pmap_x86.h): host-op queue coalescing,
- * nested-range bookkeeping, kernel VA layout, P-G1 native ranges.
+ * nested-range bookkeeping, kernel VA layout, native ranges.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include <stdio.h>
@@ -45,20 +45,20 @@ test_queue(void)
 	CHECK(!umq_push(&q, UMQ_OP_PROTECT, 0x31000, 0, P, 1));
 	CHECK(!umq_push(&q, UMQ_OP_PROTECT, 0x32000, 0, P, 3));
 	CHECK(q.n == 6 && q.ops[4].size == 2 * P && q.ops[4].pa == 0);
-	/* k122u: an unmap drops the unsent plain maps at the queue's end that lie inside its range */
+	/* an unmap drops the unsent plain maps at the queue's end that lie inside its range */
 	{
 		static struct umq r;
 		umq_reset(&r);
 		r.mapdrop = 0;
 		CHECK(!umq_push(&r, UMQ_OP_PROTECT, 0x70000, 0, P, 1));
 		CHECK(!umq_push(&r, UMQ_OP_MAP, 0x80000, 0xa85000000ull, 4 * P, 1));
-		CHECK(!umq_push(&r, UMQ_OP_UNMAP, 0x80000, 0, 4 * P, 0));          /* the k119 pair */
+		CHECK(!umq_push(&r, UMQ_OP_UNMAP, 0x80000, 0, 4 * P, 0));          /* a map, then its unmap */
 		CHECK(r.n == 2 && r.ops[1].op == UMQ_OP_UNMAP && r.ops[1].size == 4 * P && r.mapdrop == 1);
 		CHECK(!umq_push(&r, UMQ_OP_MAP, 0x90000, 0x100000, P, 3));
 		CHECK(!umq_push(&r, UMQ_OP_MAP, 0x92000, 0x300000, P, 3));
 		CHECK(!umq_push(&r, UMQ_OP_UNMAP, 0x90000, 0, 4 * P, 0));          /* two maps inside: both go */
 		CHECK(r.n == 3 && r.ops[2].op == UMQ_OP_UNMAP && r.ops[2].va == 0x90000 && r.mapdrop == 3);
-		/* k122z5: maps and protects with any flags, anywhere in the queue; partial overlaps cut or split */
+		/* maps and protects with any flags, anywhere in the queue; partial overlaps cut or split */
 		CHECK(!umq_push(&r, UMQ_OP_MAP, 0xa0000, 0x400000, 2 * P, 3));
 		CHECK(!umq_push(&r, UMQ_OP_UNMAP, 0xa1000, 0, P, 0));              /* overlaps the map's tail: cut */
 		CHECK(r.n == 5 && r.ops[3].op == UMQ_OP_MAP && r.ops[3].va == 0xa0000 && r.ops[3].size == P &&
@@ -80,7 +80,7 @@ test_queue(void)
 		CHECK(!umq_push(&r, UMQ_OP_PROTECT | UMQ_OP_ADDITIVE, 0xe0000, 0, P, 3));
 		CHECK(!umq_push(&r, UMQ_OP_UNMAP, 0xe0000, 0, P, 0));              /* a protect inside: erased */
 		CHECK(r.n == 13 && r.ops[12].op == UMQ_OP_UNMAP && r.ops[12].va == 0xe0000 && r.mapdrop == 8);
-		/* runtime g9d-lt-p9-2 (prom9, k122u): op[0] 257 va 0x108e52000 pa 0xa68200000 size 0xf000, op[1] unmap */
+		/* a sequence seen in a guest: op[0] 257 va 0x108e52000 pa 0xa68200000 size 0xf000, op[1] unmap */
 		CHECK(!umq_push(&r, UMQ_OP_MAP | UMQ_OP_ADDITIVE, 0x108e52000ull, 0xa68200000ull, 0xf000, 1));
 		CHECK(!umq_push(&r, UMQ_OP_UNMAP, 0x108e52000ull, 0, 0xf000, 0));
 		CHECK(r.n == 14 && r.ops[13].op == UMQ_OP_UNMAP && r.ops[13].va == 0x108e52000ull && r.mapdrop == 9);
@@ -88,7 +88,7 @@ test_queue(void)
 			CHECK(!(r.ops[i].va < 0x108e61000ull && r.ops[i].va + r.ops[i].size > 0x108e52000ull) ||
 			    r.ops[i].op == UMQ_OP_UNMAP);
 		}
-		/* k122y2 lt2 (prom8.1 bak9): op[0] 1 va 0x10ce7c000 pa 0xa98c00000 size 0x2000, op[1] unmap same: a 2-page map,
+		/* another sequence seen in a guest: op[0] 1 va 0x10ce7c000 pa 0xa98c00000 size 0x2000, op[1] unmap same: a 2-page map,
 		   then the unmap page by page (the first overlaps only its head, the second merges into the first unmap) */
 		{
 			static struct umq u;
@@ -131,7 +131,7 @@ test_queue(void)
 	CHECK(!umq_push(&q, UMQ_OP_UNMAP, 0x40000, 0, P, 0));
 	CHECK(!umq_push(&q, UMQ_OP_MAP, 0x40000, 0x300000, P, 3));
 	CHECK(q.n == 8 && q.ops[6].op == UMQ_OP_UNMAP && q.ops[7].op == UMQ_OP_MAP);
-	/* P-AS1b: an additive map keeps its pa, merges with additive maps only, and never into a plain one */
+	/* an additive map keeps its pa, merges with additive maps only, and never into a plain one */
 	CHECK(!umq_push(&q, UMQ_OP_MAP | UMQ_OP_ADDITIVE, 0x41000, 0x301000, P, 3));
 	CHECK(q.n == 9 && q.ops[8].pa == 0x301000 && q.ops[8].op == (UMQ_OP_MAP | UMQ_OP_ADDITIVE));
 	CHECK(!umq_push(&q, UMQ_OP_MAP | UMQ_OP_ADDITIVE, 0x42000, 0x302000, P, 3));
@@ -156,7 +156,7 @@ test_queue(void)
 	CHECK(q.n == UMQ_MAX);
 }
 
-/* many fragments (k39 "too many nested fragments"): 256 holes in one range, plus the per-subord filter */
+/* many fragments (the "too many nested fragments" case): 256 holes in one range, plus the per-subord filter */
 static void
 test_nest_many(void)
 {
@@ -242,7 +242,7 @@ test_layout(void)
 	CHECK(l.basement_size == 0);
 	CHECK(l.heap_hint == UM_KIMAGE_BASE + 0x1800000);
 	CHECK(l.heap_size_max == UM_KWIN_END - l.heap_hint && (l.heap_size_max & (M2 - 1)) == 0);
-	/* P-M5: the host window starts exactly at the 2 GiB kext basement below the image */
+	/* the host window starts exactly at the 2 GiB kext basement below the image */
 	CHECK(UM_KWIN_BASE == UM_KIMAGE_BASE - 2 * G);
 	/* stock relation VM_MIN_KERNEL_AND_KEXT = VM_MIN_KERNEL - 2 GiB: 2 GiB basement below the image */
 	umk_layout_compute(&l, UM_KIMAGE_BASE - 2 * G, UM_KWIN_END, UM_KIMAGE_BASE - 2 * G, UM_KIMAGE_BASE, 0x1653000, M2);
@@ -253,7 +253,7 @@ test_layout(void)
 	CHECK(l.heap_size_max == 0);
 }
 
-/* P-G1 native ranges (umnr_*): a page-level model of the host AS checks every op sequence */
+/* native ranges (umnr_*): a page-level model of the host AS checks every op sequence */
 #define NR_PAGES 64
 static uint32_t nr_host[NR_PAGES];      /* 0 unmapped, else prot | 0x100 */
 static uint64_t nr_hostpa[NR_PAGES];

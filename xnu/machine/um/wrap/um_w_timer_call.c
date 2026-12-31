@@ -6,7 +6,7 @@
  * leaves the rest to the lock's holder ("async dequeue"). The stock functions release the queue lock first, so a holder
  * that has just queued the timer and is about to return can be found there too: the timer is then dropped for good. A
  * CPU passes the gap between the two releases in nanoseconds, long before the timer is due; a host thread can be
- * descheduled in it for longer than the timer takes. Seen once (dk6): the delayed-call timer of the "high" thread-call
+ * descheduled in it for longer than the timer takes. Seen once: the delayed-call timer of the "high" thread-call
  * group was lost, and with it every later delayed call of that group. With the timer's lock released first, a failed
  * try always means that the holder still has to take the queue lock and will see tc_async_dequeue.
  *

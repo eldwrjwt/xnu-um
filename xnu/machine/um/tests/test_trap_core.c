@@ -83,7 +83,7 @@ test_exception_frame(void)
 	/* SIGSYS (host seccomp: Linux syscall from Darwin code) -> #GP */
 	f = um_trap_exception_frame(0, 31, 1);
 	CHECK(f.trapno == UM_T_GENERAL_PROTECTION);
-	/* host/user/skas today puts si_addr into esr: must not be misread as trapno<<32|err */
+	/* host/user/skas puts si_addr into esr: must not be misread as trapno<<32|err */
 	f = um_trap_exception_frame(0x0000000100003f00ull, UM_LINUX_SIGTRAP, UM_LINUX_TRAP_BRKPT);
 	CHECK(f.trapno == UM_T_INT3 && f.err == 0);          /* "trapno" 1 with err != 0 rejected */
 	f = um_trap_exception_frame(0x0000000100003f00ull, UM_LINUX_SIGILL, 2);

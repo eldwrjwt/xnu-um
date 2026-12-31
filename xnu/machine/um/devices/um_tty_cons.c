@@ -27,7 +27,7 @@
  */
 
 /*
- * xnu-um: bsd/dev/i386/cons.c (xnu-12377.121.6) with one change, by the tty agent (Modifications Copyright (c)
+ * xnu-um: bsd/dev/i386/cons.c (xnu-12377.121.6) with one change (Modifications Copyright (c)
  * 2026 xnu-um contributors, also offered under SPDX-License-Identifier: BSD-2-Clause-Patent).
  * UM-COMPONENT: bsd
  *

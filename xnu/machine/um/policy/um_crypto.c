@@ -181,7 +181,7 @@ struct um_hmac_drbg {
 };
 static struct um_hmac_drbg um_kprng_gen[UM_KPRNG_MAX_GENS];
 #if defined(__x86_64__)
-extern void um_lk_mix_note(const void *l, uintptr_t pc);   /* um_intr.c (k122u): mixed interrupt-state check */
+extern void um_lk_mix_note(const void *l, uintptr_t pc);   /* um_intr.c: mixed interrupt-state check */
 #define UM_LK_MIX(l) um_lk_mix_note((l), (uintptr_t)__builtin_return_address(0))
 #else
 #define UM_LK_MIX(l) ((void)(l))

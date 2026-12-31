@@ -83,7 +83,7 @@ def disasm(obj, arch):
                     continue
                 if mnem == 'ic' and 'ivau' in rest:
                     continue
-                # P-A64-TLS1: mrs is keyed by its system register (operand 2), the rest by operand 1
+                # mrs is keyed by its system register (operand 2), the rest by operand 1
                 ops = [o.strip() for o in rest.split(',')]
                 key = ops[1] if mnem == 'mrs' and len(ops) > 1 else ops[0]
                 funcs[cur].add(mnem + (' ' + key if mnem in ('mrs', 'msr', 'tlbi', 'dc', 'ic', 'at') else ''))
@@ -121,7 +121,7 @@ def main():
         cache = {}
 
     def key(o):   # content hash: an object rewritten with the same size and mtime is still rescanned
-        with open(o, 'rb') as f:   # 'v3:': A64 mrs keying (P-A64-TLS1), then TPIDR*_EL0 writes (smc K1): older results are stale
+        with open(o, 'rb') as f:   # 'v3:': A64 mrs keying, then TPIDR*_EL0 writes: older results are stale
             return 'v3:' + hashlib.sha256(f.read()).hexdigest()
 
     todo = [o for o in objs if cache.get(o, {}).get('k') != key(o)]

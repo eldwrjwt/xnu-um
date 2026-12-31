@@ -1,5 +1,5 @@
 /*
- * nacct [N]: per-task charging of native anonymous pages (P-NACCT), read with task_info(TASK_VM_INFO).
+ * nacct [N]: per-task charging of native anonymous pages, read with task_info(TASK_VM_INFO).
  * N regions of 512 KiB (untagged below 1 MiB: native under um_native_anon=1; default 48 = 24 MiB):
  *   touch    every page of the N regions, sleep 3 s: phys_footprint and internal grow by N * 512 KiB
  *            (the line "lag" is the same read right after the touch, before a sample: it shows the one-pass error)
