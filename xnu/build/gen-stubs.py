@@ -29,6 +29,16 @@ def run(cmd):
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
 
 
+TREE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def rel(p):
+    """An object path in the json: relative to the tree, so the file does not depend on the tree's folder name."""
+    if p and os.path.abspath(p).startswith(TREE + os.sep):
+        return os.path.relpath(os.path.abspath(p), TREE)
+    return p
+
+
 def read_list(p):
     return [l.strip() for l in open(p) if l.strip()] if p and os.path.exists(p) else []
 
@@ -160,8 +170,8 @@ if asm:
     L.append('__asm__(' + ' '.join(json.dumps(a + '\n') for a in asm) + ');')
 open(out_c, 'w').write('\n'.join(L) + '\n')
 json.dump({'count': len(missing), 'symbols': {s: {'kind': kinds[s][0], 'size': kinds[s][1],
-           'from_excluded': exdef.get(s, (None, None, None))[2],
-           'referenced_by': sorted(refs.get(s, set()))[:5]} for s in missing}},
+           'from_excluded': rel(exdef.get(s, (None, None, None))[2]),
+           'referenced_by': sorted(rel(o) for o in refs.get(s, set()))[:5]} for s in missing}},
           open(out_json, 'w'), indent=1)
 print(f'[stubs] {len(missing)} missing symbols -> {out_c}')
 
