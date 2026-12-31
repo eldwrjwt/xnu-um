@@ -1,0 +1,38 @@
+vm_object_upl_request and the zero-page shortcut of vm_object_iopl_request: a page that a native object does not have resident is
+not empty, its data is in the window. Bring it into the object (um_native_fault_fill), as vm_fault_page does.
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -7023,6 +7023,23 @@
+ 				}
+ 			}
+ 			dst_page = vm_page_lookup(object, dst_offset);
++#if XNU_UM
++			if (__improbable(dst_page == VM_PAGE_NULL && object->um_native)) {
++				/* xnu-um: the data is in the native window; the page made here would hide it */
++				extern int um_native_fault_fill(vm_object_t object, vm_object_offset_t offset);
++				const int um_nf = um_native_fault_fill(object, dst_offset);
++
++				if (um_nf < 0) {
++					vm_object_unlock(object);
++					VM_PAGE_WAIT();
++					vm_object_lock(object);
++					continue;
++				}
++				if (um_nf > 0) {
++					dst_page = vm_page_lookup(object, dst_offset);
++				}
++			}
++#endif /* XNU_UM */
+ 
+ 			if (dst_page != VM_PAGE_NULL) {
+ 				if ((cntrl_flags & UPL_RET_ONLY_ABSENT)) {
+@@ -8929,6 +8946,9 @@
+ 	    size == object->vo_size &&
+ 	    offset == 0 &&
+ 	    object->shadow == NULL &&
++#if XNU_UM
++	    !object->um_native &&       /* xnu-um: its absent pages are not zero */
++#endif /* XNU_UM */
+ 	    object->pager == NULL) {
+ 		if (object->resident_page_count == size_in_pages) {
+ 			assert(object != compressor_object);
