@@ -11,18 +11,19 @@ mkdir -p "$LOGS" "$OUT"
 #    x86_64/um_machine_routines.c by hand only, so regenerating would have dropped them). Change the generator, then
 #    regenerate; never edit the generated file.
 if [ "$UM_ARCH" = x86_64 ]; then
+	md_routines=$(um_md um_machine_routines.c); md_trap=$(um_md um_w_trap.c); md_proc_reg=$(um_md um_proc_reg.h)
 	gen_out="$OUT/.um-gen-machine-routines.c"
 	python3 -I "$X/machine/um/tools/gen-machine-routines.py" "$X/src" "$gen_out"
-	if ! cmp -s "$gen_out" "$X/machine/um/x86_64/um_machine_routines.c"; then
-		echo "compile: machine/um/x86_64/um_machine_routines.c differs from tools/gen-machine-routines.py output:" >&2
-		diff "$gen_out" "$X/machine/um/x86_64/um_machine_routines.c" >&2 || true
+	if ! cmp -s "$gen_out" "$md_routines"; then
+		echo "compile: ${md_routines#"$X"/} differs from tools/gen-machine-routines.py output:" >&2
+		diff "$gen_out" "$md_routines" >&2 || true
 		exit 1
 	fi
 	gen_out="$OUT/.um-gen-trap.c"
 	python3 -I "$X/machine/um/tools/gen-trap.py" "$X/src" "$gen_out"
-	if ! cmp -s "$gen_out" "$X/machine/um/x86_64/um_w_trap.c"; then
-		echo "compile: machine/um/x86_64/um_w_trap.c differs from tools/gen-trap.py output:" >&2
-		diff "$gen_out" "$X/machine/um/x86_64/um_w_trap.c" >&2 || true
+	if ! cmp -s "$gen_out" "$md_trap"; then
+		echo "compile: ${md_trap#"$X"/} differs from tools/gen-trap.py output:" >&2
+		diff "$gen_out" "$md_trap" >&2 || true
 		exit 1
 	fi
 	echo "[compile] generated sources match their generators (um_machine_routines.c, um_w_trap.c)"
@@ -64,7 +65,7 @@ fi
 # Copied on every run (cheap), so it tracks edits to the machine-layer header. [xnu-machine, coordinator-approved]
 if [ "$UM_ARCH" = x86_64 ]; then
 	for d in Headers PrivateHeaders; do
-		install -m 0644 "$X/machine/um/x86_64/um_proc_reg.h" \
+		install -m 0644 "$md_proc_reg" \
 			"$FAKEROOT/System/Library/Frameworks/Kernel.framework/Versions/A/$d/um_proc_reg.h"
 	done
 fi
@@ -97,7 +98,7 @@ EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designat
 [ "${UM_NO_XNU_BUILTINS:-0}" = 1 ] && EXTRA_CFLAGS="$EXTRA_CFLAGS -include $X/config/clang-no-xnu-builtins.h"
 # machine-layer headers that patched XNU headers include under XNU_UM (patches/um/x86-proc-reg-paravirt.patch)
 UM_MD_INC=
-[ "$UM_ARCH" = x86_64 ] && UM_MD_INC="-I$X/machine/um/x86_64"
+[ "$UM_ARCH" = x86_64 ] && UM_MD_INC="-I$(dirname "$md_proc_reg")"
 echo "[compile] make ${XNU_BUILD_TARGET:-build} ($UM_ARCH) log: $LOGS/$UM_ARCH-kernel.log"
 set +e
 make -C "$SRC" "${XNU_BUILD_TARGET:-build}" "${COMMON[@]}" \
@@ -115,4 +116,4 @@ n=0; for c in osfmk bsd libkern iokit pexpert libsa security san; do
 done
 [ $n = 8 ] || { echo "[compile] incomplete; first errors:"; cat "$LOGS/$UM_ARCH-kernel.errors"; exit 1; }
 # content of the machine headers every XNU object was just built with (link.sh refuses to mix in an edited one)
-if [ "$UM_ARCH" = x86_64 ]; then (cd "$X/machine/um/x86_64" && sha256sum um_proc_reg.h) > "$B/um-md-headers.sha256"; fi
+if [ "$UM_ARCH" = x86_64 ]; then (cd "$(dirname "$md_proc_reg")" && sha256sum um_proc_reg.h) > "$B/um-md-headers.sha256"; fi

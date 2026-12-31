@@ -77,3 +77,16 @@ arm64)
 esac
 
 JOBS=${JOBS:-12}
+
+# um_md NAME: path of the one machine-layer file with this name, in whatever subfolder of machine/um it lies.
+# No such file, or two of them, is an error.
+um_md() {
+	local other=arm64 n
+	[ "$UM_ARCH" = arm64 ] && other=x86_64
+	n=$(find "$X/machine/um" \( -path "$X/machine/um/tests" -o -path "$X/machine/um/$other" \) -prune -o -name "$1" -print)
+	if [ -z "$n" ] || [ "$(printf '%s\n' "$n" | wc -l)" != 1 ]; then
+		echo "um_md: need exactly one $1 below machine/um, found: ${n:-none}" >&2
+		return 1
+	fi
+	printf '%s\n' "$n"
+}
