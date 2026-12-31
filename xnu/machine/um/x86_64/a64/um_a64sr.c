@@ -36,6 +36,7 @@
 #include "um_a64sr_k.h"
 
 TUNABLE(uint32_t, um_a64sr_on, "um_a64sr", 0);
+TUNABLE(bool, um_os27, "um_os27", false);
 #define UM_A64_INFO_MAX (2560u * 1024)  /* all slide info of one MAP; stock's bound for one piece */
 
 extern kern_return_t um_a64sr_placeholder(vm_map_t map, vm_shared_region_t sr);        /* vm_shared_region.c */
@@ -284,7 +285,7 @@ um_a64sr_leave(void)
 	if (e != NULL) {
 		/* stock puts address space without any rights in place of the submap or placeholder; here the addresses then become free */
 		vm_shared_region_remove(task, e->sr);
-		(void)mach_vm_deallocate_kernel(get_task_map(task), UM_A64SR_BASE, UM_A64SR_SIZE);
+		(void)mach_vm_deallocate_kernel(get_task_map(task), UM_A64SR_BASE, UM_A64SR_SIZE_NOW);
 		ST(S_LEAVE);
 	}
 	lck_mtx_unlock(&um_a64_lock);
@@ -567,7 +568,7 @@ um_a64_get_info(struct um_a64_ctx *c, uint32_t files, const struct _sr_file_mapp
 				kfree_data(data, size);
 				return false;
 			}
-			if (!um_sr5_init(&s, data, size, m->sms_size, UM_A64SR_BASE, UM_A64SR_SIZE, slide, NULL, NULL)) {
+			if (!um_sr5_init(&s, data, size, m->sms_size, UM_A64SR_BASE, UM_A64SR_SIZE_NOW, slide, NULL, NULL)) {
 				uint32_t h[3] = { };
 				memcpy(h, data, MIN(size, sizeof(h)));
 				printf("um_a64sr: slide info refused: version %u page %u, table %u, mapping %llu blocks, %llu bytes, slide %#x\n",
@@ -708,7 +709,7 @@ um_a64sr_fill(vm_object_t src, vm_object_offset_t src_off, vm_shared_region_slid
 	bool first = true;
 
 	if ((off & PAGE_MASK) != 0 || off >= size || src_off != si->si_start ||
-	    !um_sr5_init(&s, si->si_slide_info_entry, si->si_slide_info_size, size, UM_A64SR_BASE, UM_A64SR_SIZE, si->si_slide, NULL, NULL) ||
+	    !um_sr5_init(&s, si->si_slide_info_entry, si->si_slide_info_size, size, UM_A64SR_BASE, UM_A64SR_SIZE_NOW, si->si_slide, NULL, NULL) ||
 	    !um_sr5_begin(&s, (uint32_t)block, &w)) {
 		goto bad;
 	}
@@ -751,6 +752,9 @@ um_a64sr_report(char *buf, size_t len)
 	static const char *const name[S_N] = { "enter", "check", "empty", "insert", "leave", "fork", "map", "map_failed", "pages", "pages_bad",
 		                               "read", "info", "tasks", "regions" };
 	int n = scnprintf(buf, len, "um_a64sr %u", um_a64sr_on);
+	if (um_os27) {
+		n += scnprintf(buf + n, len - (size_t)n, " os27 1 size %#llx", UM_A64SR_SIZE_NOW);
+	}
 
 	for (uint32_t i = 0; i < S_N; i++) {
 		n += scnprintf(buf + n, len - (size_t)n, " %s %llu", name[i], os_atomic_load(&um_a64_st[i], relaxed));

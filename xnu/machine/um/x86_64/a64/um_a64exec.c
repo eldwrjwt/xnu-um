@@ -332,6 +332,7 @@ um_a64_enter(struct image_params *imgp, const struct _load_result *res, task_t t
 	who->a64run = res->um_a64run_header;
 	who->app_sandbox = res->um_a64app_sandbox;
 	who->app_inherit = res->um_a64app_inherit;
+	who->sr_size = UM_A64SR_SIZE_NOW;
 	if (!um_a64exec_file_id(imgp->ip_vp, imgp->ip_vfs_context, &who->program.fsid, &who->program.fileid)) {
 		return EACCES;
 	}

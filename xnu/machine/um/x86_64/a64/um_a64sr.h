@@ -14,6 +14,7 @@
 #define UM_A64SR_VERSION  1u
 #define UM_A64SR_BASE     0x180000000ull
 #define UM_A64SR_SIZE     0x180000000ull
+#define UM_A64SR_SIZE27   0x200000000ull        /* with boot-arg um_os27=1. The size in force is um_a64_who.sr_size */
 #define UM_A64SR_MAPS     128u          /* a cache with more mappings is refused (EINVAL) */
 
 enum {
@@ -100,6 +101,8 @@ struct um_a64_who {
 	 */
 	uint32_t app_sandbox;   /* com.apple.security.app-sandbox */
 	uint32_t app_inherit;   /* com.apple.security.inherit */
+	/* size of the arm64 region from UM_A64SR_BASE on, filled or not. A structure that ends before this field: UM_A64SR_SIZE */
+	uint64_t sr_size;
 };
 enum { UM_A64_UNCLEAR = 0, UM_A64_NO = 1, UM_A64_YES = 2 };
 #endif

@@ -9,6 +9,8 @@
 
 struct um_a64_ctx;
 extern uint32_t um_a64sr_on;            /* boot-arg um_a64sr, default 0 */
+extern bool um_os27;                    /* boot-arg um_os27, default 0: bsd/sys/um_os27.h */
+#define UM_A64SR_SIZE_NOW (um_os27 ? UM_A64SR_SIZE27 : UM_A64SR_SIZE)
 
 /* for the current task, but for um_a64sr_exec; errno */
 int  um_a64sr_enter(void *root_dir);
