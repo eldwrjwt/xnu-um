@@ -1,80 +1,164 @@
-# xnu-um
+<div align="center">
 
-xnu-um runs macOS programs on Linux without a virtual machine. It builds Apple's open-source XNU kernel as an ordinary
-Linux user process and starts an unmodified macOS 26 (x86_64) userland on it: launchd, the shell, the window server,
-Finder and applications. It runs as an ordinary user in a container; no kernel module and no hardware virtualization are
-needed.
+<h1>xnu-um</h1>
 
-The idea is the one of User-Mode Linux, applied to XNU. The kernel is a real Mach-O kernel image. A small Linux program
-loads it and gives it CPUs (threads), memory (a memory file) and devices. macOS programs run directly on the CPU, inside
-Linux processes that the kernel controls.
+<p><strong>Run Apple's real XNU kernel and unmodified macOS as ordinary Linux processes.</strong></p>
 
-**Do not run programs you do not trust.** Isolation between the guest and the host is a goal of the normal mode, but it
-has had no independent security review. The experimental fast mode has only weak isolation: a program running in it can
-read kernel and host memory, and without protection keys in the CPU it can also write it.
+<p>
+  <img alt="XNU 12377.121.6" src="https://img.shields.io/badge/XNU-12377.121.6-111827?style=flat-square" />
+  <img alt="macOS 26" src="https://img.shields.io/badge/macOS-26%20(x86__64)-6b7280?style=flat-square&logo=macos" />
+  <img alt="Host Linux x86_64" src="https://img.shields.io/badge/Host-Linux%20x86__64-2563eb?style=flat-square&logo=linux&logoColor=white" />
+  <img alt="KVM not required" src="https://img.shields.io/badge/KVM-not%20required-16a34a?style=flat-square" />
+  <img alt="License BSD-2-Clause-Patent" src="https://img.shields.io/badge/License-BSD--2--Clause--Patent-059669?style=flat-square" />
+</p>
 
-## What works (measured in December 2026, macOS 26.6.2, build 25G83)
+<p>
+  <a href="#quick-start">Quick start</a> |
+  <a href="#how-it-works">How it works</a> |
+  <a href="#status">Status</a> |
+  <a href="#documentation">Documentation</a>
+</p>
 
-- Boot to a root shell, with Apple's own launchd, dyld, shared cache and daemons.
-- Boot to the login window and to the desktop with Dock and Finder. macOS draws in software.
-- Terminal, Safari, Calculator and similar applications start and run.
-- Apple's own kernel extensions for code signing (AMFI), Sandbox and others, linked from Apple's kernel collection.
-- Files: the macOS root is a normal folder on the Linux host, shared read-only between guests, with a private writable
-  layer for each guest.
-- Outgoing network through a user-mode NAT, off by default. No incoming connections.
-- Screen as PNG files or over VNC on a private unix socket; keyboard and mouse; shared clipboard; screen resize.
+</div>
 
-## What does not work
+---
 
-- No GPU: there is no Metal device in the guest. Programs that need Metal fail or fall back to software.
-- No audio, camera, Bluetooth, USB or sleep.
-- No iMessage, FaceTime or phone features in the default setup; their services are turned off.
-- arm64 macOS programs do not run in a normal x86_64 guest yet; see below.
-- Known bugs and weak points: [docs/known-issues.md](docs/known-issues.md).
+## What is xnu-um?
 
-In progress:
+**xnu-um** is to macOS what User-Mode Linux is to Linux. It builds Apple's open-source XNU kernel as a normal Linux user
+process and boots an unmodified macOS 26 on it: `launchd`, the shell, the window server, the Dock, Finder and applications.
 
-- A translator for arm64 programs ([translator/](translator/README.md)). It is in the tree, for test VMs only so far;
-  the kernel side is not merged.
-- macOS 27 and the kernel half of the fast mode. They are not in this tree yet.
+There is no virtual machine: no KVM, no kernel module, no root rights. macOS programs run directly on the CPU inside Linux
+processes, and the real XNU handles their system calls, Mach messages, memory and files.
 
-## What you need
+## Highlights
 
-- A Linux x86_64 host with Docker and Linux 5.9 or later (user FSGSBASE). A text guest is capped at 2 to 3 GiB of
-  memory, a desktop guest at 4.5 GiB with the default settings.
-- The UniXNU project's checkout and toolchain image. They supply the XNU source and the Apple-target build tools.
-- macOS itself is not included. A script downloads Apple's public installer from Apple and unpacks it on your machine.
-  You are responsible for having the right to use it.
+- **The real kernel.** Mach IPC, VM, BSD, VFS and IOKit come from Apple's published source, `xnu-12377.121.6`, not from a
+  reimplementation.
+- **Unmodified macOS.** Apple's own `launchd`, `dyld`, shared cache, daemons and applications, exactly as Apple ships them.
+- **Apple's own security extensions.** AMFI, Sandbox and other kernel extensions are linked from Apple's kernel collection.
+- **A full desktop.** Automatic login, Dock, Finder, Terminal, Safari, TextEdit; seen over VNC or as PNG files.
+- **Files stay on Linux.** The macOS root is a plain folder. Guests share one read-only copy, and Linux's page cache, and
+  each has its own writable layer.
+- **Devices.** Display, keyboard and mouse, clipboard, network through a user-mode NAT (off by default), SMC.
+- **One small interface.** Kernel and host meet in a single table of functions, described in
+  [docs/interface.md](docs/interface.md).
 
-Start with [QUICKSTART.md](QUICKSTART.md).
+## How it works
 
-## Folders
+> XNU decides what is allowed. Linux does the work.
 
-| folder | content |
+```mermaid
+flowchart TB
+    A["macOS 26 programs<br/>launchd, WindowServer, Finder, Safari"]
+    B["XNU kernel image<br/>Apple's XNU + our machine layer + our drivers + Apple's kexts"]
+    C["Host program xnu-um<br/>loader, CPUs, memory, devices"]
+    D["Linux<br/>threads, mmap, page cache, files"]
+    A -->|"system calls, page faults"| B
+    B -->|"struct um_hostops"| C
+    C --> D
+    A -.->|"runs directly on the CPU"| D
+```
+
+A *machine layer* takes the place of XNU's hardware code: page tables become `mmap` calls, CPUs become threads, interrupts
+become signals and wake-ups. [docs/architecture.md](docs/architecture.md) follows a system call, a page fault and an
+interrupt through all parts.
+
+## Status
+
+Measured in December 2026 with macOS 26.6.2 (25G83).
+
+| | |
 |---|---|
-| `include/um/` | the interface between the kernel image and the Linux host program; device protocols |
-| `xnu/` | the kernel: build scripts, configuration, patches to Apple's source, and our machine layer (`xnu/machine/um`) |
-| `host/` | the Linux program `xnu-um`: loader, CPUs, memory, user processes, devices |
-| `drivers/` | our kernel drivers: file system, display and input, network, SMC, platform |
-| `translator/` | a64run: runs arm64 macOS programs on the x86_64 kernel, for test VMs only so far |
-| `tools/` | launcher, container wrappers, builder of the macOS root (`macos-root/`), measuring tools (`bench/`) |
-| `tests/` | tests of the kernel loader, user processes, file system, network, display and userland |
-| `docker/` | recipe of the development image |
-| `docs/` | the documents below |
+| ✅ | Text boot to a root shell with `launchd` and Apple's daemons |
+| ✅ | Desktop with automatic login, Dock, Finder and applications |
+| ✅ | Display over VNC, keyboard, mouse, clipboard, screen resize |
+| ✅ | Outgoing network through NAT, no incoming connections |
+| 🚧 | **Fast mode:** programs and kernel in one address space. The host half is here, the kernel half is being merged |
+| 🚧 | **arm64 programs** on an x86_64 host through a [translator](translator/README.md). In the tree, for test guests only |
+| 🚧 | **macOS 27.** Not in this tree yet |
+| ❌ | GPU and Metal: macOS draws in software, and programs that need Metal fail |
+| ❌ | Audio, camera, Bluetooth, USB, sleep; iMessage, FaceTime and phone features |
 
-## Documents
+Known bugs and weak points: [docs/known-issues.md](docs/known-issues.md).
 
-- [docs/architecture.md](docs/architecture.md): the parts, and how a system call, a page fault and an interrupt travel
-- [docs/interface.md](docs/interface.md): the kernel/host interface, function by function
-- [docs/kernel-changes.md](docs/kernel-changes.md): what we change in Apple's code, and why
-- [docs/drivers.md](docs/drivers.md), [docs/hostfs.md](docs/hostfs.md), [docs/display.md](docs/display.md)
-- [docs/macos-root.md](docs/macos-root.md): how the macOS root is made
-- [docs/performance.md](docs/performance.md), [docs/debugging.md](docs/debugging.md), [docs/arm64.md](docs/arm64.md)
-- [docs/OVERVIEW.zh.md](docs/OVERVIEW.zh.md): overview in Chinese
-- [AGENTS.md](AGENTS.md): rules for everyone who changes the code
+### Performance
 
-## Licences
+One shared cloud machine with 16 CPUs, normal mode, mostly single runs:
 
-Our own code is BSD-2-Clause-Patent (SPDX line in each file). XNU and the Apple headers in `third_party/` folders are
-under Apple's APSL 2.0; their origin is recorded in the `SOURCES.md` files. No Apple binary, no Apple key and no macOS
-file is part of this repository.
+| | |
+|---|---|
+| Root prompt | 10 to 50 s |
+| Dock visible after automatic login | about 60 s |
+| Host memory of a desktop, some minutes after login | 2.0 to 2.1 GiB |
+| Host memory of a desktop, highest point | 2.8 to 3.5 GiB |
+| Pure computing | runs directly on the CPU, no translation |
+| Compared with Linux on the same machine | compiler-like work 1.3 times as long, system calls 3.5, small files 3.8, page faults 5.1 |
+
+How this was measured, and more numbers: [docs/performance.md](docs/performance.md).
+
+## Quick start
+
+You need:
+
+- an x86_64 Linux host with Docker, Linux 5.9 or later;
+- 2 to 3 GiB of free memory for a text guest, about 4.5 GiB for a desktop;
+- a checkout and the toolchain image of the UniXNU project, which supply the XNU source and the Apple-target build tools;
+- the right to use macOS. It is **not** included: a script downloads Apple's public installer and unpacks it on your machine.
+
+[QUICKSTART.md](QUICKSTART.md) has every step, from the container images to the desktop. When all is built, a boot is one
+line:
+
+```bash
+# A root shell in macOS
+tools/bootslot.sh env RUN=shell1 SHELL=1 MEM=1G tools/run-macos.sh
+
+# One command, then shut down
+tools/bootslot.sh env RUN=job1 CMD='sw_vers; uname -a' tools/run-macos.sh
+
+# The desktop, visible over VNC on a private unix socket (needs your own SMC key file)
+tools/bootslot.sh env RUN=desk1 GUI=1 OSK=1 AUTOLOGIN=1 SHELL=1 VIEW=1 tools/run-macos.sh
+```
+
+## Project structure
+
+```text
+include/um/   the interface between kernel and host, and the device protocols
+xnu/          the kernel: build scripts, patches to Apple's source, our machine layer (xnu/machine/um)
+host/         the Linux program xnu-um: loader, CPUs, memory, user processes, devices
+drivers/      our kernel drivers: file system, display and input, network, SMC, platform
+translator/   a64run, runs arm64 macOS programs on the x86_64 kernel
+tools/        launcher, container wrappers, builder of the macOS root, measuring tools
+tests/        tests of the loader, processes, file system, network, display and userland
+docker/       recipe of the development image
+docs/         the documents below
+```
+
+## Documentation
+
+| | |
+|---|---|
+| [Architecture](docs/architecture.md) | the parts, and how they work together |
+| [Interface](docs/interface.md) | the kernel/host interface, function by function |
+| [Kernel changes](docs/kernel-changes.md) | what we change in Apple's code, and why |
+| [Drivers](docs/drivers.md), [HostFS](docs/hostfs.md), [Display](docs/display.md) | devices and files |
+| [macOS root](docs/macos-root.md) | how the macOS folder is made |
+| [Performance](docs/performance.md), [Debugging](docs/debugging.md) | measuring and finding faults |
+| [arm64](docs/arm64.md), [Translator](translator/README.md) | arm64 hosts and arm64 programs |
+| [Known issues](docs/known-issues.md) | what is broken or weak |
+| [AGENTS.md](AGENTS.md) | rules for everyone who changes the code |
+
+## Security
+
+> [!WARNING]
+> **Do not run programs you do not trust.** Isolation between guest and host has had no independent review, and a known
+> hole lets a crafted program read the memory of another guest process. Fast mode has only weak isolation: a program can
+> read kernel and host memory, and without protection keys in the CPU it can also write it.
+
+## Licence
+
+Our own code is [BSD-2-Clause-Patent](LICENSE); each file has an SPDX line. XNU and the Apple headers in `third_party/`
+folders are under Apple's APSL 2.0, with their origin in the `SOURCES.md` files. This repository contains no Apple binary,
+no Apple key and no macOS file.
+
+This is a research project and has no connection with Apple. macOS, Finder and Safari are trademarks of Apple Inc.
