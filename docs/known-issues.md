@@ -37,6 +37,14 @@ Isolation is weak by design. Guest programs, the kernel and the host program sha
 can read their memory. Protection keys stop accidental writes, but a program made for it can get around them. On a CPU
 without them it can write as well. See [architecture.md](architecture.md#isolation).
 
+### The PCI slot
+
+`--pci-slot` (off by default) runs a device program that you name. It is trusted for availability, not for memory:
+it gets no guest memory, its memory BAR is only its own sealed memfd, and every answer it sends is checked. Its
+doorbells are eventfds it hands over (checked to be eventfds), and they share their file description with it. A device
+program made for it can fill such a counter and clear `O_NONBLOCK` on it; a virtual CPU's doorbell write then blocks,
+with no time limit, and the guest hangs. There is no way around it: run only device programs you trust not to hang.
+
 ### Policy inside the guest
 
 - With `KC=0` Apple's AMFI and Sandbox kexts are not loaded. Our stand-ins for them allow nearly everything.

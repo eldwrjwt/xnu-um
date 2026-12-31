@@ -10,7 +10,8 @@
  *   R2 one sender at a time holds the send lock for a whole message; a deadline in the middle of a message ends the
  *      slot; the receiver checks the size before the body, takes fds with MSG_CMSG_CLOEXEC, closes unexpected ones;
  *   R3 the reader's own sends (refusing DMA) have a deadline; past it the slot is dead;
- *   R4 every eventfd a vCPU writes is O_NONBLOCK; EAGAIN means already signalled;
+ *   R4 every eventfd a vCPU writes is O_NONBLOCK; EAGAIN means already signalled; a device's ioeventfd must be a
+ *      real eventfd (checked when it arrives), else the device is refused;
  *   R5 config accesses are ordinary accesses (turn, limit); DMA_READ/WRITE are refused (EPERM) while bus mastering is
  *      off, and for now always (no DMA path; the generic RAM share comes later);
  *   R7 umpci_reset: DEVICE_RESET, never also a config FLR; past 2000 ms the slot dies, logged by name.
@@ -21,6 +22,19 @@
 #include <sys/eventfd.h>
 #include <sys/uio.h>
 #include "vfu_wire.h"
+
+/* an ioeventfd from the device must be an eventfd (a pipe or socket could raise SIGPIPE in a vCPU's write): its
+   /proc/self/fd link is "anon_inode:[eventfd]"; read once, when the fd arrives */
+static int vfu_is_eventfd(int fd)
+{
+	char p[64], l[64];
+	snprintf(p, sizeof(p), "/proc/self/fd/%d", fd);
+	const ssize_t n = readlink(p, l, sizeof(l) - 1);
+	if (n <= 0)
+		return 0;
+	l[n] = 0;
+	return strcmp(l, "anon_inode:[eventfd]") == 0;
+}
 
 #define VFU_START_MS_DEFAULT 2000u
 #define VFU_RESET_MS 2000u
@@ -651,6 +665,12 @@ static int vfu_handshake(struct umpci_slot *s, uint32_t start_ms)
 			const int fd = fcntl(rf[e->fd_index], F_DUPFD_CLOEXEC, 3);
 			if (fd < 0)
 				continue;
+			if (!vfu_is_eventfd(fd)) {
+				fprintf(stderr, "umpci: vfio-user: device refused (BAR%u's ioeventfd is not an eventfd)\n", b);
+				close(fd);
+				vfu_close_fds(rf, nrf);
+				return -EPROTO;
+			}
 			(void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);   /* R4 */
 			s->ioev[s->nioev++] = (struct umpci_ioev){ .bar = b, .size = (uint32_t)e->size, .off = e->offset,
 				.datamatch = !!(e->flags & VFU_IOFD_DATAMATCH), .data = e->datamatch, .fd = fd };
