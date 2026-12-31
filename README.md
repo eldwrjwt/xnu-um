@@ -66,7 +66,7 @@ interrupt through all parts.
 
 ## Status
 
-Measured in December 2026 with macOS 26.6.2 (25G83).
+With macOS 26.6.2 (25G83):
 
 | | |
 |---|---|
@@ -82,20 +82,7 @@ Measured in December 2026 with macOS 26.6.2 (25G83).
 
 Known bugs and weak points: [docs/known-issues.md](docs/known-issues.md).
 
-### Performance
-
-One shared cloud machine with 16 CPUs, normal mode, mostly single runs:
-
-| | |
-|---|---|
-| Root prompt | 10 to 50 s |
-| Dock visible after automatic login | about 60 s |
-| Host memory of a desktop, some minutes after login | 2.0 to 2.1 GiB |
-| Host memory of a desktop, highest point | 2.8 to 3.5 GiB |
-| Pure computing | runs directly on the CPU, no translation |
-| Compared with Linux on the same machine | compiler-like work 1.3 times as long, system calls 3.5, small files 3.8, page faults 5.1 |
-
-How this was measured, and more numbers: [docs/performance.md](docs/performance.md).
+What costs time, and how to measure it: [docs/performance.md](docs/performance.md).
 
 ## Quick start
 

@@ -141,8 +141,8 @@ Between macOS programs, XNU's own rules hold (users, code signing, sandbox), wit
 ## Locks
 
 XNU's own locks work unchanged, with one addition: a virtual CPU that waits for a lock whose holder is not running can
-sleep in the host (`um_pvlock=1`, given by the launcher with the ring engine). Before that, guests sometimes stood
-still for up to 2.9 seconds (December 2026). It must not be combined with the fast mode; the launcher refuses that.
+sleep in the host (`um_pvlock=1`, given by the launcher with the ring engine). Without it a guest can stand still while
+Linux keeps the holder off the CPU. It must not be combined with the fast mode; the launcher refuses that.
 
 | lock | protects | rule |
 |---|---|---|

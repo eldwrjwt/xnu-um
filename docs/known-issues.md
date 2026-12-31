@@ -1,7 +1,6 @@
 # Known issues
 
-Open bugs and known weaknesses of this tree. Dates say when something was seen or read in the code. "By reading" means
-it follows from the source and was not shown by a test.
+Open bugs and known weaknesses of this tree: the fault, its effect, and a way around it where there is one.
 
 ## Security limits
 
@@ -20,13 +19,12 @@ the points below are open.
 
 ### Normal mode
 
-- **A program can pretend to be stopped (shown by a test, 26 Dec 2026).** Each user thread reports its state in a slot
-  that the program itself can write. A program made for it can write "stopped" and keep running. XNU then takes a page
-  away from it that it can still use. In the test such a program read a page that already belonged to another process
-  (20 of 20 rounds), and changed the memory of its child after a fork (at least 19 of 20). `tests/skas/fstop_test.c`
-  shows it. The fix is not in this tree.
+- **A program can pretend to be stopped.** Each user thread reports its state in a slot that the program itself can
+  write. A program made for it can write "stopped" and keep running. XNU then takes a page away from it that it can
+  still use. Such a program can read a page that already belongs to another process, and change the memory of its child
+  after a fork. `tests/skas/fstop_test.c` shows it. There is no way around it: run only programs you trust.
 - **Our counters may show addresses to ordinary users.** `machdep.um.fault_log` needs root, and `machdep.um.native`
-  leaves its addresses out for others. The other counters under `sysctl machdep.um` were not checked one by one.
+  leaves its addresses out for others. The other counters under `sysctl machdep.um` are not checked one by one.
 - **The rewrite of the CPU number instruction has two gaps.** Code that reads the CPU number with the SIDT instruction
   is patched in memory. A page mapped straight from a host file is patched only if it passed the signature check.
   Unsigned code in such a page stays as it is and reads the host's CPU number (`machdep.um.dax_sidt_left_code` counts
@@ -47,42 +45,39 @@ without them it can write as well. See [architecture.md](architecture.md#isolati
 
 ## Crashes and hangs
 
-| problem | what is known |
-|---|---|
-| **Kernel panic with locked file pages** | A program that locks (`mlock`) pages of a file mapped through the file window can panic the kernel (seen in tests, December 2026). A fix exists and is not merged. |
-| **Panic when Linux runs out of mappings** | Every separate mapping counts against `vm.max_map_count`. At the limit the guest panics. The launcher refuses to start the desktop below 262144; use 1048576. |
-| **A virtual CPU that does nothing** | In 22 of 1144 boot logs (23-26 Dec) one virtual CPU was hardly used from the start. The guest runs, but slower. The cause is not known. `host/tests/vcpuexit.py LOG` finds such boots. |
-| **A program stops with "Library missing"** | A program that needs its own copy of the shared library region, for example after `chroot`, cannot get it and stops (30 Dec). See [hostfs.md](hostfs.md#limits). |
-| **Watchdog on the page table lock** | The kernel reports a hold of more than 20 seconds. One page that is mapped at more than about a million addresses could reach that (estimate). |
-| **Early desktop crashes with exit code 139** | Seen on 23 and 24 Dec, not since. Never explained. |
+| fault | effect | way around |
+|---|---|---|
+| **Linux runs out of mappings.** Every separate mapping counts against `vm.max_map_count`. | At the limit a program is killed or the guest panics. | Set it to 1048576. The launcher refuses to start the desktop below 262144. |
+| **A virtual CPU does nothing.** In a few boots one virtual CPU is hardly used from the start. The cause is not known. | The guest runs, but slower. | `host/tests/vcpuexit.py LOG` finds such boots. Boot again. |
+| **"Library missing".** A program that needs its own copy of the shared library region, for example after `chroot`, cannot get it. | The program stops. | None. See [hostfs.md](hostfs.md#limits). |
+| **Very many mappings of one page.** The kernel holds its page table lock while it visits all of them. | Around a million mappings can bring the watchdog's report of a hold over 20 seconds (estimate). | None. |
 
 ## Files
 
-The full list is in [hostfs.md](hostfs.md#limits). The two that can lose data:
+The full list is in [hostfs.md](hostfs.md#limits). The most important:
 
 - `fsync` in the guest starts writing on the host but does not wait for it. A power failure of the host can lose that
-  data.
+  data. Programs that use `F_FULLFSYNC` are safe.
 - A program that writes to a file through a mapping while another one uses `write` on the same page can lose one of the
   two.
+- When a file changes or shrinks, pages of it that a program locked with `mlock` are no longer locked when they come
+  back. If another program has locked the same page meanwhile, a later `munlock` can take away its lock.
 
 ## Memory growth
 
-These rise during use. It is not shown whether they level off.
+These rise during use, and it is not known whether they level off. Restart the guest if it needs too much memory.
 
-- Files in the file window and the file descriptors behind them: 976, 1218 and 1916 live files at three points of one
-  desktop run (December 2026).
-- Mappings of the host program: from 3688 to 5007 during about 11,000 process starts.
-- The kernel's count of `proc_task` elements wanders between about 122 and 173 without a clear direction.
+- files in the file window, and the file descriptors behind them;
+- mappings of the host program, with the number of started processes.
 
 ## Speed
 
-- `write` to a file whose pages are cached takes 177-221 us; before 28 Dec 2026 it took 28-33 us. This is the price of
-  a fix that keeps `write` and mappings consistent.
+- `write` to a file whose pages are cached is slow. That is the price for keeping `write` and mappings consistent.
 - Under load the host locks in `mem.c` and `dax.c` make virtual CPUs wait, because the kernel calls into them while it
   holds its page table lock.
-- The first login of a new root is slow. On a loaded host the Dock took minutes to appear (24 Dec).
+- The first login of a new root is slow; on a loaded host the Dock takes minutes to appear. A `warm` layer avoids it.
 
-Numbers are in [performance.md](performance.md).
+See [performance.md](performance.md).
 
 ## macOS features
 

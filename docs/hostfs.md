@@ -52,11 +52,11 @@ Unicode normalization).
 
 ## When data reaches the disk
 
-| the program calls | the host does | time for 4 KiB (December 2026, XFS on a network disk) |
+| the program calls | the host does | waits for the disk |
 |---|---|---|
-| `fsync` | starts writing, does not wait | 147-150 us |
-| `fcntl(F_BARRIERFSYNC)` | `fdatasync` | 885-903 us |
-| `fcntl(F_FULLFSYNC)` | `fsync` | 996-1045 us |
+| `fsync` | starts writing | no |
+| `fcntl(F_BARRIERFSYNC)` | `fdatasync` | yes |
+| `fcntl(F_FULLFSYNC)` | `fsync` | yes |
 
 Written data is in Linux's cache at once and survives a crash of the guest. If the host loses power, data that was only
 `fsync`ed can be lost. On a Mac, `fsync` waits for the drive. The host program waits as well with
@@ -92,5 +92,4 @@ Tests: `make -C tests/hostfs`.
 - A file can be found by its number only while XNU has it in memory.
 - A file with two hard links, one inside and one outside a writable folder, can be changed through the writable name.
 - A program that needs its own copy of the shared library region, for example after `chroot`, does not start ("Library
-  missing", found by reading on 30 Dec 2026 after a failed boot). The kernel then finds the library cache through
-  another mount than it expects.
+  missing"). The kernel then finds the library cache through another mount than it expects.

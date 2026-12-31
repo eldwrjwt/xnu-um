@@ -13,5 +13,5 @@ Nothing of this lies in the repository except the engine's patch and the licence
     EXT=$WORK/ext bash build.sh static $WORK/a64run
 
 - `headers.txt` lists the macOS C headers that are used: those whose own text carries a clear open-source licence. The others are left out. Headers are read by the compiler only and are not part of a release.
-- Zig itself is not used and nothing of the archive is run. The archive's sum was compared with the published one; its signature was not checked.
+- Zig itself is not used and nothing of the archive is run. The archive's sum is the published one; its signature is not checked.
 - The linker (`LD64` in the Makefile) and clang 19 come from the container image, not from here.

@@ -9,9 +9,9 @@ today:
 
 ## What is in the tree
 
-| part | state (December 2026) |
+| part | state |
 |---|---|
-| host program: loader, CPUs, interrupts, memory | builds with `make -C host ARCH=aarch64`; its tests pass under qemu (24-29 Dec) |
+| host program: loader, CPUs, interrupts, memory | builds with `make -C host ARCH=aarch64`; its tests pass under qemu |
 | kernel build | `UM_ARCH=arm64` compiles Apple's sources and links `xnu-um-arm64.kernel` |
 | machine layer | the first pieces, `xnu/machine/um/arm64` |
 | user processes | none. `host/user/skas/arm64/NOTES.md` has design notes. |
