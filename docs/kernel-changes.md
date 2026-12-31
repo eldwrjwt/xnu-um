@@ -138,6 +138,7 @@ are most likely to need:
 | `um_shm` | 0 | shared and purgeable memory belongs to Linux; only with the in-process mode (`um_inproc=1`) |
 | `um_hosted` | 0 | private anonymous memory belongs to Linux; only with the in-process mode (`um_inproc=1`) |
 | `um_hosted_fork` | 0 | with `um_hosted=1`: fork lets Linux copy that memory on write |
+| `um_hand` | 0 | with `um_hosted=1`: a written private copy of a shared-region data page belongs to Linux |
 | `um_ip_reuse` | 0 | in-process mode: finished host processes are cleaned, checked and used again |
 | `um_csr` | 0x7f, launcher 0x6f | System Integrity Protection flags |
 
