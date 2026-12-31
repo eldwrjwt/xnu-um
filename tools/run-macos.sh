@@ -265,7 +265,7 @@
 #            um_dtdisp=1, and um_iomfb=1 when UMIOMFB is loaded. The same name among the extra arguments wins. macOS 27
 #            was only tested in the fast mode: add FAST=1.
 #            Other defaults: MEM 2G (GUI=1: 3G), CPUS 2, TMO 600, XNU_UM_SYSRW 0, no warm and no lean layer. The boot is
-#            refused when bootslot.sh's estimate XNU_UM_JOB_MB is below the container's cap: MEM + 1024, GUI=1: MEM + 5120.
+#            refused when bootslot.sh's estimate XNU_UM_JOB_MB is below the container's cap: MEM + 1024, GUI=1: MEM + 3584.
 #     OS27_LAYERS="a b"  layers between ours and the root, top first: names in $M/layer or paths under $K
 #                        [data27 sec27 lang27 desk27 cx27e cx27d cx27 full27]; empty = none.
 #                        Give mklayer27.py --layers the same list
@@ -1265,8 +1265,8 @@ HOVMB=1024
 [ "${GUI:-0}" = 1 ] && [ "${AUTOLOGIN:-0}" = 1 ] && HOVMB=2048
 # CPUS >= 3 (the GUI default): the desktop can peak above 3 GiB at MEM=1G: MEM + 2560
 [ "$HOVMB" = 2048 ] && [ "$CPUS" -ge 3 ] 2>/dev/null && HOVMB=2560
-# OS27=1 GUI=1: the graphics program and the translated programs' own memory (3G guest: 3.8 GiB without file cache)
-[ "$OS27" = 1 ] && [ "${GUI:-0}" = 1 ] && HOVMB=5120
+# OS27=1 GUI=1: the graphics program and the translated programs' own memory (3G guest: a peak of 5.3 GiB in all)
+[ "$OS27" = 1 ] && [ "${GUI:-0}" = 1 ] && HOVMB=3584
 CAPMB=$(( MEMMB + HOVMB ))
 if [ "$OS27" = 1 ] && [ "${XNU_UM_JOB_MB:-0}" -lt "$CAPMB" ]; then
 	echo "run-macos: OS27=1: this boot may use $CAPMB MiB; start it as XNU_UM_JOB_MB=$CAPMB tools/bootslot.sh ..." >&2
