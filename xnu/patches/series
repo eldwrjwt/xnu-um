@@ -69,3 +69,4 @@ um/os27-spawn-lockdown.patch
 um/os27-kevent-pager.patch
 um/a64-memadd.patch
 um/log-missing-files.patch
+um/log-iokit.patch
