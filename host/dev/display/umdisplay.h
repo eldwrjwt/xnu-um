@@ -26,10 +26,6 @@ struct umdisp_config {
 	uint32_t png_interval_ms;                    /* vsync thread: check for a changed frame this often (0: 500);
 	                                                caller-driven ticks (vsync_thread = 0) check every tick */
 	int vsync_thread;                            /* 1: host thread ticks vblank; 0: caller drives umdisp_tick() */
-	/* GPU-token planes (UMDISP_SRC_GPU): resolve a token to host pixels for this frame. */
-	int (*resolve_gpu)(void *ctx, uint64_t token, const void **pixels, uint32_t *w, uint32_t *h,
-	                   uint32_t *stride, uint32_t *fmt);
-	void *resolve_ctx;
 	struct umin_dev *input;                      /* SDL sink forwards window events here (may be NULL) */
 	/* live scanout share (share.c, umshare.h): local unix socket path (must not exist), NULL: off */
 	const char *share_path;

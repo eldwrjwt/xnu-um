@@ -398,12 +398,6 @@ static const uint8_t *plane_pixels(struct umdisp_dev *d, const struct umdisp_pla
 	}
 	case UMDISP_SRC_PAGES:
 		return pages_view(d, p, tmp);
-	case UMDISP_SRC_GPU: {
-		const void *px;
-		if (!d->cfg.resolve_gpu || d->cfg.resolve_gpu(d->cfg.resolve_ctx, p->src, &px, w, h, stride, fmt))
-			return NULL;
-		return px;
-	}
 	default:
 		return NULL;
 	}
@@ -411,7 +405,7 @@ static const uint8_t *plane_pixels(struct umdisp_dev *d, const struct umdisp_pla
 
 /*
  * The current frame as packed XRGB8888 W x H. Zero-copy when the primary plane alone is the picture: a packed
- * XRGB8888 fb (or PAGES/GPU source with a contiguous view) at (0,0) covering the mode, no cursor, no GPU
+ * XRGB8888 fb (or PAGES source with a contiguous view) at (0,0) covering the mode, no cursor, no GPU
  * override; then the sink reads the guest's VRAM pages (the RAM memfd shared with the host) directly. Otherwise
  * the planes are composed into d->frame. Called with d->lock held.
  */
