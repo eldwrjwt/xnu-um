@@ -1,0 +1,275 @@
+xnu-um: a second shared region for the arm64 cache (um_a64sr).
+
+A translated process needs the native cache for the translator and the arm64 cache for the program. The second region
+is made and released by the stock functions; the pager slides its 16 KiB pages (slide format 5) from checked pages of
+the cache file. Off by default; with the switch off nothing changes.
+XNU_UM on x86_64 only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -1389,6 +1389,13 @@
+  * It had to be broken out of _shared_region_map_and_slide() to
+  * prevent compiler inlining from blowing out the stack.
+  */
++#if XNU_UM && defined(__x86_64__)
++/* xnu-um: the arm64 region of translated programs, machine/um/x86_64/a64/um_a64sr.c: call 536's checks for a thread that is in its MAP */
++extern uint32_t um_a64sr_on;
++extern struct vm_shared_region *um_a64sr_current(void);
++extern bool um_a64sr_mapping(void);
++extern kern_return_t um_a64sr_prepare(uint32_t files, struct _sr_file_mappings *fm);
++#endif /* XNU_UM */
+ __attribute__((noinline))
+ static int
+ shared_region_map_and_slide_setup(
+@@ -1447,6 +1454,10 @@
+ 	}
+ 
+ 	/* get the process's shared region (setup in vm_map_exec()) */
++#if XNU_UM && defined(__x86_64__)
++	shared_region = __improbable(um_a64sr_on) ? um_a64sr_current() : NULL;
++	if (shared_region == NULL)
++#endif /* XNU_UM */
+ 	shared_region = vm_shared_region_get(current_task());
+ 	*shared_region_ptr = shared_region;
+ 	if (shared_region == NULL) {
+@@ -1909,6 +1920,11 @@
+ 	}
+ 
+ 	/* map the file(s) into that shared region's submap */
++#if XNU_UM && defined(__x86_64__)
++	/* after all checks above: they have seen the protections the cache asks for */
++	kr = __improbable(um_a64sr_on) ? um_a64sr_prepare(files_count, sr_file_mappings) : KERN_SUCCESS;
++	if (kr == KERN_SUCCESS)
++#endif /* XNU_UM */
+ 	kr = vm_shared_region_map_file(shared_region, files_count, sr_file_mappings);
+ 	if (kr != KERN_SUCCESS) {
+ 		SHARED_REGION_TRACE_ERROR(("shared_region: %p [%d(%s)] map(): "
+@@ -2295,6 +2311,11 @@
+ 		}
+ #endif /* XNU_UM */
+ 		slide_amount = ((random_val % max_slide) & SLIDE_AMOUNT_MASK);
++#if XNU_UM && defined(__x86_64__)
++		if (__improbable(um_a64sr_on) && um_a64sr_mapping()) {
++			slide_amount &= ~0x3fffu;       /* 16 KiB, the cache's own page size */
++		}
++#endif /* XNU_UM */
+ 	} else {
+ 		slide_amount = 0;
+ 	}
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -1649,6 +1649,14 @@
+ 		if (shared_region != NULL) {
+ 			vm_shared_region_set(new_task, shared_region);
+ 		}
++#if XNU_UM && defined(__x86_64__)
++		/* xnu-um: a translated program's arm64 region goes on only with its memory: at fork, never to an exec'd or spawned program */
++		extern uint32_t um_a64sr_on;
++		extern void um_a64sr_fork(task_t parent, task_t child);
++		if (__improbable(um_a64sr_on) && inherit_memory) {
++			um_a64sr_fork(parent_task, new_task);
++		}
++#endif /* XNU_UM */
+ 
+ #if __has_feature(ptrauth_calls)
+ 		/* use parent's shared_region_id */
+@@ -3188,6 +3196,13 @@
+ 
+ 	/* release our shared region */
+ 	vm_shared_region_set(task, NULL);
++#if XNU_UM && defined(__x86_64__)
++	extern uint32_t um_a64sr_on;
++	extern void um_a64sr_end(task_t task);
++	if (__improbable(um_a64sr_on)) {
++		um_a64sr_end(task);
++	}
++#endif /* XNU_UM */
+ 
+ #if __has_feature(ptrauth_calls)
+ 	task_set_shared_region_id(task, NULL);
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -159,6 +159,16 @@
+ #endif /* __has_feature(ptrauth_calls) */
+ 
+ static void vm_shared_region_reference_locked(vm_shared_region_t shared_region);
++#if XNU_UM && defined(__x86_64__)
++/* xnu-um: the arm64 region of translated programs, machine/um/x86_64/a64/um_a64sr.c. Nothing asks for one with um_a64sr=0 */
++extern uint32_t um_a64sr_on;
++extern vm_shared_region_t um_a64sr_current(void);
++extern bool um_a64sr_slide_info(uint64_t addr, uint64_t size, void *to);
++extern void um_a64sr_mapped(vm_shared_region_t sr);
++extern void um_a64sr_gone(vm_shared_region_t sr);
++extern kern_return_t um_a64sr_placeholder(vm_map_t map, vm_shared_region_t sr);
++extern kern_return_t um_a64sr_submap(vm_map_t map, vm_shared_region_t sr);
++#endif /* XNU_UM */
+ static vm_shared_region_t vm_shared_region_create(
+ 	void          *root_dir,
+ 	cpu_type_t    cputype,
+@@ -708,6 +718,14 @@
+ 			pmap_nesting_size = SHARED_REGION_NESTING_SIZE_ARM64;
+ 			break;
+ #else
++#if XNU_UM && defined(__x86_64__)
++		case CPU_TYPE_ARM64:
++			base_address = SHARED_REGION_BASE_ARM64;
++			size = SHARED_REGION_SIZE_ARM64;
++			pmap_nesting_start = SHARED_REGION_NESTING_BASE_ARM64;
++			pmap_nesting_size = SHARED_REGION_NESTING_SIZE_ARM64;
++			break;
++#endif /* XNU_UM */
+ 		case CPU_TYPE_I386:
+ 			base_address = SHARED_REGION_BASE_X86_64;
+ 			size = SHARED_REGION_SIZE_X86_64;
+@@ -968,6 +986,11 @@
+ 
+ 	assert(shared_region->sr_ref_count == 0);
+ 	assert(!shared_region->sr_persists);
++#if XNU_UM && defined(__x86_64__)
++	if (__improbable(shared_region->sr_cpu_type == CPU_TYPE_ARM64)) {
++		um_a64sr_gone(shared_region);
++	}
++#endif /* XNU_UM */
+ 
+ 	mem_entry = mach_memory_entry_from_port(shared_region->sr_mem_entry);
+ 	assert(mem_entry->is_sub_map);
+@@ -2114,6 +2137,11 @@
+ 
+ 	if (kr == KERN_SUCCESS) {
+ 		vm_shared_region_seal(shared_region);
++#if XNU_UM && defined(__x86_64__)
++		if (__improbable(shared_region->sr_cpu_type == CPU_TYPE_ARM64)) {
++			um_a64sr_mapped(shared_region); /* before anyone waiting for this region goes on */
++		}
++#endif /* XNU_UM */
+ 	}
+ 	vm_shared_region_release(shared_region);
+ 
+@@ -2450,6 +2478,20 @@
+ 	return kr;
+ }
+ 
++#if XNU_UM && defined(__x86_64__)
++kern_return_t
++um_a64sr_placeholder(vm_map_t map, vm_shared_region_t sr)
++{
++	return vm_shared_region_insert_placeholder(map, sr);
++}
++
++kern_return_t
++um_a64sr_submap(vm_map_t map, vm_shared_region_t sr)
++{
++	return vm_shared_region_insert_submap(map, sr, true);
++}
++#endif /* XNU_UM */
++
+ /*
+  * Enter the appropriate shared region into "map" for "task".
+  * This involves looking up the shared region (and possibly creating a new
+@@ -2643,6 +2685,12 @@
+ 	if (slide_info_entry == NULL) {
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
++#if XNU_UM && defined(__x86_64__)
++	if (__improbable(sr->sr_cpu_type == CPU_TYPE_ARM64)) {
++		/* the kernel's own copy, read from checked pages of the cache file and tested: never the caller's memory */
++		error = um_a64sr_slide_info(slide_info_addr, slide_info_size, slide_info_entry) ? 0 : EFAULT;
++	} else
++#endif /* XNU_UM */
+ 	error = copyin(slide_info_addr, slide_info_entry, (size_t)slide_info_size);
+ 	if (error) {
+ 		printf("copyin of slide_info (%p) failed\n", (void*)slide_info_addr);
+@@ -3901,6 +3949,10 @@
+ 		("vm_shared_region_slide: -> slide %#x, entry_start %#llx, entry_size %#llx, slide_start %#llx, slide_size %#llx\n",
+ 		slide, entry_start_address, entry_size, slide_start, slide_size));
+ 
++#if XNU_UM && defined(__x86_64__)
++	sr = __improbable(um_a64sr_on) ? um_a64sr_current() : NULL;
++	if (sr == NULL)
++#endif /* XNU_UM */
+ 	sr = vm_shared_region_get(current_task());
+ 	if (sr == NULL) {
+ 		/*
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -519,6 +519,21 @@
+ #define UM_SRP_HOST  2   /* the host's page (no fallback run could be allocated) */
+ #define UM_SRP_FALLBACK ((kern_return_t)0x7fff0001)   /* AUTO saw tainted / nx: source released, redo as GUEST */
+ 
++/* the arm64 region of translated programs (um_a64sr.c): slide info version 5 has 16 KiB pages, the loops below are for slide pages of at most
++   4 KiB. Its pages are made by um_a64sr_fill, one 4 KiB page at a time; marks: validated, tainted, nx of the source pages read */
++extern uint32_t um_a64sr_on;
++extern kern_return_t um_a64sr_fill(vm_object_t src, vm_object_offset_t src_off, vm_shared_region_slide_info_t si, uint64_t off,
++    struct vm_object_fault_info *fault_info, void *page, unsigned marks[3]);
++static inline bool
++um_srp_v5(shared_region_pager_t pager)
++{
++#if defined(__x86_64__)
++	return __improbable(um_a64sr_on) && pager->srp_slide_info->si_slide_info_entry->version == 5;
++#else
++	(void)pager;
++	return false;
++#endif
++}
+ static kern_return_t
+ um_srp_window_page(shared_region_pager_t pager, vm_object_t dst_object, vm_object_offset_t off,
+     struct vm_object_fault_info *fault_info, char *buf, int mode)
+@@ -542,6 +557,18 @@
+ 	if (m != VM_PAGE_NULL) {
+ 		return KERN_SUCCESS;    /* already there (another fault, or a populated neighbour) */
+ 	}
++	if (um_srp_v5(pager)) {
++		unsigned marks[3];
++		kr = um_a64sr_fill(src_top_object, pager->srp_backing_offset, pager->srp_slide_info, off, fault_info, buf, marks);
++		if (kr != KERN_SUCCESS) {
++			return kr;
++		}
++		validated = (int)marks[0];
++		tainted = (int)marks[1];
++		nx = (int)marks[2];
++		src_dax = false;
++		goto enter;
++	}
+ 	slide_info_page_size = pager->srp_slide_info->si_slide_info_entry->version == 1 ? PAGE_SIZE_FOR_SR_SLIDE :
+ 	    pager->srp_slide_info->si_slide_info_entry->page_size;
+ retry_src_fault:
+@@ -637,6 +664,7 @@
+ 	if (kr != KERN_SUCCESS) {
+ 		return kr;
+ 	}
++enter:
+ 	/* a concurrent fill of the same page writes the same bytes (a hit: the host's page is already slid) */
+ 	if (!share) {
+ 		memcpy(um_phystokv(pa), buf, PAGE_SIZE);
+@@ -871,6 +899,21 @@
+ 			continue;
+ 		}
+ 
++#if XNU_UM && defined(__x86_64__)
++		if (um_srp_v5(pager)) {
++			unsigned marks[3];
++			retval = um_a64sr_fill(src_top_object, pager->srp_backing_offset, pager->srp_slide_info, offset + cur_offset,
++			    &fault_info, (void *)phystokv((pmap_paddr_t)upl_phys_page(upl_pl, (int)(cur_offset / PAGE_SIZE)) << PAGE_SHIFT), marks);
++			if (retval != KERN_SUCCESS) {
++				goto done;
++			}
++			UPL_SET_CS_VALIDATED(upl_pl, cur_offset / PAGE_SIZE, marks[0]);
++			UPL_SET_CS_TAINTED(upl_pl, cur_offset / PAGE_SIZE, marks[1]);
++			UPL_SET_CS_NX(upl_pl, cur_offset / PAGE_SIZE, marks[2]);
++			continue;
++		}
++#endif /* XNU_UM */
++
+ 		/*
+ 		 * Map the source (dyld shared cache) page in the kernel's
+ 		 * virtual address space.
+@@ -1486,7 +1529,7 @@
+ 		pager->srp_um_shared = false;
+ 		pager->srp_um_fb_pa = 0;
+ 		extern bool um_slide_share_on(void);
+-		if (slide_info->si_start == backing_offset && !um_slide_share_on()) {
++		if (slide_info->si_start == backing_offset && (!um_slide_share_on() || um_srp_v5(pager))) {
+ 			pager->srp_um_pa = um_slide_alloc(pager->srp_um_size);
+ 		} else if (slide_info->si_start == backing_offset) {
+ 			/* P-PERF5 (b): the cache file at the bottom of the backing chain (its dyld uuid keys the run): a vnode

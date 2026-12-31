@@ -1,0 +1,151 @@
+xnu-um: addresses in steps of 16 KiB for arm64 programs.
+
+The map of a translated program is searched for whole 16 KiB blocks. A freed range with a hole, which ends such a
+program, gives one log line. Only maps marked by exec (um_a64exec) are concerned.
+XNU_UM on x86_64 only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -2652,7 +2652,8 @@
+ 
+ #if XNU_UM && defined(__x86_64__)
+ 	if (__improbable(map->um_a64)) {
+-		mask |= 0x3fff;         /* arm64 programs know only 16 KiB pages: nothing else may begin in the last one of a range */
++		mask |= 0x3fff;         /* arm64 programs know only 16 KiB pages; the size follows below */
++		assert(!vmk_flags.vmkf_guard_before);   /* only kernel maps: the guard would lie in the block before */
+ 	}
+ #endif /* XNU_UM */
+ 
+@@ -2698,6 +2699,19 @@
+ 		return KERN_NO_SPACE;
+ 	}
+ 
++#if XNU_UM && defined(__x86_64__)
++	if (__improbable(map->um_a64)) {
++		/*
++		 * Look for whole 16 KiB blocks. Only the search sees this size: the
++		 * caller gets a start and makes its entry with its own size.
++		 */
++		if (os_add_overflow(size, 0x3fff, &size)) {
++			return KERN_NO_SPACE;
++		}
++		size &= ~0x3fffULL;
++	}
++#endif /* XNU_UM */
++
+ 	/*
+ 	 * Validate range_id from flags and get associated range
+ 	 */
+@@ -8270,6 +8284,30 @@
+ 	return kr;
+ }
+ 
++#if XNU_UM && defined(__x86_64__)
++/*
++ * Prints only: a free in an arm64 program's map met a hole at gap, and the
++ * guard raised right after this will end the caller. The first 200 of a boot.
++ */
++static void
++um_a64_gap_line(vm_map_t map, const char *where, vm_map_offset_t start, vm_map_offset_t end, vm_map_offset_t gap)
++{
++	static uint32_t lines;
++	const uint32_t both = TASK_EXC_GUARD_VM_DELIVER | TASK_EXC_GUARD_VM_FATAL;
++	task_t task = current_task_early();
++
++	if (__probable(!map->um_a64) || map->terminated || task == NULL || task == kernel_task ||
++	    (task->task_exc_guard & both) != both || os_atomic_inc_orig(&lines, relaxed) >= 200) {
++		return;
++	}
++	printf("um_a64exec: fatal guard, %s: %d[%s]%s type %d flavor %d target 0 gap 0x%llx request [0x%llx:0x%llx]\n",
++	    where, proc_selfpid(),
++	    (get_bsdtask_info(task) ? proc_name_address(get_bsdtask_info(task)) : "?"),
++	    map == current_map() ? "" : " (another program's map)",
++	    GUARD_TYPE_VIRT_MEMORY, kGUARD_EXC_DEALLOC_GAP, (uint64_t)gap, (uint64_t)start, (uint64_t)end);
++}
++#endif /* XNU_UM */
++
+ static kern_return_t
+ vm_map_delete_preflight(
+ 	vm_map_lock_ctx_t       ctx,
+@@ -8293,6 +8331,9 @@
+ 		if (flags & VM_MAP_REMOVE_GAPS_FAIL) {
+ 			return KERN_INVALID_VALUE;
+ 		}
++#if XNU_UM && defined(__x86_64__)
++		um_a64_gap_line(map, "free over a hole", ctx->vmlc_req_start, ctx->vmlc_req_end, start);
++#endif /* XNU_UM */
+ 		vm_map_guard_exception(map, start, kGUARD_EXC_DEALLOC_GAP);
+ 		return VMRL_ERR_SKIP_PREPARE;
+ 	}
+@@ -8910,6 +8951,9 @@
+ 		if (flags & VM_MAP_REMOVE_GAPS_FAIL) {
+ 			kr = KERN_INVALID_VALUE;
+ 		} else {
++#if XNU_UM && defined(__x86_64__)
++			um_a64_gap_line(map, "free of nothing", start, end, start);
++#endif /* XNU_UM */
+ 			vm_map_guard_exception(map, start, kGUARD_EXC_DEALLOC_GAP);
+ 			kr = KERN_SUCCESS;
+ 		}
+--- a/osfmk/vm/vm_map_store.c
++++ b/osfmk/vm/vm_map_store.c
+@@ -1667,6 +1667,14 @@
+ 		address = vm_map_trunc_page(range.min_address +
+ 		    (early_random() % (total_size - size)),
+ 		    VM_MAP_PAGE_MASK(map));
++#if XNU_UM && defined(__x86_64__)
++		if (__improbable(map->um_a64)) {
++			address &= ~0x3fffULL;  /* see vm_map_locate_space_anywhere */
++			if (address < range.min_address) {
++				continue;       /* the range begins inside this block */
++			}
++		}
++#endif /* XNU_UM */
+ 
+ 		slot = vm_map_store_lookup(map, address);
+ 		if (vms_slot_is_null(slot) && address + size <= vms_end(slot)) {
+--- a/osfmk/vm/vm_reclaim.c
++++ b/osfmk/vm/vm_reclaim.c
+@@ -659,6 +659,31 @@
+ 
+ #pragma mark Exception Delivery
+ 
++#if XNU_UM && defined(__x86_64__)
++/*
++ * Prints only, as um_a64_gap_line in vm_map.c: the kernel's own free of an entry
++ * of the reclaim buffer met a hole; the call right after this ends its owner.
++ */
++static void
++um_a64_reclaim_gap_line(vm_deferred_reclamation_metadata_t metadata, vm_map_t map, uint64_t start, uint64_t end, uint64_t address)
++{
++	static uint32_t lines;
++	task_t task;
++
++	if (__probable(!map->um_a64)) {
++		return;
++	}
++	vmdr_metadata_lock(metadata);
++	task = metadata->vdrm_task;
++	if (task != TASK_NULL && (task->task_exc_guard & TASK_EXC_GUARD_VM_FATAL) != 0 &&
++	    os_atomic_inc_orig(&lines, relaxed) < 200) {
++		printf("um_a64exec: fatal guard, reclaim buffer: %d[%s] type %d flavor %d target 0 address 0x%llx request [0x%llx:0x%llx]\n",
++		    metadata->vdrm_pid, task_best_name(task), GUARD_TYPE_VIRT_MEMORY, kGUARD_EXC_DEALLOC_GAP, address, start, end);
++	}
++	vmdr_metadata_unlock(metadata);
++}
++#endif /* XNU_UM */
++
+ static void
+ reclaim_kill_with_reason(
+ 	vm_deferred_reclamation_metadata_t metadata,
+@@ -1173,6 +1198,9 @@
+ 					vmdr_log_error(
+ 						"[%d] Killing due to virtual-memory guard at (0x%llx, 0x%llx)\n",
+ 						metadata->vdrm_pid, start, end);
++#if XNU_UM && defined(__x86_64__)
++					um_a64_reclaim_gap_line(metadata, map, start, end, entry->address);
++#endif /* XNU_UM */
+ 					reclaim_kill_with_reason(metadata, kGUARD_EXC_DEALLOC_GAP, entry->address);
+ 					goto done;
+ 				} else if (kr != KERN_SUCCESS) {

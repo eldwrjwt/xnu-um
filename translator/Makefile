@@ -7,7 +7,8 @@
 #             A64_SAY_TIME    each program says on the console how long it has translated
 #             A64_MAP_TEST    with root's empty file "map-test" in the folder of saved translations they run in place instead of being copied
 #             WORKER=0u       the helper's worker keeps root's number: the static program can not ask whether another number is free.
-#                             Without TEST=1 the static program therefore does not link yet (docs/AOT.md, last section).
+#   SAVED=    1: with saved translations and their helper (default for linux and with TEST=1). 0: without, src/nosave.c takes the place of save.c and help.c (default for
+#             the product, which does not link with 1: docs/AOT.md, last section)
 #   ND=       with the engine's own assertions (default for linux); static is built with -DNDEBUG
 # The compiler puts paths into assertions and file names into objects, so the folders keep these names in every build:
 DYN ?= /dyn
@@ -22,6 +23,8 @@ CXXABI ?= /cxxabi
 # DYN: engine/apply.sh's output. AS, THR: static/as, static/thr.  (AS with "=": make has a value of its own for this name, and "?=" would keep that.) INCL: include. The rest: ext/unpack.sh's output.
 T ?= static
 TEST ?= 0
+SAVED ?= $(if $(filter linux,$(T))$(filter 1,$(TEST)),1,0)
+save := $(if $(filter 1,$(SAVED)),save help,nosave)
 LD64 ?= /opt/unixnu-linux/CommandLineTools/usr/bin/ld
 
 D := $(DYN)/src/dynarmic
@@ -51,7 +54,7 @@ ifeq ($(T),linux)
 CC := clang-19
 CXX := clang-19
 OPT := -O2 -g1 -fno-strict-aliasing -fbracket-depth=1024
-ours_c := run prof proc mem sig save help macho arm host_linux region place
+ours_c := run prof proc mem sig $(save) macho arm host_linux region place
 own :=
 LINK = clang++-19 -pthread -Wl,--build-id=sha1 -o $@ $^
 else ifeq ($(T),static)
@@ -65,7 +68,7 @@ CXX := $(mac) -nostdinc++ -isystem $(HDR)/cxx -isystem $(CXXABI) $(late) -D_LIBC
  -DFMT_USE_LOCALE=0 -fno-exceptions -fno-rtti -include $(AS)/spre.h $(all)
 OPT := $(if $(filter 1,$(TEST)),-DA64_FIRST_DIES -DA64_SAY_TIME -DA64_MAP_TEST) -O2 -fno-strict-aliasing -fbracket-depth=1024
 ND ?= -DNDEBUG
-ours_c := run proc mem sig save help macho arm region place
+ours_c := run proc mem sig $(save) macho arm region place
 own := $(addprefix o/as/,st.o slibc.o ssave.o shost.o entry.o scxx.o) $(addprefix o/lib/,string.o memory.o hash.o algorithm.o scalbn.o ldexp.o)
 # The 4 GiB at zero: XNU then gives this process nothing below 4 GiB, by hand too, as an arm64 process. Swift takes a pointer below that for "nothing there".
 LINK = $(LD64) -arch x86_64 -platform_version macos 26.0 26.0 -static -pie -e start -pagezero_size 0x100000000 -image_base 0x100000000 -dead_strip -map map -o $@ $^

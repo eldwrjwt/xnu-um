@@ -99,6 +99,12 @@ extern int      vnode_ref(struct vnode *);
 extern int      vnode_rele(struct vnode *);
 extern uint32_t vnode_vid(struct vnode *);
 extern struct cs_blob *ubc_get_cs_blobs(struct vnode *);
+extern bool um_cs16k;           /* ubc_subr.c: 16 KiB page signatures, default off */
+extern uint64_t um_cs_free_gen; /* ubc_subr.c: raised before signature records are freed */
+uint64_t um_cs16k_sidt_skipped; /* pages of 16 KiB records with a chance match of the um_sidt.c pattern, left unchanged */
+extern void um_cs_validate_fill(struct cs_blob *, memory_object_offset_t, const void *, uint64_t, uint64_t, int *, int *, int *, bool *);
+extern uint32_t um_a64exec_on;  /* um_a64exec.c */
+extern bool um_a64exec_arm64_record(struct cs_blob *, struct vnode *, uint64_t, const uint8_t *, uint64_t, uint64_t);
 extern struct cs_blob *ubc_cs_blob_get(struct vnode *, int, int, long long);   /* cpu_type_t, cpu_subtype_t, off_t */
 
 /* the stock functions, renamed in um_w_vm_map.c / used unrenamed here */
@@ -441,6 +447,8 @@ struct um_dax_pager {
 	bool            vref;
 	struct vnode   *vref_vp;            /* the vnode vref counts on: stays when reclaim clears vp (lock) */
 	bool            had_blobs;          /* vnode had a code signature when the pager was made */
+	struct cs_blob *cs_head;            /* um_cs16k: the vnode's record list then, before any page was filled; only compared */
+	uint64_t        cs_gen;             /* um_cs16k: um_cs_free_gen, read before cs_head */
 	bool            detached;           /* no longer in the registry */
 	bool            sc;                 /* k120 diagnostics: mapped by a shared region (um_dax_sr_control_to_object) */
 	struct um_dax_pager *next;          /* registry hash chain */
@@ -855,10 +863,33 @@ um_dax_left_say(__unused thread_call_param_t p0, __unused thread_call_param_t p1
 	}
 }
 
-/* one window page into the object at off (object unlocked, paging in progress); false: past eof */
-static void
-um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_object_offset_t off)
+/*
+ * um_cs16k: the vnode still has the record list this pager was made with. The address alone does not say so: the records may
+ * have been freed and a new one put at the same place. The free raises the count first, so: list first, then the count.
+ * The count is for all files: a free elsewhere makes this say no too, which only costs a new pager.
+ */
+static bool
+um_dax_cs_same(um_dax_pager_t p, struct vnode *vp)
 {
+	struct cs_blob *head = ubc_get_cs_blobs(vp);
+
+	if (head == NULL && p->cs_head == NULL) {
+		return true;    /* no record then and now: no address that could have been used again */
+	}
+	os_atomic_thread_fence(acquire);
+	return head == p->cs_head && os_atomic_load(&um_cs_free_gen, relaxed) == p->cs_gen;
+}
+
+/*
+ * one window page into the object at off (object unlocked, paging in progress); false: past eof
+ * win_first, win_end: file bytes of this extent, from the same snapshot as base; used only with um_cs16k
+ */
+static void
+um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_object_offset_t off, uint64_t win_first,
+    uint64_t win_end)
+{
+	struct cs_blob *blobs = NULL;
+	bool large = false;     /* the page's signature record has 16 KiB blocks */
 	vm_page_t m;
 	uint64_t pa = base + off;
 	const uint8_t *kva = (const uint8_t *)um_phystokv(pa);
@@ -871,8 +902,12 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 	if (m != VM_PAGE_NULL) {
 		return;         /* already there (another fault, or a pre-populated neighbour) */
 	}
-	if (vp != NULL && ubc_get_cs_blobs(vp) != NULL) {
-		cs_validate_page(vp, NULL, off, kva, &validated, &tainted, &nx);
+	if (vp != NULL && (blobs = ubc_get_cs_blobs(vp)) != NULL) {
+		if (__improbable(um_cs16k)) {
+			um_cs_validate_fill(blobs, off, kva, win_first, win_end, &validated, &tainted, &nx, &large);
+		} else {
+			cs_validate_page(vp, NULL, off, kva, &validated, &tainted, &nx);
+		}
 		os_atomic_inc(&um_dax_st_validated, relaxed);
 		if (__improbable(validated == 0)) {
 			/* k122s: outside every blob's range (another slice of a fat file, past codeLimit: as stock, the page
@@ -904,6 +939,16 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 		}
 	}
 	sidt = um_sidt_page_has_site(kva);
+	if (__improbable(large) && sidt) {
+		/* um_cs16k: no rewrite of the checked bytes of a 16 KiB record. Meant for arm64 code, never run by this CPU;
+		   not shown that no x86_64 code has such a record: an open point, see docs/macos27.md */
+		os_atomic_inc(&um_cs16k_sidt_skipped, relaxed);
+		sidt = false;
+	}
+	if (sidt && __improbable(um_a64exec_on != 0) && blobs != NULL && um_a64exec_arm64_record(blobs, vp, off, kva, win_first, win_end)) {
+		os_atomic_inc(&um_cs16k_sidt_skipped, relaxed);
+		sidt = false;
+	}
 	if (sidt && (validated == 0 || tainted != 0)) {
 		um_dax_left_note(vp, off, pa);  /* not known to be code: as in the file */
 		sidt = false;
@@ -1118,7 +1163,7 @@ um_dax_pager_data_request(memory_object_t mo, memory_object_offset_t offset, mem
 	memory_object_offset_t lo, hi, end;
 	uint32_t cl = um_dax_cluster && __probable(um_ip_on == 0) ? um_dax_cluster : 1;
 	struct vnode *vp = os_atomic_load(&p->vp, relaxed);     /* once: reclaim may clear it at any time */
-	uint64_t base, first = 0, last;
+	uint64_t base, first = 0, last, win_end;
 	uint64_t *used = &p->used;
 	bool have_vp = false;
 
@@ -1144,6 +1189,7 @@ um_dax_pager_data_request(memory_object_t mo, memory_object_offset_t offset, mem
 		used = &p->tail[i].used;
 	}
 	end = MIN(round_page_64(p->eof), last);
+	win_end = MIN(p->eof, last);
 	lo = MAX(offset & ~((memory_object_offset_t)cl * PAGE_SIZE - 1), first);
 	hi = (offset & ~((memory_object_offset_t)cl * PAGE_SIZE - 1)) + (memory_object_offset_t)cl * PAGE_SIZE;
 	if (hi < offset + length) {
@@ -1181,10 +1227,10 @@ um_dax_pager_data_request(memory_object_t mo, memory_object_offset_t offset, mem
 	}
 	um_dax_pv_ensure(base + lo, hi - lo);
 	/* the requested page first (the fault waits for it), then its neighbours */
-	um_dax_fill_page(base, object, vp, trunc_page_64(offset));
+	um_dax_fill_page(base, object, vp, trunc_page_64(offset), first, win_end);
 	for (memory_object_offset_t o = lo; o < hi; o += PAGE_SIZE) {
 		if (o != trunc_page_64(offset)) {
-			um_dax_fill_page(base, object, vp, o);
+			um_dax_fill_page(base, object, vp, o, first, win_end);
 		}
 	}
 	if (vp != NULL) {
@@ -1278,9 +1324,12 @@ um_dax_alias_find(struct vnode *vp, uint64_t pa, uint64_t size)
 		avp = a->vp;
 		ablobs = a->had_blobs;
 		share = ablobs || !vp_blobs;
+		if (__improbable(um_cs16k) && vp_blobs) {
+			share = false;  /* the other vnode may lack one of vp's records (fat file): its pages were not checked with it */
+		}
 		if (share) {
 			um_dax_pager_reference((memory_object_t)a);
-		} else {
+		} else if (vp_blobs && !ablobs) {
 			/* the older pager is the unsigned one: take it out of the registry (its mappings keep it), so the
 			   next use of its vnode finds this signed pager as the alias */
 			um_dax_ev(a, "detach_alias", size, 0);
@@ -1366,6 +1415,8 @@ um_dax_pager_create(struct vnode *vp, um_hfd_t hfd, uint64_t fsize, bool inode_o
 	memory_object_control_t control;
 	vm_object_t object;
 	um_dax_pager_t p;
+	uint64_t cs_gen = os_atomic_load(&um_cs_free_gen, acquire);     /* before the list */
+	struct cs_blob *cs_head = ubc_get_cs_blobs(vp);
 
 	*aliasp = NULL;
 	/* a signed pager of the file goes first: an unsigned vnode looks for one before it looks at its own size */
@@ -1402,6 +1453,8 @@ um_dax_pager_create(struct vnode *vp, um_hfd_t hfd, uint64_t fsize, bool inode_o
 	p->vp = vp;
 	p->vid = vnode_vid(vp);
 	p->had_blobs = ubc_get_cs_blobs(vp) != NULL;
+	p->cs_head = cs_head;
+	p->cs_gen = cs_gen;
 	memory_object_create_named((memory_object_t)p, size, &control);
 	object = memory_object_control_to_vm_object(control);
 	assert(object != VM_OBJECT_NULL);
@@ -1471,7 +1524,9 @@ again:
 		lck_mtx_lock(&p->lock);
 		can = um_dax_grow_locked(p, vp);        /* moves eof up; may call the host, so not under the registry lock */
 		lck_mtx_unlock(&p->lock);
-		if (can && (p->had_blobs || ubc_get_cs_blobs(vp) == NULL)) {
+		/* um_cs16k: a fat file gets a record per slice; pages filled before the newest one were not checked with it */
+		if (can && (__improbable(um_cs16k) ? um_dax_cs_same(p, vp) :
+		    (p->had_blobs || ubc_get_cs_blobs(vp) == NULL))) {
 			return p;
 		}
 		/* the file grew past what this pager can show, or got its signature after pages were made: start over */
@@ -1519,6 +1574,16 @@ again:
 		lck_mtx_unlock(&um_dax_reg_lock);
 		um_dax_pager_deallocate((memory_object_t)n);
 		goto again;
+	}
+	if (__improbable(um_cs16k) && p != NULL && !um_dax_cs_same(p, vp)) {
+		/* another thread's pager, made before the newest record: start over (the first look replaces it), or no view */
+		lck_mtx_unlock(&um_dax_reg_lock);
+		um_dax_pager_deallocate((memory_object_t)n);
+		if (++tries < UM_DAX_RACE_TRIES) {
+			goto again;
+		}
+		os_atomic_inc(&um_dax_st_fallback, relaxed);
+		return NULL;
 	}
 	if (p != NULL && n->eof > os_atomic_load(&p->eof, relaxed)) {
 		/*

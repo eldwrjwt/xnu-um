@@ -1385,21 +1385,31 @@ um_kb_thread_allowed_for_handoff(thread_t thread)
 static TUNABLE(bool, um_ip_lazy, "um_ip_lazy", true);           /* 0: every kernel unmap at once, in all processes */
 static TUNABLE(bool, um_ip_prewait, "um_ip_prewait", true);     /* 0: the wait stays under the pmap lock */
 
-/* boot-arg um_inproc=1: the in-process mode, if the host has it (XNU_UM_INPROC=1). Before any program runs */
+/* The heap file asks this long before um_ip_enable does, so nothing here may depend on what is set up in between */
+const char *
+um_ip_refusal(void)
+{
+	const struct um_slot_ops_b1 *ops = um_slot_ops;
+	uint32_t want = 0, pvlock = 0;
+	char user[4] = "";
+
+	(void)PE_parse_boot_argn("um_inproc", &want, sizeof(want));
+	(void)PE_parse_boot_argn("um_pvlock", &pvlock, sizeof(pvlock));
+	(void)PE_parse_boot_arg_str("um_kb_user", user, sizeof(user));
+	return want == 0 ? "it needs um_inproc=1" :
+	       um_shape_b < UM_SHAPE_B1 || ops == NULL ? "it needs um_shape_b=2 and a host with XNU_UM_SHAPE_B=1" :
+	       user[0] == '\0' ? "it needs um_kb_user" :
+	       pvlock != 0 ? "not together with um_pvlock=1 (lost lock wakes)" :
+	       !UM_SLOT_OPS_HAS(ops, kb_thread_create) || !UM_SLOT_OPS_HAS(ops, kb_futex_wait) || !UM_SLOT_OPS_HAS(ops, kb_futex_wake) ||
+	       !UM_SLOT_OPS_HAS(ops, ip_as_create) || !UM_SLOT_OPS_HAS(ops, kb_thread_create_as) ? "the host has no XNU_UM_INPROC=1" : NULL;
+}
+
+/* boot-arg um_inproc=1: the in-process mode, if the host has it (XNU_UM_INPROC=1). Before any program runs. A refusal is
+   printed by um_slot_cpus_registered, which runs in every boot */
 static void
 um_ip_enable(uint32_t *mask, const struct um_slot_ops_b1 *ops)
 {
-	uint32_t want = 0, pvlock = 0;
-
-	if (!PE_parse_boot_argn("um_inproc", &want, sizeof(want)) || want == 0) {
-		return;
-	}
-	(void)PE_parse_boot_argn("um_pvlock", &pvlock, sizeof(pvlock));
-	const char *no = !um_kb_user_on ? "it needs um_kb_user" :
-	    pvlock != 0 ? "not together with um_pvlock=1 (lost lock wakes)" :
-	    !UM_SLOT_OPS_HAS(ops, ip_as_create) || !UM_SLOT_OPS_HAS(ops, kb_thread_create_as) ? "the host has no XNU_UM_INPROC=1" : NULL;
-	if (no != NULL) {
-		printf("xnu-um: inproc off: %s\n", no);
+	if (um_ip_refusal() != NULL) {
 		return;
 	}
 #if defined(__x86_64__)

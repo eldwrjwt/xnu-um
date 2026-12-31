@@ -4,7 +4,7 @@
 
 Two ways:
 
-- **By the kernel.** With the kernel's switch for it (default off; not in this repository yet), exec of an arm64 program loads a64run into the process of that program: identity, rights and signing flags are the program's own. The kernel hands over a page with
+- **By the kernel.** With the kernel's switch for it (`um_a64exec`, default off), exec of an arm64 program loads a64run into the process of that program: identity, rights and signing flags are the program's own. The kernel hands over a page with
   facts (signing, sandbox, machine, region for code). a64run then takes no options at all; all words belong to the program. If a fact is missing or unclear, it stops with a message. There is no second way.
 - **By hand**, `a64run [options] program ...`, for tests. Then a64run is the process. It refuses what the kernel can not judge for it: set-id programs, entitlements, launch constraints, sandboxed callers, files marked as downloaded.
 

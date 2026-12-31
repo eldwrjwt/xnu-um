@@ -38,6 +38,10 @@ Pass boot switches as extra arguments: `tools/run-macos.sh um_ufault_log=20`.
 | `um_cs_log=1` | log decisions of the code signing checks |
 | `um_pslog=N` | list all processes every N seconds |
 | `um_hangdump=N` | list all threads after N idle seconds |
+| `um_pslog_cpu=1` | with `um_pslog`: also the CPU time of each process |
+| `um_pslog_who=NAME,NAME` | with `um_pslog`: also each thread of these programs with its kernel stack. The lines hold kernel addresses. |
+| `um_nofilelog=1` | log files that a program asked for and that do not exist |
+| `um_iokitlog=1` | log each new IOKit open, selector call and failed search with its answer |
 | `um_fwatch=NAME` | count the page faults of this program by kind |
 
 The usual tools of macOS work as well: `log show`, `sample`, crash reports in `/Library/Logs/DiagnosticReports`.

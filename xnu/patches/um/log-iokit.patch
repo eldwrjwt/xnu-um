@@ -1,0 +1,192 @@
+xnu-um: IOKit requests and their answers (um_iokitlog).
+
+One line for each new open, selector call and failed search. Changes no answer. Off by default; with the switch off
+nothing changes.
+XNU_UM on x86_64 only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -72,6 +72,126 @@
+ #include "IOServicePrivate.h"
+ #include "IOKitKernelInternal.h"
+ 
++#if XNU_UM && defined(__x86_64__) && (DEVELOPMENT || DEBUG)
++/*
++ * xnu-um: boot-arg um_iokitlog, default 0. 1: the first time a program opens a service class with a type, calls a selector of a
++ * user client class, or looks for a service that is not there, one line says so; again when the same request gets another answer.
++ * "none" means that nothing fits the whole request: the class may be there and another key of the request may not fit.
++ * Names, numbers and return codes only. It changes no answer. Not seen: fast traps (iokit_user_client_trap), notifications for
++ * services that may come later, and requests that end before the service or the driver is asked, except the MAC refusal of an open.
++ */
++#include <kern/locks.h>
++#include <kern/startup.h>
++
++static TUNABLE(bool, um_iokitlog, "um_iokitlog", false);
++static LCK_GRP_DECLARE(um_iokitlog_grp, "um_iokitlog");
++static LCK_SPIN_DECLARE(um_iokitlog_lock, &um_iokitlog_grp);
++
++enum { kUMIOKitOpen = 1, kUMIOKitCall, kUMIOKitNone };
++
++#define UM_IOKITLOG_MAX  2048           /* entries used at most; the table has twice as many places, so a search ends soon */
++static struct um_iokitlog_entry {
++	uint32_t kind;                  /* 0: free */
++	uint32_t number;                /* type of an open, or selector */
++	IOReturn answer;
++	char     program[33];
++	char     name[79];              /* class of the service, of the user client, or what was looked for */
++} um_iokitlog_table[2 * UM_IOKITLOG_MAX];
++static uint32_t um_iokitlog_used;
++
++static void
++um_iokitlog_seen(uint32_t kind, const char * name, uint32_t number, IOReturn answer, const char * client)
++{
++	struct um_iokitlog_entry want = {};
++	bool     fresh = false, full = false;
++	uint32_t i, n;
++
++	want.kind = kind;
++	want.number = number;
++	want.answer = answer;
++	proc_selfname(want.program, sizeof(want.program));
++	strlcpy(want.name, name, sizeof(want.name));
++	/* both names can come from user space */
++	for (char * c = want.program; *c; c++) {
++		if (*c < ' ' || *c > '~') {
++			*c = '?';
++		}
++	}
++	for (char * c = want.name; *c; c++) {
++		if (*c < ' ' || *c > '~') {
++			*c = '?';
++		}
++	}
++	/* want is zero filled and has no padding, so its bytes are the key */
++	static_assert(sizeof(want) == 3 * 4 + 33 + 79);
++	i = os_hash_jenkins(&want, sizeof(want), 0) % (2 * UM_IOKITLOG_MAX);
++
++	lck_spin_lock(&um_iokitlog_lock);
++	for (n = 0; um_iokitlog_table[i].kind != 0 && memcmp(&um_iokitlog_table[i], &want, sizeof(want)) != 0; n++) {
++		i = (i + 1) % (2 * UM_IOKITLOG_MAX);
++	}
++	if (um_iokitlog_table[i].kind == 0) {
++		if (um_iokitlog_used < UM_IOKITLOG_MAX) {
++			um_iokitlog_table[i] = want;
++			um_iokitlog_used++;
++			fresh = true;
++		} else if (um_iokitlog_used == UM_IOKITLOG_MAX) {
++			um_iokitlog_used++;
++			full = true;
++		}
++	}
++	lck_spin_unlock(&um_iokitlog_lock);
++
++	if (fresh && kind == kUMIOKitOpen) {
++		printf("xnu-um iokitlog: %s opens %s type %u: %#x%s%s\n", want.program, want.name, number, answer, client ? ", client " : "", client ? client : "");
++	} else if (fresh && kind == kUMIOKitCall) {
++		printf("xnu-um iokitlog: %s calls %s selector %u: %#x\n", want.program, want.name, number, answer);
++	} else if (fresh) {
++		printf("xnu-um iokitlog: %s looks for %s: none\n", want.program, want.name);
++	}
++	if (full) {
++		printf("xnu-um iokitlog: table full, further requests are not listed\n");
++	}
++}
++
++static void
++um_iokitlog_none(OSDictionary * dict)
++{
++	OSString * cls = OSDynamicCast(OSString, dict->getObject(gIOProviderClassKey));
++	OSString * res = OSDynamicCast(OSString, dict->getObject(gIOResourceMatchKey));
++	OSString * nam = OSDynamicCast(OSString, dict->getObject(gIONameMatchKey));
++	char       name[sizeof(um_iokitlog_table[0].name)];
++
++	snprintf(name, sizeof(name), "%s%s%s%s%s", cls ? cls->getCStringNoCopy() : "(no class)",
++	    res ? " resource " : "", res ? res->getCStringNoCopy() : "", nam ? " name " : "", nam ? nam->getCStringNoCopy() : "");
++	um_iokitlog_seen(kUMIOKitNone, name, 0, kIOReturnSuccess, NULL);
++}
++
++#define UM_IOKITLOG_OPEN(service, type, answer, client) \
++do { \
++	if (__improbable(um_iokitlog)) { \
++	        um_iokitlog_seen(kUMIOKitOpen, (service)->getMetaClass()->getClassName(), type, answer, \
++	            (client) ? (client)->getMetaClass()->getClassName() : NULL); \
++	} \
++} while (0)
++#define UM_IOKITLOG_CALL(client, selector, answer) \
++do { \
++	if (__improbable(um_iokitlog)) { \
++	        um_iokitlog_seen(kUMIOKitCall, (client)->getMetaClass()->getClassName(), selector, answer, NULL); \
++	} \
++} while (0)
++#define UM_IOKITLOG_NONE(found, dict) \
++do { \
++	if (__improbable(um_iokitlog) && !(found)) { \
++	        um_iokitlog_none(dict); \
++	} \
++} while (0)
++#else
++#define UM_IOKITLOG_OPEN(service, type, answer, client)
++#define UM_IOKITLOG_CALL(client, selector, answer)
++#define UM_IOKITLOG_NONE(found, dict)
++#endif
++
+ #define SCALAR64(x) ((io_user_scalar_t)((unsigned int)x))
+ #define SCALAR32(x) ((uint32_t )x)
+ #define ARG32(x)    ((void *)(uintptr_t)SCALAR32(x))
+@@ -2749,6 +2869,7 @@
+ 	if ((dict = OSDynamicCast( OSDictionary, obj))) {
+ 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
+ 		*existing = IOUserIterator::withIterator(IOService::getMatchingServices( dict ));
++		UM_IOKITLOG_NONE(*existing, dict);
+ 		kr = kIOReturnSuccess;
+ 	} else {
+ 		kr = kIOReturnBadArgument;
+@@ -2832,6 +2953,7 @@
+ 	if ((dict = OSDynamicCast( OSDictionary, obj))) {
+ 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
+ 		*service = IOService::copyMatchingService( dict );
++		UM_IOKITLOG_NONE(*service, dict);
+ 		kr = *service ? kIOReturnSuccess : kIOReturnNotFound;
+ 	} else {
+ 		kr = kIOReturnBadArgument;
+@@ -4402,6 +4524,7 @@
+ 
+ #if CONFIG_MACF
+ 	if (mac_iokit_check_open_service(kauth_cred_get(), service, connect_type) != 0) {
++		UM_IOKITLOG_OPEN(service, connect_type, kIOReturnNotPermitted, (IOUserClient *) NULL);
+ 		return kIOReturnNotPermitted;
+ 	}
+ #endif
+@@ -4602,6 +4725,7 @@
+ 		}
+ 	}while (false);
+ 
++	UM_IOKITLOG_OPEN(service, connect_type, res, res == kIOReturnSuccess ? client : NULL);
+ 	*connection = client;
+ 	*result = res;
+ 
+@@ -5096,6 +5220,7 @@
+ 		ret = client->callExternalMethod(selector, &args);
+ 	}
+ 
++	UM_IOKITLOG_CALL(client, selector, ret);
+ 	*scalar_outputCnt = args.scalarOutputCount;
+ 	*inband_outputCnt = args.structureOutputSize;
+ 
+@@ -5217,6 +5342,7 @@
+ 		ret = client->callExternalMethod( selector, &args );
+ 	}
+ 
++	UM_IOKITLOG_CALL(client, selector, ret);
+ 	*scalar_outputCnt = args.scalarOutputCount;
+ 	*inband_outputCnt = args.structureOutputSize;
+ 	*ool_output_size  = args.structureOutputDescriptorSize;
+@@ -5331,6 +5457,7 @@
+ 		ret = client->callExternalMethod( selector, &args );
+ 	}
+ 
++	UM_IOKITLOG_CALL(client, selector, ret);
+ 	*scalar_outputCnt = args.scalarOutputCount;
+ 	*inband_outputCnt = args.structureOutputSize;
+ 	*ool_output_size  = args.structureOutputDescriptorSize;

@@ -716,6 +716,16 @@ SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_cs_reset_csclear, CTLFLAG_RD | CTLFLAG_LO
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_cs_reset_dax, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_cs_reset[4], "of the resets above, DAX window pages");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, srp_fill_pages, CTLFLAG_RD | CTLFLAG_LOCKED, &um_srp_fill_pages, "slide-window pages made with their cs bits in one lock hold (k122s)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, srp_fill_raced, CTLFLAG_RD | CTLFLAG_LOCKED, &um_srp_fill_raced, "slide-window fills that found the page already entered");
+extern uint64_t um_cs16k_blocks, um_cs16k_bad, um_cs16k_refused, um_cs16k_single, um_cs_blob_ealready;  /* ubc_subr.c */
+extern uint64_t um_cs16k_sidt_skipped;          /* um_dax.c */
+extern uint64_t um_cs_free_gen;                 /* ubc_subr.c */
+SYSCTL_QUAD(_machdep_um, OID_AUTO, cs_free_gen, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs_free_gen, "times a file's signature records were freed (um_cs16k=1)");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, cs16k_sidt_skipped, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs16k_sidt_skipped, "pages of 16 KiB signature records that match the SIDT pattern and are not rewritten");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, cs16k_blocks, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs16k_blocks, "16 KiB signature blocks hashed (um_cs16k=1), once for each page filled");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, cs16k_bad, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs16k_bad, "of those, the hash differs");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, cs16k_refused, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs16k_refused, "pages refused: their 16 KiB block is not wholly in the file window");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, cs16k_single, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs16k_single, "pages of 16 KiB blocks refused because the caller has a single page");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, cs_blob_ealready, CTLFLAG_RD | CTLFLAG_LOCKED, &um_cs_blob_ealready, "signature records refused because of another record of the same file (EALREADY)");
 extern uint64_t um_lkmix_mixed;                 /* um_intr.c (k122u) */
 extern uint64_t um_q_mapdrop;                   /* um_pmap.c (k122u) */
 SYSCTL_QUAD(_machdep_um, OID_AUTO, q_mapdrop, CTLFLAG_RD | CTLFLAG_LOCKED, &um_q_mapdrop, "unsent host maps dropped because an unmap of the same range followed");

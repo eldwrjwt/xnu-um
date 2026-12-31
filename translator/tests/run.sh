@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
 # run.sh PART BUILD OUT [x]: one test on BUILD (build.sh's OUT) -> OUT/PART and OUT/PART.log. rc 0 only if the test's own last word is PASS.
-# Basic, on BUILD/linux: dyn jit reg exec maps pq moves push fp unit.
+# Basic, on BUILD/linux: dyn jit reg exec maps pq moves push fp unit; nosave only when BUILD/linux was built with SAVED=0.
 # Saved translations, on BUILD/help: map unmap own exechint later big lazy grow help byexec pages; sums drop fmt refuse load leave mem, these seven also with x: files are mapped, -X (then PARTx).
 # From the environment: CPUS (4,12; own wants four), EXT and DRUN as for ../build.sh; NOFILES: programs of byexec's list, or marks of refuse's, that are to stay without files (none);
 # OLD: a folder with an older a64run, for leave (times) and byexec (its files must not be used), left out unless given; REF: a folder with an a64run to compare with, needed by pages.
@@ -18,6 +18,7 @@ saved() { IN=/t/$P-in.sh PASS=$1 D=$B/help V+=(-v "$S/${2:-t}":/t:ro -v "$S/t2":
 case $P in
 dyn) basic DYNTEST; V+=(-v "$M/ref":/ref:ro -v "$H/src":/src:ro) ;;
 jit) basic JITTEST ;;
+nosave) basic NOSAVETEST ;;
 reg) basic REGTEST ;;
 exec) basic EXECTEST; V+=(-v "$H/src":/src:ro) ;;
 maps) basic MAPTEST ;;

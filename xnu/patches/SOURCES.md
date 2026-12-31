@@ -30,6 +30,15 @@ changed afterwards by `um/trustcache-mutable-runtime-pad.patch`):
 (APSL). Each patch says at its top what it does, except `vm-fault-um-cow-private*.patch`, which say it in the code.
 Overview by subject: [docs/kernel-changes.md](../../docs/kernel-changes.md).
 
+**Changed from UniXNU:** parts of `um/os27-kevent-pager.patch` (https://github.com/UniXNU/UniXNU, commit `bd69c18a676cbd106c6b0ec2ca0903cbbac884a1`),
+Copyright (c) 2026, UniXNU contributors. All rights reserved. SPDX-License-Identifier: BSD-2-Clause-Patent.
+Licence text: [um/LICENSE.UniXNU](um/LICENSE.UniXNU). The notice also stands in the code at each place. The rest of each patch is ours; the files are Apple's (APSL 2.0).
+
+| our patch | UniXNU file | its sha256 | what we changed |
+|---|---|---|---|
+| um/os27-kevent-pager.patch (kern_event.c) | patches/xnu-12377/kqueue-wl-discover-only.patch | 8c3b76f8… | only with um_os27=1; a full update also confirms an owner that does not change; with SYNC_WAIT refused |
+| um/os27-kevent-pager.patch (vm_apple_protect.c) | patches/xnu-12377/vm-apple-protect-decrypt-err.patch | 85af90ad… | only with um_os27=1 |
+
 `um/work-interval-priv-shipped-rule.patch` follows the behaviour of Apple's released kernel, which was read from its
 binary. No code was copied.
 

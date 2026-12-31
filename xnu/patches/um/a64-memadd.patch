@@ -1,0 +1,39 @@
+xnu-um: room for the translator in memory limits (um_a64_memadd).
+
+The limits launchd sets are meant for native code. um_a64_memadd=N adds N MiB to each limit of a translated program.
+Default 0: nothing changes. The right number was not measured; 64 was used.
+XNU_UM on x86_64 only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -407,6 +407,16 @@
+ /* xnu-um: arm64 programs run by the translator, machine/um/x86_64/a64/um_a64exec.c */
+ #include "um_a64exec_k.h"
+ #define UM_A64_IMG(imgp)        __improbable(um_a64exec_on != 0 && (imgp)->ip_origcputype == CPU_TYPE_ARM64)
++#if DEVELOPMENT || DEBUG
++/*
++ * boot-arg um_a64_memadd, in MB, default 0 (nothing changes), at most 1024: the translator's own memory counts into a program's footprint,
++ * but the limits launchd sets are meant for native code. Each limit such a program is given is raised by this fixed number, through XNU's
++ * own p_memlimit_increase: memstat_set_memlimits_locked adds it to every limit when it is set, once, and leaves "no limit" alone.
++ * Whoever reads the limits gets the raised ones, and the addition in memlimit_increase.
++ */
++static TUNABLE(uint32_t, um_a64_memadd, "um_a64_memadd", 0);
++#define UM_A64_MEMADD_MAX       1024
++#endif /* DEVELOPMENT || DEBUG */
+ #endif /* XNU_UM */
+ static int process_signature(proc_t, struct image_params *);
+ static void exec_prefault_data(proc_t, struct image_params *, load_result_t *);
+@@ -2336,6 +2346,12 @@
+ 	} else if (__improbable((p->p_flag & P_AFFINITY) != 0)) {
+ 		OSBitAndAtomic(~P_AFFINITY, &p->p_flag);
+ 	}
++#if DEVELOPMENT || DEBUG
++	if (__improbable(um_a64_memadd != 0)) {
++		/* before posix_spawn sets the limits; a native program gives it up, a forked child starts with 0 */
++		p->p_memlimit_increase = UM_A64_IMG(imgp) ? MIN(um_a64_memadd, UM_A64_MEMADD_MAX) << 20 : 0;
++	}
++#endif /* DEVELOPMENT || DEBUG */
+ #endif /* XNU_UM */
+ 
+ 	int cputype = cpu_type();

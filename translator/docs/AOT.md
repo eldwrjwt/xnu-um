@@ -3,7 +3,7 @@
 Translated code of files can be kept and used again by the next process. Off unless root's folder `/private/var/db/xnu-um/a64sys` exists (by hand: `-A FOLDER`). If anything is wrong with a saved file, it is not used, and the
 code is translated as always.
 
-State: this works only in the test build (`TEST=1`) and is not ready for a product, see the last section.
+State: this is only in the test build (`TEST=1`). The product build leaves it out (`src/nosave.c` instead of `src/save.c` and `src/help.c`): it looks at no folder and leaves no hints. What is missing is in the last section.
 
 ## What is saved
 
@@ -44,8 +44,8 @@ own executable mapping, so XNU checks them, and their SHA-256 is compared with t
 
 ## What a product still needs
 
-1. **The program has to link.** The keeper gives up root for user and group 451 and first asks the directory service whether that number is free. The static program has none of the functions for this (`getpwuid_r`, `getgrgid_r`, `setgroups`,
-   `setuid` and the like), so a static build without `TEST=1` stops at the link. `TEST=1` keeps root's number and does not need them.
+1. **The helper has to link** (`SAVED=1` without `TEST=1`). The keeper gives up root for user and group 451 and first asks the directory service whether that number is free. The static program has none of the functions for this (`getpwuid_r`, `getgrgid_r`, `setgroups`,
+   `setuid` and the like), so such a build stops at the link. `TEST=1` keeps root's number and does not need them.
 2. **A number that is known to be free**, without a question at run time.
 3. **Something that starts the keeper** and makes the two folders. There is no launchd file for it here.
 4. **Memory:** a volume from which files can be mapped, or a decision that copying is enough.

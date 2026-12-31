@@ -236,6 +236,26 @@
 #     UMNET_KEXT=DIR    the UMNet.kext bundle [$R/build/kexts/UMNet.kext, the shared copy that tools/kext-publish.sh
 #                       publishes; resolved once at start, so a republish during the boot does not affect it]
 #
+#   OS27=1   [0] boot macOS 27 (arm64 programs through the translator, docs/macos27.md) instead of macOS 26. For test guests.
+#            M becomes $K/macos27, with M/root, M/layer and M/ovl as above. Our own layer ($OVL_LAYER [$M/layer/xnu-um])
+#            holds usr/libexec/xnu-um/a64run and the first program usr/appleinternal/sbin/launchd.um;
+#            tools/macos-root/mklayer27.py makes it. Always K_RO=1.
+#            Refused with it: NET=1, OSK=1, AUTOLOGIN=1, SLIDE_SHARE=1, RUNROOT, K_RO=0.
+#            Boot-args: um_os27, um_cs16k, um_a64sr, um_a64exec, um_a64ent, um_a64lv (all 1), um_a64_memadd=64,
+#            launchdsuffix=um, disable_exc_resource=1 (launchd's limits are meant for native code), with GUI=1 also
+#            um_dtdisp=1. The same name among the extra arguments wins. The fast mode is chosen as for macOS 26, by its
+#            boot-args and HOSTBIN; macOS 27 was only tested with it.
+#            Other defaults: MEM 2G (GUI=1: 3G), CPUS 2, TMO 600, XNU_UM_SYSRW 0, no warm and no lean layer. The boot is
+#            refused when bootslot.sh's estimate XNU_UM_JOB_MB is below the container's cap: MEM + 1024, GUI=1: MEM + 5120.
+#     OS27_LAYERS="a b"  layers between ours and the root, top first: names in $M/layer or paths under $K
+#                        [data27 sec27 lang27 desk27 cx27e cx27d cx27 full27]; empty = none.
+#                        Give mklayer27.py --layers the same list
+#     KC_ROOT=DIR        the root whose kernel collections give the kexts [$K/macos26/root]: macOS 27 has none for x86_64
+#     KEXTS              [IOSurface, IOHIDFamily, IOGraphicsFamily, IOPCIFamily]. No Sandbox, AMFI or quarantine kext: the
+#                        kernel's stand-ins answer, so no sandbox is in force. KC=0 loads no kext at all
+#     KEXT_BUNDLES       with GUI=1 [UMPCIBridge UMDisplay UMIOMFB ReimsGraphics from $GUI_KEXT_DIR, in this order]
+#     LEAN_LIST          [tools/macos-root/os27-disabled.plist] services left out through launchd's own disabled list
+#
 # Scripted mode: CMD='sw_vers; uname -a; ls -la /'   runs the commands once as root from the launchd job
 #            org.xnu-um.cmd (tools/macos-root/mkcmd.py; plist in private/var/db/ManagedConfigurationFiles/
 #            BackgroundTaskServices/LaunchDaemons, which launchd bootstraps at boot, + Library/xnu-um/cmd.sh, output
@@ -309,10 +329,12 @@
 #   XNU_UM_DUMP_ON_TERM=1         dump guest state when `timeout` terminates the run.
 #   --cap-add SYS_PTRACE --security-opt seccomp=unconfined   the SKAS userspace engine uses ptrace.
 set -euo pipefail
+case "${1:-}" in -h|--help) sed -n '4,/^set -euo pipefail$/{/^#/{s/^# \{0,1\}//;p}}' "$0"; exit 0;; esac
 {   # the whole script is parsed before it runs: editing it while a boot is in progress cannot break that boot
 PREP_T0=$EPOCHREALTIME                              # prep time (printed before the guest container starts)
 R=$(cd "$(dirname "$0")/.." && pwd -P)              # -P: the masks and binds below compare resolved paths
 K=$(dirname "$R")                                   # mounted as /k; $R and $M both live under it
+[ "${OS27:-0}" = 1 ] && M=${M:-$K/macos27}
 M=${M:-$K/macos26}
 # RUN/OVL (overlay, the default) or an explicit RUNROOT (classic root directory)
 if [ -n "${RUNROOT:-}" ]; then
@@ -331,9 +353,54 @@ SHELL_BIN=${SHELL_BIN:-/bin/zsh}
 [ -n "$USERCMD" ] && [ "$ISHELL" = 1 ] && { echo "run-macos: set CMD or SHELL=1, not both"; exit 1; }
 # GUI=1: the display stack. Named GUI, not DISPLAY: X11 exports DISPLAY in many shells
 [ "${DISPLAY:-}" = 1 ] && GUI=1   # DISPLAY=1 = GUI=1; X11's DISPLAY (":0", "host:0.0") never equals "1"
+# OS27=1 (header): checks and defaults of macOS 27. With OS27=0 nothing here is used
+OS27=${OS27:-0}; OS27BA=; OS27LOW=; OS27KC=
+case "$OS27" in
+0) ;;
+1)	for v in NET OSK AUTOLOGIN SLIDE_SHARE; do
+		[ "${!v:-0}" = 0 ] || { echo "run-macos: OS27=1: not possible with $v=${!v}"; exit 1; }
+	done
+	[ -z "$RUNROOT" ] || { echo "run-macos: OS27=1 needs RUN/OVL, not RUNROOT"; exit 1; }
+	[ "${K_RO:-1}" = 1 ] || { echo "run-macos: OS27=1 always runs with K_RO=1"; exit 1; }
+	K_RO=1
+	M=$(realpath -e "$M") && [ -d "$M/root" ] || { echo "run-macos: OS27=1: no macOS 27 root $M/root"; exit 1; }
+	OVL_LAYER=${OVL_LAYER:-$M/layer/xnu-um}
+	[ -d "$OVL_LAYER" ] || { echo "run-macos: OS27=1: no layer $OVL_LAYER (OVL_LAYER)"; exit 1; }
+	for b in ${OS27_LAYERS-data27 sec27 lang27 desk27 cx27e cx27d cx27 full27}; do
+		case "$b" in */*) ;; *) b=$M/layer/$b ;; esac
+		bp=$(realpath -e "$b") && [ -d "$bp" ] || { echo "run-macos: OS27_LAYERS: no folder $b"; exit 1; }
+		case "$bp" in *[:,[:space:]]*) echo "run-macos: OS27_LAYERS: $bp: no colon, comma or space"; exit 1 ;; "$K"/*) ;;
+		*) echo "run-macos: OS27_LAYERS: $bp must be under $K"; exit 1 ;; esac
+		OS27LOW="$OS27LOW:/k${bp#"$K"}"
+	done
+	KC=${KC:-1} KC_SYS=${KC_SYS:-1}
+	if [ "$KC" = 1 ] || [ -n "${KEXT_BUNDLES:-}" ] || [ "${GUI:-0}" = 1 ]; then
+		OS27KC=$(realpath -e "${KC_ROOT:-$K/macos26/root}") || { echo "run-macos: OS27=1: no KC_ROOT"; exit 1; }
+		case "$OS27KC" in "$K"/*) ;; *) echo "run-macos: KC_ROOT must be under $K"; exit 1 ;; esac
+	fi
+	KEXTS=${KEXTS:-com.apple.iokit.IOSurface com.apple.iokit.IOHIDFamily com.apple.iokit.IOGraphicsFamily com.apple.iokit.IOPCIFamily}
+	OS27BA="launchdsuffix=um um_os27=1 um_cs16k=1 um_a64sr=1 um_a64exec=1 um_a64ent=1 um_a64lv=1 um_a64_memadd=64"
+	OS27BA="$OS27BA disable_exc_resource=1"
+	if [ "${GUI:-0}" = 1 ]; then
+		if [ -z "${KEXT_BUNDLES:-}" ]; then
+			KEXT_BUNDLES=
+			for b in UMPCIBridge UMDisplay UMIOMFB ReimsGraphics; do
+				b=${GUI_KEXT_DIR:-$R/build/kexts}/$b.kext
+				[ -f "$b/Contents/Info.plist" ] || { echo "run-macos: OS27=1 GUI=1: no $b"; exit 1; }
+				KEXT_BUNDLES="$KEXT_BUNDLES $b"
+			done
+		fi
+		OS27BA="$OS27BA um_dtdisp=1"
+		MEM=${MEM:-3G} GUI_DK=${GUI_DK-}
+	fi
+	CPUS=${CPUS:-2} XNU_UM_SYSRW=${XNU_UM_SYSRW:-0} OVL_WARM=0 LEAN_LAYER=0
+	LEAN_LIST=${LEAN_LIST:-$R/tools/macos-root/os27-disabled.plist}
+	[ "$ISHELL" = 1 ] || TMO=${TMO:-600} ;;
+*) echo "run-macos: OS27 must be 0 or 1"; exit 1 ;;
+esac
 GPUO=
 case "${GPU_PAIR:-off}" in off) ;; *) echo "run-macos: GPU_PAIR is gone, ignored: GPU_PAIR=$GPU_PAIR" >&2 ;; esac
-if [ "${GUI:-0}" = 1 ]; then
+if [ "${GUI:-0}" = 1 ] && [ "$OS27" = 0 ]; then
 	KC_SYS=${KC_SYS:-1}
 	KEXTS_ADD="${KEXTS_ADD:+$KEXTS_ADD }com.apple.iokit.IOGraphicsFamily com.apple.iokit.IOSurface com.apple.AppleGraphicsDeviceControl com.apple.AppleGPUWrangler"
 	# every published UM*.kext (tools/kext-publish.sh): the three the display stack needs first, then the rest
@@ -540,6 +607,23 @@ if [ -n "${OVL:-}" ]; then
 			fi
 			LOWERS="/k${ALD#"$K"}:$LOWERS"
 		fi
+	fi
+	# OS27=1: ours, then OS27_LAYERS, then the root. An existing upper keeps the stack it was made on
+	if [ "$OS27" = 1 ] && [ -n "$OLDL" ]; then
+		for d in ${OLDL//:/ }; do
+			[ -d "$K${d#/k}" ] || { echo "run-macos: $OD was made over $OLDL; $K${d#/k} is gone: use OVL_FRESH=1"; exit 1; }
+		done
+		echo "run-macos: $OD keeps the layers it was made on ($OLDL); OVL_FRESH=1 for the current ones" >&2
+		LOWERS=$OLDL; LAYERD=${OLDL%%:*}; LAYERD=$K${LAYERD#/k}
+	elif [ "$OS27" = 1 ]; then
+		[ ! -d "$OD/upper" ] || [ -z "$(ls -A "$OD/upper")" ] ||
+			{ echo "run-macos: $OD does not say which layers it was made on: use OVL_FRESH=1"; exit 1; }
+		LOWERS="/k${LAYERD#"$K"}$OS27LOW:/k${M#"$K"}/root"
+	fi
+	if [ "$OS27" = 1 ]; then
+		for f in usr/libexec/xnu-um/a64run usr/appleinternal/sbin/launchd.um; do
+			[ -f "$LAYERD/$f" ] || { echo "run-macos: OS27=1: layer $LAYERD has no $f"; exit 1; }
+		done
 	fi
 	if [ -d "$OD/upper" ] && [ -n "$(ls -A "$OD/upper")" ]; then
 		[ -n "$OLDL" ] || OLDL="/k${LAYERD#"$K"}:/k${M#"$K"}/root"
@@ -799,15 +883,16 @@ if [ -z "${KC:-}" ]; then
 	[ -f "$M/root/$KCD/BootKernelExtensions.kc" ] || { KC=0; echo "run-macos: no $M/root/$KCD/BootKernelExtensions.kc: KC=0" >&2; }
 fi
 case "${XNU_UM_NAT_MB:-0}" in *[!0-9]*) echo "run-macos: XNU_UM_NAT_MB: give a number of MiB"; exit 1 ;; esac
+KCM=$M/root; [ "$OS27" = 0 ] || KCM=$OS27KC     # the root whose kernel collections are used
 BOOTID=; KPSEEN=" "
 if [ "$KC" = 1 ] || [ -n "${KEXT_BUNDLES:-}" ]; then
-	[ -f "$M/root/$KCD/BootKernelExtensions.kc" ] || { echo "run-macos: KC=1/KEXT_BUNDLES: no $M/root/$KCD/BootKernelExtensions.kc"; exit 1; }
+	[ -f "$KCM/$KCD/BootKernelExtensions.kc" ] || { echo "run-macos: KC=1/KEXT_BUNDLES: no $KCM/$KCD/BootKernelExtensions.kc"; exit 1; }
 	case "$M" in "$K"/*) ;; *) echo "run-macos: M must be under $K for the KC boot"; exit 1 ;; esac
-	KCR=/k${M#"$K"}/root/$KCD
+	KCR=/k${KCM#"$K"}/$KCD
 	KCO="--kc-boot $KCR/BootKernelExtensions.kc"
 	# the System KC is a source too unless KC_SYS=0: com.apple.driver.driverkit.serial (default KEXTS) is only there.
 	# Read-only and mapped from the pristine export, so its pages are the host's shared page cache
-	[ "${KC_SYS:-}" != 0 ] && [ -f "$M/root/$KCD/SystemKernelExtensions.kc" ] && KCO="$KCO --kc $KCR/SystemKernelExtensions.kc"
+	[ "${KC_SYS:-}" != 0 ] && [ -f "$KCM/$KCD/SystemKernelExtensions.kc" ] && KCO="$KCO --kc $KCR/SystemKernelExtensions.kc"
 	KBSEEN=" "
 	for b in ${KEXT_BUNDLES:-}; do     # our own kexts (host/README.md "The loader"); families come from the KCs
 		bp=$(realpath -e "$b" 2>/dev/null) && [ -d "$bp" ] || { echo "run-macos: KEXT_BUNDLES: $b: not a .kext directory"; exit 1; }
@@ -956,6 +1041,7 @@ if [ "$SKASRUN" = ring ]; then
 	fi
 	if [ ${#SRWE[@]} -gt 0 ]; then case " $* " in *" um_sysrw="*) ;; *) BA="$BA um_sysrw=1" ;; esac; fi
 fi
+for a in $OS27BA; do case " $* " in *" ${a%%=*}="*) ;; *) BA="$BA $a" ;; esac; done     # OS27=1; an explicit one wins
 BA="$BA $*"
 # um_pvlock=1 is refused with um_inproc / um_shape_b (lock_park's futexes are process-private, so wakes between guest
 # processes would be lost). The last value given counts.
@@ -1074,7 +1160,13 @@ HOVMB=1024
 [ "${GUI:-0}" = 1 ] && [ "${AUTOLOGIN:-0}" = 1 ] && HOVMB=2048
 # CPUS >= 3 (the GUI default): the desktop can peak above 3 GiB at MEM=1G: MEM + 2560
 [ "$HOVMB" = 2048 ] && [ "$CPUS" -ge 3 ] 2>/dev/null && HOVMB=2560
+# OS27=1 GUI=1: the graphics program and the translated programs' own memory (3G guest: 3.8 GiB without file cache)
+[ "$OS27" = 1 ] && [ "${GUI:-0}" = 1 ] && HOVMB=5120
 CAPMB=$(( MEMMB + HOVMB ))
+if [ "$OS27" = 1 ] && [ "${XNU_UM_JOB_MB:-0}" -lt "$CAPMB" ]; then
+	echo "run-macos: OS27=1: this boot may use $CAPMB MiB; start it as XNU_UM_JOB_MB=$CAPMB tools/bootslot.sh ..." >&2
+	exit 1
+fi
 if [ "$HOVMB" -gt 1024 ] && [ -n "${XNU_UM_JOB_MB:-}" ] && [ "$XNU_UM_JOB_MB" -lt "$CAPMB" ]; then
 	echo "run-macos: GUI=1 AUTOLOGIN=1: container cap $CAPMB MiB is above bootslot's estimate $XNU_UM_JOB_MB MiB;" \
 	    "start such boots as XNU_UM_JOB_MB=$CAPMB tools/bootslot.sh ..." >&2

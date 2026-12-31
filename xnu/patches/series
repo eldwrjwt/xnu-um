@@ -59,6 +59,17 @@ um/vm-fault-wired-dax.patch
 um/vm-fault-unwire-dax.patch
 um/vm-user-chunks-zero-guard.patch
 um/vm-fault-inproc-own-touch.patch
+um/cs-16k-hash.patch
+um/a64-shared-region.patch
+um/a64-exec.patch
+um/a64-16k-addresses.patch
+um/a64-exec-static.patch
+um/os27-syscalls.patch
+um/os27-spawn-lockdown.patch
+um/os27-kevent-pager.patch
+um/a64-memadd.patch
+um/log-missing-files.patch
+um/log-iokit.patch
 um/vm-um-native-nocow.patch
 um/vm-um-native-upl.patch
 um/vm-um-shm.patch
