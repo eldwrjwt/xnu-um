@@ -104,10 +104,10 @@
  
 +using Callback = std::function<FakeCall(u64)>;
 +
-+// x86Sim: the registered code ranges, read by the signal handler without a lock. The handler used to hold a mutex
-+// around the lookup and the engine callback: a thread that faulted while it held the engine's lock (a guarded read of
-+// guest code during translation) then waited for a thread in the handler that waited for the engine's lock, and a
-+// forked child inherited the mutex locked when another thread was in the handler at the fork.
++// x86Sim: the registered code ranges, read by the signal handler without a lock. The handler must not take one: a
++// thread may fault while it holds the engine's lock (a guarded read of guest code during translation), and would then
++// wait for a thread in the handler that waits for the engine's lock; and a child that is forked while another thread is
++// in the handler would find that lock taken for ever.
 +// Writers (AddCodeBlock, RemoveCodeBlock) take writer_mutex, which the handler never takes. A slot is published by its
 +// sequence number: odd while it changes. The callback is written before the range and is freed only when no handler can
 +// still hold it (handlers_in, checked after the range is gone); until then it waits in retired.
@@ -252,7 +252,7 @@
 +    FreeRetired();
  }
  
-+// Unlike the old list mutex, this does not wait for a callback that is running in another thread's handler: an engine
++// This does not wait for a callback that is running in another thread's handler: an engine
 +// must not be destroyed while another thread can still fault in its code. (a64run keeps one engine for the process.)
  void SigHandler::RemoveCodeBlock(u64 host_pc) {
 -    std::lock_guard<std::mutex> guard(code_block_infos_mutex);
@@ -3228,8 +3228,8 @@
 +        // entry first, then the thread's if it is for this PC (Unpatch). So the thread says first which PC it is about to
 +        // enter (its complement, which no branch goes to), then looks here, and it stays only if nobody took it out since.
 +        // No guest code runs on this thread between the mark and the store, nor between a probe's compare and its jump: an
-+        // embedder takes signals, suspensions and debugger stops when Run() returns (libarm64jit signals.cpp, ikernel's
-+        // idroid_signal_entry), and a guest fault handler runs nested only from a guest access, which neither makes.
++        // embedder takes signals, suspensions and debugger stops when Run() returns, and a guest fault handler
++        // runs nested only from a guest access, which neither makes.
 +        Xbyak::Label shared_miss, other_fpcr, found;
 +        code.mov(r8, rbx);
 +        code.not_(r8);
@@ -3600,7 +3600,7 @@
      ctx.has_host_call = true;
      ctx.reg_alloc.HostCall(nullptr, {}, args[0]);
      code.lea(code.ABI_PARAM1, code.ptr[code.r15 - A64JitState::kR15Bias]);  // x86Sim Perf 20: the JitState
-+    code.stmxcsr(code.dword[code.r15 + JSO(guest_MXCSR)]);  // a64run B5: SetFpcr keeps the exception flags it finds there
++    code.stmxcsr(code.dword[code.r15 + JSO(guest_MXCSR)]);  // a64run: SetFpcr keeps the exception flags it finds there
      code.CallFunction(SetFPCRImpl);
      code.ldmxcsr(code.dword[code.r15 + JSO(guest_MXCSR)]);
  }
@@ -4672,14 +4672,14 @@
 -    FallbackMap exclusive_write_fallbacks;
 +    // What calls the callback of an access that faulted, for each kind of access: ordered or not, its bits (kInXmm added), and the
 +    // registers of its address and value. Each has a place, which its key tells, and is made there when it is needed first
-+    // (MakeFallback): there are thousands, a process uses a few, and all of them took 4 MB of memory and most of its start.
++    // (MakeFallback): there are thousands and a process uses a few, so making them all would cost it memory and a slow start.
 +    class FallbackMap {
 +    public:
 +        enum class Kind : u8 { Read, Write, ExclusiveWrite };
 +        using Key = std::tuple<bool, size_t, int, int>;
 +        using Function = void (*)();
-+        // each has room for so many: the largest is 359 bytes (perf, p39fbsize: all 7000 keys, AVX, no pinned registers;
-+        // pinned registers and SSE forms are shorter). MakeFallback's ASSERT stops a process if one does not fit.
++        // each has room for so many: the longest, with AVX and without pinned registers, fits (those with pinned
++        // registers and the SSE forms are shorter). MakeFallback's ASSERT stops a process if one does not fit.
 +        static constexpr size_t kBytes = 384;
 +        static constexpr std::array<size_t, 7> kBits{8, 16, 32, 33, 64, 65, 128};
 +        static constexpr size_t kPerKind = 2 * kBits.size() * 256;
@@ -4719,9 +4719,9 @@
 +    const u8* fallbacks_begin = nullptr;
 +    std::bitset<3 * FallbackMap::kPerKind> fallbacks_made;
      void GenFastmemFallbacks();
-+    // perf d2: inline LSE atomics with check_halt_on_memory_access. A faulting lock op is a fastmem site whose callback
++    // Inline LSE atomics with check_halt_on_memory_access. A faulting lock op is a fastmem site whose callback
 +    // is atomic_fault_return (a bare ret) and whose resume point is the block's own stub, which puts the operands in
-+    // A64JitState::atomic_arg and calls the thunk for the result register (C++ fallback, as before, then the abort check).
++    // A64JitState::atomic_arg and calls the thunk for the result register (the C++ fallback, then the abort check).
 +    const void* atomic_fault_return = nullptr;
 +    std::array<const void*, 16> atomic_rmw_fallbacks{};  // by result register; AtomicRMWFallback
 +    std::array<const void*, 4> atomic_cas_fallbacks{};   // by log2 size; AtomicCASFallback, result in rax
@@ -4877,7 +4877,7 @@
  using namespace Xbyak::util;
  
 +namespace {
-+// perf d2: defined with the LSE atomics below; GenFastmemFallbacks makes their thunks
++// Defined with the LSE atomics below; GenFastmemFallbacks makes their thunks
 +u64 AtomicRMWFallback(A64::UserCallbacks* cb, u64 vaddr, u64 operand, u64 imm);
 +template<size_t log2>
 +u64 AtomicCASFallback(A64::UserCallbacks* cb, u64 vaddr, u64 expected, u64 desired);
@@ -5310,7 +5310,7 @@
 -        // The guest registers that are pinned are stored for the callback and loaded after it, which may have changed them
 +    }
 +
-+    // perf d2: fallbacks of the inline LSE atomics (see EmitA64AtomicRMW). The stub that calls one has stored the
++    // Fallbacks of the inline LSE atomics (see EmitA64AtomicRMW). The stub that calls one has stored the
 +    // operands in atomic_arg; all registers but the result are kept. The frame is EmitFallback's: the guest registers
 +    // that are pinned are stored for the callback and loaded after it.
 +    code.align();
@@ -5734,7 +5734,7 @@
          EmitCheckMemoryAbort(ctx, inst);
          return;
      }
-+    // perf d2: with check_halt_on_memory_access each lock op that may fault is a fastmem site; the fallback gets the
++    // With check_halt_on_memory_access each lock op that may fault is a fastmem site; the fallback gets the
 +    // guest's address and operand unchanged (so the inline code works on copies), as the call above did.
 +    const bool sites = conf.check_halt_on_memory_access;
 +    std::vector<u64> site;
@@ -5822,7 +5822,7 @@
 +    return exception_handler.SupportsFastmem() && atomic_fault_return && !conf.page_table;
 +}
 +
-+// perf d2: sites are the lock ops of one atomic (and its first load). A fault there goes, through the fastmem table,
++// Sites are the lock ops of one atomic (and its first load). A fault there goes, through the fastmem table,
 +// to atomic_fault_return, which returns into this block's stub: it stores the guest operands to atomic_arg, calls the
 +// thunk (all registers but the result kept, the C++ fallback as without inline atomics) and checks for an abort with
 +// the instruction's own pc, as EmitCheckMemoryAbort after a call. The stub returns to the code after the atomic.
@@ -5872,7 +5872,7 @@
          EmitCheckMemoryAbort(ctx, inst);
          return;
      }
-+    const bool sites = conf.check_halt_on_memory_access;  // perf d2, as in EmitA64AtomicRMW
++    const bool sites = conf.check_halt_on_memory_access;  // as in EmitA64AtomicRMW
  
      ctx.reg_alloc.UseScratch(args[2], HostLoc::RAX);
      const Xbyak::Reg64 desired = ctx.reg_alloc.UseGpr(args[3]);
@@ -5902,7 +5902,7 @@
 +    if (!conf.fastmem_pointer || conf.check_halt_on_memory_access) {
          constexpr u32 stack_space = 32 + ABI_SHADOW_SPACE;
 -        const auto vaddr = ctx.reg_alloc.UseGpr(args[1]);
-+        // perf: vaddr in ABI_PARAM2 itself. A register taken here is free again after EndOfAllocScope, and HostCall moves
++        // vaddr in ABI_PARAM2 itself. A register taken here is free again after EndOfAllocScope, and HostCall moves
 +        // the live values of the caller-saved registers into free callee-saved ones: a vaddr in rbx/rbp/r12-r14 could be
 +        // overwritten before the call. HostCall never moves a value into a caller-saved register, and an XMM value only
 +        // to the stack, so expected, desired and result stay where they are.
@@ -6535,7 +6535,7 @@
 +        Optimization::PolyfillPass(ir_block, polyfill_options);
 +        Optimization::A64CallbackConfigPass(ir_block, conf);
 +        Optimization::NamingPass(ir_block);
-+        // perf d1: also with check_halt_on_memory_access. The pass keeps every write before a load, store, atomic or
++        // Also with check_halt_on_memory_access. The pass keeps every write before a load, store, atomic or
 +        // side exit (x86Sim's rule for guest fault handlers), so a refused access still leaves the exact registers and
 +        // flags of the instruction before it in the JIT state; reads are answered from the value already known.
 +        const unsigned off = conf.plain_of ? conf.plain_of(A64::LocationDescriptor{ir_block.Location()}.PC(), false) : 0;
@@ -6555,7 +6555,7 @@
 +        }
 +        Optimization::IdentityRemovalPass(ir_block);
 +#ifndef NDEBUG
-+        // x86Sim: a debug check (types, use counts; a std::map per block): ~3% of translating in release
++        // x86Sim: a check for debug builds (types, use counts); it needs a std::map per block, which is slow
 +        Optimization::VerificationPass(ir_block);
 +#endif
 +    }
@@ -6568,7 +6568,7 @@
      size_t run_depth = 0;
  
 -    // x86Sim Perf 1: a small direct-mapped cache in front of FastDispatchProbe, one per Jit (= per guest thread, so
-+    // x86Sim Perf 1: a small direct-mapped cache in front of the block map, one per Jit (= per guest thread, so
++    // x86Sim: a small direct-mapped cache in front of the block map, one per Jit (= per guest thread, so
      // no locking). GetBlock runs on every re-entry from the run loop (each native call returns through it) and on the
 -    // emitted dispatcher's misses; the shared FastDispatch table is megabytes of hashed slots, so ~half of the probe's
 +    // emitted dispatcher's misses; the shared one can be megabytes of hashed slots, so ~half of the probe's
@@ -6739,7 +6739,7 @@
  
 -    // x86Sim Perf 20: r15 points kR15Bias bytes into the state, so reg[0..30] and sp ([-128, +120]) are disp8 operands
 -    // (x16-x30 and sp took a 4-byte displacement each); every r15-relative offset is JSO(field).
-+    // x86Sim Perf 20: r15 points kR15Bias bytes into the state, so pc and reg[0..30] ([-128, +120]) are disp8 operands
++    // x86Sim: r15 points kR15Bias bytes into the state, so pc and reg[0..30] ([-128, +120]) are disp8 operands
 +    // (x16-x30 took a 4-byte displacement each); every r15-relative offset is JSO(field). With pc before them the pairs that
 +    // functions save (x21 and x22, ...) are 16 aligned bytes (A64EmitX64::FindPairMoves).
      static constexpr std::ptrdiff_t kR15Bias = 128;
@@ -6784,7 +6784,7 @@
 +
      alignas(16) std::array<Dispatch, kDispatchEntries> dispatch;
 +
-+    // perf d2: the operands of an LSE atomic whose inline lock op faulted, for its fallback thunk
++    // The operands of an LSE atomic whose inline lock op faulted, for its fallback thunk
 +    // (A64EmitX64::atomic_rmw_fallbacks / atomic_cas_fallbacks): address, operand or expected, imm or desired
 +    std::array<u64, 3> atomic_arg{};
  };
@@ -8812,7 +8812,7 @@
 --- /dev/null
 +++ b/src/dynarmic/backend/x64/a64_saved.h
 @@ -0,0 +1,126 @@
-+/* a64run: translations of one arm64 file, saved for the next program that runs it. Design: AOT.md.
++/* a64run: translations of one arm64 file, saved for the next program that runs it. Design: docs/AOT.md.
 + * A file is a header, a directory, and one record for each unit. A unit is some blocks of one 16 KiB page of arm64 code; a page may have
 + * several units (blocks found later, also in further files of the same image). The directory is read when the file is opened; a record,
 + * and the unit's code, when one of its blocks is first needed. The code of all units is the end of the file, from a multiple of 4096 on: it can
@@ -9641,7 +9641,7 @@
          CodePtr entrypoint;  // Entrypoint of emitted code
          u32 size;            // Length in bytes of emitted code
 -        u32 persistable = 0; // x86Sim: no host calls, may go to the persistent cache (was a separate vector)
-+        u16 persistable = 0; // x86Sim: no host calls, may go to the persistent cache (was a separate vector)
++        u16 persistable = 0; // x86Sim: no host calls, may go to the persistent cache
      };
  
      explicit EmitX64(BlockOfCode& code);
@@ -10358,7 +10358,7 @@
 -    if (ctx.FPCR().DN() || ctx.HasOptimization(OptimizationFlag::Unsafe_InaccurateNaN)) {
 -        const Xbyak::Xmm result = ctx.reg_alloc.UseScratchXmm(args[0]);
 -        const Xbyak::Xmm operand = ctx.reg_alloc.UseScratchXmm(args[1]);
-+// a64run B21: with FZ, Arm flushes what is below the smallest normal number before rounding, x86 after it: a result that is rounded up to that
++// a64run: with FZ, Arm flushes what is below the smallest normal number before rounding, x86 after it: a result that is rounded up to that
 +// number stays. So a result of just that size is computed again in software. compute(): the operands as the arguments, then the call.
 +// Sums cannot be there and inexact, quotients of normal numbers cannot round up to it. The host flags and xmm0 change.
 +template<size_t fsize, typename Compute>
@@ -11024,8 +11024,8 @@
          const Xbyak::Xmm result = ctx.reg_alloc.UseScratchXmm(args[0]);
  
 -        if (IsFromInteger(inst->GetArg(0))) {
-+        // perf d1 on change 37: vcvtps2ph converts all four elements and raises the exceptions of all four. Above the single
-+        // may be anything (an integer conversion's leftovers; with d1 a vector's elements 1 to 3, as VectorGetElement32
++        // vcvtps2ph converts all four elements and raises the exceptions of all four. Above the single
++        // may be anything (an integer conversion's leftovers; a vector's elements 1 to 3, as VectorGetElement32
 +        // hands over the register of a GetQ answered from a value): zero it unless it is known to be zero.
 +        if (!ctx.IsUpperZero(inst->GetArg(0), 32)) {
              code.vinsertps(result, result, result, 0b00001110);  // the other elements zero
@@ -11063,7 +11063,7 @@
      const auto rounding_mode = static_cast<FP::RoundingMode>(args[2].GetImmediateU8());
  
 -    if constexpr (fsize != 16) {
-+    // a64run B5: 32 and 64-bit results with Arm's exception flags: invalid and nothing else for a NaN or a number out of range, else inexact
++    // a64run: 32 and 64-bit results with Arm's exception flags: invalid and nothing else for a NaN or a number out of range, else inexact
 +    // for a fraction. cvttsd2si raises just that for a signed result; for an unsigned one the range is looked at first.
 +    // All registers are taken before the first jump.
 +    if constexpr (fsize != 16 && isize != 16) {
@@ -12293,7 +12293,7 @@
      ctx.reg_alloc.DefineValue(inst, result);
  }
  
-+// a64run B21: with FZ, Arm flushes before rounding, x86 after it (FlushBeforeRounding in emit_x64_floating_point.cpp). Lanes of a product that
++// a64run: with FZ, Arm flushes before rounding, x86 after it (FlushBeforeRounding in emit_x64_floating_point.cpp). Lanes of a product that
 +// are just the smallest normal number are computed again in software. The host flags and xmm0 change.
 +template<size_t fsize>
 +void FlushProductBeforeRounding(BlockOfCode& code, EmitContext& ctx, bool fpcr_controlled, Xbyak::Xmm result, Xbyak::Xmm op1, Xbyak::Xmm op2);
@@ -13366,8 +13366,8 @@
 +        LocInfo(to).home = static_cast<std::uint8_t>(static_cast<size_t>(from) - FirstGuestLoc);
 +        LocInfo(to).home_bits = bit_width;
 +    } else if (!HostLocIsGPR(to)) {
-+        // perf: only a register keeps a home. ForgetHome clears the registers only, so a home taken along to a spill
-+        // slot outlived a write of that guest register and sent the value back to a place that no longer had it.
++        // Only a register keeps a home. ForgetHome clears the registers only, so a home taken along to a spill
++        // slot would outlive a write of that guest register and send the value back to a place that does not have it any more.
 +        LocInfo(to).home.reset();
 +    }
  }
@@ -15470,7 +15470,7 @@
  
 -    Value GetArg(size_t index) const;
 +    // x86Sim: this one's checks and SetArg's are for debug builds alone (mcl's DEBUG_ASSERT works out its expression in all of them):
-+    // several million calls per boot while translating, and they only ever catch translator bugs
++    // they run for each argument while translating, and only ever catch translator bugs
 +    Value GetArg(size_t index) const {
 +#ifndef NDEBUG
 +        CheckArg(index);
@@ -15513,7 +15513,7 @@
      Inst* next_pseudoop = nullptr;
  };
  
-+// x86Sim: these run millions of times per boot while translating. None takes a Value's address, so one that is passed by value
++// x86Sim: these run very often while translating. None takes a Value's address, so one that is passed by value
 +// stays in registers.
 +inline bool Value::IsIdentity() const {
 +    return type == Type::Opaque && inner.inst->op == Opcode::Identity;
@@ -15705,7 +15705,7 @@
 -            for (auto& r : reg_info) r.set_instruction_present = false;
 +            last_access = inst->GetName();
 +            for (auto& r : reg_info) {
-+                // perf d1: no constant write is dropped before a load (change 37's rule): a refused load into the same
++                // No constant write is dropped before a load: a refused load into the same
 +                // register would show the register's old value to the guest's handler.
 +                r.before = nullptr;
 +                r.set_instruction_present = false;

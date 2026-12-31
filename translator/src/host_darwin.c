@@ -245,7 +245,7 @@ uint32_t host_thread_facts(uint64_t *main_qos)
 }
 /* XNU keeps small memory it chose the place for in slots of its own ("guard objects"). For the empty rest of a slot vm_region and its relatives make
  * up an entry, so that nobody maps there: no rights, no possible rights, not inherited, tag 31, no object (vm_map.c,
- * vm_map_region_synthesize_guard_object_hole). A free over that rest is a free over a hole all the same, so here it counts as nothing mapped (B19).
+ * vm_map_region_synthesize_guard_object_hole). A free over that rest is a free over a hole all the same, so here it counts as nothing mapped.
  * Only memory that somebody gave exactly these properties looks the same. */
 static bool made_up(uint64_t addr, const vm_region_basic_info_data_64_t *b)
 {

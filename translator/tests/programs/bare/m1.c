@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
- * Milestone 1 test program: static arm64 Darwin, raw svc #0x80, no Apple code. Darwin services for insn.c as well.
+ * Test program: static arm64 Darwin, raw svc #0x80, no Apple code. Darwin services for insn.c as well.
  * Usage: m1 [hello|all]; default all. Exit code 0 = everything right. */
 #include "os.h"
 
