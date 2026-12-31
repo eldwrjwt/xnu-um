@@ -21,6 +21,16 @@
 #ifndef UM_FS_H
 #define UM_FS_H
 #include <stdbool.h>
+
+/* why a file went off */
+enum um_fs_why { UM_FW_PAGEIN, UM_FW_STRATEGY, UM_FW_COPY, UM_FW_EXEC, UM_FW_REMAP, UM_FW_SIGN, UM_FW_LOADER, UM_FW_SIGBUS, UM_FW_SPIN,
+	UM_FW_UNMAPPED, UM_FW_RECLAIM, UM_FW_MOVED, UM_FW_WRITER, UM_FW_N };
+extern bool um_fs_on;           /* any of the three kinds */
+/* vp never goes on again. The caller has an iocount. The bsd files see only this much of the header */
+struct vnode;
+void um_fs_never(struct vnode *vp, enum um_fs_why why);
+
+#ifdef MACH_KERNEL_PRIVATE
 #include <mach/mach_types.h>
 #include <vm/pmap.h>
 #include <um/hostops_b.h>
@@ -79,4 +89,25 @@ uint32_t um_fs_take_back(struct vnode *vp);
 /* the maps of all programs, at most max, each with a reference; how many */
 #define UM_FS_MAPS 1024
 uint32_t um_fs_maps(vm_map_t *maps, uint32_t max);
+
+/* um_fs.c */
+struct um_slot_ops_b1;
+void um_fs_enable(const struct um_slot_ops_b1 *ops);
+/* a fault of the current thread at va: 1: Linux has it now, touch again; 0: the normal way. Interrupts on, no lock held */
+int um_fs_fault(vm_map_t map, uint64_t va, uint32_t access);
+/* a host SIGBUS at va: 1: past the end of the file, 2: touch again, 0: not ours */
+int um_fs_sigbus(vm_map_t map, uint64_t va);
+/* a kernel copy to or from a file range did not finish: 1: past the end of the file, EFAULT; 2: try again; 0: vm_fault decides */
+int um_fs_copy_failed(vm_map_t map, uint64_t va);
+/* um_faultaround.c: may it run at va? Then end must follow */
+bool um_fs_around_begin(vm_map_t map, pmap_t pmap, uint64_t va);
+void um_fs_around_end(pmap_t pmap);
+/* um_dax.c: may a private mapping of vp use the DAX window although somebody has the file mapped for writing; the last mapping of a pager is gone */
+bool um_fs_dax_ok(struct vnode *vp);
+void um_fs_dax_unmapped(struct vnode *vp, uint32_t vid);
+void um_fs_object_off(vm_object_t object, enum um_fs_why why);
+void um_fs_range_off(vm_map_t map, uint64_t start, uint64_t end, enum um_fs_why why);
+/* pmap_destroy: no thread, no pin and no new one */
+void um_fs_pmap_gone(pmap_t pmap);
+#endif
 #endif
