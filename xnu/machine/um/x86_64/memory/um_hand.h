@@ -29,6 +29,10 @@ extern uint64_t um_hd_ungone;           /* pages ever uncharged, all records (um
 void um_hand_free(vm_object_t object, uint64_t offset, uint64_t size);
 /* um_w_vm_map.c, um_hosted_enter: a um_native object without a page at offset (locked): may a walk look below it? */
 bool um_hand_below(vm_object_t object, uint64_t offset);
+#if XNU_UM_TESTS
+/* um_hosted_sysctl.c, machdep.um.hand: counters and the checker (Linux's maps against the bits, both ways) */
+int um_hand_report(char *buf, size_t len);
+#endif
 
 /* um_pmap.c */
 #ifdef UM_HOSTOPS_B_H

@@ -859,3 +859,109 @@ um_hand_free(vm_object_t object, uint64_t offset, uint64_t size)
 		(void)um_hd_back_range(h, object, offset, offset + size, false);
 	}
 }
+
+#if XNU_UM_TESTS
+/* ---- machdep.um.hand: counters, and the checker ---- */
+/*
+ * Each bit: no XNU page at its offset, a host-owned piece of ours at its address, and the host holds the page (hosted_present over our
+ * pieces = bits). Each of our pieces: every page has its bit. Executable: our pieces are never mapped so (UMNR hw is R|W only).
+ */
+static void
+um_hd_check(uint64_t c[10])
+{
+	for (uint32_t tries = 0; tries < 4096; tries++) {
+		struct um_nobj *e;
+		struct um_hd *h = NULL;
+
+		um_nreg_take();
+		/* records are found by pmap only; walk the current task's (the checker runs in the asking process) */
+		const pmap_t pmap = vm_map_pmap(current_task()->map);
+		for (e = um_nreg_of_pmap(pmap); e != NULL; e = e->pnext) {
+			if (e->kind == &um_kind_hand && e->pmap == pmap && ((struct um_hd *)e)->pass != UINT32_MAX) {
+				h = (struct um_hd *)e;
+				break;
+			}
+		}
+		if (h == NULL) {
+			um_nreg_drop();
+			break;
+		}
+		const vm_object_t object = (vm_object_t)(uintptr_t)h->e.object;
+		if (!vm_object_lock_try(object)) {
+			um_nreg_drop();
+			delay(10);
+			continue;
+		}
+		um_nreg_drop();
+		vm_object_reference_locked(object);
+		h->pass = UINT32_MAX;
+		c[0]++;
+		uint64_t va, rpa, len, sum = 0, at = h->e.va;
+		for (uint64_t off = 0; off < h->e.size; off += PAGE_SIZE) {
+			if (um_hd_lost(h, off)) {
+				c[8]++;
+				c[9] += um_hd_bit(h, off);
+			}
+			if (!um_hd_bit(h, off)) {
+				continue;
+			}
+			c[1]++;
+			c[2] += vm_page_lookup(object, off) != VM_PAGE_NULL;
+			c[3] += !um_pmap_hosted_next(pmap, h->e.va + off, h->e.va + off + PAGE_SIZE, h->e.pa + off, PAGE_SIZE, &va, &rpa, &len);
+		}
+		for (uint64_t s = h->e.va; um_pmap_hosted_next(pmap, s, h->e.va + h->e.size, h->e.pa, h->e.size, &va, &rpa, &len); s = va + len) {
+			for (uint64_t p = 0; p < len; p += PAGE_SIZE) {
+				c[4] += !um_hd_bit(h, rpa - h->e.pa + p);
+			}
+			at = va;        /* only this record's pieces: another kind's ranges may lie in the span (a replaced middle) */
+			for (int more = 1; more == 1 && c[5] != UINT64_MAX;) {
+				more = um_pmap_hosted_present(pmap, &at, va + len, &sum, false, 0, NULL);
+				if (more < 0) {
+					c[5] = UINT64_MAX;
+				}
+			}
+		}
+		if (c[5] != UINT64_MAX && sum != (uint64_t)h->n * PAGE_SIZE) {
+			c[5]++;
+		}
+		um_nreg_take();
+		c[6] += h->charged != h->n;
+		c[7] += h->charged;
+		um_nreg_drop();
+		vm_object_unlock(object);
+		vm_object_deallocate(object);
+	}
+	/* the marks off again */
+	um_nreg_take();
+	const pmap_t pmap = vm_map_pmap(current_task()->map);
+	for (struct um_nobj *e = um_nreg_of_pmap(pmap); e != NULL; e = e->pnext) {
+		if (e->kind == &um_kind_hand && ((struct um_hd *)e)->pass == UINT32_MAX) {
+			((struct um_hd *)e)->pass = 0;
+		}
+	}
+	um_nreg_drop();
+}
+
+#define P(...) k += scnprintf(buf + k, len - (size_t)k, __VA_ARGS__)
+int
+um_hand_report(char *buf, size_t len)
+{
+	uint64_t c[10] = { 0 };
+	int k = 0;
+
+	if (um_hand_on && um_hand_give_op != NULL) {
+		um_hd_check(c);
+	}
+	P("on:%u give_op:%u live:%u pages:%llu chg:%llu st:", um_hand_on, um_hand_give_op != NULL, os_atomic_load(&um_hand_live, relaxed),
+	    os_atomic_load(&um_hd_pages, relaxed), os_atomic_load(&um_hd_chg, relaxed));
+	for (uint32_t i = 0; i < UM_HD_NST; i++) {
+		P("%s%llu", i ? "/" : "", os_atomic_load(&um_hd_st[i], relaxed));
+	}
+	/* this process's records: records, bits, bits with an XNU page too, bits without a piece, piece pages without a bit, records whose
+	   host count differs from their bits, records whose charge differs from their bits (all these must be 0), then the charge */
+	P(" check:%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+	/* lost offsets now (all records; 0 in a normal boot), this process's, and of those with a bit too (must be 0) */
+	P(" lost:%llu/%llu/%llu", os_atomic_load(&um_hd_nlost, relaxed), c[8], c[9]);
+	return k;
+}
+#endif /* XNU_UM_TESTS */

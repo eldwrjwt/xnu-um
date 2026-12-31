@@ -1,5 +1,6 @@
 /*
- * xnu-um: machdep.um.hosted* (um_hosted.c, um_native.c): host-owned private memory, its reports and its switches. Test builds only
+ * xnu-um: machdep.um.hosted* (um_hosted.c, um_native.c) and machdep.um.hand (um_hand.c): host-owned private memory, its reports
+ * and its switches. Test builds only
  * (XNU_UM_TESTS=1); a product kernel has none of them.
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
@@ -16,6 +17,7 @@ int um_hosted_cb_report(char *buf, size_t len);
 int um_hosted_m1_report(char *buf, size_t len);
 int um_hosted_zero_report(char *buf, size_t len);
 int um_hosted_qdiff_report(char *buf, size_t len);
+int um_hand_report(char *buf, size_t len);
 
 SYSCTL_DECL(_machdep_um);
 
@@ -49,6 +51,8 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_zero, CTLTYPE_STRING | CTLFLAG_RD | CT
     (void *)um_hosted_zero_report, 0, um_sysctl_hosted, "A", "read-only pieces that hold nothing and are not charged: of the caller, and of all");
 SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_qdiff, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
     (void *)um_hosted_qdiff_report, 0, um_sysctl_hosted, "A", "counts every task both ways: how much more, and never less, the host's own count is");
+SYSCTL_PROC(_machdep_um, OID_AUTO, hand, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    (void *)um_hand_report, 0, um_sysctl_hosted, "A", "handed-over shared-region copies: counters, and the checker of the caller");
 
 extern uint32_t um_hosted_bytes, um_hosted_quick, um_hosted_gone_kb, um_hosted_split, um_hosted_advice, um_hosted_fork, um_hosted_fork_min_kb;
 SYSCTL_UINT(_machdep_um, OID_AUTO, hosted_bytes, CTLFLAG_RW | CTLFLAG_LOCKED, &um_hosted_bytes, 0, "1: host-owned memory stays where stock copies bytes");
