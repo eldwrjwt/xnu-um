@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # SKAS engine tests (x86_64, native). Run inside xnu-um-dev with ptrace allowed:
 #   docker run --rm --cap-add SYS_PTRACE --security-opt seccomp=unconfined \
-#     -v $WORK:/k -w /k/xnu-um/tests/skas xnu-um-dev make check
+#     -v $WORK:/k -w "/k/${R##*/}/tests/skas" xnu-um-dev make check
 ARCH  ?= $(shell uname -m)
 SKAS   = ../../host/user/skas
 BUILD ?= $(CURDIR)/build/$(ARCH)

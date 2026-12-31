@@ -146,7 +146,7 @@ def perf_mech(d):
     lo, hi = (addrs[0], addrs[-1] + 0x100000) if addrs else (0, 0)
     K = perfsym.K
     txt = subprocess.run([os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tools", "drun.sh"), "--memory=1024m", "--name", "xnu-um-perf-rec-scr-%d" % os.getpid(),
-                          "-u", "%d:%d" % (os.getuid(), os.getgid()), "--network", "none", "-v", K + "/scratch:/k/scratch:ro", "-v", K + "/xnu-um:/k/xnu-um:ro", "xnu-um-skas-perf:latest",
+                          "-u", "%d:%d" % (os.getuid(), os.getgid()), "--network", "none", "-v", K + "/scratch:/k/scratch:ro", "-v", perfsym.R + ":/k/" + os.path.basename(perfsym.R) + ":ro", "xnu-um-skas-perf:latest",
                           "perf", "script", "-i", "/k" + data[len(K):], "-F", "comm,tid,ip,sym"],
                          capture_output=True, text=True).stdout
     tot = collections.Counter()

@@ -139,7 +139,7 @@ def perf_classify(d, ph, addrs, names):
     txt = subprocess.run([os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools", "drun.sh"), "--memory=1024m",
                           "--cpuset-cpus=" + os.environ.get("PERFSYM_CPUS", "6,7,14,15"),
                           "--name", "xnu-um-perf-rec-xa-%d" % os.getpid(), "-u", "%d:%d" % (os.getuid(), os.getgid()),
-                          "--network", "none", "-v", K + "/scratch:/k/scratch:ro", "-v", K + "/xnu-um:/k/xnu-um:ro", "xnu-um-skas-perf:latest", "perf", "script", "-i", "/k" + data[len(K):],
+                          "--network", "none", "-v", K + "/scratch:/k/scratch:ro", "-v", perfsym.R + ":/k/" + os.path.basename(perfsym.R) + ":ro", "xnu-um-skas-perf:latest", "perf", "script", "-i", "/k" + data[len(K):],
                           "-F", "comm,tid,ip,sym,dso"], capture_output=True, text=True).stdout
 
     def sym(ip, s, dso):

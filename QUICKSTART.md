@@ -1,8 +1,8 @@
 # Quick start
 
-This page builds xnu-um and boots macOS 26 (x86_64) with it. `$WORK` is the folder that holds this repository; the
-repository itself must be named `xnu-um` in it, because the scripts mount `$WORK` as `/k` and work in `/k/xnu-um`. Run
-all commands from `$WORK/xnu-um`.
+This page builds xnu-um and boots macOS 26 (x86_64) with it. `$R` is this repository's folder and `$WORK` the folder
+that holds it. The repository's folder may have any plain name (letters, digits, `.`, `_`, `+`, `-`): the scripts
+mount `$WORK` as `/k` and work in `/k/` plus that name. Run all commands from `$R`.
 
 **Do not run programs you do not trust in a guest.** See [docs/architecture.md](docs/architecture.md#isolation).
 
@@ -48,14 +48,14 @@ source and a set of build headers from there. The exact paths are the variables 
 `LIBDISPATCH` in `xnu/build/env.sh` and `xnu/build/compile.sh`.
 
     XNU_UM_JOB_MB=8000 tools/bootslot.sh tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp \
-        -v "$WORK":/k -w /k/xnu-um xnu-um-xnubuild:latest xnu/build/build.sh
+        -v "$WORK":/k -w "/k/${R##*/}" xnu-um-xnubuild:latest xnu/build/build.sh
 
 `JOBS=N` sets the number of compile jobs (12). The result is `xnu/out/xnu-um.kernel`; logs are in `xnu/out/logs/`.
 Apple's source is unpacked and patched in `xnu/src/`, which is not under version control.
 
 ## 4. Build the host program
 
-    tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w /k/xnu-um/host xnu-um-dev:latest make
+    tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w "/k/${R##*/}/host" xnu-um-dev:latest make
 
 The result is `host/build/x86_64/xnu-um`. `make test` in the same place runs its unit tests.
 
@@ -64,9 +64,9 @@ The result is `host/build/x86_64/xnu-um`. `make test` in the same place runs its
 A text guest needs no separate driver: the file system is linked into the kernel. For the desktop, network and SMC build
 the kexts, after the kernel. The first line builds UMDisplay, UMHID and UMPlatform.
 
-    tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w /k/xnu-um xnu-um-xnubuild:latest drivers/UMDisplay/build-kexts.sh
-    tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w /k/xnu-um xnu-um-xnubuild:latest drivers/UMSMC/build.sh
-    tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w /k/xnu-um xnu-um-xnubuild:latest drivers/UMNet/build-kext.sh
+    tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w "/k/${R##*/}" xnu-um-xnubuild:latest drivers/UMDisplay/build-kexts.sh
+    tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w "/k/${R##*/}" xnu-um-xnubuild:latest drivers/UMSMC/build.sh
+    tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w "/k/${R##*/}" xnu-um-xnubuild:latest drivers/UMNet/build-kext.sh
 
     tools/kext-publish.sh "$WORK/scratch/gpu/kexts/UMPlatform.kext"
     tools/kext-publish.sh "$WORK/scratch/gpu/kexts/UMDisplay.kext"

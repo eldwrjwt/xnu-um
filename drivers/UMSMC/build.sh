@@ -5,7 +5,7 @@
 #   $OUT/UMSMC.kext/Contents/{Info.plist,MacOS/UMSMC}
 # Run inside xnu-um-xnubuild (needs xnu/out/x86_64 from `xnu/build/build.sh compile`):
 #   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k \
-#       -w /k/xnu-um xnu-um-xnubuild:latest drivers/UMSMC/build.sh          (output: $WORK/scratch/smc/kext)
+#       -w "/k/${R##*/}" xnu-um-xnubuild:latest drivers/UMSMC/build.sh          (output: $WORK/scratch/smc/kext)
 # EXTRA_CFLAGS: added to every compile (e.g. -include <another um/hostops.h>).
 # Publish: tools/kext-publish.sh $OUT/UMSMC.kext
 set -u

@@ -5,7 +5,7 @@
 # Same scheme as drivers/UMNet/build-kext.sh: XNU's kext-mode compile flags (xnu/build/um-cc.py, UM-COMPONENT: kext),
 # Apple's open-source IONetworkingFamily headers from drivers/UMNet/third_party (read only), cctools `ld -kext`.
 # Run inside xnu-um-xnubuild (needs xnu/out/x86_64 from `xnu/build/build.sh compile`):
-#   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w /k/xnu-um \
+#   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w "/k/${R##*/}" \
 #       xnu-um-xnubuild:latest tests/kernel-smoke/kext-bundle/build.sh
 # OUT defaults to tests/kernel-smoke/build/kext-bundle. Nothing is deleted; files are overwritten in place.
 set -u

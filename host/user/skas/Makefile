@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # xnu-um SKAS engine. Builds $(BUILD)/libumskas.a for the host arch (x86_64 primary).
-#   make            (inside xnu-um-dev: docker run ... -w /k/xnu-um/host/user/skas xnu-um-dev make)
+#   make            (inside xnu-um-dev: docker run ... -w "/k/${R##*/}/host/user/skas" xnu-um-dev make; $R = the tree)
 ARCH  ?= $(shell uname -m)
 BUILD ?= $(CURDIR)/build/$(ARCH)
 CC    ?= cc

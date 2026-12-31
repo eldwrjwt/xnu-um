@@ -12,7 +12,7 @@
 # as __TEXT,__info_plist (the interim plist source of the kernel side).
 # Run inside xnu-um-xnubuild (needs xnu/out/x86_64 from `xnu/build/build.sh compile`):
 #   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k \
-#       -w /k/xnu-um xnu-um-xnubuild:latest drivers/UMDisplay/build-kexts.sh   (output: $WORK/scratch/gpu/kexts)
+#       -w "/k/${R##*/}" xnu-um-xnubuild:latest drivers/UMDisplay/build-kexts.sh   (output: $WORK/scratch/gpu/kexts)
 # Exit status 0 = both bundles built and every undefined symbol is one the binder can resolve from the kernel image
 # or from IOGraphicsFamily (checked by name class below; `umld-kextlink` does the real resolution).
 set -u

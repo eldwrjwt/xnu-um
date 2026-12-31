@@ -1,7 +1,8 @@
 # Rules for contributors
 
 These rules hold for everyone who changes this repository, people and coding agents alike. `$WORK` is the folder that
-holds this repository. The scripts expect the repository to be named `xnu-um` in it.
+holds this repository. The repository's folder may have any plain name (letters, digits, `.`, `_`, `+`, `-`); the
+scripts take it from their own location.
 
 ## Safety rules
 

@@ -6,7 +6,7 @@
 # Objects use XNU's kext-mode flags (xnu/build/um-cc.py, UM-COMPONENT: kext: -mkernel -fapple-kext); the link is
 # cctools `ld -kext`, with Info.plist also embedded as __TEXT,__info_plist. Same scheme as drivers/UMDisplay.
 # Run inside xnu-um-xnubuild (needs xnu/out/x86_64 from `xnu/build/build.sh compile`):
-#   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w /k/xnu-um \
+#   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w "/k/${R##*/}" \
 #       xnu-um-xnubuild:latest drivers/UMNet/build-kext.sh
 # OUT defaults to a scratch folder (on disk, not /tmp).
 set -u

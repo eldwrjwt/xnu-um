@@ -93,7 +93,7 @@ def main():
         tsel = ["--time", "%.6f,%.6f" % (win["t0"], win["t1"])]
         win["source"] = "perf-all.data cut"
     txt = subprocess.run([os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tools", "drun.sh"), "--memory=1024m", "--cpuset-cpus=" + os.environ.get("PERFSYM_CPUS", "6,7,14,15"), "--name", "xnu-um-perf-rec-scr-%d" % os.getpid(),
-                          "-u", "%d:%d" % (os.getuid(), os.getgid()), "--network", "none", "-v", K + "/scratch:/k/scratch:ro", "-v", K + "/xnu-um:/k/xnu-um:ro", "xnu-um-skas-perf:latest",
+                          "-u", "%d:%d" % (os.getuid(), os.getgid()), "--network", "none", "-v", K + "/scratch:/k/scratch:ro", "-v", R + ":/k/" + os.path.basename(R) + ":ro", "xnu-um-skas-perf:latest",
                           "perf", "script", "-i", data, "--ns", "-F", "comm,tid,time,ip,sym,dso"] + tsel,
                          capture_output=True, text=True).stdout
 

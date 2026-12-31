@@ -343,6 +343,8 @@ case "${1:-}" in -h|--help) sed -n '4,/^set -euo pipefail$/{/^#/{s/^# \{0,1\}//;
 PREP_T0=$EPOCHREALTIME                              # prep time (printed before the guest container starts)
 R=$(cd "$(dirname "$0")/.." && pwd -P)              # -P: the masks and binds below compare resolved paths
 K=$(dirname "$R")                                   # mounted as /k; $R and $M both live under it
+KR=/k/${R##*/}                                      # this tree in the container, under its own folder name
+case "${R##*/}" in ''|.*|*[!A-Za-z0-9._+-]*) echo "run-macos: the tree's folder name ${R##*/} must be a plain name (A-Z a-z 0-9 . _ + -)"; exit 1 ;; esac
 [ "${OS27:-0}" = 1 ] && M=${M:-$K/macos27}
 M=${M:-$K/macos26}
 # RUN/OVL (overlay, the default) or an explicit RUNROOT (classic root directory)
@@ -1301,7 +1303,7 @@ run() {
 	    ${SLSE:+-e "$SLSE"} ${XNU_UM_HOSTFS_TRACE_SEALED:+-e XNU_UM_HOSTFS_TRACE_SEALED=1} ${XNU_UM_HOSTFS_TRACE_ERR:+-e XNU_UM_HOSTFS_TRACE_ERR=$XNU_UM_HOSTFS_TRACE_ERR} ${XNU_UM_HOSTFS_OPSTATS:+-e XNU_UM_HOSTFS_OPSTATS=$XNU_UM_HOSTFS_OPSTATS} ${XNU_UM_DAX_GIVEBACK:+-e XNU_UM_DAX_GIVEBACK=$XNU_UM_DAX_GIVEBACK} \
 	    ${XNU_UM_SKAS_COLOC:+-e XNU_UM_SKAS_COLOC=$XNU_UM_SKAS_COLOC} ${XNU_UM_PIN_VCPUS:+-e XNU_UM_PIN_VCPUS=$XNU_UM_PIN_VCPUS} ${XNU_UM_SKAS_ASPIN:+-e XNU_UM_SKAS_ASPIN=$XNU_UM_SKAS_ASPIN} ${XNU_UM_SKAS_FAULT_SPIN:+-e XNU_UM_SKAS_FAULT_SPIN=$XNU_UM_SKAS_FAULT_SPIN} ${XNU_UM_SKAS_ASPIN_NS:+-e XNU_UM_SKAS_ASPIN_NS=$XNU_UM_SKAS_ASPIN_NS} ${XNU_UM_CPU_HALTPOLL_NS:+-e XNU_UM_CPU_HALTPOLL_NS=$XNU_UM_CPU_HALTPOLL_NS} ${XNU_UM_SKAS_STATS:+-e XNU_UM_SKAS_STATS=$XNU_UM_SKAS_STATS} ${XNU_UM_SKAS_ALLOC:+-e XNU_UM_SKAS_ALLOC=$XNU_UM_SKAS_ALLOC} ${XNU_UM_HOSTFS_FASTLIST:+-e XNU_UM_HOSTFS_FASTLIST=$XNU_UM_HOSTFS_FASTLIST} ${XNU_UM_HOSTFS_FOLD_MAX_KB:+-e XNU_UM_HOSTFS_FOLD_MAX_KB=$XNU_UM_HOSTFS_FOLD_MAX_KB} ${XNU_UM_AS_DEFER:+-e XNU_UM_AS_DEFER=$XNU_UM_AS_DEFER} ${XNU_UM_NAT_MB:+-e XNU_UM_NAT_MB=$XNU_UM_NAT_MB} \
 	    --cap-add SYS_PTRACE --security-opt seccomp=unconfined \
-	    "${KV[@]}" "${KMNT[@]}" "${SLV[@]}" -w /k/xnu-um xnu-um-dev:latest "${OVLW[@]}" sh -c "$HCMD"
+	    "${KV[@]}" "${KMNT[@]}" "${SLV[@]}" -w "$KR" xnu-um-dev:latest "${OVLW[@]}" sh -c "$HCMD"
 }
 bootid() {
 	local f t

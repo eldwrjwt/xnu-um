@@ -180,7 +180,7 @@ def from_perf(d, t0, t1):
     data = "/k" + os.path.join(os.path.abspath(d), "perf-all.data")[len(K):]
     p = subprocess.Popen(["bash", os.path.join(R, "tools", "drun.sh"), "--pull", "never", "--network", "none", "--memory=1024m",
                           "--cpuset-cpus=6,7,14,15", "--name", "xnu-um-perf-rec-flame-%d" % os.getpid(),
-                          "-u", "%d:%d" % (os.getuid(), os.getgid()), "-v", K + "/scratch:/k/scratch:ro", "-v", K + "/xnu-um:/k/xnu-um:ro",
+                          "-u", "%d:%d" % (os.getuid(), os.getgid()), "-v", K + "/scratch:/k/scratch:ro", "-v", R + ":/k/" + os.path.basename(R) + ":ro",
                           "xnu-um-skas-perf:latest", "perf", "script", "-i", data, "--ns", "--show-mmap-events",
                           "-F", "comm,pid,tid,time,ip,sym,dso",
                           "--time", "%.6f,%.6f" % (t0, t1)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")

@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # xnu-um kernel image build driver. Runs INSIDE xnu-um-dev (or the derived image with the patched clang):
-#   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w /k/xnu-um \
+#   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w "/k/${R##*/}" \
 #       xnu-um-xnubuild:latest xnu/build/build.sh [all|prepare|compile|link|analyze|info]
 # (xnu-um-xnubuild = xnu-um-dev + patched x86 clang, see build/llvm/; plain xnu-um-dev falls back to clang-19.)
 # Env: UM_ARCH=x86_64 (default) | arm64; JOBS; UM_USE_MACHINE=0/1; UM_NO_XNU_BUILTINS=1 (clang without the

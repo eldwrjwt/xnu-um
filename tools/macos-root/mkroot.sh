@@ -58,13 +58,15 @@
 # Network: plain HTTPS GETs to $CATALOG and $URL only (catalog + download steps).
 set -euo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd)
+KR=/k/${R##*/}   # this tree in the containers (/k = its parent folder), under its own folder name
+case "${R##*/}" in ''|.*|*[!A-Za-z0-9._+-]*) echo "mkroot: the tree's folder name ${R##*/} must be a plain name (A-Z a-z 0-9 . _ + -)"; exit 1 ;; esac
 M=${M:-$(dirname "$R")/macos26}
 PROD=${PROD:-140-93587}
 URL=${URL:-}
 CATALOG=${CATALOG:-}
 ZIP="Shared Support/com_apple_MobileAsset_MacSoftwareUpdate/60533a8ae8e47c23593a6965d64c1f00a6396cfe.zip"
 J=${J:-16}
-T=/k/xnu-um/tools/macos-root
+T=$KR/tools/macos-root
 # MKROOT_BOOTARGS [um_flush_defer=0]: boot-args for every boot of the warm and autologin steps, passed to run-macos.sh
 # and logged in the layer's .base (line 2, "# boot-args: ..."; readers use line 1) and at the top of each .cmd file
 # (a comment: mkcmd.py drops it). um_flush_defer=0 because older kernels can lose writes made through shared mappings
@@ -181,7 +183,7 @@ s_verify() {  # CodeDirectory page hashes of every signed Mach-O and dyld cache:
 s_import() {
 	step import || return 0
 	[ -e "$M/root" ] && { echo "mkroot: $M/root exists"; exit 1; }
-	dk "cd /m && python3 -I /k/xnu-um/tools/hostfs-import --mtree stage/all.mtree \
+	dk "cd /m && python3 -I $KR/tools/hostfs-import --mtree stage/all.mtree \
 	      --data stage/root/System/Library/Templates/Data --case-check warn -k stage/root root.new > stage/import.log 2>&1;
 	    r=\$?; tail -1 stage/import.log; exit \$r"
 	mv "$M/root.new" "$M/root"; done_ import
@@ -200,10 +202,10 @@ s_layout() {  # writable run root for tools/run-macos.sh: reflink clone of root/
 	[ -e "$M/root/sbin/launchd" ] || { echo "mkroot: no $M/root; run the import step first"; exit 1; }
 	mkdir -p "$M/run" "$M/build"
 	"$R/tools/drun.sh" $CAP --name "xnu-um-rootfs-$$-mh" -u "$(id -u):$(id -g)" -v "$(dirname "$R")":/k -v "$M":/m xnu-um-dev:latest \
-	    /k/xnu-um/drivers/UMHostFS/tools/mount_hostfs/build.sh /m/build/mount_hostfs
+	    $KR/drivers/UMHostFS/tools/mount_hostfs/build.sh /m/build/mount_hostfs
 	dk "python3 -I -B $T/mklayout.py /m/root /m/run/${RUN:-default} --dyld ${DYLD:-symlink} ${FRESH:+--fresh} \
 	      --mount-hostfs /m/build/mount_hostfs/mount_hostfs \
-	      --info-plist /k/xnu-um/drivers/UMHostFS/tools/mount_hostfs/Info.plist"
+	      --info-plist $KR/drivers/UMHostFS/tools/mount_hostfs/Info.plist"
 	s_linkcheck "run/${RUN:-default}"
 }
 vswap() {  # versioned layers: point $M/layer/$1 at $2 (a name in $M/layer) with one rename(2); running overlays keep
@@ -228,9 +230,9 @@ s_layer() {  # the xnu-um additions as a thin overlayfs layer over root/, for ru
 	[ -e "$M/layer/$v" ] && { echo "mkroot: $M/layer/$v exists"; exit 1; }
 	mkdir -p "$M/build"
 	"$R/tools/drun.sh" $CAP --name "xnu-um-rootfs-$$-mh" -u "$(id -u):$(id -g)" -v "$(dirname "$R")":/k -v "$M":/m xnu-um-dev:latest \
-	    /k/xnu-um/drivers/UMHostFS/tools/mount_hostfs/build.sh /m/build/mount_hostfs
+	    $KR/drivers/UMHostFS/tools/mount_hostfs/build.sh /m/build/mount_hostfs
 	dk "python3 -I -B $T/mklayer.py /m/root /m/layer/$v --mount-hostfs /m/build/mount_hostfs/mount_hostfs \
-	      --info-plist /k/xnu-um/drivers/UMHostFS/tools/mount_hostfs/Info.plist"
+	      --info-plist $KR/drivers/UMHostFS/tools/mount_hostfs/Info.plist"
 	if [ "${LAYER_SWITCH:-1}" = 1 ]; then vswap "$name" "$v"; else echo "mkroot: built $M/layer/$v"; echo "mkroot: pointer unchanged (LAYER_SWITCH=0): $M/layer/$name -> $(readlink "$M/layer/$name")"; fi
 }
 s_switch() {  # point $M/layer/$LAYER [xnu-um] at the existing version $TO (e.g. a LAYER_SWITCH=0 build, or an older
@@ -510,11 +512,11 @@ EOF2
 	if [ "${AL_PERF:-1}" = 1 ]; then
 		local pa=() pf
 		"$R/tools/drun.sh" --network=none --memory=1024m --memory-swap=1024m --name "xnu-um-rootfs-$$-perf" -u "$(id -u):$(id -g)" \
-		    -v "$(dirname "$R")":/k -v "$M":/m -w /k/xnu-um xnu-um-dev:latest bash tests/bench/build.sh "/m/build/$v.perf" ||
+		    -v "$(dirname "$R")":/k -v "$M":/m -w "$KR" xnu-um-dev:latest bash tests/bench/build.sh "/m/build/$v.perf" ||
 			{ echo "mkroot: AL_PERF: tests/bench/build.sh failed; not switched"; exit 1; }
 		for pf in perfbench faultsamp appwin xpcdelay sbtime; do pa+=("/m/build/$v.perf/darwin/$pf" "Library/xnu-um/perf/$pf" 755); done
 		for pf in "$R"/tests/bench/guest/*.sh; do pa+=("/k${pf#"$(dirname "$R")"}" "Library/xnu-um/perf/$(basename "$pf")" 755); done
-		dk "python3 -I -B /k/xnu-um/tools/bench/install.py /m/layer/$v ${pa[*]}" ||
+		dk "python3 -I -B $KR/tools/bench/install.py /m/layer/$v ${pa[*]}" ||
 			{ echo "mkroot: AL_PERF: install.py failed; not switched"; exit 1; }
 		echo "mkroot: AL_PERF: $(ls "$M/layer/$v/Library/xnu-um/perf" | wc -l) files in /Library/xnu-um/perf"
 	fi

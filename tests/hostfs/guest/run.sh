@@ -19,6 +19,7 @@ set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$H/../../.." && pwd)
 K=$(dirname "$R")
+case "${R##*/}" in ''|.*|*[!A-Za-z0-9._+-]*) echo "run.sh: the tree's folder name ${R##*/} must be a plain name (A-Z a-z 0-9 . _ + -)"; exit 1 ;; esac
 KERNEL=${KERNEL:-$R/xnu/out/xnu-um.kernel}
 HOSTBIN=${HOSTBIN:-$R/host/build/x86_64/xnu-um}
 TMO=${TMO:-120}
@@ -36,21 +37,21 @@ printf 'preboot2\n' > "$W/root/System/Volumes/Preboot/probe2.txt"
 printf 'ds1\n' > "$W/root/t/ds1.txt"; printf 'ds2\n' > "$W/root/t/ds2.txt"   # datashare step
 LOG=${LOG:-$W/boot.log}
 DK=("$R/tools/drun.sh" --memory=1024m --memory-swap=1024m --name "xnu-um-hostfs-guest-cc-$$" -u "$(id -u):$(id -g)" -e HOME=/tmp
-    -v "$K":/k:ro -v "$W":/w)
+    -e "KR=/k/${R##*/}" -v "$K":/k:ro -v "$W":/w)   # KR: this tree in the container, under its own folder name
 
 # 1. guest binary (static x86_64 Mach-O, ad-hoc signed: the sig step needs an LC_CODE_SIGNATURE)
 "${DK[@]}" xnu-um-dev:latest sh -c '
-	set -e; U=/k/xnu-um/tests/userland; TC=/opt/unixnu-linux/CommandLineTools/usr/bin
+	set -e; U=$KR/tests/userland; TC=/opt/unixnu-linux/CommandLineTools/usr/bin
 	CC="clang-19 -target x86_64-apple-macos26.0"
 	CF="-O2 -g -ffreestanding -fno-builtin -nostdlib -static -fno-stack-protector -fno-stack-check -fno-pic -mno-red-zone"
 	CF="$CF -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -I$U"
 	$CC $CF -c $U/lib/sys.c -o /w/build/sys.o
 	$CC -c $U/lib/start.S -o /w/build/start.o
-	$CC $CF -c /k/xnu-um/tests/hostfs/guest/rofs.c -o /w/build/rofs.o
+	$CC $CF -c $KR/tests/hostfs/guest/rofs.c -o /w/build/rofs.o
 	$TC/ld -arch x86_64 -platform_version macos 26.0 26.0 -static -e _start -adhoc_codesign \
 	    -o /w/build/rofs /w/build/rofs.o /w/build/sys.o /w/build/start.o 2>&1 | grep -v "directory not found" || true
 	test -f /w/build/rofs
-	sh /k/xnu-um/drivers/UMHostFS/tools/mount_hostfs/build.sh /w/build/mh >/dev/null; test -f /w/build/mh/mount_hostfs'
+	sh $KR/drivers/UMHostFS/tools/mount_hostfs/build.sh /w/build/mh >/dev/null; test -f /w/build/mh/mount_hostfs'
 
 # 2. fixtures: 64 KiB of 'A' each, host times pinned in the past so any guest-caused change is visible
 install -m 0755 "$W/build/rofs" "$W/root/sbin/launchd"

@@ -4,7 +4,7 @@
 # UM-COMPONENT: kext = built like an out-of-tree kext against Kernel.framework).
 # Fails if any warning or error points into drivers/UMDisplay sources (vendored IOGraphics and
 # XNU headers are exempt). Run inside xnu-um-xnubuild (needs xnu/out/x86_64 from `xnu/build/build.sh compile`):
-#   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w /k/xnu-um \
+#   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w "/k/${R##*/}" \
 #       xnu-um-xnubuild:latest drivers/UMDisplay/build-check.sh
 set -u
 R=$(cd "$(dirname "$0")/../.." && pwd)
