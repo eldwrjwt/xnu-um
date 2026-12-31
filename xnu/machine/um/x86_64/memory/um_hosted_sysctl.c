@@ -16,6 +16,7 @@ int um_hosted_m1_report(char *buf, size_t len);
 int um_hosted_zero_report(char *buf, size_t len);
 int um_hosted_qdiff_report(char *buf, size_t len);
 int um_hand_report(char *buf, size_t len);
+int um_hosted_room_report(char *buf, size_t len);
 
 SYSCTL_DECL(_machdep_um);
 
@@ -45,6 +46,9 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_zero, CTLTYPE_STRING | CTLFLAG_RD | CT
     (void *)um_hosted_zero_report, 0, um_sysctl_hosted, "A", "read-only pieces that hold nothing and are not charged: of the caller, and of all");
 SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_qdiff, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
     (void *)um_hosted_qdiff_report, 0, um_sysctl_hosted, "A", "counts every task both ways: how much more, and never less, the host's own count is");
+SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_room, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    (void *)um_hosted_room_report, 0, um_sysctl_hosted, "A",
+    "memory that the host can still give: looks, the least seen, programs ended");
 SYSCTL_PROC(_machdep_um, OID_AUTO, hand, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     (void *)um_hand_report, 0, um_sysctl_hosted, "A", "handed-over shared-region copies: counters, and the checker of the caller");
 

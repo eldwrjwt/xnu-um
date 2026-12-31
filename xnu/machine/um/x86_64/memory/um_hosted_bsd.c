@@ -1,5 +1,5 @@
 /*
- * um_hosted_bsd.c - the memory limits of a process, for um_hosted.c.
+ * um_hosted_bsd.c - the memory limits of a process, for um_hosted.c; the end of one, for um_hosted_room.c.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
  */
@@ -8,6 +8,9 @@
 #include <sys/kern_memorystatus.h>
 #include <sys/kauth.h>
 #include <sys/ucred.h>
+#include <sys/signalvar.h>
+#include <sys/reason.h>
+#include <sys/systm.h>
 
 int64_t um_hosted_low_limit(void *proc);
 
@@ -39,6 +42,29 @@ um_hosted_fatal_limit(void *proc)
 	return (p->p_memstat_memlimit > 0 && (s & P_MEMSTAT_FATAL_MEMLIMIT) != 0) ||
 	       (p->p_memstat_memlimit_active > 0 && (s & P_MEMSTAT_MEMLIMIT_ACTIVE_FATAL) != 0) ||
 	       (p->p_memstat_memlimit_inactive > 0 && (s & P_MEMSTAT_MEMLIMIT_INACTIVE_FATAL) != 0);
+}
+
+bool um_hosted_kill(int pid, uint64_t uid, uint64_t size, uint64_t room);
+
+/* SIGKILL as XNU's memory killer gives it; false: the process has gone. uid: its unique id, so that a new process with
+   the pid is safe */
+bool
+um_hosted_kill(int pid, uint64_t uid, uint64_t size, uint64_t room)
+{
+	const proc_t p = proc_find(pid);
+
+	if (p == PROC_NULL) {
+		return false;
+	}
+	const bool same = proc_uniqueid(p) == uid;
+	if (same) {
+		printf("xnu-um hosted: %llu MiB left at the host: ending %s (pid %d), which holds %llu MiB\n", room >> 20,
+		    proc_best_name(p), pid, size >> 20);
+		psignal_with_reason(p, SIGKILL, os_reason_create(OS_REASON_JETSAM,
+		    JETSAM_REASON_MEMORY_VMPAGESHORTAGE));
+	}
+	proc_rele(p);
+	return same;
 }
 
 bool um_ip_cred_changed(void *proc);

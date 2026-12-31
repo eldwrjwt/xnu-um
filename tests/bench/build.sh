@@ -47,6 +47,9 @@ mv -f "$O/darwin/scorebench.tmp" "$O/darwin/scorebench"
 $CC -c "$D/manythreads.c" -o "$O/darwin/manythreads.o"   # macOS only (threads that wait for each other in the kernel; scaling.py)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/manythreads.tmp" "$O/darwin/manythreads.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/manythreads.tmp" "$O/darwin/manythreads"
+$CC -c "$D/memlimit.c" -o "$O/darwin/memlimit.o"   # macOS only (memory at and beyond the container's limit)
+$LD -execute -e _main -adhoc_codesign -o "$O/darwin/memlimit.tmp" "$O/darwin/memlimit.o" "$O/darwin/libSystem.B.dylib"
+mv -f "$O/darwin/memlimit.tmp" "$O/darwin/memlimit"
 clang-19 -O2 -Wall -Wextra -Werror -pthread -o "$O/linux/scorebench.tmp" "$D/scorebench.c"
 mv -f "$O/linux/scorebench.tmp" "$O/linux/scorebench"
 clang-19 -O2 -Wall -Wextra -Werror -pthread -o "$O/linux/hostcost.tmp" "$D/hostcost.c"   # host unit costs (Linux kernel split)

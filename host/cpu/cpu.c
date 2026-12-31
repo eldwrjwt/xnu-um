@@ -1446,6 +1446,7 @@ const struct um_slot_ops *um_slots_ops(void)
 		g_slot_ops.hosted_fold = um_skas_hosted_fold;
 		g_slot_ops.hand_give = um_skas_hand_give;
 		g_slot_ops.hosted_anon = um_skas_hosted_anon;
+		g_slot_ops.mem_room = um_mem_room;
 		g_slot_ops.fs_open = um_skas_fs_open;
 		g_slot_ops.fs_close = um_skas_fs_close;
 #ifdef UM_IP_TESTOPS

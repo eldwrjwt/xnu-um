@@ -158,8 +158,9 @@ boot-args, off by default, and all but the last need fast mode.
 With `um_hosted=1` Linux alone manages a program's private memory, from the moment the program asks for it. It is not
 part of `MEM`: that is the memory XNU itself manages, and this comes on top, up to what the container or the machine
 has. XNU does not compress it, and memory pressure in the guest does not see it. It goes back to Linux when the program
-frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. When Linux runs out of
-memory it ends a guest program first, and that ends the whole guest.
+frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. When less than
+384 MiB is left, XNU ends the program that holds the most of it, as macOS does when memory runs out, and logs its name
+and size. `launchd` is never chosen.
 
 Files and pages with a code signature always stay with XNU. `um_ip_reuse=1` belongs to the same work: a finished host
 process is cleaned, checked and used again for the next program. A program whose rights changed at its start always gets

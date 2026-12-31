@@ -1528,6 +1528,7 @@ um_hosted_enable(const struct um_slot_ops_b1 *ops)
 	um_hosted_on = true;
 	um_hosted_fork = um_hosted_fork_arg;
 	printf("xnu-um hosted: on for \"%s\"\n", um_hosted_name);
+	um_hosted_room_start(ops);
 }
 
 static bool

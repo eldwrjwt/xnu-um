@@ -50,7 +50,7 @@ MODULE_LDLIBS :=
   dev/pci/module.mk
 
 LOADER_SRCS := loader/fixups.c loader/macho_parse.c loader/apply.c loader/load.c loader/pac.c loader/plist.c loader/kext.c loader/kc.c loader/memacct.c loader/imgcache.c
-RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c mem/mem.c mem/swapstate.c mem/dax.c core/dev.c core/stubs.c core/errno.c \
+RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c mem/mem.c mem/swapstate.c mem/memroom.c mem/dax.c core/dev.c core/stubs.c core/errno.c \
                 core/crash.c cpu/hstack.c core/helper.c core/bootext.c mem/slideshare.c core/opsize.c mem/memlog.c core/hostthread.c core/exitrep.c arch/$(ADIR)/arch.c arch/$(ADIR)/irq.S \
                 arch/$(ADIR)/hstack.S
 # Fast mode (inproc's in-process mode). The in-process sources, per architecture: IP_SRCS. Only `make fast` can run
@@ -74,7 +74,7 @@ obj = $(patsubst %,$(B)/obj/%.o,$(1))
 
 all: $(B)/xnu-um $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper \
      $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native \
-     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
+     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
 ifeq ($(ARCH),x86_64)
 all: fast
 endif
@@ -139,6 +139,9 @@ $(B)/test-exitrep: $(call obj,tests/test_exitrep.c core/exitrep.c)
 $(B)/test-swapstate: $(call obj,tests/test_swapstate.c mem/swapstate.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
+$(B)/test-memroom: $(call obj,tests/test_memroom.c mem/memroom.c)
+	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
+
 # IRQ kicks: the real cpu.c (stubs for the rest), a flooded vCPU must not nest kicks; no lost wakeup
 $(B)/test-slots: $(call obj,tests/test_slots.c cpu/cpu.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
@@ -173,12 +176,13 @@ $(B)/test-slidegen: $(call obj,tests/test_slidegen.c $(SLIDEGEN_SRCS))
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 XNU_UM_TEST_REQUIRE_NS ?= 0
-test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax
+test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax
 	$(RUN) $(abspath $(B))/test-loader
 	$(RUN) $(abspath $(B))/test-slidegen
 	$(RUN) $(abspath $(B))/test-abort
 	$(RUN) $(abspath $(B))/test-exitrep
 	$(RUN) $(abspath $(B))/test-swapstate
+	$(RUN) $(abspath $(B))/test-memroom
 	$(RUN) $(abspath $(B))/test-opsize
 	$(RUN) $(abspath $(B))/test-kext-vt
 	$(RUN) $(abspath $(B))/test-irq

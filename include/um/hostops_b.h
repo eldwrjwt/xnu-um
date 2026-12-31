@@ -184,6 +184,10 @@ struct um_slot_ops_b1 {
 	   or deadline_ns (now_ns clock). It keeps its slot and its interrupt state; a signal may end the sleep early.
 	   The caller looks again in every case */
 	void (*lock_wait)(volatile uint32_t *word, uint32_t val, uint64_t deadline_ns); /* [SPIN] */
+	/* bytes that Linux can still give before it has to end a process: the container's limit or the machine's memory,
+	   whichever is nearer; swap and file cache that can go count. A negative errno: not known. One caller at
+	   a time */
+	int64_t (*mem_room)(void); /* [SLEEP] */
 };
 #define UM_FS_PA         (1ull << 52)
 #define UM_FS_PRIV       (1ull << 53)
