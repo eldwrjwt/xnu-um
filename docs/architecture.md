@@ -22,7 +22,7 @@
   Apple's kexts and ours, and starts it.
 - **The interface** is one table of functions, `struct um_hostops`. It is the only connection. See
   [interface.md](interface.md).
-- **macOS programs** are not translated or emulated. Their code runs on the CPU in Linux processes ("stubs") whose
+- **macOS programs** for x86_64 are not translated or emulated. Their code runs on the CPU in Linux processes ("stubs") whose
   memory the kernel sets up page by page.
 
 Two rules shape the design. The Linux kernel does the work wherever it can, and data is shared instead of copied. For example, a
@@ -117,11 +117,14 @@ kernel half is in progress and not merged. A kernel built from this tree cannot 
 
 ## Isolation
 
-**Normal mode.** A macOS program cannot make Linux system calls: the filter blocks them all except the few our own code needs in its slot.
-It sees only its own pages. The slot can be written by the program, so the host treats everything in it as untrusted: it reads each
-value once and checks it. A bad value ends that process only. The host program itself runs as your user in a container without
-network. The launcher starts that container with `SYS_PTRACE` allowed and without Docker's own seccomp profile, so the
-container is a weaker wall than usual. This design has not been reviewed by an outside party.
+**Normal mode.** A macOS program cannot make Linux system calls: the filter blocks them all except the few our own code needs
+in its slot. It sees only its own pages. The slot can be written by the program, so the host treats everything in it as untrusted:
+it reads each value once and checks it. A bad value is meant to end that process only. One hole is known and open: a program can
+pretend to be stopped and then reach memory of another process (see [known-issues.md](known-issues.md#normal-mode)).
+
+The host program itself runs as your user in a container without network. The launcher starts that container with `SYS_PTRACE`
+allowed and without Docker's own seccomp profile, so the container is a weaker wall than usual. No outside party has reviewed this
+design. Do not run untrusted programs in this mode either.
 
 **Fast mode.** Isolation is weak. Guest code shares its address space with the kernel and the host program. It can read their
 memory. With protection keys in the CPU, accidental writes are stopped, but a program made for it can get around that; without keys

@@ -28,10 +28,14 @@ read kernel and host memory, and without protection keys in the CPU it can also 
 - No GPU: there is no Metal device in the guest. Programs that need Metal fail or fall back to software.
 - No audio, camera, Bluetooth, USB or sleep.
 - No iMessage, FaceTime or phone features in the default setup; their services are turned off.
-- arm64 macOS programs do not run on x86_64 hosts.
+- arm64 macOS programs do not run in a normal x86_64 guest yet; see below.
 - Known bugs and weak points: [docs/known-issues.md](docs/known-issues.md).
 
-In progress and not in this tree yet: macOS 27, a translator for arm64 programs, and the kernel half of the fast mode.
+In progress:
+
+- A translator for arm64 programs ([translator/](translator/README.md)). It is in the tree, for test VMs only so far; the
+  kernel side is not merged.
+- macOS 27 and the kernel half of the fast mode. They are not in this tree yet.
 
 ## What you need
 
@@ -51,6 +55,7 @@ Start with [QUICKSTART.md](QUICKSTART.md).
 | `xnu/` | the kernel: build scripts, configuration, patches to Apple's source, and our machine layer (`xnu/machine/um`) |
 | `host/` | the Linux program `xnu-um`: loader, CPUs, memory, user processes, devices |
 | `drivers/` | our kernel drivers: file system, display and input, network, SMC, platform |
+| `translator/` | a64run: runs arm64 macOS programs on the x86_64 kernel, for test VMs only so far |
 | `tools/` | launcher, container wrappers, builder of the macOS root (`macos-root/`), measuring tools (`bench/`) |
 | `tests/` | tests of the kernel loader, user processes, file system, network, display and userland |
 | `docker/` | recipe of the development image |
