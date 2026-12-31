@@ -92,54 +92,6 @@ void ia_upg_init(void)
 }
 
 /* ------------------------------------------------ user registers */
-#ifdef UM_SYCPU
-/* XNU_UM_INPROC_HOLD=<ms>: a test program (guest/ho/held.c) marks a thread by two registers. A kick then does not stop it for that long: it
-   stays in user mode for the kernel and the host, and goes on writing its program's memory, as user code that nothing stopped yet would.
-   The writes go through Linux's own check, so memory that is gone gives an error instead of a fault here. */
-#define HOLD_R15 0x486f6c6454687265ull
-static int g_hold = -1;
-static _Atomic uint64_t st_hold[4];           /* threads held, writes done, writes refused, longest hold ns */
-static bool um_wr(uint64_t va, uint64_t v)
-{
-	const struct iovec l = { &v, 8 }, r = { (void *)(uintptr_t)va, 8 };
-	return syscall(SYS_process_vm_writev, um_ip_pid(um_ip_self), &l, 1ul, &r, 1ul, 0ul) == 8;
-}
-void ia_hold(const ucontext_t *uc, const struct ipthr *h)
-{
-	const greg_t *g = uc->uc_mcontext.gregs;
-	(void)h;
-	if ((uint64_t)g[REG_R15] != HOLD_R15)
-		return;
-	uint64_t u[4], n = 0, bad = 0;                /* shared page: [0] count, [1] private writes done; private memory, its pages */
-	const struct iovec l = { u, sizeof(u) }, r = { (void *)(uintptr_t)g[REG_R14], sizeof(u) };
-	if (g_hold < 0)
-		g_hold = getenv("XNU_UM_INPROC_HOLD") ? atoi(getenv("XNU_UM_INPROC_HOLD")) : 0;
-	if (!g_hold || syscall(SYS_process_vm_readv, um_ip_pid(um_ip_self), &l, 1ul, &r, 1ul, 0ul) != sizeof(u) || !u[2])
-		return;
-	const uint64_t t0 = um_now_ns();
-	uint64_t t;
-	atomic_fetch_add(&st_hold[0], 1);
-	while ((t = um_now_ns() - t0) < (uint64_t)g_hold * 1000000)
-		for (uint64_t i = 0; i < u[2]; i++) {
-			const bool ok = um_wr(u[1] + i * IP_PG + 64, HOLD_R15);
-			n += ok;
-			bad += !ok;
-			um_wr(u[0] + 8, n);
-			um_wr(u[0], ++u[3]);
-		}
-	atomic_fetch_add(&st_hold[1], n);
-	atomic_fetch_add(&st_hold[2], bad);
-	uint64_t m = atomic_load(&st_hold[3]);
-	while (t > m && !atomic_compare_exchange_weak(&st_hold[3], &m, t))
-		;
-}
-void ia_hold_say(void)
-{
-	if (atomic_load(&st_hold[0]))
-		um_log("inproc: @@HOLD threads kept in user mode %llu, writes done meanwhile %llu, refused %llu, longest %llu us", (unsigned long long)atomic_load(&st_hold[0]),
-		       (unsigned long long)atomic_load(&st_hold[1]), (unsigned long long)atomic_load(&st_hold[2]), (unsigned long long)atomic_load(&st_hold[3]) / 1000);
-}
-#endif
 void ia_regs_out(struct ipthr *h, const siginfo_t *si, const ucontext_t *uc, int part)
 {
 	(void)si;

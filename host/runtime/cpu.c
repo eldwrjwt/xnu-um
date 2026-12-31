@@ -179,7 +179,7 @@ static long futex(_Atomic uint32_t *a, int op, uint32_t v, const struct timespec
 {
 	if (!um_ip_on)
 		op |= FUTEX_PRIVATE_FLAG;
-	return UM_SY(SY_FUTEX2, syscall(SYS_futex, (uint32_t *)a, op, v, ts, NULL, 0));
+	return syscall(SYS_futex, (uint32_t *)a, op, v, ts, NULL, 0);
 }
 
 static void futex_wake_all(_Atomic uint32_t *a)
@@ -1085,7 +1085,7 @@ static void slot_wake(int c)
 				atomic_fetch_add_explicit(&g_slot_wold[c], 1, memory_order_relaxed);
 		}
 		atomic_fetch_add_explicit(&g_slot_wk[c], 1, memory_order_relaxed);
-		if (UM_SY(SY_SLOTWAKE, syscall(SYS_futex, (uint32_t *)&g_slot_gen[c], FUTEX_WAKE, 1, NULL, NULL, 0)) != 0 || !g_slot_wake1)
+		if (syscall(SYS_futex, (uint32_t *)&g_slot_gen[c], FUTEX_WAKE, 1, NULL, NULL, 0) != 0 || !g_slot_wake1)
 			return;
 		/* nobody slept. A waiter may have gone to sleep since, and a release after that may have relied on this wake: its
 		   slot is visible now */
@@ -1106,7 +1106,7 @@ static void slot_pass(int c, uint64_t use)
 static void slot_sleep(int c, uint32_t gen, uint64_t use)
 {
 	const struct timespec ts = { 0, SLOT_LOOK };
-	if (UM_SY(SY_SLOTWAIT, syscall(SYS_futex, (uint32_t *)&g_slot_gen[c], FUTEX_WAIT, gen, g_slot_wake1 ? &ts : NULL, NULL, 0)) && errno == ETIMEDOUT) {
+	if (syscall(SYS_futex, (uint32_t *)&g_slot_gen[c], FUTEX_WAIT, gen, g_slot_wake1 ? &ts : NULL, NULL, 0) && errno == ETIMEDOUT) {
 		atomic_fetch_add_explicit(&g_slot_looks, 1, memory_order_relaxed);
 		if (atomic_load(&g_slot_gen[c]) == gen && slot_any(use))
 			atomic_fetch_add_explicit(&g_slot_late, 1, memory_order_relaxed);
@@ -1276,42 +1276,12 @@ static void slot_stress_start(void)
 	um_log("shape B: slot stress: %u threads x %u entries started", g_stress_threads, g_stress_iters);
 }
 
-#ifdef UM_SYCPU
-/* hostops_b.h self_cpu, self_slept: test builds */
-#include <sys/resource.h>
-#include <sys/syscall.h>
-__thread uint64_t um_ip_slept[4];
-static void op_self_cpu(uint64_t v[3])
-{
-	struct timespec ts;
-	struct rusage ru;
-	/* the switch counts are read outside the CPU clock on both sides, so a switch is never missed */
-	const uint64_t end = v[0];
-	if (!end)
-		syscall(SYS_getrusage, 1 /* RUSAGE_THREAD */, &ru);
-	syscall(SYS_clock_gettime, CLOCK_THREAD_CPUTIME_ID, &ts);
-	if (end)
-		syscall(SYS_getrusage, 1, &ru);
-	v[0] = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-	v[1] = (uint64_t)ru.ru_nvcsw;
-	v[2] = (uint64_t)ru.ru_nivcsw;
-}
-extern __thread uint64_t um_ip_lkslept[18];
-static void op_self_lk(uint64_t v[18])
-{
-	memcpy(v, um_ip_lkslept, sizeof(um_ip_lkslept));
-}
-static void op_self_slept(uint64_t v[4])
-{
-	memcpy(v, um_ip_slept, sizeof(um_ip_slept));
-}
-#endif
 
 static _Atomic uint64_t g_host_yields;
 static void op_host_yield(void)
 {
 	atomic_fetch_add_explicit(&g_host_yields, 1, memory_order_relaxed);
-	(void)UM_SY(SY_YIELD, sched_yield());
+	(void)sched_yield();
 }
 
 /* B1 kernel halves (shape B, DESIGN-B 6.4) */
@@ -1520,7 +1490,7 @@ static void op_kb_futex_wake(volatile uint32_t *word, uint32_t n)
 	}
 	/* same flag rule as futex(), which the waiter (op_kb_futex_wait) uses: private unless fast mode */
 	const int op = um_ip_on ? FUTEX_WAKE : FUTEX_WAKE | FUTEX_PRIVATE_FLAG;
-	(void)UM_SY(SY_KBWAKE, syscall(SYS_futex, (uint32_t *)(uintptr_t)word, op, (int)(n > INT32_MAX ? INT32_MAX : n), NULL, NULL, 0));
+	(void)syscall(SYS_futex, (uint32_t *)(uintptr_t)word, op, (int)(n > INT32_MAX ? INT32_MAX : n), NULL, NULL, 0);
 }
 
 /* B2 user halves (DESIGN-B 12.3): the backend's no-spin uthread_run (skas: um_skas_uthread_run_nospin) */
@@ -1583,13 +1553,8 @@ const struct um_slot_ops *um_slots_ops(void)
 		g_slot_ops.ip_as_create = um_skas_ip_as_create;
 		g_slot_ops.ip_as_create2 = um_skas_ip_as_create2;
 		g_slot_ops.ip_as_own = um_skas_ip_as_own;
-		/* joint tree (coordinator): the test ops self_cpu, self_slept, self_lk, ip_heap_probe and fs_maps stay NULL
-		   unless this is a test build (-DUM_IP_TESTOPS; UM_SYCPU still fills the first three) */
-#if defined(UM_SYCPU) || defined(UM_IP_TESTOPS)
-		g_slot_ops.self_cpu = op_self_cpu;
-		g_slot_ops.self_slept = op_self_slept;
-		g_slot_ops.self_lk = op_self_lk;
-#endif
+		/* the test ops self_cpu, self_slept and self_lk stay NULL; ip_heap_probe and fs_maps too, unless this is a
+		   test build (-DUM_IP_TESTOPS) */
 		g_slot_ops.kb_thread_create_as = op_kb_thread_create_as;
 		g_slot_ops.ip_kmem_unmap_lazy = um_kmem_unmap_lazy;
 		g_slot_ops.ip_heap_region = um_ip_heap_region;

@@ -64,10 +64,6 @@ void ia_sys_args(const siginfo_t *si, const ucontext_t *uc, const struct ipthr *
 /* user registers, thread pointer and vector state to h->u. part: the frame is in the way out to user code (um_ip_exit_lo .. hi); what that code has
    not loaded yet stays as h->u has it */
 void ia_regs_out(struct ipthr *h, const siginfo_t *si, const ucontext_t *uc, int part);
-#ifdef UM_SYCPU
-void ia_hold(const ucontext_t *uc, const struct ipthr *h);         /* test builds: a marked thread stays in user mode for a while (guest/ho/held.c) */
-void ia_hold_say(void);
-#endif
 
 /* ---- ipentry.S */
 extern const char um_ip_exit_lo[], um_ip_exit_hi[];        /* the way out to user code: a frame there is user state, partly loaded */

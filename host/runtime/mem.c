@@ -37,12 +37,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "iplk.h"
-#ifdef UM_SYCPU
-extern __thread int um_ip_zwhy;
-#define UM_IP_ZAP(w, v, n) (um_ip_zwhy = (w), um_ip_zap(v, n))
-#else
-#define UM_IP_ZAP(w, v, n) um_ip_zap(v, n)
-#endif
 
 static int g_fd = -1;
 static uint8_t *g_map;
@@ -68,57 +62,14 @@ int um_ram_fd(uint64_t off, uint64_t *left)
 		*left = g_rn == 1 ? UINT64_MAX - off : g_rchunk - off % g_rchunk;
 	return g_rn == 1 ? g_fd : g_rfd[off / g_rchunk % g_rn];
 }
-#ifdef UM_SYCPU
-/* test builds: punches by length (1, 2-15, 16+ pages), and of one punch in 8 whether its first page was filled again one second later */
-static _Atomic uint64_t st_pu[3][5];           /* calls, pages, looked at after 1 s, of these filled again, ns */
-static struct { uint64_t off, t; int k; } g_pq[4096];
-static unsigned g_pqh, g_pqt;
-static _Atomic int g_pql;
-static void pu_note(uint64_t off, uint64_t len, uint64_t ns)
-{
-	const int k = len <= 4096 ? 0 : len < 65536 ? 1 : 2;
-	const uint64_t c = atomic_fetch_add(&st_pu[k][0], 1), now = um_now_ns();
-	atomic_fetch_add(&st_pu[k][1], len >> 12);
-	atomic_fetch_add(&st_pu[k][4], ns);
-	if (atomic_exchange(&g_pql, 1))
-		return;
-	for (int i = 0; i < 4 && g_pqh != g_pqt && now - g_pq[g_pqh % 4096].t > 1000000000ull; i++, g_pqh++) {
-		const uint64_t o = g_pq[g_pqh % 4096].off;
-		atomic_fetch_add(&st_pu[g_pq[g_pqh % 4096].k][2], 1);
-		if (lseek(um_ram_fd(o, NULL), (off_t)o, SEEK_DATA) == (off_t)o)
-			atomic_fetch_add(&st_pu[g_pq[g_pqh % 4096].k][3], 1);
-	}
-	if (!(c & 7) && g_pqt - g_pqh < 4096) {
-		g_pq[g_pqt % 4096].off = off;
-		g_pq[g_pqt % 4096].k = k;
-		g_pq[g_pqt++ % 4096].t = now;
-	}
-	atomic_store(&g_pql, 0);
-}
-void um_pu_say(void);
-void um_pu_say(void)
-{
-	static const char *const nm[3] = { "1 page", "2-15 pages", "16 and more" };
-	for (int k = 0; k < 3; k++)
-		um_log("inproc: RAM punches of %s: %llu calls, %llu pages, %llu ms; looked at after 1 s: %llu, filled again %llu", nm[k], (unsigned long long)atomic_load(&st_pu[k][0]),
-		       (unsigned long long)atomic_load(&st_pu[k][1]), (unsigned long long)atomic_load(&st_pu[k][4]) / 1000000, (unsigned long long)atomic_load(&st_pu[k][2]),
-		       (unsigned long long)atomic_load(&st_pu[k][3]));
-}
-#endif
 int um_ram_punch(uint64_t off, uint64_t len)
 {
-#ifdef UM_SYCPU
-	const uint64_t o0 = off, l0 = len, t0 = um_now_ns();
-#endif
 	for (uint64_t n, l; len; off += n, len -= n) {
 		const int fd = um_ram_fd(off, &l);
 		n = len < l ? len : l;
 		if (UM_IP_LK(LK_PUNCH, 0, fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)off, (off_t)n)))
 			return -1;
 	}
-#ifdef UM_SYCPU
-	pu_note(o0, l0, um_now_ns() - t0);
-#endif
 	return 0;
 }
 /* map RAM file bytes [off, off + len) at va; MAP_FAILED or va */
@@ -990,7 +941,7 @@ static int64_t op_kmem_map_phys(void *va, uint64_t pa, uint64_t size, uint32_t p
 			const int64_t r = um_dax_map_at(va, pa, size, prot_of(prot));
 			um_ip_kunlock();
 			if (had)
-				UM_IP_ZAP(3, v, size);
+				um_ip_zap(v, size);
 			return r;
 		}
 		return um_dax_map_at(va, pa, size, prot_of(prot));
@@ -1017,7 +968,7 @@ static int64_t op_kmem_map_phys(void *va, uint64_t pa, uint64_t size, uint32_t p
 	if (um_ip_on) {
 		um_ip_kunlock();
 		if (had)
-			UM_IP_ZAP(0, v, size);
+			um_ip_zap(v, size);
 	}
 	return bad ? um_err(bad) : 0;
 }
@@ -1044,7 +995,7 @@ static int64_t kmem_unmap1(void *va, uint64_t size, int lazy)
 		if (lz)
 			um_ip_lz_wake(v, size, lz);
 		if (had)
-			UM_IP_ZAP(1, v, size);
+			um_ip_zap(v, size);
 	}
 	return bad ? um_err(bad) : 0;
 }
@@ -1068,7 +1019,7 @@ static int64_t op_kmem_protect(void *va, uint64_t size, uint32_t prot)
 		const int bad = mmap(va, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED ? errno : 0;
 		um_ip_kunlock();
 		if (less)
-			UM_IP_ZAP(2, v, size);
+			um_ip_zap(v, size);
 		return bad ? um_err(bad) : 0;
 	}
 	if (mprotect(va, size, prot_of(prot)))

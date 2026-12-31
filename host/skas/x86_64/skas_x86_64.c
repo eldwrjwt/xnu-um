@@ -7424,23 +7424,8 @@ int64_t um_skas_hosted_fold(um_as_t h, uint64_t va, uint64_t size, uint32_t prot
 		pthread_mutex_unlock(&as->lock);
 		return -ESRCH;
 	}
-#ifdef UM_SYCPU
-	/* TEST, breaks it: the look comes first, then time passes, then what was not there goes */
-	static int early = -1;
-	if (early < 0)
-		early = getenv("XNU_UM_INPROC_FOLDBAD") != NULL;
-	int64_t p = 0;
-	if (early) {
-		p = um_skas_hosted_pages(h, r, 1, va, bits);
-		usleep(200);
-	}
-	int e = ip_call(as, (const uint64_t (*)[7])op, 1, res);
-	if (!e && !early)
-		p = um_skas_hosted_pages(h, r, 1, va, bits);
-#else
 	int e = ip_call(as, (const uint64_t (*)[7])op, 1, res);
 	const int64_t p = e ? 0 : um_skas_hosted_pages(h, r, 1, va, bits);
-#endif
 	if (e) {
 		pthread_mutex_unlock(&as->lock);
 		return e;

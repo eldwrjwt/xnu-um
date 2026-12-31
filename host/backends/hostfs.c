@@ -43,28 +43,6 @@
 #include "hostfs_darwin.h"
 #include "hostfs_internal.h"
 
-#ifdef UM_EFSAY
-/* test builds: a Linux call that did not find its buffer mapped. No addresses are printed */
-extern void um_log(const char *fmt, ...);
-static ssize_t ef_say(const char *what, ssize_t r, size_t want, int fd, uint64_t off)
-{
-	static _Atomic uint64_t calls, bad, part;
-	const int e = errno;
-	struct stat st;
-	const uint64_t c = atomic_fetch_add(&calls, 1) + 1;
-	if (r < 0 && e == EFAULT)
-		um_log("hostfs: @@EF %s of %zu bytes: EFAULT, number %llu in %llu calls", what, want, (unsigned long long)atomic_fetch_add(&bad, 1) + 1, (unsigned long long)c);
-	else if (fd >= 0 && r > 0 && (size_t)r < want && !fstat(fd, &st) && S_ISREG(st.st_mode) && (what[0] == 'w' || off + (uint64_t)r < (uint64_t)st.st_size))
-		um_log("hostfs: @@EF %s of %zu bytes: only %zd, not at the end of the file, number %llu in %llu calls", what, want, r,
-		       (unsigned long long)atomic_fetch_add(&part, 1) + 1, (unsigned long long)c);
-	if (c % 20000 == 0)
-		um_log("hostfs: @@EF after %llu calls: EFAULT %llu, short %llu", (unsigned long long)c, (unsigned long long)atomic_load(&bad), (unsigned long long)atomic_load(&part));
-	errno = e;
-	return r;
-}
-#else
-#define ef_say(what, r, want, fd, off) (r)
-#endif
 
 #ifndef SYS_openat2
 #define SYS_openat2 437
@@ -2293,7 +2271,7 @@ hostfs_read(um_hfd_t f, uint64_t off, void *buf, uint64_t len)
 	}
 	while (done < len) {
 		size_t chunk = (len - done) > (1u << 30) ? (1u << 30) : (size_t)(len - done);
-		ssize_t r = ef_say("read", HFS_TEST_PREAD(fd, um_ip_touch_w((char *)buf + done, chunk), chunk, (off_t)(off + done)), chunk, fd, off + done);
+		ssize_t r = HFS_TEST_PREAD(fd, um_ip_touch_w((char *)buf + done, chunk), chunk, (off_t)(off + done));
 		if (r < 0) {
 			if (errno == EINTR) {
 				continue;
@@ -2332,7 +2310,7 @@ hostfs_write(um_hfd_t f, uint64_t off, const void *buf, uint64_t len)
 	}
 	while (done < len) {
 		size_t chunk = (len - done) > (1u << 30) ? (1u << 30) : (size_t)(len - done);
-		ssize_t r = ef_say("write", pwrite(fd, um_ip_touch((const char *)buf + done, chunk), chunk, (off_t)(off + done)), chunk, fd, off + done);
+		ssize_t r = pwrite(fd, um_ip_touch((const char *)buf + done, chunk), chunk, (off_t)(off + done));
 		if (r < 0) {
 			if (errno == EINTR) {
 				continue;
@@ -2718,7 +2696,7 @@ hostfs_readlink(um_hfd_t f, char *buf, uint64_t len)
 	if (!S_ISLNK(n->hmode)) {
 		RET(n, -D_EINVAL);
 	}
-	r = ef_say("link read", readlinkat(n->fd, "", um_ip_touch_w(buf, (size_t)len), len > SSIZE_MAX ? SSIZE_MAX : (size_t)len), (size_t)len, -1, 0);
+	r = readlinkat(n->fd, "", um_ip_touch_w(buf, (size_t)len), len > SSIZE_MAX ? SSIZE_MAX : (size_t)len);
 	RET(n, r < 0 ? derr(errno) : (int64_t)r);
 }
 
@@ -3165,7 +3143,7 @@ xa_get_pp(struct hexport *e, const char *pp, const char *name, void *buf, uint64
 	    (rr = xa_name(HOSTFS_XA_SIDECAR, name, rn, sizeof(rn))) < 0) {
 		return rr;
 	}
-	r = ef_say("attribute read", getxattr(pp, xn, um_ip_touch_w(buf, (size_t)len), (buf && len) ? (size_t)len : 0), (size_t)len, -1, 0);
+	r = getxattr(pp, xn, um_ip_touch_w(buf, (size_t)len), (buf && len) ? (size_t)len : 0);
 	if (r >= 0) {
 		return r;
 	}

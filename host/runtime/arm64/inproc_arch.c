@@ -257,7 +257,3 @@ void ia_regs_out(struct ipthr *h, const siginfo_t *si, const ucontext_t *uc, int
 	u->fpcr = f->fpcr;
 	memcpy(u->v, f->v, sizeof(u->v));
 }
-#ifdef UM_SYCPU
-void ia_hold(const ucontext_t *uc, const struct ipthr *h) { (void)uc; (void)h; }
-void ia_hold_say(void) { }
-#endif

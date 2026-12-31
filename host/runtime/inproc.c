@@ -75,7 +75,7 @@ struct ipp {
 	_Atomic uint32_t ink;             /* its threads that are in kernel code now: not in user code, not parked */
 	struct klk {
 		_Atomic uint32_t w;       /* futex: the owner's thread number, bit 31: somebody may sleep */
-#if defined(UM_KLK_DIAG) || defined(UM_SYCPU)
+#ifdef UM_KLK_DIAG
 		_Atomic uint64_t site, t;
 #endif
 	} klk;
@@ -99,10 +99,6 @@ struct ipp {
 	_Atomic uint32_t wn;              /* kernel pages it faulted in just after wakes, for the next one: entries, then where to replace */
 	uint32_t wown;                    /* pages of its own set that the last trim mapped again */
 	uint32_t wa[NWARM];               /* page - UM_KWIN_BASE / 4096 */
-#ifdef UM_SYCPU
-	_Atomic uint32_t h_tid;           /* its helper; when it last woke; when somebody last asked for klk to serve, got it, was done */
-	_Atomic uint64_t h_up, s_ask, s_klk, s_done;
-#endif
 	_Atomic int go;                   /* a spare: 1 = waiting for its address space, 2 = has it */
 	_Atomic uint32_t cl;              /* futex, reuse: 1 its helper shall clean it, 2 done, 3 failed */
 	_Atomic uint32_t lazy;            /* its program used MADV_FREE */
@@ -178,7 +174,7 @@ static _Atomic uint64_t st_ks_n, st_ks_ns, st_ks_lk, st_ks_map, st_ks_cpu, st_ks
 static __thread uint32_t t_ks;
 static __thread uint32_t t_kf_rep;
 
-static long fx(void *w, int op, uint32_t v, const struct timespec *ts) { return UM_SY(SY_FUTEX, syscall(SYS_futex, w, op, v, ts, NULL, 0)); }
+static long fx(void *w, int op, uint32_t v, const struct timespec *ts) { return syscall(SYS_futex, w, op, v, ts, NULL, 0); }
 static uint64_t cpu_ns(void) { struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static struct ipp *me(void) { return um_ip_self ? um_ip_self : &g_p[0]; }
 
@@ -189,32 +185,6 @@ static _Atomic uint64_t *kt(uint64_t va);
 static struct lkr g_lk[NIPP][NLK];
 static _Atomic uint32_t g_lkn[NIPP];
 int um_ip_lk_on;
-#ifdef UM_SYCPU
-struct um_sy um_sy_st[SY_N];
-__thread uint32_t um_sy_c;
-static void zw_say(void);
-void um_pu_say(void);
-static void sg_say(void);
-static void sy_say(void)
-{
-	static const char *const nm[SY_N] = { "kmmap", "kremap", "kprot", "kunmap", "ummap", "uprot", "uunmap", "uother", "tmove", "tunmap", "tdrop", "tmisc",
-		"scan", "query", "clone", "uffd", "punch", "exit", "futex", "futex2", "yield", "thread", "slot wake", "slot wait", "half wake" };
-	uint64_t b = ~0ull;
-	for (int i = 0; i < 32; i++) {
-		const uint64_t a = um_sy_now(), d = um_sy_now() - a;
-		b = d < b ? d : b;
-	}
-	char l[1600];
-	int o = 0;
-	for (int k = 0; k < SY_N && o < 1500; k++) {
-		const uint64_t n = atomic_load(&um_sy_st[k].n), t = atomic_load(&um_sy_st[k].t), c = atomic_load(&um_sy_st[k].cpu);
-		const uint64_t a = t && c / t > b ? c / t - b : 0;
-		if (n)
-			o += snprintf(l + o, sizeof(l) - (size_t)o, " %s %llu x %llu ns = %llu ms;", nm[k], (unsigned long long)n, (unsigned long long)a, (unsigned long long)(a * n / 1000000));
-	}
-	um_log("inproc: CPU of Linux calls:%s", l);
-}
-#endif
 __thread struct ipp *um_ip_lk_for;
 static struct { _Atomic uint64_t n, ns, cpu, slept, max, h1ms, ov, ovs, ovn, xp, xo; } g_lks[LK_N];
 static _Atomic uint64_t st_lkw[2][4];        /* slow faults that were preempted only / that slept: n, wait for klk, map call, klk was most of it */
@@ -237,39 +207,6 @@ struct um_ip_lk um_ip_lk_begin(int kind, uint64_t len)
 	atomic_store(&r->t0, um_now_ns());
 	return b;
 }
-#ifdef UM_SYCPU
-__thread uint64_t um_ip_lkslept[18];
-_Static_assert(LK_N == 18, "hostops_b.h self_lk");
-static _Atomic uint64_t st_cb[LK_N][4][2], st_cbh[2][LK_N][2];   /* slow calls that slept: n, ns; the call that ended just before the wake: same / other process, by kind */
-/* this thread slept in a map call from a to b. A lock is handed over when its holder's call ends, so look for the call of another thread
-   that lasted for half of the wait and ended just before b. 0: one of this process, 1: of another process (the RAM file has a lock of its
-   own), 2: both kinds are possible, 3: none, e.g. a page fault that Linux handled itself */
-static void lk_waker(int kind, uint64_t a, uint64_t b)
-{
-	const int self = (int)syscall(SYS_gettid), mi = (int)(me() - g_p);
-	uint64_t best[2] = { 0, 0 };
-	int bk[2] = { 0, 0 };
-	for (int q = 0; q < atomic_load(&g_np); q++)
-		for (uint32_t j = 0; j < NLK; j++) {
-			struct lkr *r = &g_lk[q][j];
-			const uint64_t t0 = atomic_load(&r->t0), t1 = atomic_load(&r->t1);
-			if (!t0 || !t1 || r->tid == self || t1 < t0 || t1 + 300000 < b || t1 > b + 20000 || t0 >= t1)
-				continue;
-			const uint64_t o = t1 - (t0 > a ? t0 : a);
-			const int k = q != mi;
-			if (t1 > a && o > (b - a) / 2 && o > best[k])
-				best[k] = o, bk[k] = r->kind;
-		}
-	const int c = best[0] && best[1] ? 2 : best[0] ? 0 : best[1] ? 1 : 3;
-	atomic_fetch_add(&st_cb[kind][c][0], 1);
-	atomic_fetch_add(&st_cb[kind][c][1], b - a);
-	for (int k = 0; k < 2; k++)
-		if (best[k]) {
-			atomic_fetch_add(&st_cbh[k][bk[k]][0], 1);
-			atomic_fetch_add(&st_cbh[k][bk[k]][1], b - a);
-		}
-}
-#endif
 void um_ip_lk_end(struct um_ip_lk b)
 {
 	struct lkr *r = b.r;
@@ -279,13 +216,6 @@ void um_ip_lk_end(struct um_ip_lk b)
 	r->cpu = c;
 	r->slept = sl;
 	atomic_store(&r->t1, t);
-#ifdef UM_SYCPU
-	if (sl) {
-		um_ip_lkslept[k] += d;
-		if (d > 500000 && k != LK_EXIT)
-			lk_waker(k, t - d, t);
-	}
-#endif
 	atomic_fetch_add_explicit(&g_lks[k].n, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&g_lks[k].ns, d, memory_order_relaxed);
 	atomic_fetch_add_explicit(&g_lks[k].cpu, c, memory_order_relaxed);
@@ -343,30 +273,11 @@ static void lk_blame(uint64_t a, uint64_t b)
 }
 static void lk_stats(void)
 {
-#ifdef UM_SYCPU
-	ia_hold_say();
-#endif
 	static const char *const nm[LK_N] = { "kernel mmap", "kernel mremap", "kernel protect", "kernel munmap", "user mmap", "user mprotect", "user munmap",
 		"user other", "trim move", "trim munmap", "trim drop", "trim mmap", "pagemap scan", "maps query", "clone", "write tracking", "hole punch", "process end" };
 	const uint64_t n = atomic_load(&st_lkf);
 	if (!um_ip_lk_on)
 		return;
-#ifdef UM_SYCPU
-	for (int k = 0; k < LK_N; k++)
-		if (atomic_load(&st_cb[k][0][0]) + atomic_load(&st_cb[k][1][0]) + atomic_load(&st_cb[k][2][0]) + atomic_load(&st_cb[k][3][0])) {
-			uint64_t v[8];
-			for (int i = 0; i < 8; i++)
-				v[i] = atomic_load(&st_cb[k][i / 2][i % 2]) / (i % 2 ? 1000 : 1);
-			um_log("iplk: @@CB %s asleep over 0.5 ms; ended just before: this process %llu/%llu us, another %llu/%llu us, both %llu/%llu us, none %llu/%llu us", nm[k],
-			       (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2], (unsigned long long)v[3], (unsigned long long)v[4],
-			       (unsigned long long)v[5], (unsigned long long)v[6], (unsigned long long)v[7]);
-		}
-	for (int q = 0; q < 2; q++)
-		for (int k = 0; k < LK_N; k++)
-			if (atomic_load(&st_cbh[q][k][0]))
-				um_log("iplk: @@CH %s process: %s %llu/%llu us", q ? "another" : "this", nm[k], (unsigned long long)atomic_load(&st_cbh[q][k][0]),
-				       (unsigned long long)atomic_load(&st_cbh[q][k][1]) / 1000);
-#endif
 	um_log("iplk: kernel faults over 1 ms: %llu, %llu ms in all; no recorded holder in %llu, still running calls in %llu, time without a recorded holder %llu ms\n",
 	       (unsigned long long)n, (unsigned long long)(atomic_load(&st_lkf_ns) / 1000000), (unsigned long long)atomic_load(&st_lkf_none),
 	       (unsigned long long)atomic_load(&st_lkf_open), (unsigned long long)(atomic_load(&st_lkf_gap) / 1000000));
@@ -468,7 +379,7 @@ static void klk_lock_at(struct ipp *p, void *site)
 	}
 	UM_SLP_END(2);
 got:;
-#if defined(UM_KLK_DIAG) || defined(UM_SYCPU)
+#ifdef UM_KLK_DIAG
 	atomic_store(&p->klk.site, (uint64_t)(uintptr_t)site);
 	atomic_store(&p->klk.t, um_now_ns());
 #endif
@@ -579,13 +490,7 @@ static void lz_serve(struct ipp *p)
 {
 	if (atomic_load(&p->lzdone) == atomic_load(&g_lzseq))
 		return;
-#ifdef UM_SYCPU
-	atomic_store(&p->s_ask, um_now_ns());
-#endif
 	klk_lock(p);
-#ifdef UM_SYCPU
-	atomic_store(&p->s_klk, um_now_ns());
-#endif
 	uint64_t n = atomic_load(&p->lzdone);
 	const uint64_t e = atomic_load(&g_lzseq);
 	uint64_t a = 0, z = 0;
@@ -626,9 +531,6 @@ static void lz_serve(struct ipp *p)
 	}
 	if (z)
 		lz_drop(p, a, z - a);
-#ifdef UM_SYCPU
-	atomic_store(&p->s_done, um_now_ns());
-#endif
 	if (atomic_load(&p->lzdone) < e)
 		atomic_store(&p->lzdone, e);
 	klk_unlock(p);
@@ -723,98 +625,6 @@ static void stall(const struct ipp *p, const char *what, uint64_t t0, uint64_t *
 	if (d)
 		closedir(d);
 }
-#ifdef UM_SYCPU
-/* test builds: where a wait of over 1 ms for one process went. Its helper: woken late (and how much of that it was runnable without a
-   CPU), waiting for klk (and what klk's owner did after 1 ms), dropping; then the waiter itself runs late */
-static _Atomic uint64_t st_sg[12];
-static _Atomic uint64_t st_ow[24][4];         /* lock owner 1 ms into a wait, by code site: site, n, ns of these waits, ns it had held the lock by then */
-static uint64_t g_lzt[NLZ];                   /* when record n was made */
-static _Atomic uint64_t st_age[8][3];         /* maps of an address unmapped earlier, by age of the unmap: n, n that waited, ns waited */
-static void ow_add(uint64_t site, uint64_t dt, uint64_t held)
-{
-	for (int i = 0; i < 24; i++) {
-		uint64_t z = 0;
-		if (atomic_load(&st_ow[i][0]) != site && !atomic_compare_exchange_strong(&st_ow[i][0], &z, site) && z != site)
-			continue;
-		atomic_fetch_add(&st_ow[i][1], 1);
-		atomic_fetch_add(&st_ow[i][2], dt);
-		atomic_fetch_add(&st_ow[i][3], held);
-		return;
-	}
-}
-static void age_add(uint64_t n, uint64_t t, uint64_t dt)
-{
-	const uint64_t e = atomic_load(&g_lzseq), a = e - n >= NLZ ? ~0ull : t - g_lzt[n % NLZ];
-	int b = 0;
-	for (uint64_t l = 10000; b < 7 && a >= l; l *= 10)      /* 10 us, 100 us, 1, 10, 100 ms, 1, 10 s */
-		b++;
-	atomic_fetch_add(&st_age[b][0], 1);
-	atomic_fetch_add(&st_age[b][1], dt != 0);
-	atomic_fetch_add(&st_age[b][2], dt);
-}
-static uint64_t rq_wait(int pid, uint32_t tid)                /* ns this thread was runnable without a CPU */
-{
-	char n[64], b[96];
-	unsigned long long r = 0, w = 0;
-	snprintf(n, sizeof(n), "/proc/%d/task/%u/schedstat", pid, tid);
-	const int fd = open(n, O_RDONLY | O_CLOEXEC);
-	const ssize_t k = fd >= 0 ? read(fd, b, sizeof(b) - 1) : -1;
-	if (fd >= 0)
-		close(fd);
-	if (k > 0) {
-		b[k] = 0;
-		(void)sscanf(b, "%llu %llu", &r, &w);
-	}
-	return w;
-}
-static char th_state(int pid, uint32_t tid)
-{
-	char n[64], b[256];
-	snprintf(n, sizeof(n), "/proc/%d/task/%u/stat", pid, tid);
-	const int fd = open(n, O_RDONLY | O_CLOEXEC);
-	const ssize_t k = fd >= 0 ? read(fd, b, sizeof(b) - 1) : -1;
-	if (fd >= 0)
-		close(fd);
-	b[k > 0 ? k : 0] = 0;
-	const char *c = k > 0 ? strrchr(b, ')') : NULL;
-	return c && c[1] ? c[2] : '?';
-}
-static void sg_end(struct ipp *p, uint64_t t0, uint64_t rq0, int own, int st)
-{
-	const uint64_t t = um_now_ns(), up = atomic_load(&p->h_up), a = atomic_load(&p->s_ask), k = atomic_load(&p->s_klk), z = atomic_load(&p->s_done);
-	atomic_fetch_add(&st_sg[0], 1);
-	atomic_fetch_add(&st_sg[1], t - t0);
-	if (a > t0 && a < t)
-		atomic_fetch_add(&st_sg[2], a - t0);                       /* until somebody of p asked for klk */
-	if (up > t0 && up < t)
-		atomic_fetch_add(&st_sg[3], up - t0);                      /* until its helper ran */
-	atomic_fetch_add(&st_sg[4], rq_wait(p->pid ? p->pid : getpid(), atomic_load(&p->h_tid)) - rq0);
-	if (k > t0 && k < t && a <= k)
-		atomic_fetch_add(&st_sg[5], k - (a > t0 ? a : t0));        /* klk */
-	if (z > t0 && z < t && k <= z)
-		atomic_fetch_add(&st_sg[6], z - (k > t0 ? k : t0));        /* drop */
-	if (z > t0 && z < t)
-		atomic_fetch_add(&st_sg[7], t - z);                        /* the waiter late */
-	atomic_fetch_add(&st_sg[own ? (st == 'R' ? 8 : 9) : st == 'R' ? 10 : 11], 1);
-}
-static void sg_say(void)
-{
-	for (int i = 0; i < 24 && atomic_load(&st_ow[i][0]); i++)
-		um_log("inproc: @@OW lock owner at host+%#llx: %llu waits, %llu us, had held it %llu us when seen", (unsigned long long)atomic_load(&st_ow[i][0]) - IP_HOST,
-		       (unsigned long long)atomic_load(&st_ow[i][1]), (unsigned long long)atomic_load(&st_ow[i][2]) / 1000, (unsigned long long)atomic_load(&st_ow[i][3]) / 1000);
-	static const char *const an[8] = { "10us", "100us", "1ms", "10ms", "100ms", "1s", "10s", "more" };
-	for (int i = 0; i < 8; i++)
-		um_log("inproc: @@AG unmapped less than %s before: %llu maps, %llu waited, %llu us", an[i], (unsigned long long)atomic_load(&st_age[i][0]),
-		       (unsigned long long)atomic_load(&st_age[i][1]), (unsigned long long)atomic_load(&st_age[i][2]) / 1000);
-	uint64_t v[12];
-	for (int i = 0; i < 12; i++)
-		v[i] = (uint64_t)atomic_load(&st_sg[i]) / (i && i < 8 ? 1000 : 1);
-	um_log("inproc: waits over 1 ms for one process: %llu, %llu us: until its helper ran %llu (runnable without a CPU %llu), until klk was asked for %llu, for klk %llu, "
-	       "drop %llu, waiter late %llu; after 1 ms: klk owner running or runnable %llu, asleep %llu, no owner and helper runnable %llu, asleep %llu",
-	       (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[3], (unsigned long long)v[4], (unsigned long long)v[2], (unsigned long long)v[5],
-	       (unsigned long long)v[6], (unsigned long long)v[7], (unsigned long long)v[8], (unsigned long long)v[9], (unsigned long long)v[10], (unsigned long long)v[11]);
-}
-#endif
 /* no klk held: wait until p has served record n. Its helper takes only p's klk, whose holders never wait */
 static void lz_wait(struct ipp *p, uint64_t n)
 {
@@ -829,37 +639,17 @@ static void lz_wait(struct ipp *p, uint64_t n)
 		ia_pause();
 	}
 	atomic_fetch_add_explicit(&st_lzspin, 1, memory_order_relaxed);
-#ifdef UM_SYCPU
-	const uint64_t rq0 = rq_wait(p->pid ? p->pid : getpid(), atomic_load(&p->h_tid));
-	int own = 0, st = 0;
-	uint64_t osite = 0, oheld = 0;
-#endif
 	um_ip_bell(p);
 	const uint64_t t0 = um_now_ns();
 	uint64_t nx = t0 + 3000000000ull;
 	while ((d = atomic_load(&p->lzdone)) < n && !lz_out(p)) {
 		const struct timespec ts = { 0, 1000000 };
 		if (fx(&p->lzdone, FUTEX_WAIT, (uint32_t)d, &ts) && errno == ETIMEDOUT) {
-#ifdef UM_SYCPU
-			if (!st) {
-				const uint32_t w = atomic_load(&p->klk.w) & ~KLK_W;
-				own = w != 0;
-				osite = own ? atomic_load(&p->klk.site) : IP_HOST;
-				oheld = own ? um_now_ns() - atomic_load(&p->klk.t) : 0;
-				st = th_state(p->pid ? p->pid : getpid(), w ? w : atomic_load(&p->h_tid));
-			}
-#endif
 			if (dead(p))
 				break;
 			stall(p, "to drop a kernel mapping, lazy", t0, &nx);
 		}
 	}
-#ifdef UM_SYCPU
-	if (st) {
-		sg_end(p, t0, rq0, own, st);
-		ow_add(osite, um_now_ns() - t0, oheld);
-	}
-#endif
 }
 /* XNU_UM_INPROC_PAR=1: wait for several processes at once. One by one, each costs a wake and a turn on a CPU before the next is even
    asked; so spin once for all, ring everyone still missing, and only then wait. Which processes are waited for does not change */
@@ -940,9 +730,6 @@ void um_ip_premap(uint64_t va, uint64_t size, int map)
 		return;
 	atomic_fetch_add_explicit(&st_lzchk, 1, memory_order_relaxed);
 	uint64_t t0 = 0;
-#ifdef UM_SYCPU
-	const uint64_t ta = um_now_ns();
-#endif
 	if (g_wpar)
 		lz_ring(va, size, n);
 	np_fence();
@@ -952,9 +739,6 @@ void um_ip_premap(uint64_t va, uint64_t size, int map)
 				t0 = um_now_ns();
 			lz_wait(&g_p[i], n);
 		}
-#ifdef UM_SYCPU
-	age_add(n, ta, t0 ? um_now_ns() - t0 : 0);
-#endif
 	if (t0) {
 		const uint64_t dt = um_now_ns() - t0;
 		if (t_prewait) {
@@ -1001,9 +785,6 @@ static void lz_put(uint64_t n, uint64_t va, uint64_t size)
 	atomic_thread_fence(memory_order_release);
 	atomic_store_explicit(&g_lz[n % NLZ].va, va, memory_order_relaxed);
 	atomic_store_explicit(&g_lz[n % NLZ].size, size, memory_order_relaxed);
-#ifdef UM_SYCPU
-	g_lzt[n % NLZ] = um_now_ns();
-#endif
 	atomic_store(&g_lz[n % NLZ].seq, n);
 }
 static uint64_t lz_record(uint64_t va, uint64_t size)
@@ -1742,17 +1523,11 @@ void um_ip_bell(struct ipp *p)
 uint32_t um_ip_bell_seq(struct ipp *p) { return atomic_load(&p->bell); }
 void um_ip_wait_bell(struct ipp *p, uint32_t s)
 {
-#ifdef UM_SYCPU
-	atomic_store_explicit(&p->h_tid, self_tid(), memory_order_relaxed);
-#endif
 	atomic_store(&p->idle, 1);
 	const uint64_t d = atomic_load(&p->lzdone);
 	/* the server sleeps only with no record pending: um_ip_lz_wake writes the record, then reads idle */
 	if (atomic_load(&p->bell) == s && (p != &g_p[0] || atomic_load(&g_lzseq) == d))
 		fx(&p->bell, FUTEX_WAIT, s, NULL);
-#ifdef UM_SYCPU
-	atomic_store(&p->h_up, um_now_ns());
-#endif
 	atomic_store(&p->idle, 0);
 }
 
@@ -2262,9 +2037,6 @@ static void announce(uint64_t va, uint64_t size, int kind, uint32_t prot)
 	}
 	pthread_mutex_unlock(&g_zlk);
 	const uint64_t dt = um_now_ns() - t0;
-#ifdef UM_SYCPU
-	um_ip_slept[3] += dt;
-#endif
 	atomic_fetch_add(&st_zap, 1);
 	atomic_fetch_add(&st_zap_procs, n);
 	zr(va, kind != 0, dt);
@@ -2277,25 +2049,6 @@ static void announce(uint64_t va, uint64_t size, int kind, uint32_t prot)
 	while (dt > m && !atomic_compare_exchange_weak(&st_zap_max, &m, dt))
 		;
 }
-#ifdef UM_SYCPU
-/* test builds: each wait of um_ip_zap by caller (map over an entry, unmap, fewer rights, DAX map) and whether the kernel's pmap lock was
-   held exclusively at its start and end (XNU_UM_INPROC_RW=<address of um_pmap_rw>); what the wait for each process was for */
-__thread int um_ip_zwhy;
-static uint64_t g_rw_at;
-static _Atomic uint64_t st_zw[4][4];          /* n, ns, n under the lock, ns under the lock */
-static _Atomic uint64_t st_zp[4], st_zpn;     /* single process waits: n over 1 ms, ns of these, ended by leaving the kernel, longest */
-static int rw_held(void) { return g_rw_at && (*(volatile uint32_t *)(uintptr_t)g_rw_at & 0x80000000u) != 0; }
-static void zw_say(void)
-{
-	static const char *const nm[4] = { "map over an entry", "unmap", "fewer rights", "DAX map" };
-	for (int i = 0; i < 4; i++)
-		um_log("inproc: waits for others by caller: %s %llu, %llu ms; pmap lock held %llu, %llu ms", nm[i], (unsigned long long)atomic_load(&st_zw[i][0]),
-		       (unsigned long long)atomic_load(&st_zw[i][1]) / 1000000, (unsigned long long)atomic_load(&st_zw[i][2]), (unsigned long long)atomic_load(&st_zw[i][3]) / 1000000);
-	um_log("inproc: of %llu waits for one process %llu took over 1 ms (%llu ms in all, longest %llu us), %llu of these ended because it left the kernel",
-	       (unsigned long long)atomic_load(&st_zpn), (unsigned long long)atomic_load(&st_zp[0]), (unsigned long long)atomic_load(&st_zp[1]) / 1000000,
-	       (unsigned long long)atomic_load(&st_zp[3]) / 1000, (unsigned long long)atomic_load(&st_zp[2]));
-}
-#endif
 /* the range changed and may be used again at once (page-out of pageable kernel memory, fewer rights, another page):
    no other process may use its old mapping when this returns. Processes with no thread in the kernel are not waited for */
 void um_ip_zap(uint64_t va, uint64_t size)
@@ -2306,44 +2059,18 @@ void um_ip_zap(uint64_t va, uint64_t size)
 	}
 	um_ip_premap(va, size, 0);
 	const uint64_t n = lz_record(va, size), t0 = um_now_ns();
-#ifdef UM_SYCPU
-	const int rw0 = rw_held();
-#endif
 	um_ip_lz_wake(va, size, n);
 	if (g_wpar)
 		lz_ring(va, size, n);
 	np_fence();
 	for (int i = 0; i < atomic_load_explicit(&g_np, memory_order_acquire); i++)
 		if (&g_p[i] != me() && atomic_load(&g_p[i].lzdone) < n && !lz_out(&g_p[i]) && seen(&g_p[i], va, size)) {
-#ifdef UM_SYCPU
-			const uint64_t a = um_now_ns();
 			lz_wait(&g_p[i], n);
-			const uint64_t w = um_now_ns() - a;
-			atomic_fetch_add(&st_zpn, 1);
-			if (w > 1000000) {
-				atomic_fetch_add(&st_zp[0], 1);
-				atomic_fetch_add(&st_zp[1], w);
-				atomic_fetch_add(&st_zp[2], atomic_load(&g_p[i].lzdone) < n);
-				uint64_t mx = atomic_load(&st_zp[3]);
-				while (w > mx && !atomic_compare_exchange_weak(&st_zp[3], &mx, w))
-					;
-			}
-#else
-			lz_wait(&g_p[i], n);
-#endif
 			atomic_fetch_add(&st_zap_procs, 1);
 		}
 	const uint64_t dt = um_now_ns() - t0;
 	atomic_fetch_add(&st_zap, 1);
 	zr(va, 0, dt);
-#ifdef UM_SYCPU
-	atomic_fetch_add(&st_zw[um_ip_zwhy & 3][0], 1);
-	atomic_fetch_add(&st_zw[um_ip_zwhy & 3][1], dt);
-	if (rw0 && rw_held()) {
-		atomic_fetch_add(&st_zw[um_ip_zwhy & 3][2], 1);
-		atomic_fetch_add(&st_zw[um_ip_zwhy & 3][3], dt);
-	}
-#endif
 	atomic_fetch_add(&st_zap_ns, dt);
 	uint64_t m = atomic_load(&st_zap_max);
 	while (dt > m && !atomic_compare_exchange_weak(&st_zap_max, &m, dt))
@@ -2507,8 +2234,8 @@ int um_ip_thread(struct ipp *p, void (*fn)(void *), void *arg)
 		return ENOMEM;
 	atomic_fetch_add(&p->live, 1);
 	atomic_fetch_add(&st_thr, 1);
-	const long r = UM_SY(SY_THREAD, um_ip_clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS |
-	                               CLONE_CHILD_CLEARTID, h->stk + SSZ, thr_main, h, h->tcb, &h->tid, NULL));
+	const long r = um_ip_clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS |
+	                               CLONE_CHILD_CLEARTID, h->stk + SSZ, thr_main, h, h->tcb, &h->tid, NULL);
 	if (r < 0) {
 		p->thr = h->next;
 		thr_free(h);
@@ -2597,11 +2324,6 @@ static uint32_t g_ru_uses = 100;               /* XNU_UM_INPROC_REUSE_USES: then
 static uint64_t g_ru_blk;                      /* the prepared parent's signal mask */
 static uint64_t g_fk_blk;                      /* signal mask and CPUs of the prepared parent: every guest process has them */
 static cpu_set_t g_fk_cpus;
-#ifdef UM_SYCPU
-static int g_ru_bad;                           /* XNU_UM_INPROC_REUSE_BAD=n: every n-th cleaning leaves a page; -n: never ends */
-static int g_ru_say;
-static int g_fk_bad;                           /* XNU_UM_INPROC_FORK_BAD=n: every n-th clone fork fails in one of four ways */
-#endif
 void um_ip_reuse_set(int on) { atomic_store_explicit(&g_ru_on, on, memory_order_relaxed); }
 int um_ip_asked(const struct ipp *p) { return atomic_load(&p->cl) == 1; }
 /* its helper, out of the address space's loop: drop every user mapping */
@@ -2616,18 +2338,6 @@ static void ru_clean(struct ipp *p)
 	bad |= UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, IP_UPG, NTLS * IP_PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0)) != (long)IP_UPG;
 	if (!bad)
 		ia_upg_init();
-#ifdef UM_SYCPU
-	static _Atomic int bn;
-	const int bk = g_ru_bad ? atomic_fetch_add(&bn, 1) + 1 : 0;
-	if (g_ru_bad > 0 && bk % g_ru_bad == 0) {
-		if (bk / g_ru_bad % 2)
-			*(volatile uint64_t *)(IP_UPG + IP_PG) = 1;
-		else
-			syscall(SYS_mmap, 0x7ff700000000ull, IP_PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-	}
-	while (g_ru_bad < 0 && bk % -g_ru_bad == 0)
-		usleep(1000);
-#endif
 	um_ip_serve(p);
 	atomic_fetch_add_explicit(&st_ru_self, um_now_ns() - t0, memory_order_relaxed);
 	atomic_store(&p->go, bad ? 0 : 1);
@@ -2707,48 +2417,6 @@ static int ru_state(const struct ipp *p, uint64_t *blk)
 		return 2;
 	return t != 1;
 }
-#ifdef UM_SYCPU
-static int g_pf_say;                           /* XNU_UM_INPROC_PFSAY */
-static void pf_read(const struct ipp *p, uint64_t v[3])
-{
-	char b[512], *c;
-	const int fd = ru_open(p, "stat");
-	const ssize_t n = fd < 0 ? 0 : read(fd, b, sizeof(b) - 1);
-	if (fd >= 0)
-		close(fd);
-	b[n > 0 ? n : 0] = 0;
-	v[0] = 0;
-	if ((c = strrchr(b, ')')))                     /* field 10 */
-		(void)sscanf(c + 2, "%*c %*d %*d %*d %*d %*d %*u %llu", (unsigned long long *)&v[0]);
-	v[1] = atomic_load(&p->sg_n);
-	v[2] = atomic_load(&p->kf_n);
-}
-static void ru_say(const struct ipp *p)
-{
-	static char b[65536];                  /* one reaper */
-	uint64_t m = 0, rss = 0, pte = 0, an = 0, sh = 0;
-	ssize_t n;
-	int fd = ru_open(p, "maps"), nfd = 0;
-	while (fd >= 0 && (n = read(fd, b, sizeof(b))) > 0)
-		for (ssize_t i = 0; i < n; i++)
-			m += b[i] == '\n';
-	if (fd >= 0)
-		close(fd);
-	if ((fd = ru_open(p, "status")) >= 0) {
-		n = read(fd, b, sizeof(b) - 1);
-		b[n > 0 ? n : 0] = 0;
-		close(fd);
-		rss = ru_num(b, "\nVmRSS:", 10);
-		pte = ru_num(b, "\nVmPTE:", 10);
-		an = ru_num(b, "\nRssAnon:", 10);
-		sh = ru_num(b, "\nRssShmem:", 10);
-	}
-	for (int i = 0; i < 65536; i++)
-		nfd += syscall(SYS_fcntl, i, F_GETFD) >= 0;
-	um_log("inproc: @@RU process %d clean after %u uses: %llu mappings, Rss %llu KiB (anonymous %llu, shared %llu), page tables %llu KiB, %d descriptors in all", p->pid,
-	       p->uses, (unsigned long long)m, (unsigned long long)rss, (unsigned long long)an, (unsigned long long)sh, (unsigned long long)pte, nfd);
-}
-#endif
 /* server, no thread of p is in the kernel any more: 1 = p waits for its next address space, 0 = kill it */
 static int ru_try(struct ipp *p)
 {
@@ -2836,13 +2504,6 @@ static int ru_try(struct ipp *p)
 	p->uses++;
 	atomic_store(&p->trimmed, 0);
 	atomic_store(&p->cl, 0);
-#ifdef UM_SYCPU
-	p->byclone = 0;
-	if (g_pf_say)
-		pf_read(p, p->pf0);
-	if (g_ru_say && (p->uses == 10 || p->uses % 100 == 0))
-		ru_say(p);
-#endif
 	const uint64_t t2 = um_now_ns();
 	uint64_t m = atomic_load(&st_ru_max);
 	while (t2 - t0 > m && !atomic_compare_exchange_weak(&st_ru_max, &m, t2 - t0))
@@ -3131,15 +2792,7 @@ static struct ipp *ip_new(void *as, int fresh, int own)
 		s->t_new = um_now_ns();
 		return s;
 	}
-#ifdef UM_SYCPU
-	static int mx;                                /* test builds: fewer slots, to see what happens when they are all taken */
-	if (!mx) {
-		const char *me = getenv("XNU_UM_INPROC_MAXP");
-		mx = me ? atoi(me) : NIPP;
-	}
-#else
 	const int mx = NIPP;
-#endif
 	for (int i = 1; i < mx; i++) {
 		int z = 0;
 		if (atomic_compare_exchange_strong(&g_p[i].used, &z, 1)) {
@@ -3147,15 +2800,6 @@ static struct ipp *ip_new(void *as, int fresh, int own)
 			for (int m = atomic_load(&g_np); m <= i && !atomic_compare_exchange_weak(&g_np, &m, i + 1);)
 				;
 			atomic_fetch_add(&p->gen, 1);  /* before gone = 0 */
-#ifdef UM_SYCPU
-			static int dl = -1;
-			if (dl < 0) {
-				const char *se = getenv("XNU_UM_INPROC_SLOTDELAY");
-				dl = se ? atoi(se) : 0;
-			}
-			if (dl && i % 8 == 0)
-				usleep((useconds_t)dl * 1000);
-#endif
 			atomic_store(&p->gone, 0);
 			atomic_store(&p->go, 0);
 			atomic_store(&p->cl, 0);
@@ -3442,18 +3086,6 @@ static void fork_main(void *a)
 	if (!bad)
 		ia_upg_init();
 	/* the heap file is not mapped now: its guard comes with the mapping (hf_map) */
-#ifdef UM_SYCPU
-	static _Atomic uint32_t bn;
-	if (g_fk_bad && atomic_fetch_add(&bn, 1) % (uint32_t)g_fk_bad == (uint32_t)g_fk_bad - 1) {
-		static _Atomic uint32_t bk;
-		switch (atomic_fetch_add(&bk, 1) % 4) {
-		case 0: *(volatile uint64_t *)(IP_UPG + IP_PG) = 1; break;
-		case 1: syscall(SYS_mmap, 0x7ff700000000ull, IP_PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0); break;
-		case 2: bad = 9; break;
-		case 3: usleep(3000000); break;
-		}
-	}
-#endif
 	pthread_mutex_lock(&g_zlk);
 	register_locked(p, NULL);
 	pthread_mutex_unlock(&g_zlk);
@@ -3585,16 +3217,6 @@ int um_ip_fork(struct ipp *p, void (*run)(void *), void *arg, const uint64_t (*r
 }
 static void fk_stats(void)
 {
-#ifdef UM_SYCPU
-	if (!pthread_mutex_trylock(&g_zlk)) {          /* a stop can come with it taken */
-		uint32_t u = 0;
-		for (int i = 1; i < atomic_load_explicit(&g_np, memory_order_acquire); i++)
-			u += atomic_load(&g_p[i].used) == 2;
-		const uint32_t l = atomic_load(&g_nlive);
-		pthread_mutex_unlock(&g_zlk);
-		um_log("inproc: @@NLIVE counted %u, processes %u: %s", l, u, l == u ? "ok" : "WRONG");
-	}
-#endif
 	char b[400];
 	int n = 0;
 	const uint64_t k = atomic_load(&st_fk[FK_DONE]);
@@ -3629,20 +3251,8 @@ void um_ip_finish(struct ipp *p)
 		if (fx(&p->live, FUTEX_WAIT, l, &ts) && errno == ETIMEDOUT && ++w % 10 == 0)
 			um_log("inproc: process %d: address space destroyed %u s ago, %u threads still in the kernel", p->pid, w, l);
 	}
-#ifdef UM_SYCPU
-	const int pf = g_pf_say;
-	uint64_t v[3] = { 0 };
-	if (pf) {                                      /* what this address space cost in faults; cleaning is not in it */
-		pf_read(p, v);
-		um_log("inproc: @@PF %s minor %llu segv %llu kernel %llu", p->byclone ? "clone" : p->uses ? "reused" : "new", (unsigned long long)(v[0] - p->pf0[0]),
-		       (unsigned long long)(v[1] - p->pf0[1]), (unsigned long long)(v[2] - p->pf0[2]));
-	}
 	if (!ru_try(p))
 		ip_end(p);
-#else
-	if (!ru_try(p))
-		ip_end(p);
-#endif
 }
 static void ip_end(struct ipp *p)
 {
@@ -3728,10 +3338,6 @@ void um_ip_ucopy_range(const void *lo, const void *hi, const void *fix)
 }
 void um_ip_sigc(int sig, siginfo_t *si, void *ucv, struct ipthr *h, uint32_t was)
 {
-#ifdef UM_SYCPU
-	if (sig == SIGSEGV)
-		atomic_fetch_add_explicit(&me()->sg_n, 1, memory_order_relaxed);
-#endif
 	const ucontext_t *uc = ucv;
 	const uint64_t pc = ia_pc(si, uc, h);
 	if (!was) {
@@ -3764,10 +3370,6 @@ void um_ip_sigc(int sig, siginfo_t *si, void *ucv, struct ipthr *h, uint32_t was
 		errno = e;
 		return;
 	}
-#ifdef UM_SYCPU
-	if (sig == KICK_SIG)
-		ia_hold(uc, h);
-#endif
 	h->sig = sig;
 	h->early = 0;
 	const int part = pc >= (uint64_t)(uintptr_t)um_ip_exit_lo && pc < (uint64_t)(uintptr_t)um_ip_exit_hi;
@@ -3797,12 +3399,7 @@ static void *srv_helper(void *a)
    the watcher ends the VM with the kernel's status (stored + 256; this data is shared with the guest processes). */
 _Atomic int um_ip_exit_status;
 
-#ifdef UM_SYCPU
-static int g_wmin;                            /* test builds: XNU_UM_INPROC_FD0=1 brings the old test (>= 0) back */
-#define WATCH_MIN g_wmin
-#else
 #define WATCH_MIN 0
-#endif
 static void *srv_watch(void *a)
 {
 	(void)a;
@@ -3903,13 +3500,6 @@ uint64_t um_ip_threads_ended(void)
 
 void um_ip_stats(void)
 {
-#ifdef UM_SYCPU
-	sy_say();
-	zw_say();
-	um_pu_say();
-	sg_say();
-	um_log("inproc: waits for several at once: %llu, %llu rung together", (unsigned long long)atomic_load(&st_par), (unsigned long long)atomic_load(&st_par_n));
-#endif
 	mem_stats();
 	if (!um_ip_on)
 		return;
@@ -4085,9 +3675,6 @@ void um_ip_init(void)
 	g_p[0].pidfd = -1;
 	if (fcntl(0, F_GETFD) < 0)
 		(void)!open("/dev/null", O_RDONLY);        /* no pidfd may be descriptor 0 */
-#ifdef UM_SYCPU
-	g_wmin = getenv("XNU_UM_INPROC_FD0") ? -1 : 0;
-#endif
 	atomic_store(&g_p[0].used, 2);
 	um_add_fault_hook(ip_hook);
 	const char *pe = getenv("XNU_UM_INPROC_PARENT"), *ke = getenv("XNU_UM_INPROC_PKU");
@@ -4096,10 +3683,6 @@ void um_ip_init(void)
 	g_lazy = !(le && *le == '0');
 	const char *zpe = getenv("XNU_UM_INPROC_PAR");
 	g_wpar = zpe && *zpe == '1';
-#ifdef UM_SYCPU
-	const char *rwa = getenv("XNU_UM_INPROC_RW");
-	g_rw_at = rwa ? strtoull(rwa, NULL, 16) : 0;
-#endif
 	const char *he = getenv("XNU_UM_INPROC_HOT");
 	g_hot_on = !(he && *he == '0');
 	const char *hm = getenv("XNU_UM_INPROC_HOTMAX");
@@ -4108,22 +3691,10 @@ void um_ip_init(void)
 	const char *ru = getenv("XNU_UM_INPROC_REUSE_USES");
 	if (ru && atoi(ru) > 0)
 		g_ru_uses = (uint32_t)atoi(ru);
-#ifdef UM_SYCPU
-	ru = getenv("XNU_UM_INPROC_REUSE_BAD");
-	g_ru_bad = ru ? atoi(ru) : 0;
-	g_ru_say = getenv("XNU_UM_INPROC_REUSE_SAY") != NULL;
-	g_pf_say = getenv("XNU_UM_INPROC_PFSAY") != NULL;
-	ru = getenv("XNU_UM_INPROC_FORK_BAD");
-	g_fk_bad = ru ? atoi(ru) : 0;
-#endif
 	const char *se = getenv("XNU_UM_INPROC_SPARE");
 	g_spare_on = !(se && *se == '0');
 	const char *tr = getenv("XNU_UM_INPROC_TRIM");
 	g_trim_s = tr ? (uint32_t)atoi(tr) : 10;
-#ifdef UM_SYCPU /* test knobs only: they lose pages or wakes on purpose */
-	um_ip_lose = (tr = getenv("XNU_UM_INPROC_LOSE")) ? (uint32_t)atoi(tr) : 0;
-	um_ip_nocheck = (tr = getenv("XNU_UM_INPROC_NOCHECK")) != NULL && *tr == '1';
-#endif
 	g_trim_min = (tr = getenv("XNU_UM_INPROC_TRIM_MIN")) ? (uint32_t)atoi(tr) : 60;
 	um_ip_lk_on = (tr = getenv("XNU_UM_INPROC_LK")) != NULL && *tr == '1';
 	const char *ld = getenv("XNU_UM_INPROC_LIGHT_DROP");
@@ -4137,16 +3708,8 @@ void um_ip_init(void)
 			g_light_kib = (uint32_t)atoi(tr + 1);
 	}
 	g_trim_old = (tr = getenv("XNU_UM_INPROC_TRIM_OLD")) != NULL && *tr == '1';
-#ifdef UM_SYCPU /* test knobs only: they lose pages or wakes on purpose */
-	g_trim_force = (tr = getenv("XNU_UM_INPROC_TRIM_FORCE")) ? (uint32_t)atoi(tr) : 0;      /* tests: every N ms */
-	g_trim_hold = (tr = getenv("XNU_UM_INPROC_TRIM_HOLD")) ? (uint32_t)atoi(tr) : 0;        /* tests: ms, in the 20th step */
-	g_trim_hold_free = (tr = getenv("XNU_UM_INPROC_TRIM_HOLD_FREE")) != NULL && *tr == '1'; /* ... or after it, without the lock */
-#endif
 	g_trim_multi = (tr = getenv("XNU_UM_INPROC_TRIM_MULTI")) == NULL || *tr != '0';
 	g_warm = (tr = getenv("XNU_UM_INPROC_WARM")) ? (uint32_t)atoi(tr) : 2;
-#ifdef UM_SYCPU /* test knobs only: they lose pages or wakes on purpose */
-	g_trim_bad = (tr = getenv("XNU_UM_INPROC_TRIM_BAD")) ? (uint32_t)atoi(tr) : 0;          /* tests: lose pages on purpose */
-#endif
 	const char *te = getenv("XNU_UM_INPROC_TRF");
 	for (g_trf_n = 0; te && *te && g_trf_n < 8; te = strchr(te, ',') ? strchr(te, ',') + 1 : "")
 		g_trf[g_trf_n++] = (uint32_t)atoi(te);

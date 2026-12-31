@@ -159,12 +159,6 @@ static inline void *um_ip_touch_w(void *b, size_t n)
 			__atomic_fetch_or((volatile char *)(uintptr_t)(p < a ? a : p), 0, __ATOMIC_RELAXED);
 	return b;
 }
-#ifdef UM_SYCPU
-extern __thread uint64_t um_ip_slept[4];       /* hostops_b.h self_slept */
-#define UM_SLP_BEG const uint64_t slp0 = um_now_ns()
-#define UM_SLP_END(k) (um_ip_slept[k] += um_now_ns() - slp0)
-#else
 #define UM_SLP_BEG do { } while (0)
 #define UM_SLP_END(k) do { } while (0)
-#endif
 #endif
