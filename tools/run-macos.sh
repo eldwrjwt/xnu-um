@@ -100,7 +100,7 @@
 #            directory, NET_OPTS pcap='s directory, XNU_UM_HOST_ARGS exports without
 #            ro=1, and $K/scratch/imgcache (the host's image snapshots, shared by all VMs; K_RO_IMGCACHE=ro mounts it
 #            read-only: existing snapshots are used, new ones are not made and those images map from their files).
-#            Masked (empty): $K/osk.txt unless this boot's OSK=1 uses it (then read-only, for the host's SMC only;
+#            Masked (empty), with K_RO=0 too: $K/osk.txt unless this boot's OSK=1 uses it (then read-only, for the host's SMC only;
 #            never exported to the guest), the SLIDE_SHARE seed files under $K/scratch/rootfs (the seed reaches the
 #            host as a boot-arg), and the other run roots under $M/ovl (a tmpfs over $M/ovl, this run's bound back;
 #            skipped when a lower layer lies under $M/ovl). Anything else written under /k fails with EROFS.
@@ -1103,20 +1103,20 @@ echo "run-macos: prep $(awk -v a="$PREP_T0" -v b="$PREP_T1" 'BEGIN{printf "%.2f"
 # OOM-killed at the cap (core_pattern pipes to systemd-coredump). Crash state still comes from XNU_UM_DUMP_ON_TERM
 COREUL=1; [ "${HOST_CORE:-0}" = 1 ] && COREUL=-1
 # K_RO=1 (header): $K read-only at /k, read-write binds for this boot's own outputs, secrets masked
-KV=(-v "$K":/k)
+KV=(-v "$K":/k); KROL=
+kmask() { # kmask HOSTFILE: an empty read-only file over it
+	local p; p=$(realpath -e "$1" 2>/dev/null) || return 0
+	case "$p" in "$K"/*) ;; *) return 0 ;; esac
+	case "$p" in *,*) echo "run-macos: K_RO: $p: no commas" >&2; exit 1 ;; esac
+	KV+=(--mount "type=bind,src=/dev/null,dst=/k${p#"$K"},readonly"); KROL="$KROL mask:${p#"$K"/}"
+}
 if [ "${K_RO:-0}" = 1 ]; then
-	KV=(-v "$K":/k:ro); KROL=
+	KV=(-v "$K":/k:ro)
 	krw() {   # krw HOSTPATH: bind the existing HOSTPATH read-write at its /k path (paths outside $K: nothing to do)
 		local p; p=$(realpath -e "$1" 2>/dev/null) || { echo "run-macos: K_RO: $1 does not exist" >&2; exit 1; }
 		case "$p" in "$K") echo "run-macos: K_RO: refusing $K itself read-write" >&2; exit 1 ;; "$K"/*) ;; *) return 0 ;; esac
 		case "$p" in *,*) echo "run-macos: K_RO: $p: no commas" >&2; exit 1 ;; esac
 		KV+=(--mount "type=bind,src=$p,dst=/k${p#"$K"}"); KROL="$KROL rw:${p#"$K"/}"
-	}
-	kmask() { # kmask HOSTFILE: an empty read-only file over it
-		local p; p=$(realpath -e "$1" 2>/dev/null) || return 0
-		case "$p" in "$K"/*) ;; *) return 0 ;; esac
-		case "$p" in *,*) echo "run-macos: K_RO: $p: no commas" >&2; exit 1 ;; esac
-		KV+=(--mount "type=bind,src=/dev/null,dst=/k${p#"$K"},readonly"); KROL="$KROL mask:${p#"$K"/}"
 	}
 	MR=$(realpath -e "$M")
 	if [ -n "${OVL:-}" ]; then
@@ -1137,10 +1137,12 @@ if [ "${K_RO:-0}" = 1 ]; then
 	done
 	for d in ${K_RO_RW:-}; do krw "$d"; done      # a harness's own output dirs (host paths under $K)
 	if [ "${K_RO_IMGCACHE:-rw}" = rw ]; then mkdir -p "$K/scratch/imgcache" && krw "$K/scratch/imgcache"; fi
-	[ "${OSK:-0}" = 1 ] && [ "$OSKF" = "$(realpath -e "$K/osk.txt" 2>/dev/null)" ] || kmask "$K/osk.txt"
-	for f in "$K"/scratch/rootfs/slide-seed.*; do [ -f "$f" ] && kmask "$f"; done
-	echo "run-macos: K_RO=1: /k read-only;$KROL" >&2
 fi
+# With or without K_RO: files with secrets that this boot does not use are hidden from the container
+[ "${OSK:-0}" = 1 ] && [ "$OSKF" = "$(realpath -e "$K/osk.txt" 2>/dev/null)" ] || kmask "$K/osk.txt"
+[ "${OSK:-0}" = 1 ] || [ -z "${XNU_UM_OSK_FILE:-}" ] || kmask "$XNU_UM_OSK_FILE"
+for f in "$K"/scratch/rootfs/slide-seed.*; do [ -f "$f" ] && kmask "$f"; done
+if [ "${K_RO:-0}" = 1 ]; then echo "run-macos: K_RO=1: /k read-only;$KROL" >&2; else echo "run-macos: hidden in /k:$KROL" >&2; fi
 # The guest dies when the host refuses another mapping (peaks of ~76k at 1G with the GUI; the Linux default is 65530).
 # A GUI start is refused below 262144; XNU_UM_LOW_MAPS=1 starts it anyway.
 mmc=; read -r mmc 2>/dev/null < "${XNU_UM_MMC_FILE:-/proc/sys/vm/max_map_count}"
