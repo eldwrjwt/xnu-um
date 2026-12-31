@@ -521,6 +521,14 @@ static struct {
 	_Atomic uint64_t maps;
 } NW = { 0, 0, -1, 0 };
 
+/* PCI slot memory window: [pa, pa + size) backed by the slot device's memfd (STUB_FD_PCI in every stub) at
+   pa - PW.pa; read/write, never executable. Set by um_skas_set_pcimem() before um_skas_install, like the GPU window. */
+static struct {
+	uint64_t pa, size;
+	int fd;
+	_Atomic uint64_t maps;
+} PW = { 0, 0, -1, 0 };
+
 /* stub_child helper: fd g (>= 64, already dup'd) becomes fd `to`; raw syscalls only */
 static long stub_fd_to(long g, int to)
 {
@@ -593,18 +601,22 @@ static void __attribute__((noreturn)) stub_child(int physmem_fd, int done_wr, in
 		long z = syscall(SYS_fcntl, ctl_fd, F_DUPFD, 64);
 		long g = GW.fd >= 0 ? syscall(SYS_fcntl, GW.fd, F_DUPFD, 64) : -1;
 		long nf = NW.fd >= 0 ? syscall(SYS_fcntl, NW.fd, F_DUPFD, 64) : -1;
+		long pf = PW.fd >= 0 ? syscall(SYS_fcntl, PW.fd, F_DUPFD, 64) : -1;
 		CX(a); CX(c); CX(z);
 		if (GW.fd >= 0)
 			CX(g);
 		if (NW.fd >= 0)
 			CX(nf);
+		if (PW.fd >= 0)
+			CX(pf);
 		syscall(SYS_close_range, 0, 63, 0);
-		long keep[5] = { a, c, z, g, nf };
-		close_except(keep, 5);
+		long keep[6] = { a, c, z, g, nf, pf };
+		close_except(keep, 6);
 		CX(syscall(SYS_dup2, a, STUB_FD_PHYSMEM));
 		CX(syscall(SYS_dup2, z, ZY_CTL_FD));
 		CX(stub_fd_to(g, STUB_FD_GPU));  /* inherited by every stub the zygote forks */
 		CX(stub_fd_to(nf, STUB_FD_NAT));
+		CX(stub_fd_to(pf, STUB_FD_PCI));
 		CX(syscall(SYS_mmap, STUB_BASE + STUB_CODE_OFF, STUB_CODE_SIZE, PROT_READ | PROT_EXEC, MAP_SHARED | MAP_FIXED, c, 0));
 		CX(syscall(SYS_mmap, STUB_BASE + STUB_REP_OFF, 0x1000, PROT_READ | PROT_WRITE,
 			   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
@@ -633,18 +645,22 @@ static void __attribute__((noreturn)) stub_child(int physmem_fd, int done_wr, in
 	long d = syscall(SYS_fcntl, mb_fd, F_DUPFD, 64);
 	long g = GW.fd >= 0 ? syscall(SYS_fcntl, GW.fd, F_DUPFD, 64) : -1;
 	long nf = NW.fd >= 0 ? syscall(SYS_fcntl, NW.fd, F_DUPFD, 64) : -1;
+	long pf = PW.fd >= 0 ? syscall(SYS_fcntl, PW.fd, F_DUPFD, 64) : -1;
 	CX(a); CX(b); CX(c); CX(d);
 	if (GW.fd >= 0)
 		CX(g);
 	if (NW.fd >= 0)
 		CX(nf);
+	if (PW.fd >= 0)
+		CX(pf);
 	syscall(SYS_close_range, 0, 63, 0);
-	long keep[6] = { a, b, c, d, g, nf };
-	close_except(keep, 6);
+	long keep[7] = { a, b, c, d, g, nf, pf };
+	close_except(keep, 7);
 	CX(syscall(SYS_dup2, a, STUB_FD_PHYSMEM));
 	CX(syscall(SYS_dup2, b, STUB_FD_DONE));
 	CX(stub_fd_to(g, STUB_FD_GPU));
 	CX(stub_fd_to(nf, STUB_FD_NAT));
+	CX(stub_fd_to(pf, STUB_FD_PCI));
 
 	CX(syscall(SYS_mmap, STUB_BASE + STUB_CODE_OFF, STUB_CODE_SIZE, PROT_READ | PROT_EXEC, MAP_SHARED | MAP_FIXED, c, 0));
 	CX(syscall(SYS_mmap, STUB_BASE + STUB_REQ_OFF, 0x1000, PROT_READ, MAP_SHARED | MAP_FIXED, d, 0));
@@ -2453,6 +2469,38 @@ static int gpu_encode(const struct um_as_op *op, uint64_t raw[7])
 	return 0;
 }
 
+void um_skas_set_pcimem(uint64_t win_pa, uint64_t win_size, int memfd)
+{
+	if (G.inited) {
+		fprintf(stderr, "skas: um_skas_set_pcimem after um_skas_install: ignored (the zygote has no PCI memory fd)\n");
+		return;
+	}
+	PW.pa = win_pa;
+	PW.size = memfd >= 0 ? win_size : 0;
+	PW.fd = memfd >= 0 && win_size ? memfd : -1;
+}
+
+static inline int pci_pa(uint64_t pa)
+{
+	return PW.size && pa - PW.pa < PW.size;
+}
+
+/* encode an op 1 on a PCI-window pa: the slot device's memfd (STUB_FD_PCI) at pa - PW.pa; read/write, never
+   executable. A later protect (op 3) names only the va, and fast mode keeps no list of runs: there only the kernel stops a
+   protect to execute. */
+static int pci_encode(const struct um_as_op *op, uint64_t raw[7])
+{
+	if ((op->va | op->size | op->pa) & (G.page_size - 1) || !op->size || op->va >= STUB_BASE ||
+	    op->size > STUB_BASE - op->va || (op->prot & ~(UM_PROT_READ | UM_PROT_WRITE)) ||
+	    op->size > PW.size - (op->pa - PW.pa))
+		return -EINVAL;
+	memset(raw, 0, 7 * sizeof(uint64_t));
+	raw[0] = SYS_mmap; raw[1] = op->va; raw[2] = op->size; raw[3] = op->prot;
+	raw[4] = MAP_SHARED | MAP_FIXED; raw[5] = STUB_FD_PCI; raw[6] = op->pa - PW.pa;
+	atomic_fetch_add(&PW.maps, 1);
+	return 0;
+}
+
 /* ------------------------------------------------------------------ P-PT1 page-table trim (state; code below) */
 void um_skas_set_native(uint64_t win_pa, uint64_t win_size, int memfd)
 {
@@ -2535,10 +2583,11 @@ static int hosted_encode(const struct skas_as *as, const struct um_as_op *op, ui
 	return 0;
 }
 
-enum { PK_RAM, PK_DAX, PK_SLIDE, PK_GPU, PK_NAT };
+enum { PK_RAM, PK_DAX, PK_SLIDE, PK_GPU, PK_NAT, PK_PCI };
 static int pt_kind(uint64_t pa)
 {
-	return nat_pa(pa) ? PK_NAT : gpu_pa(pa) ? PK_GPU : slide_pa(pa) ? PK_SLIDE : dax_pa(pa) ? PK_DAX : PK_RAM;
+	return pci_pa(pa) ? PK_PCI : nat_pa(pa) ? PK_NAT : gpu_pa(pa) ? PK_GPU : slide_pa(pa) ? PK_SLIDE :
+	    dax_pa(pa) ? PK_DAX : PK_RAM;
 }
 
 static struct {
@@ -3175,7 +3224,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 	if (pt && atomic_load(&as->evicted)) {
 		sh_only = !as->ev_kept;
 		for (uint32_t i = 0; i < n && sh_only; i++)
-			if ((ops[i].op == 1 && (gpu_pa(ops[i].pa) || dax_pa(ops[i].pa))) ||
+			if ((ops[i].op == 1 && (gpu_pa(ops[i].pa) || pci_pa(ops[i].pa) || dax_pa(ops[i].pa))) ||
 			    (ops[i].op == 3 && (ops[i].prot & UM_PROT_WRITE)))
 				sh_only = 0;            /* a write protect on a DAX/slide run must fail in the stub */
 		if (!sh_only)
@@ -3192,9 +3241,10 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 			m = 0;
 			dx_gen_next(as);
 		}
-		if (ops[i].op == 1 && (fs_pa(ops[i].pa) || hosted_pa(ops[i].pa) || gpu_pa(ops[i].pa) || nat_pa(ops[i].pa))) {
+		if (ops[i].op == 1 && (fs_pa(ops[i].pa) || hosted_pa(ops[i].pa) || gpu_pa(ops[i].pa) || nat_pa(ops[i].pa) || pci_pa(ops[i].pa))) {
 			int r = fs_pa(ops[i].pa) ? fs_encode(as, &ops[i], raw[m]) :
 				hosted_pa(ops[i].pa) ? hosted_encode(as, &ops[i], raw[m]) :
+				pci_pa(ops[i].pa) ? pci_encode(&ops[i], raw[m]) :
 				nat_pa(ops[i].pa) ? nat_encode(&ops[i], raw[m]) : gpu_encode(&ops[i], raw[m]);
 			if (r) {
 				if (!rc)
@@ -3469,7 +3519,7 @@ static int pt_trim_locked(struct skas_as *as, int mode)
 		const struct sh_run r = as->sh[i];
 		const int k = pt_kind(r.pa);
 		const uint32_t m0 = nm;
-		int ok = k != PK_GPU && !((k == PK_DAX || k == PK_SLIDE) && (r.prot & UM_PROT_WRITE));
+		int ok = k != PK_GPU && k != PK_PCI && !((k == PK_DAX || k == PK_SLIDE) && (r.prot & UM_PROT_WRITE));
 		for (uint64_t va = r.s, pa = r.pa; ok && va < r.e;) {
 			uint64_t len = r.e - va;
 			if (nm == cap) {
@@ -6633,10 +6683,10 @@ void um_skas_stats_dump(void)
 				return;
 		}
 	}
-	if (atomic_load(&GW.maps) || atomic_load(&SW.maps) || atomic_load(&NW.maps)) {
-		n = snprintf(line, sizeof(line), "  windows: %lu gpu-window maps, %lu slide-window maps, %lu native-window maps\n",
-			     (unsigned long)atomic_load(&GW.maps), (unsigned long)atomic_load(&SW.maps),
-			     (unsigned long)atomic_load(&NW.maps));
+	if (atomic_load(&GW.maps) || atomic_load(&SW.maps) || atomic_load(&NW.maps) || atomic_load(&PW.maps)) {
+		n = snprintf(line, sizeof(line), "  windows: %lu gpu-window maps, %lu slide-window maps, %lu native-window maps, "
+			     "%lu pci-window maps\n", (unsigned long)atomic_load(&GW.maps), (unsigned long)atomic_load(&SW.maps),
+			     (unsigned long)atomic_load(&NW.maps), (unsigned long)atomic_load(&PW.maps));
 		if (write(2, line, line_len(n, sizeof(line))) < 0)
 			return;
 	}
@@ -6842,6 +6892,8 @@ static int64_t ip_exec(struct skas_as *as, const uint64_t op[7])
 			a4 = (uint64_t)GW.fd;
 		else if (a4 == STUB_FD_NAT)
 			a4 = (uint64_t)NW.fd;
+		else if (a4 == STUB_FD_PCI)          /* pci_encode checked window and rights: PW.fd is there */
+			a4 = (uint64_t)PW.fd;
 	}
 	const uint64_t t0 = __builtin_ia32_rdtsc();
 	const long r = UM_IP_LK(op[0] == SYS_mmap ? LK_UMMAP : op[0] == SYS_mprotect ? LK_UPROT : op[0] == SYS_munmap ? LK_UUNMAP : LK_UOTHER, op[2],

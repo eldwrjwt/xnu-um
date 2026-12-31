@@ -25,13 +25,15 @@ um_irq_tramp:
 	brk #0x55           /* not reached */
 	.size um_irq_tramp, .-um_irq_tramp
 
-	/* P-M6: entered like um_irq_tramp, with x0..x2 = (addr, access, pc) set by the signal handler */
+	/* entered like um_irq_tramp, with x0..x2 = (addr, access, pc) set by the signal handler; x3 = the frame
+	   (the register file, copied back by UM_SIG_IRET) */
 	.globl um_kfault_tramp
 	.type um_kfault_tramp, %function
 	.p2align 2
 um_kfault_tramp:
 	hint #34            /* bti c */
 	mov x19, sp
+	mov x3, x19
 	mov x29, #0
 	mov x30, #0
 	bl um_kfault_dispatch

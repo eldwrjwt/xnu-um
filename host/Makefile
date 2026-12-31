@@ -45,7 +45,8 @@ endif
 MODULE_SRCS :=
 MODULE_CFLAGS :=
 MODULE_LDLIBS :=
--include user/skas/module.mk dev/display/module.mk dev/hostfs/module.mk dev/net/module.mk dev/smc/module.mk
+-include user/skas/module.mk dev/display/module.mk dev/hostfs/module.mk dev/net/module.mk dev/smc/module.mk \
+  dev/pci/module.mk
 
 LOADER_SRCS := loader/fixups.c loader/macho_parse.c loader/apply.c loader/load.c loader/pac.c loader/plist.c loader/kext.c loader/kc.c loader/memacct.c loader/imgcache.c
 RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c mem/mem.c mem/swapstate.c mem/dax.c core/dev.c core/stubs.c core/errno.c \
@@ -201,7 +202,7 @@ $(B)/obj/user/fast/ipsync.c.o: CFLAGS_COMMON += -fno-builtin
 
 # fast mode: inproc's module set (hostfs, smc, skas, display; no net), objects in their own
 # directory (-fPIC, ipsync.h forced in)
-FAST_MODULES := dev/hostfs/hostfs.c dev/hostfs/hostfs_util.c dev/hostfs/hostfs_module.c dev/smc/smc.c \
+FAST_MODULES := dev/pci/pcislot_module.c dev/pci/pcislot_host.c dev/hostfs/hostfs.c dev/hostfs/hostfs_util.c dev/hostfs/hostfs_module.c dev/smc/smc.c \
 	dev/smc/smc_module.c user/skas/x86_64/skas_x86_64.c user/skas/x86_64/stub.S user/skas/skas_module.c \
 	dev/display/display.c \
 	dev/display/input.c dev/display/png.c dev/display/edid.c dev/display/inscript.c \

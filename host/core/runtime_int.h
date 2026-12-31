@@ -110,8 +110,12 @@ int      um_arch_iret(void *uc);             /* arm64: restore the frame saved b
 void     um_arch_dump(void *uc);             /* register dump to stderr (async-signal context) */
 /* P-M6 kernel page-fault upcall */
 int      um_kfault_try(int sig, void *si, void *uc);   /* fault handler: 1 = context redirected into kfault */
-int      um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc); /* called by um_kfault_tramp */
+int      um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *save); /* called by um_kfault_tramp */
 int      um_arch_redirect_kfault(void *uc, uint64_t addr, uint32_t access, uint64_t pc); /* 0 = redirected */
+/* the trampoline's frame <-> the general-register part of struct um_uregs */
+struct um_uregs;
+void     um_arch_kfault_to_uregs(const uint64_t *save, struct um_uregs *r);
+int      um_arch_kfault_from_uregs(uint64_t *save, const struct um_uregs *r); /* -1 = a change it cannot resume */
 /* P-M9 ktrap (v5) */
 int      um_ktrap_try(int sig, void *si, void *uc);    /* fault handler: 1 = context redirected into ktrap */
 void     um_ktrap_dispatch(uint32_t trapno, uint64_t *save); /* called by um_ktrap_tramp */

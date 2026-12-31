@@ -291,6 +291,77 @@ static uint64_t gpu_window_open(uint64_t want)
 	return 0;
 }
 
+/* ---------------- PCI slot memory window (the slot device's own memfd, below RAM) ----------------
+ * With --pci-slot on x86_64, the window is guest pa [PCIMEM_PA, PCIMEM_PA + PCIMEM_WIN) = the slot's
+ * pref window, below 4 GiB and below RAM (macOS's PCI configurator places no BAR above 4 GiB when CPUID reports a
+ * VMM). Its VA is physmap - (phys_base - PCIMEM_PA), the VA XNU's own linear phystokv (physmap_base + pa) gives: the
+ * physmap reservation starts that much lower, and the lead stays PROT_NONE, so no other mapping can land there and
+ * VA -> pa stays exact. RAM keeps its VA (the physmap itself). The window stays PROT_NONE until the slot attaches the
+ * device's memfd (um_pcimem_attach): RW at the window base, len = the BAR. The runtime never creates, grows or
+ * empties that memfd: it is the device's (sealed SHRINK+SEAL, on tmpfs: umpci_host.c), and the slot empties it once
+ * the device has ended. Never executable. Outside the window clamp: the exit report counts its pages (st_blocks), and
+ * the cgroup peak counts them too.
+ * Fast mode, only with XNU_UM_INPROC_PCIMEM=1 (default 0): the physmap has a fixed place right above the kernel
+ * window, so the lead cannot go below it. The reservation stays at IP_PHYS and RAM starts pci_lead above it. Guest
+ * processes get the window as they get the RAM: attached before the first one is cloned, and key_all (inproc.c)
+ * gives it the kernel's key with everything else in [UM_KWIN_BASE, IP_END), the PROT_NONE lead included. A task's
+ * own mappings are made by skas where XNU's pmap says. Without the switch the layout is the one without a slot,
+ * and the slot must not offer the BAR (um_pcimem_ip_ok). */
+#define PCIMEM_WIN       (1ull << 30)
+#define PCIMEM_PA        0x80000000ull   /* = pcislot_module.c's default pref window */
+static uint64_t g_pci_pa, g_pci_len;
+static uint8_t *g_pci_va;
+static int g_pci_fd = -1;
+static int g_pci_want;
+
+int um_pcimem_ip_ok(void)
+{
+	if (!um_ip_on)
+		return 1;
+	const char *e = getenv("XNU_UM_INPROC_PCIMEM");
+	return e && e[0] == '1' && !e[1];
+}
+/* before um_physmem_init (runtime.c: when --pci-slot is given) */
+void um_pcimem_request(int on) { g_pci_want = on && um_pcimem_ip_ok(); }
+
+int um_pcimem_reserved(uint64_t *pa, uint64_t *size)
+{
+	*pa = g_pci_va ? g_pci_pa : 0;
+	*size = g_pci_va ? PCIMEM_WIN : 0;
+	return g_pci_va != NULL;
+}
+
+int um_pcimem_window(uint64_t *pa, uint64_t *size, int *memfd)
+{
+	*pa = g_pci_pa;
+	*size = g_pci_len;
+	*memfd = g_pci_fd;
+	return g_pci_fd >= 0 && g_pci_len != 0;
+}
+
+static int in_pci(uint64_t pa, uint64_t len)
+{
+	return g_pci_fd >= 0 && len && pa >= g_pci_pa && pa - g_pci_pa < g_pci_len && len <= g_pci_len - (pa - g_pci_pa);
+}
+
+int um_pcimem_pa_in_window(uint64_t pa, uint64_t len) { return in_pci(pa, len); }
+
+/* Once, at install time (before skas installs, so every stub inherits the fd; before the kernel runs). The caller
+   keeps memfd open for the whole run. 0 or -errno. */
+int um_pcimem_attach(int memfd, uint64_t len)
+{
+	if (!g_pci_va || g_pci_fd >= 0 || memfd < 0 || !len || len > PCIMEM_WIN || (len & (g_hpage - 1)))
+		return -EINVAL;
+	if (mmap(g_pci_va, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, memfd, 0) == MAP_FAILED)
+		return -errno;
+	/* a new mapping loses MADV_DONTDUMP: set it again; the coredump filter covers the default case */
+	if (madvise(g_pci_va, len, MADV_DONTDUMP))
+		um_log("pci memory window: MADV_DONTDUMP failed (%s)", strerror(errno));
+	g_pci_len = len;
+	g_pci_fd = memfd;
+	return 0;
+}
+
 /* ---------------- P-G1: native window (own memfd, after the GPU window) ----------------
  * [g_nat_pa, g_nat_pa + g_nat_size) is backed by g_nfd ("xnu-um-nat") at offset pa - g_nat_pa and mapped RW linearly
  * in the physmap. Stubs map it MAP_SHARED (skas STUB_FD_NAT), so a task's first touch is a host page fault with no
@@ -579,17 +650,25 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	uint64_t nat = aligned && !((base + size + win + slide + gpu) & ((2ull << 20) - 1)) ? nat_window_open(nreq) : 0;
 	if (ftruncate(g_fd, (off_t)(size + slide)))
 		return -errno;
+	/* the PCI slot's memory window, VA only, phys_base - PCIMEM_PA below the physmap (see um_pcimem_attach): the
+	   reservation starts pci_lead lower; the physmap is r + pci_lead */
+	uint64_t pci_lead = 0;
+#if defined(__x86_64__)
+	if (g_pci_want && base >= PCIMEM_PA + PCIMEM_WIN)
+		pci_lead = base - PCIMEM_PA;
+#endif
+	const uint64_t span = pci_lead + size + win + slide + gpu + nat;
 	/* fast mode: a fixed address shared by every process; normal mode: anywhere, as before fast mode existed */
-	void *r = um_ip_on ? mmap((void *)IP_PHYS, size + win + slide + gpu + nat, PROT_NONE,
+	void *r = um_ip_on ? mmap((void *)IP_PHYS, span, PROT_NONE,
 	                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0)
-	                   : mmap(NULL, size + win + slide + gpu + nat, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	                   : mmap(NULL, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if (r == MAP_FAILED && um_ip_on) {   /* fast mode: guest RAM must be at IP_PHYS, no second try elsewhere */
 		const int e = errno;
 		fprintf(stderr, "xnu-um: fast mode: guest RAM at its fixed address: %s\n", strerror(e));
 		return -e;
 	}
-	if (r == MAP_FAILED && (win || slide || gpu || nat)) {
-		win = slide = gpu = gk = gh = nat = 0;
+	if (r == MAP_FAILED && (win || slide || gpu || nat || pci_lead)) {
+		win = slide = gpu = gk = gh = nat = pci_lead = 0;
 		if (g_gfd >= 0)
 			close(g_gfd);
 		g_gfd = -1;
@@ -602,7 +681,7 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	}
 	if (r == MAP_FAILED)
 		return -errno;
-	void *p = mmap(r, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, g_fd, 0);
+	void *p = mmap((uint8_t *)r + pci_lead, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, g_fd, 0);
 	if (p == MAP_FAILED)
 		return -errno;
 	if (slide && mmap((uint8_t *)p + size + win, slide, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED,
@@ -615,6 +694,8 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	                MAP_SHARED | MAP_NORESERVE | MAP_FIXED, g_nfd, 0) == MAP_FAILED)
 		return -errno;
 	g_nat_va = nat ? (uint8_t *)p + size + win + slide + gpu : NULL;
+	g_pci_va = pci_lead ? (uint8_t *)p - pci_lead : NULL;      /* = r: physmap + (PCIMEM_PA - phys_base) */
+	g_pci_pa = pci_lead ? PCIMEM_PA : 0;
 	g_nat_pa = nat ? base + size + win + slide + gpu : 0;
 	g_nat_size = nat;
 	if (nat) {
@@ -836,6 +917,9 @@ int um_ip_backing(uint64_t pa, int *fd, uint64_t *off)
 	} else if (in_gpu(pa, 4096)) {
 		*fd = g_gfd;
 		*off = pa - g_gpu_pa;
+	} else if (in_pci(pa, 4096)) {
+		*fd = g_pci_fd;
+		*off = pa - g_pci_pa;
 	} else {
 		struct um_dax_ref r;                    /* takes dax.c's lock: its holders touch no kernel memory */
 		if (um_dax_lookup(pa, 4096, &r))
@@ -878,7 +962,10 @@ static int64_t op_kmem_map_phys(void *va, uint64_t pa, uint64_t size, uint32_t p
 		}
 		return um_dax_map_at(va, pa, size, prot_of(prot));
 	}
-	if (!(in_gpu(pa, size) || in_slide(pa, size) || (pa >= g_base && pa + size <= g_base + g_size && pa + size > pa)) ||
+	const int pci = in_pci(pa, size);           /* the slot device's memfd, at offset pa - g_pci_pa */
+	if (pci && (prot & UM_PROT_EXEC))
+		return -13;                                 /* Darwin EACCES: device memory is never executable */
+	if (!(pci || in_gpu(pa, size) || in_slide(pa, size) || (pa >= g_base && pa + size <= g_base + g_size && pa + size > pa)) ||
 	    !in_krange(v, size) || um_ip_backing(pa, &fd, &off))
 		return -UM_DARWIN_EINVAL;
 	if (um_ip_on) {

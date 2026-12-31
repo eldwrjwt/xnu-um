@@ -10,8 +10,10 @@
  * that access as a SIGSEGV in kernel text. um_kfault_entry() is the kernel half of that path: the
  * same decision as osfmk/i386/trap.c kernel_trap() T_PAGE_FAULT for a kernel-mode fault.
  *
- * Registered by um_start.c through set_kfault_entry (hostops v4). A host that leaves the slot NULL makes
- * every kernel-mode fault fatal (pageable kernel memory, vm_map_protect's lazy write-enable).
+ * Registered by um_start.c through set_kfault_entry (hostops v4), or, with the PCI slot (boot-arg um_pcislot=1),
+ * set_kfault_entry_regs: same decision, plus the faulting registers for the slot's register windows.
+ * A host that leaves both NULL makes every kernel-mode fault fatal (pageable kernel memory, vm_map_protect's
+ * lazy write-enable).
  */
 #include <mach/mach_types.h>
 #include <mach/vm_param.h>
@@ -22,6 +24,7 @@
 #include <vm/vm_map.h>
 #include <i386/cpu_data.h>
 #include "um_private.h"
+#include "um_pcislot.h"
 
 bool um_kfault_registered;
 uint64_t um_kfault_count[UM_MAX_CPUS];
@@ -49,6 +52,13 @@ um_kfault_fail(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc, const 
 	return 1;
 }
 
+/* user VAs are never touched directly by kernel code (um_copyio) */
+static inline bool
+um_kfault_kaddr_ok(uint64_t addr)
+{
+	return addr >= VM_MIN_KERNEL_AND_KEXT_ADDRESS && addr < VM_MAX_KERNEL_ADDRESS;
+}
+
 int
 um_kfault_entry(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc)
 {
@@ -61,8 +71,7 @@ um_kfault_entry(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc)
 	if (cpu < UM_MAX_CPUS) {
 		um_kfault_count[cpu]++;
 	}
-	if (addr < VM_MIN_KERNEL_AND_KEXT_ADDRESS || addr >= VM_MAX_KERNEL_ADDRESS) {
-		/* user VAs are never touched directly by kernel code (um_copyio) */
+	if (!um_kfault_kaddr_ok(addr)) {
 		return um_kfault_fail(cpu, addr, access, pc, "not a kernel address", 0);
 	}
 	/* P-M11: a present lazy page whose host PTE went away; never twice in a row for one va (no retry loop) */
@@ -96,4 +105,32 @@ um_kfault_entry(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc)
 		return um_kfault_fail(cpu, addr, access, pc, "vm_fault", kr);
 	}
 	return 0;
+}
+
+/*
+ * the same entry with the faulting context's registers. regs points into the host's saved state and stays valid
+ * until this returns (also across a block). Return 0 = resume with *regs. Every path here leaves regs untouched, so 0
+ * retries the faulting instruction exactly as um_kfault_entry does; a hook that completes an access itself (a device
+ * register window) is the only code allowed to write regs, and only on a complete hit.
+ */
+int um_kfault_entry_regs(uint32_t cpu, uint64_t addr, uint32_t access, struct um_uregs *regs);
+int
+um_kfault_entry_regs(uint32_t cpu, uint64_t addr, uint32_t access, struct um_uregs *regs)
+{
+	/*
+	 * a device register window (um_pcislot.c). Before klazy and before the interrupts-off and interrupt-level
+	 * refusals: a register read under a spin lock is no error. A pa in no window goes on as before, regs untouched; a
+	 * refusal inside a window is fatal and leaves regs untouched (never vm_fault: the access would loop). One flag
+	 * while no slot is published, so an empty slot changes no fault path.
+	 */
+	if (__improbable(um_pcislot_on) && um_kfault_kaddr_ok(addr)) {
+		const int r = um_pcislot_kfault(cpu, addr, access, regs);
+		if (r == 0) {
+			return 0;
+		}
+		if (r > 0) {
+			return um_kfault_fail(cpu, addr, access, regs->rip, "device register access refused", 0);
+		}
+	}
+	return um_kfault_entry(cpu, addr, access, regs->rip);
 }

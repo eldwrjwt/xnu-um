@@ -10,8 +10,9 @@
  * may be preempted this way.)
  * Frame, relative to rbp after the pushes: 0..112 r15..rax, 120 rflags, 128 return slot,
  * 264 = interrupted rsp.
- * um_kfault_tramp (P-M6) uses the same save/restore around um_kfault_dispatch(addr, access, pc); its three
- * arguments sit above the return slot (136/144/152 relative to rbp) and it returns with "ret $152".
+ * um_kfault_tramp uses the same save/restore around um_kfault_dispatch(addr, access, pc, frame); its three
+ * arguments sit above the return slot (136/144/152 relative to rbp) and it returns with "ret $152". The frame
+ * (rbp) is the register file: GPRs, rflags and rip written there are what POP_GPRS / ret restore.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 	.macro SAVE_ALL
@@ -110,6 +111,7 @@ um_kfault_tramp:
 	movq 136(%rbp), %rdi        /* addr */
 	movl 144(%rbp), %esi        /* access */
 	movq 152(%rbp), %rdx        /* faulting pc */
+	movq %rbp, %rcx             /* SAVE_ALL frame (the register file) */
 	call um_kfault_dispatch
 	RESTORE_FP
 	POP_GPRS

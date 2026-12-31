@@ -26,6 +26,10 @@ test_trap_core: test_trap_core.c um_trap_core.h um_regconv.h
 test_trap_fpu: test_trap_fpu.c um_fpu_core.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_trap_fpu.c
 # pmap helper: x86_64 host-op queue, nested ranges, kernel VA layout (x86_64/um_pmap_x86.h)
+TESTS += test_mmio_dec_x86
+test_mmio_dec_x86: test_mmio_dec_x86.c um_mmio_dec.h um_mmio_op.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_mmio_dec_x86.c
+
 TESTS += test_pmap_x86
 test_pmap_x86: test_pmap_x86.c um_pmap_x86.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_pmap_x86.c

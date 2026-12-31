@@ -10,6 +10,8 @@ own root at each boot.
 | UMDisplay, UMHID | screen, keyboard and mouse | kexts, see [display.md](display.md) |
 | UMNet | network card | kext |
 | UMSMC | hands the user's SMC key to Apple's kext | kext |
+| UMPCIBridge | host bridge for the PCI slot of a device program, see [pci-slot.md](pci-slot.md) | kext |
+| UMIOMFB | IOMobileFramebuffer display for arm64 WindowServers (macOS 27), see [iomfb.md](iomfb.md) | kext, in `drivers/UMDisplay/iomfb` |
 | UMPlatform | answers `kernelmanagerd`, which waits 100 s for a kext that only real Macs have | kext |
 | UMPthread | Apple's libpthread kernel part, built from source | in the image |
 | UMStorageFamily | Apple's IOStorageFamily, built from source | in the image |

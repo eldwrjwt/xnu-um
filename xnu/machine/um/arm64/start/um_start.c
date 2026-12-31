@@ -106,6 +106,13 @@ um_a64_arm_init(void)
 	cpu_data_init(&BootCpuData);
 	PE_init_platform(FALSE, args);
 	um_early_puts("xnu-um: PE_init_platform done\n");
+	{
+		uint32_t pcs = 0;               /* the PCI slot is x86_64 only (x86_64/devices/um_pcislot.c) */
+
+		if (PE_parse_boot_argn("um_pcislot", &pcs, sizeof(pcs)) && pcs != 0) {
+			um_early_puts("xnu-um: um_pcislot refused: no PCI slot on arm64\n");
+		}
+	}
 
 	PAGE_SHIFT_CONST = PAGE_MAX_SHIFT;
 	page_shift_user32 = PAGE_MAX_SHIFT;

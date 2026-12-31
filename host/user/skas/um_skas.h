@@ -255,6 +255,12 @@ void um_skas_set_gpu(uint64_t win_pa, uint64_t win_size, int memfd);
    STUB_FD_NAT; as_map of a window pa mmaps it MAP_SHARED at pa - win_pa. The P-PT1/PT2 trim rebuilds these runs. */
 #define UM_SKAS_HAVE_NATIVE 1
 void um_skas_set_native(uint64_t win_pa, uint64_t win_size, int memfd);
+/* PCI slot memory window (x86_64): like um_skas_set_gpu (before um_skas_install; read/write, never
+   executable), for the slot device's memfd (runtime um_pcimem_window). Every stub holds it as STUB_FD_PCI. Its runs
+   are never trimmed or evicted (like the GPU window's). At device death the slot empties the memfd: these mappings
+   then read zeros; nothing is unmapped. */
+#define UM_SKAS_HAVE_PCIMEM 1
+void um_skas_set_pcimem(uint64_t win_pa, uint64_t win_size, int memfd);
 
 /* P-G7 write tracking of one guest-physical window (the display's VRAM), x86_64 only. um_phys_track: once, before
    any task maps it (-EBUSY after). um_phys_dirty_pages: the window's byte runs tasks wrote since the last call,

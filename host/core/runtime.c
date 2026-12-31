@@ -269,6 +269,7 @@ int um_runtime_init(const struct um_runtime_cfg *cfg)
 		       (unsigned long long)UM_KWIN_END, strerror(-r));
 		return -1;
 	}
+	um_pcimem_request(um_opt_get("pci-slot", 0) != NULL);   /* reserve the PCI slot's memory window */
 	r = um_physmem_init(cfg->phys_base, cfg->mem_size, cfg->host_mem);
 	if (r) {
 		um_log("physmem init (%llu MiB) failed: %s", (unsigned long long)(cfg->mem_size >> 20), strerror(-r));

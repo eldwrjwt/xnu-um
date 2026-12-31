@@ -39,6 +39,7 @@
 #include "um_shm.h"
 #include "um_hosted.h"
 #include "um_ho_adopt.h"
+#include "um_pcislot.h"
 
 #undef copyin
 #undef copyout
@@ -217,6 +218,10 @@ static TUNABLE(uint32_t, um_cio_ftries, "um_cio_ftries", 16);
 static int
 um_cio_fault(vm_map_t map, vm_map_offset_t va, vm_prot_t prot, uint32_t round, bool kmap)
 {
+	/* a device register window has no host page, and vm_fault "succeeds" on it: EFAULT, not a retry */
+	if (__improbable(um_pcislot_on) && um_pcislot_user_hit(vm_map_pmap(map), (uint64_t)va, true)) {
+		return EFAULT;
+	}
 	if (!um_cio_can_fault()) {
 		os_atomic_inc(&um_cio_ef_st[1], relaxed);
 		return EFAULT;

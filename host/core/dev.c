@@ -18,7 +18,7 @@
 
 static struct um_dev_backend g_be[MAX_BACKENDS];
 static unsigned g_nbe;
-static struct { int used; unsigned be; struct um_dev_info info; } g_open[MAX_OPEN];
+static struct { int used, reserved; unsigned be; struct um_dev_info info; } g_open[MAX_OPEN];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int um_dev_register(const struct um_dev_backend *be)
@@ -113,9 +113,26 @@ static int64_t op_dev_open(const char *name, struct um_dev_info *info)
 	return 0;
 }
 
+/* Takes the highest free id for a line no dev_open hands out (the PCI slot's irq line). Its dev_notify and
+   dev_close do nothing (EBADF). UM_IRQ_DEVICE + id, or 0 if every id is in use. */
+uint32_t um_dev_reserve_line(void)
+{
+	uint32_t line = 0;
+	pthread_mutex_lock(&g_lock);
+	for (unsigned id = MAX_OPEN; id-- > 0;)
+		if (!g_open[id].used) {
+			g_open[id].used = 1;
+			g_open[id].reserved = 1;
+			line = UM_IRQ_DEVICE + id;
+			break;
+		}
+	pthread_mutex_unlock(&g_lock);
+	return line;
+}
+
 static void op_dev_notify(uint32_t id, uint32_t q)
 {
-	if (id < MAX_OPEN && g_open[id].used && g_be[g_open[id].be].notify)
+	if (id < MAX_OPEN && g_open[id].used && !g_open[id].reserved && g_be[g_open[id].be].notify)
 		g_be[g_open[id].be].notify(g_be[g_open[id].be].ctx, q);
 }
 
@@ -123,7 +140,7 @@ static int64_t op_dev_close(uint32_t id)
 {
 	if (um_ip_on)
 		um_ip_guest_op(1);   /* P-DEVC: counts only */
-	if (id >= MAX_OPEN || !g_open[id].used)
+	if (id >= MAX_OPEN || !g_open[id].used || g_open[id].reserved)
 		return -9; /* EBADF */
 	int64_t r = g_be[g_open[id].be].close ? g_be[g_open[id].be].close(g_be[g_open[id].be].ctx) : 0;
 	g_open[id].used = 0; /* shm window is not recycled (bump allocator) */

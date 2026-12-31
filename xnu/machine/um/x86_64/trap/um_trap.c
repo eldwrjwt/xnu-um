@@ -62,6 +62,7 @@ typedef x86_saved_state64_t um_x86_ss64_t;
 #include "um_shm.h"
 #include "um_hosted.h"
 #include "um_ho_adopt.h"
+#include "um_pcislot.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -1025,6 +1026,20 @@ kb_ran:
 					um_fwatch_trap(true, 0, 0, 0);
 				}
 				continue;
+			}
+			/* a user mapping of a device register window gets no host page while vm_fault says success:
+			   without this the thread faults for ever. A memory exception instead. After the fast path, which never
+			   succeeds on a window page (it needs a mirrorable pa), so it pays nothing. The same for the memory BAR:
+			   an execute access (every mode), or any access once the slot is gone (fast mode). */
+			if (__improbable(um_pcislot_on) && (um_pcislot_user_hit(pmap, ev->addr, false) ||
+			    um_pcimem_user_hit(pmap, ev->addr, (ev->access & UM_PROT_EXEC) != 0))) {
+				const uint64_t bva = ev->addr;
+				ss->cr2 = bva;
+				ss->isf.trapno = T_PAGE_FAULT;     /* as the normal path below: a handler or crash report sees this fault */
+				ss->isf.err = um_x86_pf_errcode(ev->esr, ev->access, ev->not_present);
+				(void)um_irq_set_enabled(true);
+				i386_exception(EXC_BAD_ACCESS, KERN_PROTECTION_FAILURE, (mach_exception_subcode_t)bva);
+				panic("xnu-um: i386_exception returned");
 			}
 			__c11_atomic_fetch_add((_Atomic uint64_t *)&um_stat_vm_faults, 1, __ATOMIC_RELAXED);
 			if (__improbable(um_fault_log != 0)) {     /* no printf here: soft mask is set */
