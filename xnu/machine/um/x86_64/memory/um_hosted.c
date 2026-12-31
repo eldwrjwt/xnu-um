@@ -52,13 +52,12 @@ static TUNABLE_STR(um_p1_name, 64, "um_native_name", "");               /* the s
 #define um_hosted_name "*"                                              /* every program of the in-process mode */
 #define um_p1_name ""
 #endif
-static TUNABLE(uint32_t, um_hosted_entry_mb, "um_hosted_entry_mb", 64); /* largest entry */
 static TUNABLE(uint32_t, um_hosted_max_mb, "um_hosted_max_mb", 256);    /* charged bytes, all tasks */
 
-static TUNABLE(uint32_t, um_hosted_zones, "um_hosted_zones", 0);        /* malloc zones too, a mask: 1 TINY and SMALL; 2 tags 1, 3, 8, 9, 12 */
+static TUNABLE(uint32_t, um_hosted_zones, "um_hosted_zones", 3);        /* malloc zones too, a mask: 1 TINY and SMALL; 2 tags 1, 3, 8, 9, 12 */
 /* not 0: the bound for all tasks is on what is present, not on the size of the ranges; and so is the rule for one task's limit */
 static TUNABLE(uint32_t, um_hosted_present_mb, "um_hosted_present_mb", 0);
-TUNABLE(uint32_t, um_hosted_exact, "um_hosted_exact", 0);      /* 1: the charge is what can be written without a fault, and the balloon covers it: no cap, no share of a limit */
+TUNABLE(uint32_t, um_hosted_exact, "um_hosted_exact", 1);      /* 1: the charge is what can be written without a fault, and the balloon covers it: no cap, no share of a limit */
 
 static struct thread_call um_ho_due_tc;
 static uint32_t um_ho_due_ready;
@@ -207,14 +206,14 @@ static uint64_t um_ho_cw[UM_HO_C_N][3];
 static uint64_t um_ho_skip[2];          /* unmaps without a count because little went since the last one; bytes */
 /* The count before an unmap is made once this much, with the unmap itself, went since the last one. A reported peak can be too low by less
    than this. Limits do not use it. 0: before every unmap that can hide a peak */
-TUNABLE_WRITEABLE(uint32_t, um_hosted_gone_kb, "um_hosted_gone_kb", 1024);
+TUNABLE_WRITEABLE(uint32_t, um_hosted_gone_kb, "um_hosted_gone_kb", 0);
 /*
  * 1: what is there of a task's host-owned memory is taken from the host's own count of the process's anonymous pages. It costs a few
  * microseconds and no scan, and is never too low; it is too high by the program's private copies of file pages and the like. What MADV_FREE gave up is in it until
  * Linux takes it, as in stock. Falls back to the scan when the host does not have it.
  */
-TUNABLE_WRITEABLE(uint32_t, um_hosted_quick, "um_hosted_quick", 0);
-TUNABLE_WRITEABLE(uint32_t, um_hosted_bytes, "um_hosted_bytes", 0);
+TUNABLE_WRITEABLE(uint32_t, um_hosted_quick, "um_hosted_quick", 1);
+TUNABLE_WRITEABLE(uint32_t, um_hosted_bytes, "um_hosted_bytes", 1);
 uint64_t um_hosted_bytes_n[3];
 static uint64_t um_ho_qk[2];            /* quick figures; not to be had */
 TUNABLE_WRITEABLE(uint32_t, um_hosted_split, "um_hosted_split", 0);
@@ -231,7 +230,7 @@ static uint64_t um_ho_lazy, um_ho_lazy_peak, um_ho_lazy_t;
 static uint64_t um_ho_lz[3];            /* [0] ranges that went at once because of the bound, [1] host asked, [2] rounds over all programs */
 static void um_ho_lazy_set(struct um_ho_acct *a, uint64_t v);
 static bool um_ho_lazy_room(ledger_t l, uint64_t size);
-TUNABLE_WRITEABLE(uint32_t, um_hosted_advice, "um_hosted_advice", 0);   /* 1: Linux gets the advice, 0: the range is converted */
+TUNABLE_WRITEABLE(uint32_t, um_hosted_advice, "um_hosted_advice", 1);   /* 1: Linux gets the advice, 0: the range is converted */
 static void um_ho_settle_free(pmap_t pmap, uint64_t va, uint64_t pa, uint64_t size);
 static uint32_t um_ho_gone_max;         /* most misses in a row of a conversion: pieces unmapped just before they were taken */
 static uint64_t um_ho_parts;            /* faults that moved their own pages only */
@@ -268,6 +267,8 @@ static TUNABLE(uint32_t, um_hosted_ahead_mb, "um_hosted_ahead_mb", 32);  /* it h
 /* [0] waits, [1] longest, [2] sum (ns), [3] given up, [4] ended by a kill, [5] folds, [6] bytes that went, [7] bytes not looked at, [8] put off: a fork,
    [9] callbacks refused, [10] single pages filled, [11] short passes, [12] rounds that asked all tasks to fold, [13] zero pieces mapped, [14] longest fold (ns), [15] pages that could not be filled (0), [16] callbacks put off as the count failed, [17] waits left out after one that gave up */
 static uint64_t um_ho_ex[18];
+/* A first touch waits this long for the balloon, then XNU brings an ordinary page in and the sweep moves it later. A fork: um_ho_wait */
+static TUNABLE(uint32_t, um_hosted_wait_ms, "um_hosted_wait_ms", 0);
 static TUNABLE(uint32_t, um_hosted_grow_kb, "um_hosted_grow_kb", 0);
 /* openings by log2 of the block (12..23, larger in the last); [12] stock faults that met a hole, [13] pages these moved to XNU, [14] holes left to stock:
    the object has a pager, [15] blocks made smaller as something was there, [16] most pieces of a process seen at an opening */
@@ -878,8 +879,8 @@ um_ho_vm_room(uint64_t size)
 	if (um_hosted_exact != 0) {
 		um_nreg_take();
 		const bool ok = um_ho_covered(size);
-		if (!ok) {
-			um_ho_want = MAX(um_ho_want, size);
+		if (!ok) {                      /* all of size at once: past the lead it stays with XNU, and the balloon does not grow for it */
+			um_ho_want = MAX(um_ho_want, MIN(size, (uint64_t)um_hosted_ahead_mb << 20));
 			um_nb_wake();
 		}
 		um_nreg_drop();
@@ -975,7 +976,7 @@ um_hosted_zone_ok(int alias, uint64_t size, vm_prot_t prot, vm_prot_t maxprot)
 	const vm_prot_t rw = VM_PROT_READ | VM_PROT_WRITE;
 
 	return um_hosted_on && um_ho_zone(alias) && (prot & VM_PROT_ALL) == rw && (maxprot & rw) == rw && size != 0 &&
-	       (size & PAGE_MASK) == 0 && size <= ((uint64_t)um_hosted_entry_mb << 20);
+	       (size & PAGE_MASK) == 0;
 }
 
 /* um_nreg_lock held */
@@ -1712,9 +1713,21 @@ um_ho_wait(uint64_t size, uint32_t cause)
 	if (um_hosted_exact == 0 || (th->options & TH_OPT_VMPRIV) != 0 || size > MAX(64ull << 20, ptoa_64(vm_page_free_count) + os_atomic_load(&um_nb_reserve, relaxed))) {
 		return 0;                       /* a thread that makes memory free never waits here; and a large old range stays with XNU until there is room */
 	}
+	const bool touch = cause != UM_HO_W_FORK;
+	if (touch && um_hosted_wait_ms == 0) {
+		um_nreg_take();
+		const bool ok = um_ho_covered(size);
+		if (!ok) {
+			um_ho_want = MAX(um_ho_want, size);
+			um_nb_wake();
+			um_ho_ex[17]++;
+		}
+		um_nreg_drop();
+		return ok;
+	}
 	const uint64_t t1 = os_atomic_load(&um_ho_t_gaveup, relaxed);
 	absolutetime_to_nanoseconds(t0 - MIN(t0, t1), &ns);
-	if (t1 != 0 && ns < NSEC_PER_SEC) {     /* one has just waited its time out: stock's page for this one */
+	if (!touch && t1 != 0 && ns < NSEC_PER_SEC) {     /* one has just waited its time out: stock's page for this one */
 		um_nreg_take();
 		const bool ok = um_ho_covered(size);
 		um_nreg_drop();
@@ -1723,7 +1736,7 @@ um_ho_wait(uint64_t size, uint32_t cause)
 	}
 	/* 5 s, however often it is woken: the balloon wakes all after each slice, and a large request takes many */
 	uint64_t most;
-	nanoseconds_to_absolutetime(5 * NSEC_PER_SEC, &most);
+	nanoseconds_to_absolutetime(touch ? um_hosted_wait_ms * NSEC_PER_MSEC : 5 * NSEC_PER_SEC, &most);
 	for (int folds = 0; r == 0 && mach_absolute_time() - t0 < most;) {
 		um_nreg_take();
 		const struct um_ho_acct *a = um_ho_acct(current_task()->ledger, false);
@@ -1747,7 +1760,7 @@ um_ho_wait(uint64_t size, uint32_t cause)
 				w.passes = um_nb_st[6];
 				w.few = um_nb_st[5];
 			}
-			assert_wait_timeout((event_t)&um_ho_cover_ev, THREAD_INTERRUPTIBLE, 100, NSEC_PER_MSEC);
+			assert_wait_timeout((event_t)&um_ho_cover_ev, THREAD_INTERRUPTIBLE, touch ? MIN(um_hosted_wait_ms, 100) : 100, NSEC_PER_MSEC);
 			um_nb_wake();
 		}
 		um_nreg_drop();
@@ -1771,7 +1784,9 @@ um_ho_wait(uint64_t size, uint32_t cause)
 		strlcpy(w.name, um_ho_myname(), sizeof(w.name));
 	}
 	um_ho_wait_note(&w);
-	if (r == 0) {
+	if (r == 0 && touch) {
+		os_atomic_inc(&um_ho_ex[17], relaxed);
+	} else if (r == 0) {
 		os_atomic_inc(&um_ho_ex[3], relaxed);
 		os_atomic_store(&um_ho_t_gaveup, mach_absolute_time(), relaxed);
 	}
@@ -2017,6 +2032,7 @@ um_hosted_start(void)
 	uint32_t ip = 0;
 
 	if (!um_hosted_arg) {
+		um_hosted_all = um_hosted_exact = 0;    /* parts of um_hosted=1 */
 		return;
 	}
 	if (!PE_parse_boot_argn("um_inproc", &ip, sizeof(ip)) || ip == 0) {
@@ -2060,8 +2076,7 @@ um_hosted_enable(const struct um_slot_ops_b1 *ops)
 	um_ip_clone_op = um_hosted_unshared_op != NULL ? ops->ip_as_clone : NULL;
 	um_hosted_on = true;
 	um_hosted_fork = um_hosted_fork_arg;
-	printf("xnu-um hosted: on for \"%s\", entries up to %u MiB, %u MiB in all\n", um_hosted_name, um_hosted_entry_mb,
-	    um_hosted_max_mb);
+	printf("xnu-um hosted: on for \"%s\", the balloon is %u MiB ahead\n", um_hosted_name, um_hosted_ahead_mb);
 }
 
 static bool
@@ -2123,7 +2138,7 @@ um_ho_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_
 
 	if (!um_hosted_on || pmap == PMAP_NULL || map == VM_MAP_NULL || current_map() != map || vm_map_pmap(map) != pmap || pmap == kernel_pmap ||
 	    size == 0 || (size & PAGE_MASK) != 0 || (prot & VM_PROT_ALL) != rw || (maxprot & rw) != rw ||
-	    size > ((uint64_t)um_hosted_entry_mb << 20) || map->mapped_in_other_pmaps ||
+	    map->mapped_in_other_pmaps ||
 	    (alias != 0 && !um_hosted_zone_ok(alias, size, prot, maxprot)) ||
 	    !um_ho_name_in(um_hosted_name)) {
 		return VM_OBJECT_NULL;
@@ -3186,7 +3201,7 @@ um_ho_settle_free(pmap_t pmap, uint64_t va, uint64_t pa, uint64_t size)
 }
 
 /* ---- every plain private entry, the record side (um_ho_adopt.h) ---- */
-TUNABLE(uint32_t, um_hosted_all, "um_hosted_all", 0);
+TUNABLE(uint32_t, um_hosted_all, "um_hosted_all", 1);
 uint64_t um_ha_n[UM_HA_N_N];
 
 bool

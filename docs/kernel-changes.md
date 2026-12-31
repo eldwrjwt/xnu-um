@@ -151,7 +151,7 @@ are most likely to need:
 | `um_sysrw` | 0, launcher 1 | allow the system call rewrite |
 | `um_cow_priv` | 0, launcher 1 | see above |
 | `um_shm` | 0 | shared and purgeable memory belongs to Linux; only with the in-process mode (`um_inproc=1`) |
-| `um_hosted` | 0 | private anonymous memory belongs to Linux; only with the in-process mode (`um_inproc=1`) |
+| `um_hosted` | 0 | private anonymous memory belongs to Linux from its first touch, as far as the balloon covers it; only with the in-process mode (`um_inproc=1`) |
 | `um_hosted_fork` | 0 | with `um_hosted=1`: fork lets Linux copy that memory on write |
 | `um_fs` | 0 | in-process mode: shared, writable mappings of unsigned files belong to Linux |
 | `um_fs_ro` | 0 | the same for mappings that cannot be written |

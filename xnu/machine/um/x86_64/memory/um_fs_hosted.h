@@ -41,9 +41,6 @@ um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa)
 	if (!um_hosted_on || map != current_map() || map != current_task()->map || pmap == kernel_pmap || size == 0 || map->mapped_in_other_pmaps) {
 		return um_fs_refuse(0);
 	}
-	if (size > ((uint64_t)um_hosted_entry_mb << 20)) {
-		return um_fs_refuse(1);
-	}
 	if (!um_ho_vm_room(size)) {
 		return um_fs_refuse(2);
 	}
