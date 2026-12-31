@@ -138,6 +138,32 @@ int64_t um_arch_set_cpu_base(uint64_t base)
 	return -UM_DARWIN_ENOSYS;
 }
 
+/* the kfault frame (struct a64_frame, x3 in um_kfault_tramp) <-> the general-register part of um_uregs.
+   UM_SIG_IRET resumes from the frame, so x0..x30, sp, pc and NZCV all go back; the rest of pstate stays.
+   tpidrro_el0 / tpidr_el0 are Darwin user registers: 0 here, not written back. */
+void um_arch_kfault_to_uregs(const uint64_t *save, struct um_uregs *r)
+{
+	const struct a64_frame *f = (const struct a64_frame *)(const void *)save;
+	memcpy(r->x, f->x, sizeof(r->x));
+	r->fp = f->x[29];
+	r->lr = f->x[30];
+	r->sp = f->sp;
+	r->pc = f->pc;
+	r->cpsr = (uint32_t)f->pstate;
+}
+
+int um_arch_kfault_from_uregs(uint64_t *save, const struct um_uregs *r)
+{
+	struct a64_frame *f = (struct a64_frame *)(void *)save;
+	memcpy(f->x, r->x, sizeof(r->x));
+	f->x[29] = r->fp;
+	f->x[30] = r->lr;
+	f->sp = r->sp;
+	f->pc = r->pc;
+	f->pstate = (f->pstate & ~0xf0000000ull) | (r->cpsr & 0xf0000000u);
+	return 0;
+}
+
 void um_arch_dump(void *vuc)
 {
 	ucontext_t *uc = vuc;

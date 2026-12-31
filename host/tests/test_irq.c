@@ -74,6 +74,30 @@ int um_arch_redirect_kfault(void *uc, uint64_t addr, uint32_t access, uint64_t p
 	return -1;
 }
 int um_arch_redirect_ktrap(void *uc, uint32_t trapno) { (void)uc; (void)trapno; return -1; }
+/* register-entry stand-ins: the fake frame is { pc, first GPR, sp }; like x86_64, a changed sp is refused */
+#if defined(__x86_64__)
+#define KF_PC(r) ((r)->rip)
+#define KF_G0(r) ((r)->rax)
+#define KF_SP(r) ((r)->rsp)
+#else
+#define KF_PC(r) ((r)->pc)
+#define KF_G0(r) ((r)->x[0])
+#define KF_SP(r) ((r)->sp)
+#endif
+void um_arch_kfault_to_uregs(const uint64_t *save, struct um_uregs *r)
+{
+	KF_PC(r) = save[0];
+	KF_G0(r) = save[1];
+	KF_SP(r) = save[2];
+}
+int um_arch_kfault_from_uregs(uint64_t *save, const struct um_uregs *r)
+{
+	if (KF_SP(r) != save[2])
+		return -1;
+	save[0] = KF_PC(r);
+	save[1] = KF_G0(r);
+	return 0;
+}
 int um_kva_is_kernel(uint64_t va) { (void)va; return 0; }
 struct um_image *um_image_for_addr(uint64_t addr) { (void)addr; return NULL; }
 uint64_t um_pac_strip(uint64_t p) { return p; }
@@ -399,6 +423,65 @@ static void park_phase(struct um_hostops *ops)
 #endif
 }
 
+/* ---- which kfault entry runs, and what comes back ---- */
+static int g_kf_old, g_kf_new, g_kf_mode, g_kf_rest_zero;
+static uint64_t g_kf_pc_seen, g_kf_g0_seen;
+static int kf_old(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc)
+{
+	(void)cpu; (void)addr; (void)access;
+	g_kf_old++;
+	g_kf_pc_seen = pc;
+	return 0;
+}
+#ifdef UM_HOSTOPS_KFAULT_REGS
+static int kf_new(uint32_t cpu, uint64_t addr, uint32_t access, struct um_uregs *r)
+{
+	(void)cpu; (void)addr; (void)access;
+	g_kf_new++;
+	g_kf_pc_seen = KF_PC(r);
+	g_kf_g0_seen = KF_G0(r);
+	g_kf_rest_zero = r->flags == 0;
+	KF_G0(r) = 0x5151;         /* a completed load */
+	KF_PC(r) += 4;             /* past the instruction */
+	if (g_kf_mode == 2)
+		KF_SP(r) += 16;        /* not resumable */
+	return g_kf_mode == 1;     /* 1 = fatal */
+}
+#endif
+
+static void kf_phase(struct um_hostops *ops)
+{
+	uint64_t save[3] = { 0x7000, 0x11, 0x9000 };
+	ops->set_kfault_entry(kf_old);
+	um_kfault_dispatch(0xa000, UM_PROT_READ, 0x7000, save);
+	CHECK(g_kf_old == 1 && g_kf_new == 0 && g_kf_pc_seen == 0x7000, "old entry only: old %d new %d pc 0x%llx", g_kf_old,
+	      g_kf_new, (unsigned long long)g_kf_pc_seen);
+	CHECK(save[0] == 0x7000 && save[1] == 0x11, "old entry: frame untouched");
+#ifdef UM_HOSTOPS_KFAULT_REGS
+	CHECK(ops->set_kfault_entry_regs != NULL, "set_kfault_entry_regs filled");
+	if (!ops->set_kfault_entry_regs)
+		return;
+	ops->set_kfault_entry_regs(kf_new);
+	g_kf_mode = 0;
+	um_kfault_dispatch(0xa000, UM_PROT_READ, 0x7000, save);
+	CHECK(g_kf_old == 1 && g_kf_new == 1, "both registered: only the new entry runs (old %d new %d)", g_kf_old, g_kf_new);
+	CHECK(g_kf_pc_seen == 0x7000 && g_kf_g0_seen == 0x11 && g_kf_rest_zero, "new entry sees the frame's registers");
+	CHECK(save[0] == 0x7004 && save[1] == 0x5151, "return 0: registers written back (pc 0x%llx g0 0x%llx)",
+	      (unsigned long long)save[0], (unsigned long long)save[1]);
+	g_kf_mode = 1;
+	save[0] = 0x7000; save[1] = 0x11;
+	um_kfault_dispatch(0xa000, UM_PROT_READ, 0x7000, save);
+	CHECK(g_kf_new == 2 && save[0] == 0x7000 && save[1] == 0x11, "nonzero: nothing written back");
+	g_kf_mode = 2;
+	um_kfault_dispatch(0xa000, UM_PROT_READ, 0x7000, save);
+	CHECK(g_kf_new == 3 && save[0] == 0x7000 && save[1] == 0x11 && save[2] == 0x9000,
+	      "a change the frame cannot resume: refused, nothing written back");
+	CHECK(g_kf_old == 1, "the old entry never ran once the new one was registered");
+#else
+	printf("  kfault: header without set_kfault_entry_regs: the old path only\n");
+#endif
+}
+
 static int child(void)
 {
 	struct um_hostops ops;
@@ -444,6 +527,7 @@ static int child(void)
 	m2_phase();
 	wake_phase(&ops);
 	park_phase(&ops);
+	kf_phase(&ops);
 	printf("  flood child: %d checks, %d failures\n", g_checks, g_fail);
 	fflush(stdout);
 	return g_fail;

@@ -156,6 +156,22 @@ void um_arch_ktrap_from_uregs(uint64_t *save, const struct um_uregs *r)
 	save[16] = r->rip;
 }
 
+/* um_kfault_tramp has the same frame shape as um_ktrap_tramp ("ret $152") */
+void um_arch_kfault_to_uregs(const uint64_t *save, struct um_uregs *r)
+{
+	um_arch_ktrap_to_uregs(save, r);
+}
+
+/* GPRs, rip and the arithmetic flags + DF go back; rsp cannot move (the trampoline returns with ret on the
+   interrupted stack), so a changed rsp is refused before anything is written */
+int um_arch_kfault_from_uregs(uint64_t *save, const struct um_uregs *r)
+{
+	if (r->rsp != (uint64_t)(uintptr_t)&save[16] + 160)
+		return -1;
+	um_arch_ktrap_from_uregs(save, r);
+	return 0;
+}
+
 uint64_t um_arch_ktrap_pc(const uint64_t *save, uint32_t trapno)
 {
 	(void)trapno;

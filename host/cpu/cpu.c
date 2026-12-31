@@ -346,6 +346,30 @@ static void op_set_kfault_entry(int (*fn)(uint32_t, uint64_t, uint32_t, uint64_t
 	atomic_store(&g_kfault, (int (*)(uint32_t, uint64_t, uint32_t, uint64_t))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn));
 }
 
+/* the same upcall with the faulting registers. When it is registered it is the only one called; a kernel that
+   registers only set_kfault_entry (or a header without the op) gets exactly the old path. */
+typedef int (*um_kfault_regs_fn)(uint32_t, uint64_t, uint32_t, struct um_uregs *);
+static um_kfault_regs_fn _Atomic g_kfault_regs;
+
+#ifdef UM_HOSTOPS_KFAULT_REGS
+static void op_set_kfault_entry_regs(um_kfault_regs_fn fn)
+{
+	atomic_store(&g_kfault_regs, (um_kfault_regs_fn)(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn));
+	um_log("kfault: the kernel registered set_kfault_entry_regs: kernel faults get the register file");
+}
+#endif
+
+/* Only the general-register part of struct um_uregs exists for kfault (hostops.h: xsave_size 0, no FP or vector
+   state): it lives on the interrupted kernel stack, so it stays valid when kfault blocks, and it costs that part
+   (192 bytes on x86_64, 288 on arm64) instead of sizeof(struct um_uregs) (4.2 KiB on x86_64) of a small kernel stack. */
+#if defined(__x86_64__)
+#define UM_KF_GPR_BYTES offsetof(struct um_uregs, xsave)
+_Static_assert(offsetof(struct um_uregs, xsave) == 192 && offsetof(struct um_uregs, xsave_size) < 192, "kfault register part");
+#else
+#define UM_KF_GPR_BYTES offsetof(struct um_uregs, v)
+_Static_assert(offsetof(struct um_uregs, v) == 288 && offsetof(struct um_uregs, cpsr) < 288, "kfault register part");
+#endif
+
 /* fault handler (signal context, sigaltstack). Conditions (hostops.h, P-M6): vCPU thread, kfault set,
    interrupted pc is kernel code (a loaded image or kernel VA, never host text), fault address is kernel VA. */
 int um_kfault_try(int sig, void *vsi, void *uc)
@@ -353,7 +377,7 @@ int um_kfault_try(int sig, void *vsi, void *uc)
 	siginfo_t *si = vsi;
 	if (sig != SIGSEGV && sig != SIGBUS)
 		return 0;
-	if (!atomic_load(&g_kfault) || t_cpu >= g_nslots)   /* B0: slot-bound threads too (off: g_ncpus) */
+	if ((!atomic_load(&g_kfault) && !atomic_load(&g_kfault_regs)) || t_cpu >= g_nslots)   /* B0: slot-bound threads too (off: g_ncpus) */
 		return 0;
 	uint64_t pc = um_arch_uc_pc(uc), addr = (uint64_t)(uintptr_t)si->si_addr;
 	if (um_addr_is_host_text(pc) || !um_kva_is_kernel(addr))
@@ -372,12 +396,30 @@ int um_kfault_try(int sig, void *vsi, void *uc)
 	return 1;
 }
 
-/* trampoline target, on the interrupted kernel stack in normal context; irq_enabled untouched */
-int um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc)
+/* trampoline target, on the interrupted kernel stack in normal context; irq_enabled untouched. save = the
+   trampoline's saved frame (x86_64: the SAVE_ALL frame, as for ktrap; arm64: struct a64_frame) */
+int um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *save)
 {
-	int (*fn)(uint32_t, uint64_t, uint32_t, uint64_t) = atomic_load(&g_kfault);
-	int rc = fn ? fn(t_cpu, addr, access, pc) : -1;
-	/* fn may have switched kernel threads: t_ variables are those of the host thread that resumes */
+	um_kfault_regs_fn fr = atomic_load(&g_kfault_regs);
+	int rc;
+	if (fr) {
+		union { _Alignas(64) uint8_t b[UM_KF_GPR_BYTES]; uint64_t q; } gpr;
+		struct um_uregs *r = (struct um_uregs *)(void *)&gpr;
+		memset(&gpr, 0, sizeof(gpr));
+		um_arch_kfault_to_uregs(save, r);
+		rc = fr(t_cpu, addr, access, r);
+		/* 0: resume with *r. A change the trampoline cannot resume (x86_64: rsp) takes the crash path */
+		if (rc == 0 && um_arch_kfault_from_uregs(save, r) != 0) {
+			static const char m[] = "xnu-um: kfault changed a register the host cannot resume (x86_64: rsp)\n";
+			write(2, m, sizeof(m) - 1);
+			rc = 1;
+		}
+	} else {
+		int (*fn)(uint32_t, uint64_t, uint32_t, uint64_t) = atomic_load(&g_kfault);
+		rc = fn ? fn(t_cpu, addr, access, pc) : -1;
+	}
+	/* fn may have switched kernel threads: t_ variables are those of the host thread that resumes. On rc != 0
+	   nothing was written back, so the retry faults at the same pc and address and takes the crash dump */
 	if (rc) {
 		t_kf_fatal_pc = pc;
 		t_kf_fatal_addr = addr;
@@ -1586,6 +1628,9 @@ void um_cpu_fill_ops(struct um_hostops *ops)
 	(void)op_lock_park;
 #endif
 	ops->set_kfault_entry = op_set_kfault_entry;
+#ifdef UM_HOSTOPS_KFAULT_REGS
+	ops->set_kfault_entry_regs = op_set_kfault_entry_regs;   /* with the registers */
+#endif
 	ops->set_ktrap_entry = op_set_ktrap_entry;
 	ops->irq_poll = op_irq_poll;
 	ops->set_irq_entry = op_set_irq_entry;
