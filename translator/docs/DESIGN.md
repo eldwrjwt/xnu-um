@@ -4,7 +4,7 @@
 
 Two ways:
 
-- **By the kernel.** With the kernel's switch for it (default off), exec of an arm64 program loads a64run into the process of that program: identity, rights and signing flags are the program's own. The kernel hands over a page with
+- **By the kernel.** With the kernel's switch for it (default off; not in this repository yet), exec of an arm64 program loads a64run into the process of that program: identity, rights and signing flags are the program's own. The kernel hands over a page with
   facts (signing, sandbox, machine, region for code). a64run then takes no options at all; all words belong to the program. If a fact is missing or unclear, it stops with a message. There is no second way.
 - **By hand**, `a64run [options] program ...`, for tests. Then a64run is the process. It refuses what the kernel can not judge for it: set-id programs, entitlements, launch constraints, sandboxed callers, files marked as downloaded.
 
@@ -13,7 +13,7 @@ The program's own arm64 dyld does the linking, from the unmodified files. a64run
 ## Code
 
 - Code is translated only from memory that XNU mapped as executable, and each page is read once through that mapping first, so XNU's page check decides. A file whose signature was not accepted is not translated.
-  That code without any hash is refused is done by a64run; that a wrong hash is refused is XNU's work, and was read in the source, not tested.
+  Refusing code without any hash is a64run's work. Refusing a wrong hash is XNU's; that was read in its source, not tested.
 - Translated code goes into one region (128 MiB). When it is full, all threads leave it, it is emptied once, and they go on. It is never freed or refilled while a thread can still be inside.
 - A block is found by its guest address. Direct jumps are linked; when code changes, the links lead back to the dispatcher.
 - Pointer signing is off by default: signing and checking leave the pointer as it is. `-K` does it fully. Signatures then differ from Apple's, whose cipher is not public.

@@ -7,7 +7,7 @@
 #             A64_SAY_TIME    each program says on the console how long it has translated
 #             A64_MAP_TEST    with root's empty file "map-test" in the folder of saved translations they run in place instead of being copied
 #             WORKER=0u       the helper's worker keeps root's number: the static program can not ask whether another number is free.
-#                             Without TEST=1 the helper (-F) of the static program therefore ends with a message; everything else is the same.
+#                             Without TEST=1 the static program therefore does not link yet (docs/AOT.md, last section).
 #   ND=       with the engine's own assertions (default for linux); static is built with -DNDEBUG
 # The compiler puts paths into assertions and file names into objects, so the folders keep these names in every build:
 DYN ?= /dyn
