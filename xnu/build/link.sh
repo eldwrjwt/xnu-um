@@ -342,7 +342,7 @@ arm64)
 esac
 say "ld: $CLT/bin/clang ${LDARGS[*]} -o $IMG"
 # link to a temp file in the same directory and rename it over the target (AGENTS.md: replace shared images
-# atomically). The host maps image pages straight from the file (runtime/mem.c um_phys_alias_file, MAP_PRIVATE): an
+# atomically). The host maps image pages straight from the file (host/mem/mem.c um_phys_alias_file, MAP_PRIVATE): an
 # in-place rewrite truncates the inode under a running VM and its kernel text faults with SIGBUS (gpu boot17). The
 # rename leaves running VMs on the old inode. The temp name is unique, so concurrent links of one target do not clash.
 IMG_TMP="$IMG.tmp.$$"

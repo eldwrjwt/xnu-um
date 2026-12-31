@@ -331,7 +331,7 @@ um_lock_stuck(uint32_t line, uint64_t t0)
 		}
 	}
 	/*
-	 * The owner's own state: the host runtime's SIGUSR2 handler (host/runtime/crash.c, "kill -USR2 <pid>") signals
+	 * The owner's own state: the host runtime's SIGUSR2 handler (host/core/crash.c, "kill -USR2 <pid>") signals
 	 * every vCPU thread with SIGRTMIN+4 and prints its pc and frame chain. That works whatever the owner is doing
 	 * (interrupts off, inside a host op), unlike the debugger IPI. Raised on this process with the raw syscalls
 	 * (no host op exists for it); the handler then runs on some host thread, so give it time before the panic.

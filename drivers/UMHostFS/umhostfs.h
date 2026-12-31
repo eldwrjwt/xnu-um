@@ -79,7 +79,7 @@ struct umhostfs_args2 {
  * Version 3: version 2 followed by fsevparent, a NUL-terminated directory path inside the export (walked like subdir,
  * from the export root; "" = none). If set, the mount root's entry ".fseventsd" (lookup, create, remove, rename)
  * lives in that directory instead of the mount root. For the Data mount (tools/mount_hostfs): its root is the run
- * root, the same host directory as "/", and is sealed (host/backends/hostfs.md). So fseventsd cannot create
+ * root, the same host directory as "/", and is sealed (host/dev/hostfs/hostfs.md). So fseventsd cannot create
  * /System/Volumes/Data/.fseventsd (EROFS). It runs the Data volume without an event store, makes a new FSEvents UUID
  * every boot, and every CacheDelete/Spotlight client replays from event 0 at login. A writable /.fseventsd in the
  * root would be shared by "/" and Data. "/" keeps fseventsd's own read-only-root fallback, /private/var/db/fseventsd.
