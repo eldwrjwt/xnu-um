@@ -1347,6 +1347,12 @@ static int op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t dead
 	return 0;
 }
 
+/* hostops_b.h lock_wait: as a spinning waiter the thread stays inside the kernel, so no um_ip_out / um_ip_in */
+static void op_lock_wait(volatile uint32_t *word, uint32_t val, uint64_t deadline)
+{
+	futex_wait_until((_Atomic uint32_t *)(uintptr_t)word, val, deadline);
+}
+
 static void op_kb_futex_wake(volatile uint32_t *word, uint32_t n)
 {
 	atomic_fetch_add_explicit(&g_kb_wakes, 1, memory_order_relaxed);
@@ -1400,6 +1406,7 @@ static struct um_slot_ops_b1 g_slot_ops = {   /* struct um_slot_ops, then the sh
 	.kb_thread_create = op_kb_thread_create,
 	.kb_futex_wait = op_kb_futex_wait,
 	.kb_futex_wake = op_kb_futex_wake,
+	.lock_wait = op_lock_wait,
 	.uthread_run_b = op_uthread_run_b,
 	.slot_keep = op_slot_keep,
 	.slot_reclaim = op_slot_reclaim,

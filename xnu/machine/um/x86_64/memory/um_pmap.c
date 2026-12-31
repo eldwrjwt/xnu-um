@@ -185,6 +185,8 @@ struct um_pmap_ext {
 	uint32_t              nrun;                /* vCPUs inside uthread_run on this pmap (um_pmap_user_enter) */
 	uint32_t              rw_skip;             /* 0 not looked up, 1 rewrite allowed, 2 original library pages (um_sysrw_orig) */
 	volatile uint32_t     lk;                  /* this pmap's spin lock, taken with um_pmap_rw shared */
+	/* um_enter_share: q was sent this many times; somebody may sleep on qseq; qseq moves at the end of a hold of lk */
+	volatile uint32_t     qdone, qwait, qseq;
 	/* native anonymous memory (um_native.c): native ranges, sorted by va, disjoint, never overlapping a leaf (see um_nr_*) */
 	struct umnr_set       nr;
 	bool                  nr_ever;             /* had a range once: pmap_destroy tells um_native.c */
@@ -273,7 +275,9 @@ um_pvlk_of(ppnum_t pn)
 static TUNABLE(bool, um_pmlock_split, "um_pmlock_split", true);
 #define UM_RW_W   0x80000000u
 #define UM_RW_WW  0x40000000u
-#define UM_RW_RD  0x3fffffffu
+#define UM_RW_SR  0x20000000u     /* um_lock_sleep: readers may sleep on um_rw_seq[0] */
+#define UM_RW_SW  0x10000000u     /* um_lock_sleep: writers may sleep on um_rw_seq[1] */
+#define UM_RW_RD  0x0fffffffu
 
 /*
  * Lock diagnostics. UM_LOCK records its owner (vCPU, call-site line, TSC at acquisition); every acquire
@@ -462,8 +466,80 @@ um_spin_wait(volatile uint32_t *l)
 	} while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE) != 0);
 }
 
+/*
+ * um_lock_sleep=N (in-process mode): a wait for um_pmap_lock or for a pmap's own lock spins for N us and then sleeps in
+ * the host. The waiter keeps its slot, its masked interrupts and its place in the kernel; only its host CPU is free. The
+ * end of the lock wakes it, from whatever process. UM_LKSL_NS bounds each sleep, so an error here costs time only.
+ *
+ * A pmap's lock: 0 free, 1 held, 2 held and somebody may sleep. A waiter puts 2 with an exchange and sleeps while it is
+ * 2; if the exchange returned 0 it has the lock (as 2: one wake too many at worst). The holder's end exchanges 0 in and
+ * wakes one if it was 2. Everybody else takes it only from 0 to 1 with a compare, so no 2 gets lost; one who has slept
+ * always takes it as 2, because others may still sleep.
+ *
+ * The global lock: a waiter reads its sequence word, then sets its mark (UM_RW_SR or UM_RW_SW) in um_pmap_rw. If the
+ * value before that let it in, it tries again; else it sleeps while the sequence word is unchanged. The step that ends an
+ * exclusive hold, or the last shared one, sees the mark (one atomic order on um_pmap_rw), clears it, moves the
+ * sequence word and wakes: all readers, one writer. A writer that has slept sets its mark again once it has the lock,
+ * because others may still sleep. A reader that only a waiting writer keeps out (UM_RW_WW) does not sleep: no end of a
+ * hold would wake it, and it may pass soon (um_rw_barge_us).
+ */
+#define UM_LKSL_NS 20000000ull
+static TUNABLE(uint32_t, um_lock_sleep, "um_lock_sleep", 0);
+static const struct um_slot_ops_b1 *um_lksl_ops;        /* NULL: waits spin */
+static TUNABLE(uint32_t, um_enter_share, "um_enter_share", 0);
+static uint64_t um_ensh_t;                              /* 20 ms in TSC ticks */
+static bool um_ensh_on;                                 /* um_enter_wait is used */
+static uint64_t um_lksl_t;                              /* um_lock_sleep in TSC ticks */
+static volatile uint32_t um_rw_seq[2] __attribute__((aligned(64)));
+/* sleeps for the global lock, for a pmap's; wakes; sleeps that reached the bound */
+static uint64_t um_lksl_st[4];
+
+static void
+um_lksl_sleep(volatile uint32_t *w, uint32_t v, uint32_t kind, uint64_t most)
+{
+	const uint64_t dl = um_ops->now_ns() + most;
+
+	um_lksl_ops->lock_wait(w, v, dl);
+	__atomic_fetch_add(&um_lksl_st[kind], 1, __ATOMIC_RELAXED);
+	if (most == UM_LKSL_NS && um_ops->now_ns() >= dl) {
+		__atomic_fetch_add(&um_lksl_st[3], 1, __ATOMIC_RELAXED);
+	}
+}
+
+/* an exclusive hold ended, or the last shared one: v is um_pmap_rw before that */
+static void __attribute__((noinline))
+um_rw_wake(uint32_t v)
+{
+	const uint32_t s = v & (UM_RW_SR | UM_RW_SW);
+
+	__atomic_fetch_and(&um_pmap_rw, ~s, __ATOMIC_SEQ_CST);
+	if (s & UM_RW_SR) {
+		__atomic_fetch_add(&um_rw_seq[0], 1, __ATOMIC_SEQ_CST);
+		um_lksl_ops->kb_futex_wake(&um_rw_seq[0], INT32_MAX);
+	}
+	if (s & UM_RW_SW) {
+		__atomic_fetch_add(&um_rw_seq[1], 1, __ATOMIC_SEQ_CST);
+		um_lksl_ops->kb_futex_wake(&um_rw_seq[1], 1);
+	}
+	__atomic_fetch_add(&um_lksl_st[2], 1, __ATOMIC_RELAXED);
+}
+
+/* one sleep of at most most ns for the global lock, if there is something to wait for */
+static void
+um_rw_sleep(bool excl, uint64_t most)
+{
+	const uint32_t q = __atomic_load_n(&um_rw_seq[excl], __ATOMIC_SEQ_CST);
+	const uint32_t v = __atomic_load_n(&um_pmap_rw, __ATOMIC_RELAXED), busy = excl ? UM_RW_W | UM_RW_RD : UM_RW_W;
+
+	if ((v & busy) == 0 ||
+	    (__atomic_fetch_or(&um_pmap_rw, excl ? UM_RW_SW : UM_RW_SR, __ATOMIC_SEQ_CST) & busy) == 0) {
+		return;
+	}
+	um_lksl_sleep(&um_rw_seq[excl], q, 0, most);
+}
+
 void
-um_pmap_ip_waits(void)
+um_pmap_ip_waits(const struct um_slot_ops_b1 *o)
 {
 	uint64_t us = (um_tsc_hz ? um_tsc_hz : 1000000000ull) / 1000000;
 
@@ -472,6 +548,18 @@ um_pmap_ip_waits(void)
 	__atomic_store_n(&um_lk_yield, um_spin_yield != 0, __ATOMIC_RELAXED);
 	printf("xnu-um pmap: readers pass a waiting writer after %u us, spin then yield %s\n", um_rw_barge_us,
 	    um_spin_yield != 0 ? "on" : "off");
+	if (um_lock_sleep != 0 && UM_SLOT_OPS_HAS(o, lock_wait) && UM_SLOT_OPS_HAS(o, kb_futex_wake)) {
+		um_lksl_t = um_lock_sleep * us;
+		__atomic_store_n(&um_lksl_ops, o, __ATOMIC_RELEASE);
+		printf("xnu-um pmap: waits for the page map lock sleep after %u us\n", um_lock_sleep);
+	} else if (um_lock_sleep != 0) {
+		printf("xnu-um pmap: um_lock_sleep is off, the host has no lock_wait\n");
+	}
+	if (um_enter_share != 0) {
+		um_ensh_t = 20000 * us;
+		__atomic_store_n(&um_ensh_on, true, __ATOMIC_RELEASE);
+		printf("xnu-um pmap: threads that go back to user code share one send\n");
+	}
 }
 
 static bool
@@ -492,6 +580,15 @@ um_rw_try_barge(void)
 	return true;
 }
 
+/* a pmap's own lock, from free to held */
+static inline bool
+um_plk_try(volatile uint32_t *pl)
+{
+	uint32_t z = 0;
+
+	return __atomic_compare_exchange_n(pl, &z, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
 /* spin (pause) until try() succeeds; the um_pmlock_tmo panic names the exclusive owner and every vCPU's wait */
 static void __attribute__((noinline))
 um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
@@ -501,11 +598,35 @@ um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
 	um_lkw_set(UM_LKW_LOCK_SPIN, pl != NULL ? 0x100000000ull | (uint64_t)(uintptr_t)pl : um_lk_owner_cpu);
 	uint64_t lim = (uint64_t)um_pmlock_tmo * (um_tsc_hz ? um_tsc_hz : 1000000000ull);
 	const bool barge = __atomic_load_n(&um_rw_barge_t, __ATOMIC_RELAXED) != 0;
+	const bool can_sleep = __atomic_load_n(&um_lksl_ops, __ATOMIC_ACQUIRE) != NULL;
 	const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
+	bool slept = false;
+	uint64_t ts = t0;                       /* it spins again after each sleep: whoever is woken finds the lock free or soon free */
 	for (uint32_t i = 1;; i++) {
+		if (__improbable(can_sleep) && (i & 15) == 0) {
+			const uint64_t now = __builtin_ia32_rdtsc();
+			if (now - ts > um_lksl_t) {
+				if (pl != NULL) {
+					if (__atomic_exchange_n(pl, 2, __ATOMIC_ACQUIRE) == 0) {
+						break;
+					}
+					um_lksl_sleep(pl, 2, 1, UM_LKSL_NS);
+					slept = true;
+				} else {
+					/* a writer is awake in time to make its mark hard: until then readers may pass it all the time */
+					const bool soft = excl && barge && __atomic_load_n(&um_rw_hard, __ATOMIC_RELAXED) == 0;
+					um_rw_sleep(excl, soft ? MIN(UM_LKSL_NS, um_rw_hard_us * 1000ull) : UM_LKSL_NS);
+					slept = true;
+				}
+				ts = __builtin_ia32_rdtsc();
+				if (lim != 0 && now - t0 > lim) {
+					um_lock_stuck(line, t0);
+				}
+			}
+		}
 		um_spin_pause(i, yield);
 		if (pl != NULL) {
-			if (*pl == 0 && __atomic_exchange_n(pl, 1, __ATOMIC_ACQUIRE) == 0) {
+			if (*pl == 0 && (__improbable(slept) ? __atomic_exchange_n(pl, 2, __ATOMIC_ACQUIRE) == 0 : um_plk_try(pl))) {
 				break;
 			}
 		} else if (excl) {
@@ -523,6 +644,9 @@ um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
 			if (um_rw_try_excl()) {
 				if (__improbable(barge)) {
 					__atomic_store_n(&um_rw_hard, 0, __ATOMIC_RELAXED);
+				}
+				if (__improbable(slept)) {
+					__atomic_fetch_or(&um_pmap_rw, UM_RW_SW, __ATOMIC_RELAXED);
 				}
 				break;
 			}
@@ -576,7 +700,10 @@ um_lock_drop(void)
 	}
 	um_lk_owner_cpu = UINT32_MAX;
 	um_lk_owner_thr = THREAD_NULL;
-	__atomic_fetch_and(&um_pmap_rw, ~UM_RW_W, __ATOMIC_RELEASE);
+	const uint32_t v = __atomic_fetch_sub(&um_pmap_rw, UM_RW_W, __ATOMIC_SEQ_CST);        /* the bit is set: one xadd */
+	if (__improbable((v & (UM_RW_SR | UM_RW_SW)) != 0)) {
+		um_rw_wake(v);
+	}
 }
 
 /* the try-lock of um_pmap_klazy_refault (may run with the lock held elsewhere, or with interrupts off) */
@@ -613,12 +740,12 @@ um_lock_take_sh(uint32_t line, volatile uint32_t *pl)
 		um_lock_spin(line, t0, false, NULL);
 		cont = true;
 	}
-	if (__improbable(__atomic_exchange_n(pl, 1, __ATOMIC_ACQUIRE) != 0)) {
+	if (__improbable(!um_plk_try(pl))) {
 #if XNU_UM_TESTS
 		/* tests: the wait for the pmap's own lock as a row of its own, line + 100000 */
 		const uint64_t tp = __builtin_ia32_rdtsc();
 #endif
-		um_lock_spin(line, t0, false, pl);
+		um_lock_spin(line, __builtin_ia32_rdtsc(), false, pl);
 		cont = true;
 #if XNU_UM_TESTS
 		struct um_lks *sp = um_lk_site_of(line + 100000);
@@ -646,8 +773,25 @@ um_lock_drop_sh(volatile uint32_t *pl)
 	uint32_t c = (uint32_t)cpu_number();
 	struct um_lks *s = um_lk_site_of(um_lk_sh_line[c]);
 	__atomic_fetch_add(&s->hold, __builtin_ia32_rdtsc() - um_lk_sh_t[c], __ATOMIC_RELAXED);
-	__atomic_store_n(pl, 0, __ATOMIC_RELEASE);
-	__atomic_fetch_sub(&um_pmap_rw, 1, __ATOMIC_RELEASE);
+	if (__probable(um_lksl_ops == NULL)) {
+		__atomic_store_n(pl, 0, __ATOMIC_RELEASE);
+	} else {
+		struct um_pmap_ext *x = __container_of(pl, struct um_pmap_ext, lk);
+
+		if (__atomic_exchange_n(pl, 0, __ATOMIC_SEQ_CST) == 2) {
+			um_lksl_ops->kb_futex_wake(pl, 1);
+			__atomic_fetch_add(&um_lksl_st[2], 1, __ATOMIC_RELAXED);
+		}
+		if (__atomic_load_n(&x->qwait, __ATOMIC_SEQ_CST) != 0) {
+			__atomic_store_n(&x->qwait, 0, __ATOMIC_SEQ_CST);
+			__atomic_fetch_add(&x->qseq, 1, __ATOMIC_SEQ_CST);
+			um_lksl_ops->kb_futex_wake(&x->qseq, INT32_MAX);
+		}
+	}
+	const uint32_t v = __atomic_fetch_sub(&um_pmap_rw, 1, __ATOMIC_SEQ_CST);
+	if (__improbable((v & UM_RW_RD) == 1 && (v & (UM_RW_SR | UM_RW_SW)) != 0)) {
+		um_rw_wake(v);
+	}
 }
 
 /* machdep.um.pmlock (um_sysctl.c): "tsc_hz N" then "line:acq/cont/spin_us/hold_us/maxhold_us" per site */
@@ -661,6 +805,10 @@ um_pmap_lockstat(char *buf, size_t sz, bool reset)
 	if (um_rw_barge_t != 0 && n < (int)sz) {
 		n += snprintf(buf + n, sz - (size_t)n, " barge:%llu/%llu", (unsigned long long)um_rw_barge_st[0],
 		    (unsigned long long)um_rw_barge_st[1]);
+	}
+	if (um_lksl_ops != NULL && n < (int)sz) {
+		n += snprintf(buf + n, sz - (size_t)n, " sleep:%llu/%llu/%llu/%llu", (unsigned long long)um_lksl_st[0],
+		    (unsigned long long)um_lksl_st[1], (unsigned long long)um_lksl_st[2], (unsigned long long)um_lksl_st[3]);
 	}
 	for (uint32_t i = 0; i < UM_LKS_N && n < (int)sz - 96; i++) {
 		struct um_lks *s = &um_lk_site[i];
@@ -1496,6 +1644,9 @@ um_q_flush_locked(struct um_pmap_ext *x)
 		um_lkw_clr();
 	}
 	umq_reset(&x->q);
+	if (__improbable(um_ensh_on)) {
+		__atomic_fetch_add(&x->qdone, 1, __ATOMIC_SEQ_CST);
+	}
 }
 
 /*
@@ -4737,6 +4888,43 @@ um_pmap_activate_user(struct pmap *pmap)
 	um_pmap_flush(pmap);
 }
 
+/*
+ * um_enter_share: x's queue is not empty, and a thread goes back to user code. It needs every op queued before now to be
+ * with the host, nothing else. Most often the op belongs to another thread that holds x's lock and sends it before the
+ * end of its hold. Then waiting for the lock itself would only make a line of threads that find the queue empty. Ops are
+ * queued and sent under the lock, so each send takes all that was queued before it: true once one has ended since
+ * (qdone), or the queue is empty. false: nobody holds the lock, or 20 ms went by: the caller takes it and sends. With um_lock_sleep the
+ * wait sleeps as the lock's does, without it it spins as the lock does.
+ */
+static bool __attribute__((noinline))
+um_enter_wait(struct um_pmap_ext *x)
+{
+	const uint32_t d = __atomic_load_n(&x->qdone, __ATOMIC_SEQ_CST);
+	const uint64_t t0 = __builtin_ia32_rdtsc();
+	const bool can_sleep = __atomic_load_n(&um_lksl_ops, __ATOMIC_ACQUIRE) != NULL;
+	const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
+
+	for (uint32_t i = 1;; i++) {
+		const uint32_t q = __atomic_load_n(&x->qseq, __ATOMIC_SEQ_CST);
+		const bool sl = can_sleep && __builtin_ia32_rdtsc() - t0 > um_lksl_t;
+
+		if (sl) {
+			__atomic_store_n(&x->qwait, 1, __ATOMIC_SEQ_CST);       /* before the looks below: see um_lock_drop_sh */
+		}
+		if (__atomic_load_n(&x->q.n, __ATOMIC_SEQ_CST) == 0 || __atomic_load_n(&x->qdone, __ATOMIC_SEQ_CST) != d) {
+			return true;
+		}
+		if (__atomic_load_n(&x->lk, __ATOMIC_SEQ_CST) == 0 || __builtin_ia32_rdtsc() - t0 > um_ensh_t) {
+			return false;
+		}
+		if (sl) {
+			um_lksl_sleep(&x->qseq, q, 1, UM_LKSL_NS);
+		} else {
+			um_spin_pause(i, yield);
+		}
+	}
+}
+
 /* this vCPU is about to run user code of pmap: count it and send everything queued */
 void
 um_pmap_user_enter(struct pmap *pmap)
@@ -4758,6 +4946,15 @@ um_pmap_user_enter(struct pmap *pmap)
 	if (__atomic_load_n(&x->q.n, __ATOMIC_SEQ_CST) != 0) {
 		/* only x's queue: shared */
 		if (um_pmlock_split && x->grands == NULL) {
+			if (__improbable(um_ensh_on)) {
+				disable_preemption();
+				const bool ie = um_irq_set_enabled(false), done = um_enter_wait(x);
+				(void)um_irq_set_enabled(ie);
+				enable_preemption();
+				if (done) {
+					return;
+				}
+			}
 			UM_LOCK_SH(x);
 			um_q_flush_locked(x);
 			UM_UNLOCK_SH(x);

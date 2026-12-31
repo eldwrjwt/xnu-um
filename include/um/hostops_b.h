@@ -178,6 +178,10 @@ struct um_slot_ops_b1 {
 	/* TEST (um_fs_check): what as's process maps of the files of open slots, and all its private file mappings (pa: UM_FS_PA | UM_FS_PRIV | va),
 	   by address. How many, or a negative errno. May sleep */
 	int64_t (*fs_maps)(um_as_t as, struct um_fs_map *out, uint32_t max); /* [SLEEP, test] */
+	/* For the waiter of a spin lock: the calling host thread sleeps while *word == val, until kb_futex_wake on word or
+	   deadline_ns (now_ns clock). It keeps its slot and its interrupt state; a signal may end the sleep early. The
+	   caller looks again in every case */
+	void (*lock_wait)(volatile uint32_t *word, uint32_t val, uint64_t deadline_ns); /* [SPIN] */
 };
 #define UM_FS_PA         (1ull << 52)
 #define UM_FS_PRIV       (1ull << 53)

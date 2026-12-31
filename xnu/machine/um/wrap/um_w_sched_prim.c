@@ -1449,7 +1449,7 @@ um_ip_enable(uint32_t *mask, const struct um_slot_ops_b1 *ops)
 		um_ip_map_wait = ops->ip_kmem_map_wait;
 	}
 	um_kb_ip_create = ops->ip_as_create;
-	um_pmap_ip_waits();
+	um_pmap_ip_waits(ops);
 	um_ip_on = 1;
 	printf("xnu-um: inproc on: tasks %s run with this kernel mapped (WEAK isolation, development only)\n", um_kb_user_name);
 	/* parts that build on this mode are switched on here, one line each: um_<part>_enable(ops) */
