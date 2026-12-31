@@ -131,7 +131,7 @@ UMSMC::start(IOService *provider)
 	if (!IOService::start(provider)) {   /* not AppleSMC::start: that one drives the hardware */
 		return false;
 	}
-	setProperty("xnu-um,smc", "virtual Apple SMC: host key table (host/backends/smc), no user client");
+	setProperty("xnu-um,smc", "virtual Apple SMC: host key table (host/dev/smc), no user client");
 	registerService();
 	IOLog("UMSMC: AppleSMC published on %s (host key table)\n", provider->getName());
 	return true;
