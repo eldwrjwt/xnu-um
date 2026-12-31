@@ -338,6 +338,7 @@ SHELL_BIN=${SHELL_BIN:-/bin/zsh}
 # GUI=1: the display stack (GPU agent's first light). Named GUI, not DISPLAY: X11 exports DISPLAY in many shells
 [ "${DISPLAY:-}" = 1 ] && GUI=1   # DISPLAY=1 = GUI=1; X11's DISPLAY (":0", "host:0.0") never equals "1"
 GPUO=
+case "${GPU_PAIR:-off}" in off) ;; *) echo "run-macos: GPU_PAIR is gone (the UMMetal line ended 29 Dec), ignored: GPU_PAIR=$GPU_PAIR" >&2 ;; esac
 if [ "${GUI:-0}" = 1 ]; then
 	KC_SYS=${KC_SYS:-1}
 	KEXTS_ADD="${KEXTS_ADD:+$KEXTS_ADD }com.apple.iokit.IOGraphicsFamily com.apple.iokit.IOSurface com.apple.AppleGraphicsDeviceControl com.apple.AppleGPUWrangler"
@@ -355,7 +356,8 @@ if [ "${GUI:-0}" = 1 ]; then
 	done
 	for p in "$GKD"/UM*.kext; do
 		b=$(basename "$p" .kext)
-		case " UMPlatform UMDisplay UMHID UMNet UMSMC ${GUI_KEXTS_SKIP:-} " in *" $b "*) continue ;; esac
+		# UMGPU was removed in the tidy-up (31 Dec): a UMGPU.kext still published in $GKD is not loaded
+		case " UMPlatform UMDisplay UMHID UMNet UMSMC UMGPU ${GUI_KEXTS_SKIP:-} " in *" $b "*) continue ;; esac
 		[ -f "$p/Contents/Info.plist" ] || { echo "run-macos: GUI=1: $p has no Contents/Info.plist, skipped" >&2; continue; }
 		GK="$GK $b"
 	done

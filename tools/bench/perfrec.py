@@ -83,17 +83,6 @@ def threads(pid):
     return res
 
 
-def others(cg):
-    """host helper processes of the VM that are not xnu-um (none since metald and m2v ended)"""
-    out = {}
-    for p in (readf(os.path.join(cg, "cgroup.procs")) or "").split():
-        st = readf(f"/proc/{p}/status") or ""
-        n = st.split("\n", 1)[0].split(":", 1)[-1].strip()
-        if n in ():   # metald and m2v ended 29 Dec 2026
-            out[int(p)] = n
-    return out
-
-
 def inproc(cg):
     """fast-mode (um_inproc=1) guest processes: host processes named um-inproc, one per guest process"""
     out = []
@@ -131,9 +120,6 @@ def snapshot(cg):
         if st:
             f = st[st.rindex(")") + 2:].split()
             snap[(p, "gone")] = ("gone", "", int(f[11]) + int(f[13]) - tu, int(f[12]) + int(f[14]) - ts, 0, 0)
-    for p, n in others(cg).items():
-        for tid, comm, u, s, r, d in threads(p):
-            snap[(p, tid)] = (n, comm, u, s, r, d)
     for p in inproc(cg):
         tu = ts = 0
         for tid, comm, u, s, r, d in threads(p):
