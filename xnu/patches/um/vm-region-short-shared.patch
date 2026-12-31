@@ -1,0 +1,56 @@
+xnu-um: vm_map_region_walk takes the object locks shared when it does not look for pages (the short form of
+mach_vm_region_recurse). That form only reads the objects: reference count, paging count, shadow, internal and true_share.
+Programs that ask about the same objects of the shared region no longer wait for each other. With pages the locks stay
+exclusive. XNU_UM only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -14195,6 +14195,11 @@
+ 
+ 	obj = VME_OBJECT(entry);
+ 
++#if XNU_UM
++	if (!look_for_pages) {
++		vm_object_lock_shared(obj);     /* xnu-um: the short form only reads */
++	} else
++#endif /* XNU_UM */
+ 	vm_object_lock(obj);
+ 
+ 	if ((ref_count = os_ref_get_count_raw(&obj->ref_count)) > 1 &&
+@@ -14262,6 +14267,11 @@
+ 		}
+ 
+ 		if (shadow_object != VM_OBJECT_NULL) {
++#if XNU_UM
++			if (!look_for_pages) {
++				vm_object_lock_shared(shadow_object);
++			} else
++#endif /* XNU_UM */
+ 			vm_object_lock(shadow_object);
+ 			for (;
+ 			    shadow_object != VM_OBJECT_NULL;
+@@ -14274,6 +14284,11 @@
+ 
+ 				next_shadow = shadow_object->shadow;
+ 				if (next_shadow) {
++#if XNU_UM
++					if (!look_for_pages) {
++						vm_object_lock_shared(next_shadow);
++					} else
++#endif /* XNU_UM */
+ 					vm_object_lock(next_shadow);
+ 				}
+ 				vm_object_unlock(shadow_object);
+@@ -14302,6 +14317,11 @@
+ 		if ((tmp_obj = obj->shadow) == 0) {
+ 			break;
+ 		}
++#if XNU_UM
++		if (!look_for_pages) {
++			vm_object_lock_shared(tmp_obj);
++		} else
++#endif /* XNU_UM */
+ 		vm_object_lock(tmp_obj);
+ 		vm_object_unlock(obj);
+ 
