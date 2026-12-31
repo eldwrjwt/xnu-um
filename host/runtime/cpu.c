@@ -66,7 +66,7 @@ struct vcpu {
 	void *arg;
 	uint64_t irqs, deferred, preempts, kfaults; /* statistics */
 	_Atomic uint64_t kicks, coalesced;          /* signals sent / raises that found one on its way */
-	_Atomic uint64_t kick_t, taken_t;           /* when the last kick signal was sent / taken (exit summary) */
+	_Atomic uint64_t kick_t, taken_t;           /* fast mode: when the last kick signal was sent / taken (exit summary) */
 	uint64_t sigs, masked;     /* P-PVL M2: kick signals taken / taken with pending set but the soft mask on */
 	_Atomic uint32_t park;     /* P-PVL H2: 0 = running, 1 = wake not consumed yet, 2 = asleep in lock_park */
 	_Atomic int wake_tok;      /* P-PVL H1: a cpu_wake not consumed by cpu_idle yet */
@@ -74,24 +74,7 @@ struct vcpu {
 	uint64_t hp_ns;                             /* P-PERF24 R2: this vCPU's current halt-poll window */
 	uint64_t hp_idles, hp_hits, hp_grow, hp_shrink, hp_spin_ns;   /* P-PERF24 R2 statistics (owner thread only) */
 	_Atomic int in_handler;                     /* dump: irq_signal running on this vCPU */
-	_Atomic uint64_t tl_raise, tl_dl;           /* XNU_UM_TMRLAT: the timer raise not drained yet (time, deadline) */
-	_Atomic uint64_t tl_arm;                    /* time of the last timer_arm */
-	_Atomic uint32_t tl_cls;                    /* its class at the raise: 0 idle, 1 kernel, 2 user (SKAS run) */
-	uint64_t tl_kicks, tl_coal, tl_def, tl_sigs; /* last dumped kicks / coalesced / deferred / sigs */
 };
-/* XNU_UM_TMRLAT=S (off by default): timer-delivery latency, one "xnu-um: tmrlat" line every S s on stderr with the
-   interval's histograms (us). late = deadline -> the timer thread raises it; twait = the timer thread's run-queue
-   wait per wake-up (schedstat); rd = raise -> the vCPU drains the timer line; tot.C = deadline -> drain by class of
-   the target vCPU at the raise (idle, kernel, user). The SKAS backend appends its part (um_skas_tmrlat_fmt). */
-#include "tlhist.h"
-static int g_tl;
-/* armpast = a timer_arm whose deadline had already passed (by how much); fire = the timer thread's own delay,
-   from max(deadline, arm time) to the raise */
-static struct tlhist g_tl_late, g_tl_twait, g_tl_rd, g_tl_tot[3], g_tl_armpast, g_tl_fire;
-static uint64_t g_tl_every = 1000000000ull;   /* XNU_UM_TMRLAT=S: every S seconds */
-static void thread_tl_tune(const char *who);
-extern int um_skas_cpu_in_user(uint32_t cpu) __attribute__((weak));
-extern void um_skas_tmrlat_fmt(char *buf, size_t cap, size_t *off) __attribute__((weak));
 
 static struct vcpu g_vcpu[UM_MAX_CPUS];
 static struct um_cpu_shared *g_shared;
@@ -224,23 +207,9 @@ static int tgkill_(int tid, int sig)
    on its way per vCPU: the raise sets pending first, then sends only if kicked was 0; the handler clears kicked
    before it reads pending (all seq_cst), so a raise either finds the handler's clear and sends, or its pending bit
    is seen by that handler. The handler also runs without SA_NODEFER (vcpu_init). */
-/* P-TL1 F2, XNU_UM_TMR_NOSIG=1 (off by default): no UM_SIG_IRQ for a vCPU inside a SKAS uthread_run. The kernel
-   runs uthread_run with the soft mask on and unmasks through irq_poll on every way out (machine/um/x86_64/um_trap.c),
-   so the handler would only find irq_enabled == 0 and return (lane 0 base boot: sigs = kicks, deferred about 0): a
-   wasted wake-up of the vCPU thread and a 5 us remote tgkill on this VM host. The kick hook makes the run return
-   UM_UEV_INTERRUPT, and the unmask after any return drains the line. um_irq_raise re-checks after the kick, so a
-   vCPU that left the run before then (and may run kernel code with interrupts on) gets the signal as before.
-   (The first F2 build armed the 1 ms retry here and poked the timer thread: a futex wake plus a timer wake-up per
-   skipped IPI, which cost throughput. Dropped: nothing needs it.) */
-static int g_nosig;
-static _Atomic uint64_t g_nosig_n;
-static int wake_cpu(uint32_t cpu)   /* 1: skipped by F2 */
+static void wake_cpu(uint32_t cpu)
 {
 	struct vcpu *v = &g_vcpu[cpu];
-	if (g_nosig && !atomic_load(&v->idle) && um_skas_cpu_in_user && um_skas_cpu_in_user(cpu)) {
-		atomic_fetch_add_explicit(&g_nosig_n, 1, memory_order_relaxed);
-		return 1;
-	}
 	/* P-IDLE1: the futex only for a vCPU in cpu_idle (a running one has no waiter: that was one wasted syscall per
 	   raise). pending was stored seq_cst before this load; cpu_idle stores idle before it reads pending, so a vCPU
 	   that sets idle after this load sees the bit and does not sleep. */
@@ -252,17 +221,17 @@ static int wake_cpu(uint32_t cpu)   /* 1: skipped by F2 */
 	} else {
 		int tid = atomic_load(&v->tid);
 		if (!tid)
-			return 0;
+			return;
 		if (atomic_exchange(&v->kicked, 1)) {
 			atomic_fetch_add_explicit(&v->coalesced, 1, memory_order_relaxed);
-			return 0;
+			return;
 		}
 		atomic_fetch_add_explicit(&v->kicks, 1, memory_order_relaxed);
-		atomic_store_explicit(&v->kick_t, um_now_ns(), memory_order_relaxed);
+		if (um_ip_on)
+			atomic_store_explicit(&v->kick_t, um_now_ns(), memory_order_relaxed);
 		if (tgkill_(tid, g_sig_irq) && errno != EAGAIN)
 			atomic_store(&v->kicked, 0);  /* not sent (EAGAIN: the queue is full, so one is on its way) */
 	}
-	return 0;
 }
 
 void um_irq_raise(uint32_t cpu, uint32_t line)
@@ -270,12 +239,10 @@ void um_irq_raise(uint32_t cpu, uint32_t line)
 	if (cpu >= g_ncpus || line > 63)
 		return;
 	__atomic_fetch_or(&g_shared[cpu].pending, 1ull << line, __ATOMIC_SEQ_CST);
-	const int skipped = wake_cpu(cpu);
+	wake_cpu(cpu);
 	void (*hook)(uint32_t) = atomic_load(&g_kick_hook);
 	if (hook)
 		hook(cpu); /* async-signal-safe by contract (um_skas_kick_cpu) */
-	if (skipped && !um_skas_cpu_in_user(cpu))
-		wake_cpu(cpu);   /* F2: it left the run after the first check (seq_cst loads after the pending store) */
 }
 
 /* ---------------- interrupt delivery ---------------- */
@@ -289,15 +256,6 @@ static int drain(uint32_t cpu)
 	int rc = 0;
 	while ((lines = __atomic_exchange_n(&c->pending, 0, __ATOMIC_SEQ_CST)) != 0) {
 		g_vcpu[cpu].irqs++;
-		if (g_tl && (lines & (1ull << UM_IRQ_TIMER))) {
-			const uint64_t r = atomic_exchange(&g_vcpu[cpu].tl_raise, 0);
-			if (r) {
-				const uint64_t now = um_now_ns(), dl = atomic_load(&g_vcpu[cpu].tl_dl);
-				const uint32_t k = atomic_load(&g_vcpu[cpu].tl_cls);
-				tlh_add(&g_tl_rd, now - r);
-				tlh_add(&g_tl_tot[k < 3 ? k : 1], now > dl ? now - dl : 0);
-			}
-		}
 		if (entry)
 			rc |= entry(cpu, lines) == 1;
 		/* irq_entry may have switched kernel threads and come back on another host thread */
@@ -352,7 +310,8 @@ static void irq_signal(int sig, siginfo_t *si, void *uc)
 	atomic_thread_fence(memory_order_seq_cst);
 	struct um_cpu_shared *c = &g_shared[cpu];
 	g_vcpu[cpu].sigs++;
-	atomic_store_explicit(&g_vcpu[cpu].taken_t, um_now_ns(), memory_order_relaxed);
+	if (um_ip_on)
+		atomic_store_explicit(&g_vcpu[cpu].taken_t, um_now_ns(), memory_order_relaxed);
 	if (!c->pending || !c->irq_enabled) {
 		if (c->pending)
 			g_vcpu[cpu].masked++;  /* P-PVL M2: the kernel is at splsched (or in an IRQ): hold-time inflation */
@@ -553,72 +512,11 @@ static uint64_t slot_probe(uint64_t now, uint64_t at)
 	return um_now_ns() + SLOT_PROBE_NS;
 }
 
-/* XNU_UM_TMRLAT: one line for the last interval (timer thread only) */
-static void tl_dump(uint64_t now)
-{
-	char b[1600];
-	size_t o = 0;
-	uint64_t kicks = 0, coal = 0, def = 0, sigs = 0;
-	for (uint32_t i = 0; i < g_ncpus; i++) {
-		struct vcpu *v = &g_vcpu[i];
-		const uint64_t k = atomic_load(&v->kicks), c = atomic_load(&v->coalesced), d = v->deferred, s = v->sigs;
-		kicks += k - v->tl_kicks;
-		coal += c - v->tl_coal;
-		def += d - v->tl_def;
-		sigs += s - v->tl_sigs;
-		v->tl_kicks = k;
-		v->tl_coal = c;
-		v->tl_def = d;
-		v->tl_sigs = s;
-	}
-	static uint64_t nosig_last;
-	const uint64_t ns = atomic_load(&g_nosig_n);
-	int w = snprintf(b, sizeof(b), "xnu-um: tmrlat t=%.1f s irq-kicks %llu coalesced %llu sigs %llu deferred %llu "
-			 "nosig %llu |", (double)now / 1e9, (unsigned long long)kicks, (unsigned long long)coal,
-			 (unsigned long long)sigs, (unsigned long long)def, (unsigned long long)(ns - nosig_last));
-	nosig_last = ns;
-	o = w > 0 ? (size_t)w : 0;
-	tlh_fmt(b, sizeof(b), &o, "late", &g_tl_late);
-	tlh_fmt(b, sizeof(b), &o, "fire", &g_tl_fire);
-	tlh_fmt(b, sizeof(b), &o, "armpast", &g_tl_armpast);
-	tlh_fmt(b, sizeof(b), &o, "twait", &g_tl_twait);
-	tlh_fmt(b, sizeof(b), &o, "rd", &g_tl_rd);
-	tlh_fmt(b, sizeof(b), &o, "tot.idle", &g_tl_tot[0]);
-	tlh_fmt(b, sizeof(b), &o, "tot.kern", &g_tl_tot[1]);
-	tlh_fmt(b, sizeof(b), &o, "tot.user", &g_tl_tot[2]);
-	if (um_skas_tmrlat_fmt && o < sizeof(b))
-		um_skas_tmrlat_fmt(b, sizeof(b), &o);
-	if (o >= sizeof(b) - 1)
-		o = sizeof(b) - 2;
-	b[o++] = '\n';
-	write(2, b, o);
-}
-
 static void *timer_thread(void *a)
 {
 	(void)a;
 	unsigned long ts_done = 0;
-	uint64_t probe_at = 0, tl_next = g_tl ? um_now_ns() + g_tl_every : UINT64_MAX;
-	const int tl_fd = g_tl ? open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC) : -1;
-	thread_tl_tune("um-timer");
-	{
-		/* P-TL1 XNU_UM_TMR_PIN=1 (off by default): the timer thread on the last CPU this process may use, when there
-		   are more of those than vCPUs; with pinned vCPUs (XNU_UM_PIN_VCPUS / COLOC: the first ones) that CPU runs no
-		   vCPU and none of their co-located stubs, so the timer thread does not wait behind a guest spinner */
-		const char *tp = getenv("XNU_UM_TMR_PIN");
-		cpu_set_t all;
-		if (tp && atoi(tp) > 0 && sched_getaffinity(0, sizeof(all), &all) == 0 && (uint32_t)CPU_COUNT(&all) > g_ncpus) {
-			int last = -1;
-			for (int c = 0; c < CPU_SETSIZE; c++)
-				if (CPU_ISSET(c, &all))
-					last = c;
-			cpu_set_t one;
-			CPU_ZERO(&one);
-			CPU_SET(last, &one);
-			const int rc = sched_setaffinity(0, sizeof(one), &one);
-			fprintf(stderr, "xnu-um: P-TL1 timer thread pinned to cpu %d: %s\n", last, rc ? strerror(errno) : "ok");
-		}
-	}
+	uint64_t probe_at = 0;
 	if (g_nslots > g_ncpus) {
 		/* kernel faults / traps in a slot callout are taken on this thread: same altstack as a vCPU */
 		stack_t ss;
@@ -647,20 +545,8 @@ static void *timer_thread(void *a)
 			uint64_t d = atomic_load(&v->deadline);
 			if (d != UINT64_MAX) {
 				if (d <= now) {
-					if (atomic_compare_exchange_strong(&v->deadline, &d, UINT64_MAX)) {
-						if (g_tl) {
-							uint64_t z = 0;
-							tlh_add(&g_tl_late, now - d);
-							const uint64_t ar = atomic_load(&v->tl_arm), base = ar > d ? ar : d;
-							tlh_add(&g_tl_fire, now > base ? now - base : 0);
-							if (atomic_compare_exchange_strong(&v->tl_raise, &z, now)) {
-								atomic_store(&v->tl_dl, d);
-								atomic_store(&v->tl_cls, atomic_load(&v->idle) ? 0u :
-									     um_skas_cpu_in_user && um_skas_cpu_in_user(i) ? 2u : 1u);
-							}
-						}
+					if (atomic_compare_exchange_strong(&v->deadline, &d, UINT64_MAX))
 						um_irq_raise(i, UM_IRQ_TIMER);
-					}
 				} else if (d < next) {
 					next = d;
 				}
@@ -677,22 +563,8 @@ static void *timer_thread(void *a)
 				}
 			}
 		}
-		if (g_tl) {
-			if (now >= tl_next) {
-				tl_dump(now);
-				tl_next = now + g_tl_every;
-			}
-			if (tl_next < next)
-				next = tl_next;
-		}
 		atomic_store(&g_tnext, next);
-		const uint64_t w0 = tl_fd >= 0 ? tlh_schedstat_wait(tl_fd) : UINT64_MAX;
 		futex_wait_until(&g_tseq, seq, next);
-		if (w0 != UINT64_MAX) {
-			const uint64_t w1 = tlh_schedstat_wait(tl_fd);
-			if (w1 != UINT64_MAX && w1 >= w0)
-				tlh_add(&g_tl_twait, w1 - w0);
-		}
 	}
 	return NULL;
 }
@@ -728,12 +600,6 @@ static void op_timer_arm(uint32_t cpu, uint64_t deadline)
 	if (cpu >= g_ncpus)
 		return;
 	atomic_fetch_add_explicit(&g_tarms, 1, memory_order_relaxed);
-	if (g_tl && deadline != UINT64_MAX) {
-		const uint64_t now = um_now_ns();
-		atomic_store(&g_vcpu[cpu].tl_arm, now);
-		if (deadline < now)
-			tlh_add(&g_tl_armpast, now - deadline);
-	}
 	/* P-IDLE1: a later or equal deadline needs no wake: the timer thread rescans at its planned time anyway */
 	if (atomic_exchange(&g_vcpu[cpu].deadline, deadline) != deadline)
 		timer_poke(deadline);
@@ -741,51 +607,10 @@ static void op_timer_arm(uint32_t cpu, uint64_t deadline)
 
 /* ---------------- vCPU threads ---------------- */
 
-/* Timer-delivery tuning (P-TL1, off by default), no privilege needed, applied to the timer thread and every vCPU
-   thread:
-   XNU_UM_TMR_SLICE_NS=N  an EEVDF slice request (sched_attr.sched_runtime with SCHED_OTHER, Linux 6.12+, clamped by
-                          the kernel to 0.1..100 ms). Shorter than the default (~2.8 ms here) = an earlier virtual
-                          deadline at each wake-up, so a woken timer / vCPU thread preempts a long-slice stub spinner
-                          instead of waiting for its slice to end. Same mechanism as XNU_UM_SKAS_SLICE_NS (stubs).
-   XNU_UM_TMR_SLACK=1     timer slack 1 ns (PR_SET_TIMERSLACK) instead of the 50 us default: futex timeouts fire on time */
-static uint32_t g_tslice_ns;
-static int g_tslack;
-static void thread_tl_tune(const char *who)
-{
-	if (g_tslack)
-		prctl(PR_SET_TIMERSLACK, 1ul, 0ul, 0ul, 0ul);
-	if (!g_tslice_ns)
-		return;
-	struct {
-		uint32_t size, policy;
-		uint64_t flags;
-		int32_t nice;
-		uint32_t prio;
-		uint64_t runtime, deadline, period;
-		uint32_t umin, umax;
-	} sa;
-	memset(&sa, 0, sizeof sa);
-	int rc = syscall(SYS_sched_getattr, 0, &sa, sizeof sa, 0) ? -errno : 0;
-	if (!rc && sa.policy == SCHED_OTHER) {
-		sa.size = sizeof sa;
-		sa.flags = 0;
-		sa.runtime = g_tslice_ns;
-		rc = syscall(SYS_sched_setattr, 0, &sa, 0) ? -errno : 0;
-	}
-	static _Atomic int logged;
-	if (atomic_fetch_add(&logged, 1) < 2) {
-		memset(&sa, 0, sizeof sa);
-		syscall(SYS_sched_getattr, 0, &sa, sizeof sa, 0);
-		fprintf(stderr, "xnu-um: P-TL1 slice %u ns for %s: %s, now %llu ns\n", g_tslice_ns, who,
-			rc ? strerror(-rc) : "ok", (unsigned long long)sa.runtime);
-	}
-}
-
 static void vcpu_thread_setup(uint32_t cpu)
 {
 	t_cpu = cpu;
 	tslack_apply();
-	thread_tl_tune("vCPU");
 	/* XNU_UM_PIN_VCPUS=1 (implied by XNU_UM_SKAS_COLOC=1): vCPU n runs on the n-th CPU this process may use (modulo
 	   their number), for the SKAS co-located handoff, where the stub threads follow their vCPU thread's CPU */
 	const char *pv = getenv("XNU_UM_PIN_VCPUS"), *cv = getenv("XNU_UM_SKAS_COLOC");
@@ -1718,17 +1543,6 @@ int um_cpus_init(uint32_t ncpus, uint64_t stack)
 	static int atf;
 	if (!atf++)
 		pthread_atfork(NULL, NULL, pid_refresh);
-	const char *tsl = getenv("XNU_UM_TMR_SLICE_NS"), *tsk = getenv("XNU_UM_TMR_SLACK");
-	g_tslice_ns = tsl ? (uint32_t)strtoul(tsl, NULL, 0) : 0;
-	g_tslack = tsk && atoi(tsk) > 0;
-	const char *ns = getenv("XNU_UM_TMR_NOSIG");
-	g_nosig = ns && atoi(ns) > 0;
-	const char *tl = getenv("XNU_UM_TMRLAT");
-	if (tl && atoi(tl) > 0) {
-		g_tl = 1;
-		g_tl_every = (uint64_t)atoi(tl) * 1000000000ull;
-		fprintf(stderr, "xnu-um: XNU_UM_TMRLAT: timer-delivery histograms every %llu s\n", g_tl_every / 1000000000ull);
-	}
 	g_sig_irq = SIGRTMIN + 2;
 	g_sig_iret = SIGRTMIN + 3;
 	/* only vCPU threads take these signals */
@@ -1850,9 +1664,10 @@ void um_cpu_stats(void)
 			       (unsigned long long)g_vcpu[i].sigs, (unsigned long long)g_vcpu[i].masked,
 			       (unsigned long long)atomic_load(&g_vcpu[i].wakes),
 			       (unsigned long long)atomic_load(&g_vcpu[i].wakes_idle));
-	/* one more sent than taken: in flight at the halt if it was sent just before the end, lost if long before */
-	const uint64_t end = um_now_ns();
-	for (uint32_t i = 0; i < g_ncpus; i++) {
+	/* one more sent than taken: in flight at the halt if it was sent just before the end, lost if long before.
+	   tests/vcpuexit.py reads these lines */
+	const uint64_t end = um_ip_on ? um_now_ns() : 0;
+	for (uint32_t i = 0; um_ip_on && i < g_ncpus; i++) {
 		const uint64_t s = atomic_load(&g_vcpu[i].kick_t), t = atomic_load(&g_vcpu[i].taken_t);
 		if (atomic_load(&g_vcpu[i].started) && s)
 			um_log("vCPU %u: last kick sent %lld us before the end, last taken %lld us before the end%s", i,

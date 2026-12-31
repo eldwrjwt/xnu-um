@@ -989,12 +989,6 @@ static int kmap_one(struct ipp *p, uint64_t va, uint64_t err, int again)
 			a -= IP_PG;
 		while (b < hi0 && b < UM_KWIN_END && atomic_load_explicit(kt(b), memory_order_relaxed) == e + (b - va))
 			b += IP_PG;
-		uint64_t sl, sh;
-		um_ip_ram_span(e & ~(IP_PG - 1), &sl, &sh);        /* one call maps one file */
-		if (va - a > sl)
-			a = va - sl;
-		if (b - va > sh)
-			b = va + sh;
 		uint64_t pa = (e & ~(IP_PG - 1)) - (va - a), dpa, dsz;
 		struct um_dax_ref r;
 		if (um_dax_window(&dpa, &dsz) && (e & ~(IP_PG - 1)) >= dpa && (e & ~(IP_PG - 1)) - dpa < dsz && !um_dax_lookup(e & ~(IP_PG - 1), IP_PG, &r)) {

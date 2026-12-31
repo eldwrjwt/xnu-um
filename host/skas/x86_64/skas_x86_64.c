@@ -1825,12 +1825,6 @@ rest:
 
 static int64_t as_create_real(um_as_t *out)
 {
-	if (um_ram_files() > 1) {
-		static _Atomic int said;
-		if (!atomic_exchange(&said, 1))
-			um_log("inproc: guest RAM is in several files: a task outside the in-process mode cannot start");
-		return -12;
-	}
 	if (!G.inited || !out)
 		return -22;
 	struct skas_as *as = calloc(1, sizeof(*as));
@@ -6304,7 +6298,8 @@ static int64_t skas_phys_discard(uint64_t pa, uint64_t size)
 		atomic_fetch_add(&pd_errors, 1);
 		return -EINVAL;
 	}
-	int r = um_ram_punch(pa - G.phys_base, size);
+	int r = (int)UM_IP_LK(LK_PUNCH, 0, fallocate(G.physmem_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+	                                             (off_t)(pa - G.phys_base), (off_t)size));
 	if (r < 0) {
 		int e = errno;
 		atomic_fetch_add(&pd_errors, 1);
@@ -6841,19 +6836,8 @@ static int64_t ip_exec(struct skas_as *as, const uint64_t op[7])
 	if (op[0] == SYS_mmap && !(op[4] & MAP_ANONYMOUS)) {
 		if (a4 & IP_HFD)
 			a4 &= ~IP_HFD;
-		else if (a4 == STUB_FD_PHYSMEM) {
-			uint64_t l;
-			a4 = (uint64_t)um_ram_fd(op[6], &l);
-			if (op[2] > l) {        /* goes on in the next file */
-				const uint64_t o1[7] = { op[0], op[1], l, op[3], op[4], op[5], op[6] };
-				const uint64_t o2[7] = { op[0], op[1] + l, op[2] - l, op[3], op[4], op[5], op[6] + l };
-				const int64_t r1 = ip_exec(as, o1);
-				if (r1 < 0 && r1 >= -4095)
-					return r1;
-				const int64_t r2 = ip_exec(as, o2);
-				return r2 < 0 && r2 >= -4095 ? r2 : r1;
-			}
-		}
+		else if (a4 == STUB_FD_PHYSMEM)
+			a4 = (uint64_t)G.physmem_fd;
 		else if (a4 == STUB_FD_GPU)
 			a4 = (uint64_t)GW.fd;
 		else if (a4 == STUB_FD_NAT)

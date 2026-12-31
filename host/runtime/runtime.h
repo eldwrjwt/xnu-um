@@ -50,11 +50,6 @@ static inline int64_t um_err(int linux_errno) { return -(int64_t)um_errno_linux_
 #define UM_DARWIN_ENOENT 2
 
 /* ---------- guest RAM ---------- */
-/* inproc: guest RAM in several files (XNU_UM_INPROC_RAMF=n): Linux has one lock per file, and every map and unmap of any
-   process takes it. All files have the same size and layout; the page at offset off is in um_ram_fd(off) only */
-int um_ram_files(void);
-int um_ram_fd(uint64_t off, uint64_t *left);   /* left: bytes up to where the next file begins (may be NULL) */
-int um_ram_punch(uint64_t off, uint64_t len);  /* 0 or -1 with errno */
 int um_physmem_fd(void);              /* the memfd (not O_CLOEXEC: inherited by clone()d stubs) */
 void *um_physmem_map(void);           /* == boot_info.physmap */
 uint64_t um_physmem_base(void);       /* == boot_info.phys_base */

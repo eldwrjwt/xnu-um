@@ -116,7 +116,6 @@ void um_ip_kunlock(void);
 void um_ip_zap(uint64_t va, uint64_t size);    /* every other process drops [va, va + size) and the caller waits */
 void um_ip_kprot(uint64_t va, uint64_t size, uint32_t prot);
 int  um_ip_backing(uint64_t pa, int *fd, uint64_t *off);           /* mem.c */
-void um_ip_ram_span(uint64_t pa, uint64_t *lo, uint64_t *hi);     /* mem.c */
 uint64_t um_ip_ram_va(uint64_t pa, uint64_t size);                 /* mem.c: its address in the RAM window, 0 = not RAM */
 void um_ip_dax_base(uint64_t va);
 void um_ip_dax_see(uint64_t va, uint64_t size);         /* klk held, before um_dax_lookup */
