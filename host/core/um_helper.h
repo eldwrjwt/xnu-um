@@ -31,7 +31,8 @@
    In the child, after the namespaces: the mounts are made private, a 1 MiB tmpfs (nosuid, nodev, noexec) becomes the
    new root (pivot_root, the old one detached), and only these exist in it:
      - the executable (cfg path, resolved), bound read-only at its resolved path;
-     - each ro[] entry that exists: a directory or regular file bound read-only (nosuid, nodev) at its resolved path,
+     - each ro[] entry that exists: a directory or regular file bound read-only (nosuid, nodev; every mount below it
+       too, mount_setattr AT_RECURSIVE) at its resolved path,
        or, when the entry itself is a symlink (merged /usr: /lib64 -> usr/lib64), the same symlink (at its resolved
        directory);
      - each links[] entry only when it is a symlink on the host (/lib on merged /usr); a real directory there is

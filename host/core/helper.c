@@ -36,6 +36,17 @@
 #ifndef P_PIDFD
 #define P_PIDFD 3
 #endif
+/* mount_setattr (Linux 5.12; the same number on x86_64 and arm64), without <linux/mount.h> beside <sys/mount.h> */
+#ifndef SYS_mount_setattr
+#define SYS_mount_setattr 442
+#endif
+#ifndef AT_RECURSIVE
+#define AT_RECURSIVE 0x8000
+#endif
+#define UM_MOUNT_ATTR_RDONLY 0x1u
+#define UM_MOUNT_ATTR_NOSUID 0x2u
+#define UM_MOUNT_ATTR_NODEV  0x4u
+struct um_mount_attr { uint64_t attr_set, attr_clr, propagation, userns_fd; };
 
 extern char **environ;
 
@@ -123,11 +134,16 @@ static void child_root(const struct um_helper *h, int sp, struct child_report *r
 				child_fail(sp, r, 8);
 			close(fd);
 			break;
-		case ROP_BIND: /* read-only; the source mount's locked flags (o->flags) must be kept on the remount */
+		case ROP_BIND: { /* read-only; the source mount's locked flags (o->flags) must be kept on the remount */
+			/* the remount covers the top mount only; mount_setattr makes every mount below it read-only too (a
+			   missing call, ENOSYS, fails like any other step) */
+			struct um_mount_attr ma = { UM_MOUNT_ATTR_RDONLY | UM_MOUNT_ATTR_NOSUID | UM_MOUNT_ATTR_NODEV, 0, 0, 0 };
 			if (mount(o->src, o->dst, NULL, MS_BIND | MS_REC, NULL) ||
-			    mount(NULL, o->dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV | o->flags, NULL))
+			    mount(NULL, o->dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV | o->flags, NULL) ||
+			    syscall(SYS_mount_setattr, AT_FDCWD, o->dst, AT_RECURSIVE, &ma, sizeof(ma)))
 				child_fail(sp, r, 8);
 			break;
+		}
 		case ROP_DEV: /* one character device, read-write, never a directory */
 			if (mount(o->src, o->dst, NULL, MS_BIND, NULL) ||
 			    mount(NULL, o->dst, NULL, MS_REMOUNT | MS_BIND | MS_NOSUID | MS_NOEXEC | o->flags, NULL))
