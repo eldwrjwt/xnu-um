@@ -1,0 +1,34 @@
+xnu-um: mark the REF clear of vm_page_balance_inactive as ageing only (PMAP_OPTIONS_UM_AGE), so the um pmap can skip it
+while memory is plentiful. On xnu-um each REF clear revokes the host mirrors, and the next access to the page costs a
+ref-emulation fault where x86 hardware would only set the A bit again (um_pmap.c, um_reflazy). Machine agent, round 13.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/pmap.h
++++ b/osfmk/vm/pmap.h
+@@ -843,6 +843,10 @@
+ #define PMAP_OPTIONS_MAP_TPRO 0x40000
+ 
+ #define PMAP_OPTIONS_RESERVED_MASK 0xFF000000   /* encoding space reserved for internal pmap use */
++#if XNU_UM
++/* xnu-um: REF clear that only ages the page (vm_page_balance_inactive); the um pmap may skip it (um_pmap.c um_reflazy) */
++#define PMAP_OPTIONS_UM_AGE     0x01000000
++#endif /* XNU_UM */
+ 
+ #if     !defined(__LP64__)
+ extern vm_offset_t      pmap_extract(pmap_t pmap,
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -3488,7 +3488,13 @@
+ 			 * as mutex to avoid a spinlock timeout.
+ 			 */
+ 			vm_page_lockconvert_queues();
++#if XNU_UM
++			/* xnu-um: every REF clear revokes the host mirrors; while memory is plentiful the pmap skips this one */
++			pmap_clear_refmod_options(VM_PAGE_GET_PHYS_PAGE(m), VM_MEM_REFERENCED, PMAP_OPTIONS_NOFLUSH | PMAP_OPTIONS_UM_AGE,
++			    (void *)NULL);
++#else
+ 			pmap_clear_refmod_options(VM_PAGE_GET_PHYS_PAGE(m), VM_MEM_REFERENCED, PMAP_OPTIONS_NOFLUSH, (void *)NULL);
++#endif /* XNU_UM */
+ 		}
+ 
+ 		/*

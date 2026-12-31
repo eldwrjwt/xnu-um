@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>org.xnu-um.smoke.child</string>
+	<key>CFBundleExecutable</key>
+	<string>SmokeChild</string>
+	<key>CFBundleVersion</key>
+	<string>1.0</string>
+	<key>CFBundlePackageType</key>
+	<string>KEXT</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>SmokeChild</key>
+		<dict>
+			<key>IOClass</key>
+			<string>Child</string>
+			<key>IOProviderClass</key>
+			<string>IOResources</string>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>org.xnu-um.smoke.lib</key>
+		<string>1.0</string>
+		<key>com.apple.kpi.libkern</key>
+		<string>8.0</string>
+	</dict>
+</dict>
+</plist>

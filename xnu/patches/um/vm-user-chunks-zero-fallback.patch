@@ -1,0 +1,125 @@
+xnu-um P-S9 step 3 follow-up: zero fallback for user anonymous chunks (XNU_UM).
+
+vm_um_uchunk_take() (vm-user-chunks.patch) used only free chunks whose host copies were all discarded by free-page
+reporting, so a page freed less than one reporting pass ago (5 s) could not be reused for a 64 KiB zero-fill window:
+in a mmap/touch/munmap loop 29.5k of 45.8k eligible faults found no chunk (norun) and fell back to one page per fault.
+Now, for a window that continues a populated neighbour (the page just below or just above the window is mapped:
+heap growth, a stack, a buffer being filled; vm_fault.c passes it as resident_ok), when none of the candidates (the
+pa-next chunk, then up to 64 by cursor) is entirely discarded, the pa-next chunk or the first free one seen is taken
+anyway; vm_um_uchunk_fill() already zeroes every page that is not discarded. Cost:
+up to 16 page clears per window, and the window pages the task never touches keep their (already resident) host copy
+until they are freed and reported again. Boot-arg um_uchunk_zero=0 restores discarded-only chunks. Counter: zfall in
+sysctl machdep.um.uchunk.
+Machine agent, under the coordinator grant for XNU_UM VM patches.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_resident.c	2026-12-23 06:20:01.809712366 +0000
++++ b/osfmk/vm/vm_resident.c	2026-12-23 06:20:01.819712495 +0000
+@@ -5984,8 +5984,18 @@
+  */
+ uint64_t vm_um_uc_st_runs, vm_um_uc_st_adjacent, vm_um_uc_st_norun, vm_um_uc_st_lowmem, vm_um_uc_st_near_hit,
+     vm_um_uc_st_near_miss;
++/*
++ * vm-user-chunks-zero-fallback.patch: when no candidate chunk is entirely discarded, take a free chunk whose host
++ * copies are (partly) resident; vm_um_uchunk_fill() zeroes those pages. The task's untouched window pages then keep
++ * host memory that free-page reporting would have dropped, but each window still saves up to 15 user faults (two
++ * host round trips each) for about 15 page clears. Only for a window that continues a populated neighbour
++ * (resident_ok, see vm_um_uchunk_fill()): sparse touches would otherwise pin up to 16 host-resident pages each.
++ * Boot-arg um_uchunk_zero=0 restores discarded-only chunks.
++ */
++static TUNABLE(bool, vm_um_uc_zero_ok, "um_uchunk_zero", true);
++uint64_t vm_um_uc_st_zfall;
+ unsigned vm_um_uchunk_pages(void);
+-unsigned vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer);
++unsigned vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer, bool resident_ok);
+ vm_page_t vm_um_grab_near(ppnum_t pn);
+ 
+ extern bool um_pmap_discarded(ppnum_t pn);     /* machine/um: host copy discarded (reads as zero) */
+@@ -6010,6 +6020,13 @@
+ 	return true;
+ }
+ 
++/* chunk pc is unowned and all its pages are free regular pages, discarded or not (free page lock held) */
++static bool
++vm_um_uc_chunk_free_any_locked(uint32_t pc, bool resident_ok)
++{
++	return resident_ok && vm_um_uc_zero_ok && vm_um_kc_chunk_free_locked(pc);
++}
++
+ unsigned
+ vm_um_uchunk_pages(void)
+ {
+@@ -6017,7 +6034,7 @@
+ }
+ 
+ unsigned
+-vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer)
++vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer, bool resident_ok)
+ {
+ 	uint32_t pc = UINT32_MAX;
+ 
+@@ -6030,11 +6047,17 @@
+ 		vm_free_page_unlock();
+ 		return 0;
+ 	}
++	uint32_t pa_any = UINT32_MAX, any = UINT32_MAX;         /* zero fallback: free, not all discarded */
++
+ 	if (prefer >= vm_um_kc_base && ((prefer - vm_um_kc_base) & (vm_um_kc_cp - 1)) == 0) {
+ 		uint32_t p = (prefer - vm_um_kc_base) >> vm_um_kc_cshift;
+-		if (vm_um_uc_chunk_ok_locked(p)) {
+-			pc = p;
+-			vm_um_uc_st_adjacent++;
++		if (p < vm_um_kc_np) {
++			if (vm_um_uc_chunk_ok_locked(p)) {
++				pc = p;
++				vm_um_uc_st_adjacent++;
++			} else if (vm_um_uc_chunk_free_any_locked(p, resident_ok)) {
++				pa_any = p;
++			}
+ 		}
+ 	}
+ 	for (uint32_t n = 0; pc == UINT32_MAX && n < vm_um_kc_np && n < 64; n++) {
+@@ -6043,7 +6066,17 @@
+ 		vm_um_uc_cursor = (c + 1 == vm_um_kc_np) ? 0 : c + 1;
+ 		if (vm_um_uc_chunk_ok_locked(c)) {
+ 			pc = c;
++		} else if (any == UINT32_MAX && vm_um_uc_chunk_free_any_locked(c, resident_ok)) {
++			any = c;
++		}
++	}
++	if (pc == UINT32_MAX && (pa_any != UINT32_MAX || any != UINT32_MAX)) {
++		/* the pa-next chunk first: its window merges with the one below into one host VMA */
++		pc = pa_any != UINT32_MAX ? pa_any : any;
++		if (pc == pa_any) {
++			vm_um_uc_st_adjacent++;
+ 		}
++		vm_um_uc_st_zfall++;
+ 	}
+ 	if (pc == UINT32_MAX) {
+ 		vm_um_uc_st_norun++;
+--- a/osfmk/vm/vm_fault.c	2026-12-23 06:20:01.809712366 +0000
++++ b/osfmk/vm/vm_fault.c	2026-12-23 06:20:01.819712495 +0000
+@@ -4864,7 +4864,7 @@
+  * Boot-args um_uchunk=0 / um_unear=0 turn either off. Counters: sysctl machdep.um.uchunk.
+  */
+ extern unsigned vm_um_uchunk_pages(void);                           /* vm_resident.c */
+-extern unsigned vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer);
++extern unsigned vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer, bool resident_ok);
+ extern vm_page_t vm_um_grab_near(ppnum_t pn);
+ extern bool um_pmap_discarded(ppnum_t pn);                          /* machine/um: host copy discarded (zero) */
+ static TUNABLE(bool, vm_um_uchunk_on, "um_uchunk", true);
+@@ -4946,7 +4946,13 @@
+ 	if (ws >= PAGE_SIZE && (pn = pmap_find_phys(pmap, ws - PAGE_SIZE)) != 0) {
+ 		prefer = pn + 1;        /* the chunk right after the window below: both merge into one host VMA */
+ 	}
+-	if (vm_um_uchunk_take(run, prefer) != n) {
++	/*
++	 * seq: the window continues a populated neighbour (the page just below or just above it is mapped), as in
++	 * heap growth, a stack growing down or a buffer being filled. Only such windows may take pages whose host copy
++	 * is resident (vm-user-chunks-zero-fallback.patch), as sparse touches would pin them for nothing.
++	 */
++	bool seq = prefer != 0 || pmap_find_phys(pmap, ws + wsize) != 0;
++	if (vm_um_uchunk_take(run, prefer, seq) != n) {
+ 		return VM_PAGE_NULL;
+ 	}
+ 	os_atomic_inc(&vm_um_uc_fault_st[1], relaxed);

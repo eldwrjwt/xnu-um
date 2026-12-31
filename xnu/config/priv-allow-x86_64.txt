@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Allowlist for link.sh's strict privileged-instruction scan (xnu/build/privscan.py) of the x86_64 image.
+# Format:  <object path glob> <function glob> <insn[,insn...]|*>   # reason (required)
+# Object globs match the full object path, e.g. */osfmk/DEVELOPMENT/foo.o or */link/um/machine-x86_64-um_x.c.o.
+# wrgsbase/wrfsbase are always allowed (CR4.FSGSBASE is on for Linux processes on this host).
+# Keep this list short: each entry is an instruction that faults at CPL3 and must be caught by the host.
+# --- generated 2026-12-21 from out/x86_64-privscan.txt (73 hits). Debt list: remove entries as objects are replaced. ---
+*/osfmk/DEVELOPMENT/cpc_x86_64.o __cpc_hw_read_pmc rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/cpc_x86_64.o __cpc_lapic_pmi rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/cpc_x86_64.o _cpc_cpmu_counter_update rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/cpc_x86_64.o _cpc_cpu_transition rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/cpc_x86_64.o _cpc_cycles rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/cpc_x86_64.o _cpc_cycles_instrs rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/cpc_x86_64.o _cpc_cycles_instrs_spec rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/cpc_x86_64.o _cpc_hw_read_regs rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/cpc_x86_64.o _cpc_hw_update rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/cpc_x86_64.o _cpc_instrs rdpmc   # stock cpu perf counters (rdpmc); MD-SYMBOLS group 13 stub candidate
+*/osfmk/DEVELOPMENT/i386_lock.o _preemption_underflow_panic hlt   # stock hlt in preemption_underflow_panic (dead-end path)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_allintrs mov_crN   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_alltraps cli   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_diag_scall64 sti   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_double_fault hlt   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_mach_scall sti   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_mach_scall64 sti   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_machine_check hlt   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_mdep_scall sti   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_mdep_scall64 sti   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_syscall sti   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_unix_scall sti   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _hndl_unix_scall64 sti   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _ks_dispatch_kernel clac,invpcid,mov_crN,mov_drN   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _ret_to_user mov_crN,mov_drN   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _return_from_trap cli   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o _return_to_iret clts,mov_crN   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/idt64.o trap_from_kernel cli   # stock osfmk/x86_64/idt64.s trap/interrupt entry; replaced by machine um_trap (in progress)
+*/osfmk/DEVELOPMENT/kdp_machdep.o _kdp_panic hlt   # stock KDP (debugger) hlt; MD group 12 stub candidate
+*/osfmk/DEVELOPMENT/kdp_x86_common.o _kdp_machine_ioport_read inb,inl,inw   # stock KDP port I/O; MD group 12 stub candidate
+*/osfmk/DEVELOPMENT/kdp_x86_common.o _kdp_machine_ioport_write outb,outl,outw   # stock KDP port I/O; MD group 12 stub candidate
+*/osfmk/DEVELOPMENT/lapic_native.o _lapic_configure cli,hlt   # stock local APIC; replaced by machine x2apic emulation (in progress)
+*/osfmk/DEVELOPMENT/lock_ticket_pv.o _hw_lck_ticket_lock_wait_pv hlt,sti   # stock PV ticket-lock hlt/sti; machine replacement pending
+*/osfmk/DEVELOPMENT/loose_ends.o _ml_port_io_read inb,inl,inw   # stock ml_port_io_* port I/O helpers
+*/osfmk/DEVELOPMENT/loose_ends.o _ml_port_io_write outb,outl,outw   # stock ml_port_io_* port I/O helpers
+*/osfmk/DEVELOPMENT/machine_routines_asm.o ___vmxoff vmxoff   # stock VMX on/off asm; MD group 13 stub candidate
+*/osfmk/DEVELOPMENT/machine_routines_asm.o ___vmxon vmxon   # stock VMX on/off asm; MD group 13 stub candidate
+*/osfmk/DEVELOPMENT/panic_notify.o _panic_notify inb,outb   # stock panic port-I/O notify (inb/outb)
+*/pexpert/DEVELOPMENT/pe_serial.o _legacy_uart_init inb,outb   # stock pexpert/i386 UART (port I/O); console goes through hostops
+*/pexpert/DEVELOPMENT/pe_serial.o _legacy_uart_rd0 inb   # stock pexpert/i386 UART (port I/O); console goes through hostops
+*/pexpert/DEVELOPMENT/pe_serial.o _legacy_uart_rr0 inb   # stock pexpert/i386 UART (port I/O); console goes through hostops
+*/pexpert/DEVELOPMENT/pe_serial.o _legacy_uart_set_baud_rate inb,outb   # stock pexpert/i386 UART (port I/O); console goes through hostops
+*/pexpert/DEVELOPMENT/pe_serial.o _legacy_uart_td0 outb   # stock pexpert/i386 UART (port I/O); console goes through hostops
+*/pexpert/DEVELOPMENT/pe_serial.o _legacy_uart_tr0 inb   # stock pexpert/i386 UART (port I/O); console goes through hostops
+*/pexpert/DEVELOPMENT/pe_serial.o _serial_init inb,outb   # stock pexpert/i386 UART (port I/O); console goes through hostops
+*/osfmk/DEVELOPMENT/pmap.o _invept invept   # stock pmap (invept); replaced by machine um_pmap (in progress)
+*/osfmk/DEVELOPMENT/pmap_pcid.o _pmap_tlbi_range invpcid   # stock pmap_pcid (invpcid); replaced by machine um_pmap (in progress)

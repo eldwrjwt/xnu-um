@@ -1,0 +1,4 @@
+# nogpu-hide.txt: the path that an autologin layer's -nogpu layer hides with an overlayfs whiteout (mklean.py, built by
+# `mkroot.sh autologin`). tools/run-macos.sh mounts that layer over the autologin layer when the layer's UMMetal.bundle
+# is not verified with the host's metald (GPU_PAIR, the layer's .gpu manifest). One path per line; '#' comments.
+Library/GPUBundles/UMMetal.bundle

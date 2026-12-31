@@ -1,0 +1,61 @@
+xnu-um: arm64 current_thread() from a per-vCPU TLS slot instead of TPIDR_EL1 (XNU_UM, arm64 only).
+
+The xnu-um kernel runs at EL0 in a Linux host process: TPIDR_EL1 is UNDEFINED there (SIGILL). Under XNU_UM on
+arm64, current_thread_fast() and current_thread_volatile() read the current thread from a slot UM_A64_TLS_KTHREAD
+(16) bytes above TPIDR_EL0, in the vCPU host thread's static TLS (glibc's thread pointer is left alone): one mrs
+plus one ldr, the analogue of x86 %gs:CPU_ACTIVE_THREAD. The machine layer (xnu/machine/um/arm64) stores the slot
+in machine_set_current_thread() with interrupts masked; the host defines the slot as a local-exec __thread and
+asserts its offset at startup; the host's interrupt-save path rewinds a pc interrupted on the ldr to the mrs, so
+a preemption that migrates the thread between the two instructions re-reads the new vCPU's slot.
+getCpuDatap() (current_thread()->machine.CpuDatap) and every other arm64 path are unchanged. x86_64: no change.
+Agreed smc + machine 2026-12-24 (M1/K1). SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains
+under APSL.
+
+--- a/osfmk/arm/cpu_data.h	2026-12-24 15:36:25.544050783 +0000
++++ b/osfmk/arm/cpu_data.h	2026-12-24 15:36:38.514216591 +0000
+@@ -48,12 +48,31 @@
+ 
+ __ASSUME_PTR_ABI_SINGLE_BEGIN
+ 
++#if XNU_UM && defined(__arm64__)
++/*
++ * xnu-um: the kernel runs at EL0 in a Linux host process, where TPIDR_EL1 is UNDEFINED. The current thread lives
++ * in a per-vCPU slot of the vCPU host thread's static TLS, UM_A64_TLS_KTHREAD bytes above TPIDR_EL0 (glibc's
++ * thread pointer, untouched); the arm64 analogue of x86 %gs:CPU_ACTIVE_THREAD. machine_set_current_thread()
++ * (xnu/machine/um/arm64) stores it with interrupts masked. A preemption between the mrs and the ldr could resume
++ * the thread on another vCPU with the old vCPU's TLS base in Xd, so the host rewinds an interrupted pc that sits
++ * on exactly this ldr (with the mrs of the same Xd at pc-4) to the mrs before it saves the context.
++ * Must equal include/um/hostops.h UM_A64_TLS_KTHREAD (the machine layer static-asserts that).
++ */
++#define UM_A64_TLS_KTHREAD 16
++#define UM_A64_XSTR2(x) #x
++#define UM_A64_XSTR(x) UM_A64_XSTR2(x)
++_Static_assert(UM_A64_TLS_KTHREAD % 8 == 0 && UM_A64_TLS_KTHREAD < 32768, "ldr Xd, [Xd, #imm] scaled imm12");
++#endif
+ 
+ #ifndef __BUILDING_XNU_LIB_UNITTEST__
+ static inline __attribute__((const)) thread_t
+ current_thread_fast(void)
+ {
+-#if defined(__arm64__)
++#if XNU_UM && defined(__arm64__)
++	unsigned long result;
++	__asm__ ("mrs %0, TPIDR_EL0\n\tldr %0, [%0, #" UM_A64_XSTR(UM_A64_TLS_KTHREAD) "]" : "=r" (result));
++	return __unsafe_forge_single(thread_t, result);
++#elif defined(__arm64__)
+ 	/*
+ 	 * rdar://73762648 clang nowadays insists that this is not constant
+ 	 *
+@@ -99,7 +118,11 @@
+ 	 *
+ 	 * The mrc used for arm32 should be treated as volatile however.
+ 	 */
+-#if defined(__arm64__)
++#if XNU_UM && defined(__arm64__)
++	unsigned long result;
++	__asm__ volatile ("mrs %0, TPIDR_EL0\n\tldr %0, [%0, #" UM_A64_XSTR(UM_A64_TLS_KTHREAD) "]" : "=r" (result));
++	return __unsafe_forge_single(thread_t, result);
++#elif defined(__arm64__)
+ 	unsigned long result;
+ 	__asm__ volatile ("mrs %0, TPIDR_EL1" : "=r" (result));
+ 	return __unsafe_forge_single(thread_t, result);

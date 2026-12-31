@@ -1,0 +1,75 @@
+xnu-um: zone page pvas without a sign bit (XNU_UM).
+
+zalloc encodes a zone page address as a 32-bit page index and relies on kernel VAs having the top bit set:
+page pvas are negative, queue-head pvas positive (zone_pva_is_queue), and decoding sign-extends.
+With the um window [0x010000000000, 0x018000000000) that is false; compile error without this patch:
+"zalloc.c:9554:16: error: static assertion failed due to requirement
+'(long)((unsigned long)1099511627776UL) < 0': the top bit must be 1".
+Under XNU_UM bit 31 marks page pvas explicitly (page index < 2^29 fits); queue pvas are unchanged.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -857,6 +857,15 @@
+ 	return page.packed_address == 0;
+ }
+ 
++#if XNU_UM && defined(__x86_64__)
++/*
++ * xnu-um: kernel VAs are low user VAs (< 2^41, osfmk/mach/i386/vm_param.h XNU_UM window), so page pvas
++ * cannot carry "the top bit set" by sign extension. Set bit 31 explicitly to mark page pvas instead;
++ * queue pvas (small indices) keep bit 31 clear, exactly as in the stock encoding.
++ */
++#define ZONE_PVA_UM_PAGE        0x80000000u
++#endif /* XNU_UM && __x86_64__ */
++
+ __header_always_inline bool
+ zone_pva_is_queue(zone_pva_t page)
+ {
+@@ -903,15 +912,23 @@
+ __header_always_inline zone_pva_t
+ zone_pva_from_addr(vm_address_t addr)
+ {
++#if XNU_UM && defined(__x86_64__)
++	return (zone_pva_t){ (uint32_t)(addr >> PAGE_SHIFT) | ZONE_PVA_UM_PAGE };
++#else
+ 	// cannot use atop() because we want to maintain the sign bit
+ 	return (zone_pva_t){ (uint32_t)((intptr_t)addr >> PAGE_SHIFT) };
++#endif /* XNU_UM && __x86_64__ */
+ }
+ 
+ __header_always_inline vm_address_t
+ zone_pva_to_addr(zone_pva_t page)
+ {
++#if XNU_UM && defined(__x86_64__)
++	return (vm_offset_t)(page.packed_address & ~ZONE_PVA_UM_PAGE) << PAGE_SHIFT;
++#else
+ 	// cause sign extension so that we end up with the right address
+ 	return (vm_offset_t)(int32_t)page.packed_address << PAGE_SHIFT;
++#endif /* XNU_UM && __x86_64__ */
+ }
+ 
+ __header_always_inline struct zone_page_metadata *
+@@ -942,7 +959,11 @@
+ __header_always_inline vm_offset_t
+ zone_meta_to_addr(struct zone_page_metadata *meta)
+ {
++#if XNU_UM && defined(__x86_64__)
++	return zone_pva_to_addr(zone_pva_from_meta(meta));
++#else
+ 	return ptoa((int32_t)(meta - zone_info.zi_meta_base));
++#endif /* XNU_UM && __x86_64__ */
+ }
+ 
+ __attribute__((overloadable))
+@@ -9550,7 +9571,9 @@
+ #endif /* DEBUG || DEVELOPMENT */
+ 
+ 	/* Validate struct zone_packed_virtual_address expectations */
+-#ifndef __BUILDING_XNU_LIBRARY__ /* user-mode addresses are low*/
++#if XNU_UM && defined(__x86_64__)
++	static_assert((VM_MAX_KERNEL_ADDRESS >> PAGE_SHIFT) < ZONE_PVA_UM_PAGE, "page index must leave bit 31 free");
++#elif !defined(__BUILDING_XNU_LIBRARY__) /* user-mode addresses are low*/
+ 	static_assert((intptr_t)VM_MIN_KERNEL_ADDRESS < 0, "the top bit must be 1");
+ #endif /* __BUILDING_XNU_LIBRARY__ */
+ 	if (VM_KERNEL_POINTER_SIGNIFICANT_BITS - PAGE_SHIFT > 31) {

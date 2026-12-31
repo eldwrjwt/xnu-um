@@ -1,0 +1,25 @@
+xnu-um (P-FD1, kernel after k124d): cap the memory-based vnode count at 24576.
+Each vnode can hold a host fd (hostfs / DAX) and the host process has one fd table for the VM; at 2G the stock
+formula (sane_size / 64 KiB + 1024) gives 33792. 1G guests (17408) are unchanged; kern.maxvnodes (boot default
+or sysctl) still overrides. Machine agent, 2026-12-25 (runtime agreed the cap).
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/dev/unix_startup.c
++++ b/bsd/dev/unix_startup.c
+@@ -180,6 +180,16 @@
+ 			 * but can be smaller or larger.
+ 			 */
+ 			desiredvnodes  = (int)(sane_size / 65536) + 1024;
++#if XNU_UM
++			/*
++			 * xnu-um (P-FD1): each vnode can hold a host fd (hostfs / DAX), and the host process has one fd table
++			 * for the whole VM. Cap the memory formula at 24576 (1G guests, 17408, are unchanged; 2G gives 24576
++			 * instead of 33792). The kern.maxvnodes boot default above and the kern.maxvnodes sysctl still override.
++			 */
++			if (desiredvnodes > 24576) {
++				desiredvnodes = 24576;
++			}
++#endif /* XNU_UM */
+ #ifdef CONFIG_VNODES
+ 			if (desiredvnodes > CONFIG_VNODES) {
+ 				desiredvnodes = CONFIG_VNODES;

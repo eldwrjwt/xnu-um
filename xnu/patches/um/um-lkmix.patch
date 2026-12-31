@@ -1,0 +1,46 @@
+xnu-um (k122u, spin lock mixed interrupt-state check, diagnostic only).
+With boot-arg um_lkmix=1, usimple_lock and usimple_lock_nopreempt (simple_lock, lck_spin_lock) call um_lk_mix_note(),
+which records whether each lock is taken with interrupts enabled or masked and prints the first locks seen in both.
+On xnu-um the debugger "NMI" is an ordinary interrupt, so such a lock can deadlock mp_kdp_enter (ap4, um_uthr_lock).
+Off by default: one predictable branch. Machine agent, 2026-12-25.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/i386/locks_i386.c
++++ b/osfmk/i386/locks_i386.c
+@@ -464,6 +464,12 @@
+ 	hw_lock_init(&l->interlock);
+ }
+ 
++#if XNU_UM
++/* machine/um um_intr.c (k122u): boot-arg um_lkmix=1 checks every usimple_lock for mixed interrupt state */
++extern bool um_lkmix_all;
++extern void um_lk_mix_note(const void *l, uintptr_t pc);
++#endif
++
+ static hw_spin_timeout_status_t
+ usimple_lock_acquire_timeout_panic(void *_lock, hw_spin_timeout_t to, hw_spin_state_t st)
+ {
+@@ -509,6 +515,11 @@
+ 
+ 	OBTAIN_PC(pc);
+ 	USLDBG(usld_lock_pre(l, pc));
++#if XNU_UM
++	if (__improbable(um_lkmix_all)) {
++		um_lk_mix_note(l, (uintptr_t)__builtin_return_address(0));
++	}
++#endif
+ 
+ 	(void)hw_lock_to(&l->interlock, &usimple_lock_spin_policy, grp);
+ #if DEVELOPMENT || DEBUG
+@@ -537,6 +548,11 @@
+ 
+ 	OBTAIN_PC(pc);
+ 	USLDBG(usld_lock_pre(l, pc));
++#if XNU_UM
++	if (__improbable(um_lkmix_all)) {
++		um_lk_mix_note(l, (uintptr_t)__builtin_return_address(0));
++	}
++#endif
+ 
+ 	(void)hw_lock_to_nopreempt(&l->interlock, &usimple_lock_spin_policy, grp);
+ 

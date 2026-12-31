@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# XNU objects left out of the x86_64 xnu-um image (path suffix under the OBJROOT; matched as "/<suffix>").
+# The symbols they defined become UM-STUBs (gen-stubs.py) until xnu/machine/um/x86_64 provides them.
+#
+# osfmk/x86_64/start.s: real-mode/protected-mode boot + ACPI wake trampolines (_pstart, _acpi_wake_prot,
+# slave_pstart, ...). 14 non-PC-relative 32-bit absolute relocations (ld: "32-bit absolute address out of
+# range ... max is 4GB" once the image is above 4 GiB); entry is _um_kernel_entry instead.
+osfmk/DEVELOPMENT/start.o

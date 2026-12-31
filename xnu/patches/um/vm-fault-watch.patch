@@ -1,0 +1,178 @@
+xnu-um (P-PERF16): vm_fault_internal reports each finished fault of the process named by machdep.um.fwatch
+to the machine layer (x86_64/um_fwatch.c): its type (type_of_fault), result, user/kernel mode and what backs
+the address (vm_fault_um_loc: anonymous, vnode, DAX, shared-region pager, dyld pager; in the shared region
+submap or not). Off (one predicted-false branch) unless machdep.um.fwatch is set.
+Machine agent, round 13.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -130,6 +130,16 @@
+ #define TRACEFAULTPAGE 0 /* (TEST/DEBUG) */
+ 
+ #if XNU_UM
++/* machine/um x86_64/um_fwatch.c: per-type fault counts for one watched process (machdep.um.fwatch) */
++extern bool um_fwatch_on;
++extern bool um_fwatch_match(void);
++extern void um_fwatch_note(int loc, vm_prot_t prot, int type_of_fault, kern_return_t kr, bool user);
++extern void um_fwatch_zf(unsigned why);
++extern const struct memory_object_pager_ops um_dax_pager_ops, vnode_pager_ops, shared_region_pager_ops,
++    dyld_pager_ops;
++static int vm_fault_um_loc(vm_map_t map, vm_map_offset_t vaddr);
++#endif /* XNU_UM */
++#if XNU_UM
+ /*
+  * xnu-um (P-M10, vm-fault-kernel-chunks.patch): pageable kernel memory (kexts, IOKit pageable buffers, ...) is
+  * filled here one page at a time, so kernel_memory_populate's identity-chunk hook (vm-kernel-chunks.patch) never sees
+@@ -4661,6 +4671,59 @@
+ }
+ #endif /* XNU_UM */
+ 
++#if XNU_UM
++/*
++ * For um_fwatch_note: what backs vaddr. 0 kernel map, 1 anonymous (internal or no object yet), 2 vnode,
++ * 3 DAX window, 4 shared-region (slide) pager, 5 dyld pager, 6 other / lookup failed; +8 found in a submap (the
++ * shared region). Top object only (a COW'd private file page is anonymous); called after the fault, no lock held.
++ */
++static int
++vm_fault_um_loc(vm_map_t original_map, vm_map_offset_t vaddr)
++{
++	struct vm_object_fault_info fault_info = {
++		.interruptible = THREAD_UNINT,
++	};
++	vm_map_t map = original_map, real_map = VM_MAP_NULL;
++	vm_object_t object = VM_OBJECT_NULL;
++	vm_map_entry_t entry = VM_MAP_ENTRY_NULL;
++	vm_object_offset_t offset = 0;
++	vm_prot_t prot = VM_PROT_NONE;
++	boolean_t wired = FALSE;
++	memory_object_t pager;
++	int loc = 1;
++
++	VM_MAP_LOCK_CTX_DECLARE(ctx);
++
++	if (original_map == kernel_map) {
++		return 0;
++	}
++	vm_map_lock_ctx_init(ctx);
++	if (vm_map_lookup_object_and_lock_entry(&map, vm_map_trunc_page(vaddr, PAGE_MASK), VM_PROT_READ, &object,
++	    &entry, &offset, &prot, &wired, &fault_info, &real_map, ctx, NULL, false) != KERN_SUCCESS) {
++		return 6;
++	}
++	if (object != VM_OBJECT_NULL) {
++		vm_object_lock_shared(object);
++		pager = object->pager;
++		if (!object->internal) {
++			loc = 6;
++			if (pager != MEMORY_OBJECT_NULL) {
++				const struct memory_object_pager_ops *ops = pager->mo_pager_ops;
++
++				loc = ops == &vnode_pager_ops ? 2 : ops == &um_dax_pager_ops ? 3 :
++				    ops == &shared_region_pager_ops ? 4 : ops == &dyld_pager_ops ? 5 : 6;
++			}
++		}
++		vm_object_unlock(object);
++	}
++	if (map != original_map) {
++		loc += 8;       /* found in a submap: the shared region */
++	}
++	vm_fault_unlock_ctx(ctx, NULL);
++	return loc;
++}
++#endif /* XNU_UM */
++
+ uint64_t vm_fault_resilient_media_initiate = 0;
+ uint64_t vm_fault_resilient_media_retry = 0;
+ uint64_t vm_fault_resilient_media_proceed = 0;
+@@ -5106,7 +5169,7 @@
+ /* top object locked exclusive; returns the (busy, not inserted, zeroed) page for offset, or VM_PAGE_NULL */
+ static vm_page_t
+ vm_um_uchunk_fill(pmap_t pmap, vm_map_offset_t vaddr, vm_object_t object, vm_object_offset_t offset, vm_prot_t prot,
+-    vm_prot_t fault_type, vm_object_fault_info_t fi)
++    vm_prot_t fault_type, vm_object_fault_info_t fi, unsigned *why)
+ {
+ 	vm_page_t run[VM_UM_UC_MAX];
+ 	unsigned n = vm_um_uchunk_pages(), slot;
+@@ -5114,15 +5177,28 @@
+ 	vm_object_offset_t woff;
+ 	ppnum_t prefer = 0, pn;
+ 
++	*why = 0;
++	if (!(fault_type & VM_PROT_WRITE)) {
++		return VM_PAGE_NULL;
++	}
++	*why = 1;
+ 	if (!vm_um_uchunk_on || n < 2 || n > VM_UM_UC_MAX || pmap == PMAP_NULL || pmap == kernel_pmap ||
+-	    !(fault_type & VM_PROT_WRITE) || (prot & (VM_PROT_WRITE | VM_PROT_EXECUTE)) != VM_PROT_WRITE ||
+-	    fi->fi_change_wiring || (fi->pmap_options & ~PMAP_OPTIONS_ALT_ACCT) != 0 ||
++	    (prot & (VM_PROT_WRITE | VM_PROT_EXECUTE)) != VM_PROT_WRITE ||
++	    fi->fi_change_wiring || (fi->pmap_options & ~PMAP_OPTIONS_ALT_ACCT) != 0) {
++		return VM_PAGE_NULL;
++	}
++	/* why (machdep.um.fwstat zfwin): 8 shadow, 9 pager, 10 copy, 11 purgeable, 12 owner, 2 other object reason */
++	*why = !object->internal ? 2 : object->shadow != VM_OBJECT_NULL ? 8 : object->pager_created ? 9 :
++	    object->vo_copy != VM_OBJECT_NULL ? 10 : object->purgable != VM_PURGABLE_DENY ? 11 :
++	    object->vo_owner != NULL ? 12 : 2;
++	if (
+ 	    !object->internal || object->shadow != VM_OBJECT_NULL || object->pager_created ||
+ 	    object->vo_copy != VM_OBJECT_NULL || object->purgable != VM_PURGABLE_DENY || object->vo_owner != NULL ||
+ 	    object->phys_contiguous || object->private || object->code_signed ||
+ 	    !HAS_DEFAULT_CACHEABILITY(object->wimg_bits & VM_WIMG_MASK)) {
+ 		return VM_PAGE_NULL;
+ 	}
++	*why = 3;
+ 	vaddr = trunc_page_64(vaddr);
+ 	wsize = (vm_map_offset_t)n << PAGE_SHIFT;
+ 	ws = vaddr & ~(wsize - 1);
+@@ -5134,12 +5210,14 @@
+ 	if (woff < fi->lo_offset || woff + wsize > fi->hi_offset || woff + wsize > object->vo_size) {
+ 		return VM_PAGE_NULL;
+ 	}
++	*why = 4;
+ 	for (unsigned i = 0; i < n; i++) {
+ 		if (vm_page_lookup(object, woff + ((vm_object_offset_t)i << PAGE_SHIFT)) != VM_PAGE_NULL ||
+ 		    pmap_find_phys(pmap, ws + ((vm_map_offset_t)i << PAGE_SHIFT)) != 0) {
+ 			return VM_PAGE_NULL;
+ 		}
+ 	}
++	*why = 5;
+ 	os_atomic_inc(&vm_um_uc_fault_st[0], relaxed);
+ 	if (ws >= PAGE_SIZE && (pn = pmap_find_phys(pmap, ws - PAGE_SIZE)) != 0) {
+ 		prefer = pn + 1;        /* the chunk right after the window below: both merge into one host VMA */
+@@ -5153,6 +5231,7 @@
+ 	if (vm_um_uchunk_take(run, prefer, seq) != n && !(seq && vm_um_uchunk_scatter(object, run, n, prefer))) {
+ 		return VM_PAGE_NULL;
+ 	}
++	*why = 6;
+ 	os_atomic_inc(&vm_um_uc_fault_st[1], relaxed);
+ 	for (unsigned i = 0; i < n; i++) {
+ 		vm_page_t p = run[i];
+@@ -6643,9 +6722,13 @@
+ 				 */
+ #if XNU_UM
+ 				m = VM_PAGE_NULL;
++				unsigned uc_why = 7;
+ 				if (caller_pmap == PMAP_NULL && map == original_map && real_map == original_map &&
+ 				    !map->no_zero_fill) {
+-					m = vm_um_uchunk_fill(pmap, vaddr, object, offset, prot, fault_type, fault_info);
++					m = vm_um_uchunk_fill(pmap, vaddr, object, offset, prot, fault_type, fault_info, &uc_why);
++				}
++				if (__improbable(um_fwatch_on) && um_fwatch_match()) {
++					um_fwatch_zf(uc_why);
+ 				}
+ 				if (m == VM_PAGE_NULL) {
+ #endif /* XNU_UM */
+@@ -7662,6 +7745,13 @@
+ 	if (rtfault) {
+ 		vm_record_rtfault(cthread, fstart, trace_vaddr, type_of_fault);
+ 	}
++#if XNU_UM
++	/* machine/um um_fwatch.c: per-type fault counts for one watched process (machdep.um.fwatch) */
++	if (__improbable(um_fwatch_on) && um_fwatch_match()) {
++		um_fwatch_note(vm_fault_um_loc(original_map, vaddr), original_fault_type, type_of_fault, kr,
++		    fault_info->interruptible == THREAD_ABORTSAFE);
++	}
++#endif /* XNU_UM */
+ 
+ 	KDBG_RELEASE(
+ 		(VMDBG_CODE(DBG_VM_FAULT_INTERNAL)) | DBG_FUNC_END,

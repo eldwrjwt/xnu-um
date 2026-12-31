@@ -1,0 +1,216 @@
+xnu-um P-PERF5 (b) strict variant: a hit keeps the source page's hash check (coordinator 25 Dec).
+Code-signing policy stays stock. A shared-region pager whose run the host already slid (srp_um_shared) now pages in
+through um_srp_window_page like a miss: the source cache page is faulted in with the same vm_fault_page call, checked
+by vm_page_validate_cs_mapped exactly as today when its object is code_signed, a vm_fault_page failure returns the same
+fault error, and the private page gets the cs_validated / cs_tainted / cs_nx bits of that real check and nothing else.
+Only the slide (bcopy, vm_shared_region_slide_page, copy into the window page) is skipped, and the host's read-only
+slid DAX page is entered instead. um_srp_shared_data_request (which entered the host pages without the check) is gone.
+Sharing decision only: if that unchanged check leaves any tainted or nx bit on a hit page, the page is not shared:
+the source page is released and the page is redone on the no-sharing path (same fault, same check, same bits, same
+stock policy after it), slid in the guest into a fallback window run the pager allocates on first need (srp_um_fb_pa,
+freed with the pager). No room for that run: the host page is entered as above (counted).
+Counters (machine/um/x86_64/um_slide.c): machdep.um.srp_page_ns (pages and time per page, slid vs host-slid),
+machdep.um.srp_src (their source pages, DAX-backed vs guest RAM; fallback / fbfail).
+Applies after um/vm-um-dax-cs-diag.patch (its hunks overlap that patch's slide-window fill change).
+Machine agent, 2026-12-25.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -326,6 +326,9 @@
+ 	uint64_t                srp_um_size;
+ 	/* P-PERF5 (b), um_slide_fixed: srp_um_pa is a host-shared DAX run the host already slid (lookup only) */
+ 	bool                    srp_um_shared;
++	/* hit pager: window run for the pages whose stock check came back tainted / nx (slid in the guest, not
++	   shared); 0 until one does */
++	uint64_t                srp_um_fb_pa;
+ #endif /* XNU_UM */
+ } *shared_region_pager_t;
+ #define SHARED_REGION_PAGER_NULL        ((shared_region_pager_t) NULL)
+@@ -497,15 +500,28 @@
+  * mapping of this slid mapping shows the window pages in order (one host VMA in each SKAS stub). A cluster of
+  * UM_SRP_CLUSTER pages around the fault is populated at once; neighbours that fail are left for their own fault.
+  * The source page handling and the slide loop are those of the stock path below.
++ * P-PERF5 (b) hit (srp_um_shared: srp_um_pa is a read-only DAX run the host already slid): the source page is
++ * still faulted in and validated exactly as above, a failure is handled the same way, and the private page gets
++ * the bits of that check; only the slide into the window is skipped, the host's slid page is entered instead.
+  */
+ extern void um_slide_count_page(void);
++extern void um_srp_note_page(bool shared, uint64_t t0, bool src_dax);   /* machine/um/x86_64/um_slide.c */
++extern void um_srp_note_fallback(bool ok);
++extern bool um_pa_is_dax(uint64_t pa);
++extern uint64_t um_slide_alloc(uint64_t size);
++extern void um_slide_free(uint64_t pa, uint64_t size);
+ extern uint64_t um_srp_fill_raced, um_srp_fill_pages;     /* machine/um um_dax.c (k122s) */
+ extern void *um_phystokv(uint64_t pa);
+ #define UM_SRP_CLUSTER 16u
++/* um_srp_window_page mode, for a hit pager (srp_um_shared); a no-sharing pager always slides into srp_um_pa */
++#define UM_SRP_AUTO  0   /* the host's page, unless the stock check came back tainted / nx */
++#define UM_SRP_GUEST 1   /* the no-sharing path: slide into the fallback run srp_um_fb_pa */
++#define UM_SRP_HOST  2   /* the host's page (no fallback run could be allocated) */
++#define UM_SRP_FALLBACK ((kern_return_t)0x7fff0001)   /* AUTO saw tainted / nx: source released, redo as GUEST */
+ 
+ static kern_return_t
+ um_srp_window_page(shared_region_pager_t pager, vm_object_t dst_object, vm_object_offset_t off,
+-    struct vm_object_fault_info *fault_info, char *buf)
++    struct vm_object_fault_info *fault_info, char *buf, int mode)
+ {
+ 	vm_object_t src_top_object = pager->srp_backing_object, src_page_object;
+ 	vm_page_t src_page, top_page, m;
+@@ -513,10 +529,12 @@
+ 	int error_code;
+ 	vm_fault_return_t vmfr;
+ 	kern_return_t kr = KERN_SUCCESS;
+-	uint64_t pa = pager->srp_um_pa + off;
++	bool share = pager->srp_um_shared && mode != UM_SRP_GUEST, src_dax;
++	uint64_t pa = (pager->srp_um_shared && mode == UM_SRP_GUEST ? pager->srp_um_fb_pa : pager->srp_um_pa) + off;
+ 	vm_offset_t dst_vaddr = (vm_offset_t)buf, src_vaddr;   /* slid in buf, then copied: no torn window page */
+ 	uint32_t slide_info_page_size;
+ 	int validated, tainted, nx;
++	uint64_t t0 = mach_absolute_time();
+ 
+ 	vm_object_lock(dst_object);
+ 	m = vm_page_lookup(dst_object, off);
+@@ -574,8 +592,14 @@
+ 	tainted = src_page->vmp_cs_tainted;
+ 	nx = src_page->vmp_cs_nx;
+ 	vm_object_unlock(src_page_object);
++	src_dax = um_pa_is_dax(ptoa_64(VM_PAGE_GET_PHYS_PAGE(src_page)));
++	if (share && mode == UM_SRP_AUTO && (tainted || nx)) {
++		/* the check and its bits are untouched; only this page is not shared (um_srp_page redoes it) */
++		kr = UM_SRP_FALLBACK;
++	}
+ 
+-	for (vm_offset_t offset_in_page = 0; offset_in_page < PAGE_SIZE; offset_in_page += slide_info_page_size) {
++	for (vm_offset_t offset_in_page = 0; kr == KERN_SUCCESS && !share && offset_in_page < PAGE_SIZE;
++	    offset_in_page += slide_info_page_size) {
+ 		vm_object_offset_t offset_in_backing_object = off + offset_in_page + pager->srp_backing_offset;
+ 		vm_object_offset_t offset_in_sliding_range;
+ 
+@@ -613,8 +637,10 @@
+ 	if (kr != KERN_SUCCESS) {
+ 		return kr;
+ 	}
+-	/* a concurrent fill of the same page writes the same bytes */
+-	memcpy(um_phystokv(pa), buf, PAGE_SIZE);
++	/* a concurrent fill of the same page writes the same bytes (a hit: the host's page is already slid) */
++	if (!share) {
++		memcpy(um_phystokv(pa), buf, PAGE_SIZE);
++	}
+ 	/*
+ 	 * k122s: make the private page and attach the source page's validation result in one object lock hold, as
+ 	 * um_dax_fill_page does since k122f1. vm_object_populate_with_private inserted it not busy and dropped the lock
+@@ -638,36 +664,46 @@
+ 	vm_page_insert(m, dst_object, off + dst_object->paging_offset);
+ 	vm_object_unlock(dst_object);
+ 	os_atomic_inc(&um_srp_fill_pages, relaxed);
+-	um_slide_count_page();
++	if (!share) {
++		um_slide_count_page();
++	}
++	um_srp_note_page(share, t0, src_dax);
+ 	return KERN_SUCCESS;
+ }
+ 
+-/*
+- * P-PERF5 (b) hit: the run's pages are already slid in a read-only DAX range the host shares between VMs; enter
+- * them as private pages (the slid mapping is copy-on-write, so they are never written).
+- */
++/* the hit pager's fallback run (allocated once, freed with the pager); false if the window has no room */
++static bool
++um_srp_fallback_run(shared_region_pager_t pager)
++{
++	uint64_t n;
++
++	if (os_atomic_load(&pager->srp_um_fb_pa, acquire) != 0) {
++		return true;
++	}
++	n = um_slide_alloc(pager->srp_um_size);
++	if (n == 0) {
++		return false;
++	}
++	if (!os_atomic_cmpxchg(&pager->srp_um_fb_pa, 0ull, n, acq_rel)) {
++		um_slide_free(n, pager->srp_um_size);   /* another fault allocated it first */
++	}
++	return true;
++}
++
++/* one page of a slide-window pager; a hit page the stock check marked tainted / nx goes the no-sharing way */
+ static kern_return_t
+-um_srp_shared_data_request(shared_region_pager_t pager, memory_object_offset_t offset,
+-    memory_object_cluster_size_t length)
++um_srp_page(shared_region_pager_t pager, vm_object_t dst_object, vm_object_offset_t off,
++    struct vm_object_fault_info *fault_info, char *buf)
+ {
+-	vm_object_t dst_object = memory_object_control_to_vm_object(pager->srp_header.mo_control);
+-	memory_object_offset_t lo, hi, o;
+-	vm_page_t m;
++	kern_return_t kr = um_srp_window_page(pager, dst_object, off, fault_info, buf, UM_SRP_AUTO);
++	bool ok;
+ 
+-	lo = offset & ~((memory_object_offset_t)UM_SRP_CLUSTER * PAGE_SIZE - 1);
+-	hi = MAX(lo + (memory_object_offset_t)UM_SRP_CLUSTER * PAGE_SIZE, round_page_64(offset + length));
+-	hi = MIN(hi, pager->srp_um_size);
+-	for (o = lo; o < hi; o += PAGE_SIZE) {
+-		vm_object_lock(dst_object);
+-		m = vm_page_lookup(dst_object, o);
+-		vm_object_unlock(dst_object);
+-		if (m == VM_PAGE_NULL) {
+-			/* fails only when a concurrent fault entered it first */
+-			(void)vm_object_populate_with_private(dst_object, o, (ppnum_t)atop_64(pager->srp_um_pa + o),
+-			    PAGE_SIZE);
+-		}
++	if (kr != UM_SRP_FALLBACK) {
++		return kr;
+ 	}
+-	return KERN_SUCCESS;
++	ok = um_srp_fallback_run(pager);
++	um_srp_note_fallback(ok);
++	return um_srp_window_page(pager, dst_object, off, fault_info, buf, ok ? UM_SRP_GUEST : UM_SRP_HOST);
+ }
+ 
+ static kern_return_t
+@@ -696,13 +732,13 @@
+ 	fault_info->hi_offset += pager->srp_backing_offset;
+ 	/* the requested pages first (the fault waits for them), then their neighbours */
+ 	for (o = trunc_page_64(offset); kr == KERN_SUCCESS && o < offset + length && o < hi; o += PAGE_SIZE) {
+-		kr = um_srp_window_page(pager, dst_object, o, fault_info, buf);
++		kr = um_srp_page(pager, dst_object, o, fault_info, buf);
+ 	}
+ 	for (o = lo; kr == KERN_SUCCESS && o < hi; o += PAGE_SIZE) {
+ 		if (o >= trunc_page_64(offset) && o < offset + length) {
+ 			continue;
+ 		}
+-		if (um_srp_window_page(pager, dst_object, o, fault_info, buf) != KERN_SUCCESS) {
++		if (um_srp_page(pager, dst_object, o, fault_info, buf) != KERN_SUCCESS) {
+ 			break;
+ 		}
+ 	}
+@@ -772,9 +808,7 @@
+ 	PAGER_DEBUG(PAGER_PAGEIN, ("shared_region_pager_data_request: %p, %llx, %x, %x, pager %p\n", mem_obj, offset, length, protection_required, pager));
+ #if XNU_UM
+ 	if (pager->srp_um_pa != 0) {
+-		if (pager->srp_um_shared) {
+-			return um_srp_shared_data_request(pager, offset, length);
+-		}
++		/* a hit too: its source pages are faulted in and validated as for a slide (um_srp_window_page) */
+ 		return um_srp_window_data_request(pager, offset, length, &fault_info);
+ 	}
+ #endif /* XNU_UM */
+@@ -1243,6 +1277,9 @@
+ 		{
+ 			extern void um_slide_free(uint64_t pa, uint64_t size);
+ 			um_slide_free(pager->srp_um_pa, pager->srp_um_size);   /* the object and its mappings are gone */
++			if (pager->srp_um_fb_pa != 0) {
++				um_slide_free(pager->srp_um_fb_pa, pager->srp_um_size);
++			}
+ 		}
+ #endif /* XNU_UM */
+ 		kfree_type(struct shared_region_pager, pager);
+@@ -1447,6 +1484,7 @@
+ 		pager->srp_um_size = round_page_64(slide_info->si_end - slide_info->si_start);
+ 		pager->srp_um_pa = 0;
+ 		pager->srp_um_shared = false;
++		pager->srp_um_fb_pa = 0;
+ 		extern bool um_slide_share_on(void);
+ 		if (slide_info->si_start == backing_offset && !um_slide_share_on()) {
+ 			pager->srp_um_pa = um_slide_alloc(pager->srp_um_size);

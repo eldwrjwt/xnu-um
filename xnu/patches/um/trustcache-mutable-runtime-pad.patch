@@ -1,0 +1,24 @@
+xnu-um: room for the mutable trust-cache runtime that macOS 26 AMFI expects (XNU_UM; P-MTL4).
+
+Apple's AMFI kext walks two list heads in TrustCacheMutableRuntime_t; the open-source header has one, so
+query_trust_cache() faulted on the next kernel variable (trust_cache_rt_lock) in library-validation checks.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
+--- a/EXTERNAL_HEADERS/TrustCache/Types.h	2026-12-23 04:10:31.270355033 +0000
++++ b/EXTERNAL_HEADERS/TrustCache/Types.h	2026-12-23 04:10:31.300355414 +0000
+@@ -294,6 +294,15 @@
+ typedef struct _TrustCacheMutableRuntime {
+     /* Loadable trust caches on the system */
+     TrustCache_t *loadableTCHead;
++#if XNU_UM
++    /*
++     * xnu-um: the AppleMobileFileIntegrity kext of macOS 26 (which provides amfi->TrustCache) walks a second
++     * list head at offset 8 of this structure, so the 8-byte open-source layout made it read the next kernel
++     * variable (trust_cache_rt_lock) as a TrustCache_t pointer. Room for that head and later ones, zeroed by
++     * trustCacheInitializeRuntime() like the rest.
++     */
++    TrustCache_t *umReservedHeads[7];
++#endif
+ } TrustCacheMutableRuntime_t;
+ 
+ /* Data structure expected to be stored within immutable memory */

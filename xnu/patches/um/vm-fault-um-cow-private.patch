@@ -1,0 +1,143 @@
+--- a/osfmk/vm/vm_fault.c	2026-12-26 10:32:02.855791523 +0000
++++ b/osfmk/vm/vm_fault.c	2026-12-26 10:33:41.617055089 +0000
+@@ -180,6 +180,86 @@
+ }
+ #endif /* XNU_UM */
+ 
++#if XNU_UM
++/*
++ * xnu-um (P-COWPRIV, vm-fault-um-cow-private.patch): a COW copy up the shadow chain disconnects the source page
++ * from every pmap; on xnu-um each foreign pmap running at that moment costs a host round trip. With boot-arg
++ * um_cow_priv=1 the slow path skips that disconnect when the top object is provably private to the faulting
++ * entry (vm_um_cow_keep). Counters (machdep.um.cowpriv): 0 skipped, 1 private but off, 2 no own-map record,
++ * 3 other chain, 4 top lock busy, 5 not internal, 6 ref_count > 2, 7 named, 8 true_share, 9 copy object,
++ * 10 no shadow, 11 slow not pmapped, 12 fast disconnect (ref_count > 1), 13 fast skip (stock, ref_count 1),
++ * 14 fast not pmapped.
++ */
++static TUNABLE(bool, vm_um_cow_priv, "um_cow_priv", false);
++uint64_t vm_um_cowp_st[16];
++static struct {
++	thread_t    th;
++	vm_object_t top;
++} vm_um_cowt[MAX_CPUS];
++
++static void
++vm_um_cow_record(vm_object_t top)
++{
++	boolean_t ie = ml_set_interrupts_enabled(FALSE);
++	thread_t me = current_thread();
++
++	/* at most one record per thread, none outside its slow-path vm_fault_page (it may have migrated) */
++	for (int i = 0; i < MAX_CPUS; i++) {
++		if (vm_um_cowt[i].th == me) {
++			vm_um_cowt[i].th = THREAD_NULL;
++			vm_um_cowt[i].top = VM_OBJECT_NULL;
++		}
++	}
++	if (top != VM_OBJECT_NULL) {
++		int c = cpu_number();
++		vm_um_cowt[c].top = top;
++		vm_um_cowt[c].th = me;
++	}
++	(void)ml_set_interrupts_enabled(ie);
++}
++
++static bool
++vm_um_cow_keep(vm_object_t top)
++{
++	thread_t me = current_thread();
++	bool mine = false, same = false;
++	int why;
++
++	for (int i = 0; i < MAX_CPUS; i++) {
++		if (vm_um_cowt[i].th == me) {
++			mine = true;
++			same = vm_um_cowt[i].top == top;
++			break;
++		}
++	}
++	if (!mine) {
++		os_atomic_inc(&vm_um_cowp_st[2], relaxed);
++		return false;
++	}
++	if (!same) {
++		os_atomic_inc(&vm_um_cowp_st[3], relaxed);
++		return false;
++	}
++	if (!vm_object_lock_try(top)) {
++		os_atomic_inc(&vm_um_cowp_st[4], relaxed);
++		return false;
++	}
++	why = !top->internal ? 5 : os_ref_get_count_raw(&top->ref_count) > 2 ? 6 : top->named ? 7 :
++	    top->true_share ? 8 : top->vo_copy != VM_OBJECT_NULL ? 9 : top->shadow == VM_OBJECT_NULL ? 10 : 0;
++	vm_object_unlock(top);
++	if (why != 0) {
++		os_atomic_inc(&vm_um_cowp_st[why], relaxed);
++		return false;
++	}
++	if (!vm_um_cow_priv) {
++		os_atomic_inc(&vm_um_cowp_st[1], relaxed);
++		return false;
++	}
++	os_atomic_inc(&vm_um_cowp_st[0], relaxed);
++	return true;
++}
++#endif /* XNU_UM */
++
+ int vm_protect_privileged_from_untrusted = 1;
+ 
+ /*
+@@ -2397,9 +2477,19 @@
+ 			 * access to this page, then we could
+ 			 * avoid the pmap_disconnect() call.
+ 			 */
++#if XNU_UM
++			if (m->vmp_pmapped && vm_um_cow_keep(first_object)) {
++				um_cow_disc = false;
++			} else if (m->vmp_pmapped) {
++				pmap_disconnect(VM_PAGE_GET_PHYS_PAGE(m));
++			} else {
++				os_atomic_inc(&vm_um_cowp_st[11], relaxed);
++			}
++#else
+ 			if (m->vmp_pmapped) {
+ 				pmap_disconnect(VM_PAGE_GET_PHYS_PAGE(m));
+ 			}
++#endif /* XNU_UM */
+ #if XNU_UM
+ 			if (um_cow_t0 != 0) {
+ 				um_fwatch_cow(um_cow_t1 - um_cow_t0, mach_absolute_time() - um_cow_t1, um_cow_disc,
+@@ -6522,6 +6612,10 @@
+ 			/*
+ 			 * Now cope with the source page and object
+ 			 */
++#if XNU_UM
++			os_atomic_inc(&vm_um_cowp_st[!cur_m->vmp_pmapped ? 14 :
++			    os_ref_get_count_raw(&object->ref_count) > 1 ? 12 : 13], relaxed);
++#endif /* XNU_UM */
+ 			if (os_ref_get_count_raw(&object->ref_count) > 1 &&
+ 			    cur_m->vmp_pmapped) {
+ 				pmap_disconnect(VM_PAGE_GET_PHYS_PAGE(cur_m));
+@@ -7255,6 +7349,12 @@
+ 	}
+ 
+ handle_copy_delay:
++#if XNU_UM
++	/* P-COWPRIV: the entry is still valid here (map locked); vm_um_cow_keep rechecks the object under its lock */
++	vm_um_cow_record((entry != VM_MAP_ENTRY_NULL && map == original_map && real_map == map &&
++	    caller_pmap == PMAP_NULL && !entry->is_sub_map && !entry->is_shared && VME_OBJECT(entry) == object &&
++	    object->internal) ? object : VM_OBJECT_NULL);
++#endif /* XNU_UM */
+ 	vm_fault_unlock_ctx(ctx, vml_ctx_for_vaddr);
+ 	entry = VM_MAP_ENTRY_NULL;
+ 
+@@ -7330,6 +7430,9 @@
+ 	    &error_code, map->no_zero_fill,
+ 	    fault_info,
+ 	    vml_ctx_for_vaddr);
++#if XNU_UM
++	vm_um_cow_record(VM_OBJECT_NULL);
++#endif /* XNU_UM */
+ 
+ 	/*
+ 	 * if kr != VM_FAULT_SUCCESS, then the paging reference

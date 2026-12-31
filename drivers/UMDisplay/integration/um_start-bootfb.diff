@@ -1,0 +1,18 @@
+--- xnu/machine/um/x86_64/um_start.c	2026-12-21 20:11:21.182245662 +0000
++++ um_start.c	2026-12-22 03:10:33.343435005 +0000
+@@ -78,6 +78,7 @@
+ }
+ 
+ static bool um_early_bootarg_u32(const char *word, uint32_t *val);
++void um_bootfb_fill(boot_args *a);   /* um_bootfb.c (P-G1) */
+ 
+ static void
+ um_build_boot_args(boot_args *a)
+@@ -113,6 +114,7 @@
+ 		a->deviceTreeLength = um_x86_build_device_tree(um_bootdata, UM_BOOTDATA_EFI_OFF);
+ 		a->deviceTreeP = UM_BOOTDATA_PA;
+ 	}
++	um_bootfb_fill(a);  /* P-G1: boot_args->Video = host display0 fb 0 */
+ 	a->kaddr = 0;      /* only vstart() (not used) derives physfree from these */
+ 	a->ksize = 0;
+ 	um_x86_firmware_init(a, &um_bootdata[UM_BOOTDATA_EFI_OFF], UM_BOOTDATA_PA + UM_BOOTDATA_EFI_OFF);

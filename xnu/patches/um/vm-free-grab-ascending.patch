@@ -1,0 +1,42 @@
+xnu-um: vm_page_free_queue_grab() hands pages out in ascending order, so host mappings of consecutive user pages merge (XNU_UM; boot-arg um_grab_ascending=0 = stock order; P-S4 step 0, machine agent one-off grant, round 11).
+
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -1647,6 +1647,10 @@
+ 	}
+ }
+ 
++#if XNU_UM
++static TUNABLE(bool, vm_um_grab_ascending, "um_grab_ascending", true);
++#endif /* XNU_UM */
++
+ vm_page_list_t
+ vm_page_free_queue_grab(
+ 	vm_page_pcpu_t          vmp_pcpu,
+@@ -1793,6 +1797,26 @@
+ 	vm_clump_update_stats(sub_count);
+ #endif /* defined(__x86_64__) && (DEVELOPMENT || DEBUG) */
+ 
++#if XNU_UM
++	/*
++	 * xnu-um: vm_page_list_push() built the list LIFO, so the pages (taken off the free queue in ascending clump
++	 * order) would be handed out descending. Reverse it once: consecutive grabs then get ascending pa, and the
++	 * host mappings of consecutive user pages (one VMA per non-contiguous page) can merge.
++	 * Boot-arg um_grab_ascending=0 keeps the stock order (A/B).
++	 */
++	if (vm_um_grab_ascending) {
++		vm_page_t rev = VM_PAGE_NULL, m = list.vmpl_head;
++
++		while (m != VM_PAGE_NULL) {
++			vm_page_t n = NEXT_PAGE(m);
++			NEXT_PAGE(m) = rev;
++			rev = m;
++			m = n;
++		}
++		list.vmpl_head = rev;
++	}
++#endif /* XNU_UM */
++
+ 	return list;
+ }
+ 

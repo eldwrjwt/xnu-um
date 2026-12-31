@@ -1,0 +1,39 @@
+xnu-um: default the costly DEVELOPMENT validation off (validation_disables default UM_KF_DEFAULT: proc-ref tracking,
+compressor validation, madvise free check, trap/IO tracing, IO timeouts, scheduler-hygiene timers). MACH_ASSERT
+stays on; validation_disables=0 restores stock DEVELOPMENT behaviour. Machine agent, round 13.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -2220,7 +2220,21 @@
+ 
+ #include <machine/machine_cpu.h>
+ 
+-TUNABLE(uint32_t, kern_feature_overrides, "validation_disables", 0);
++#if XNU_UM
++/*
++ * xnu-um: the kernel is a DEVELOPMENT build, and some of its validation costs time on every boot: proc-ref
++ * backtrace tracking (record_procref/btref, ~6% of open/close, SMC agent profile), compressor validation, the madvise
++ * free check, trap/IO tracing, IO timeouts and the scheduler-hygiene timers. Off by default here; MACH_ASSERT and
++ * lock asserts stay on. validation_disables=0 on the boot-args (run-macos DEBUG=1) gives the stock DEVELOPMENT
++ * behaviour, any other value is used as is.
++ */
++#define UM_KF_DEFAULT ((uint32_t)(KF_DISABLE_PROCREF_TRACKING_OVRD | KF_COMPRSV_OVRD | KF_MADVISE_FREE_DEBUG_OVRD | \
++	KF_TRAPTRACE_OVRD | KF_IOTRACE_OVRD | KF_IO_TIMEOUT_OVRD | KF_INTERRUPT_MASKED_DEBUG_OVRD | \
++	KF_PREEMPTION_DISABLED_DEBUG_OVRD | KF_SCHED_HYGIENE_DEBUG_PMC_OVRD))
++#else
++#define UM_KF_DEFAULT 0
++#endif /* XNU_UM */
++TUNABLE(uint32_t, kern_feature_overrides, "validation_disables", UM_KF_DEFAULT);
+ 
+ __startup_func
+ static void
+@@ -2261,7 +2275,7 @@
+ 	 * Compute the value of kern_feature_override like it will look like
+ 	 * after kern_feature_override_init().
+ 	 */
+-	kf_ovrd = static_if_boot_arg_uint64(args, "validation_disables", 0);
++	kf_ovrd = static_if_boot_arg_uint64(args, "validation_disables", UM_KF_DEFAULT);
+ 	if (static_if_boot_arg_uint64(args, "serverperfmode", 0)) {
+ 		kf_ovrd |= KF_SERVER_PERF_MODE_OVRD;
+ 	}

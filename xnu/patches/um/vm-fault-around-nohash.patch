@@ -1,0 +1,26 @@
+xnu-um P-PERF14 (2): vm_map_page_range_info_internal with VM_PAGE_INFO_UM_RESIDENT (the machine layer's fault-around
+query) leaves object_id 0 instead of computing VM_KERNEL_ADDRHASH per page; fault-around never reads it.
+Machine agent, round 13.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -18815,10 +18815,18 @@
+ 				}
+ 			}
+ 
++#if XNU_UM
++			/* P-PERF14: the fault-around query (UM_RESIDENT) never reads object_id; VM_KERNEL_ADDRHASH was 60% of it */
++			vm_map_page_info_populate(flavor, (uintptr_t)info,
++			    um_no_refmod ? 0 : (vm_object_id_t)VM_KERNEL_ADDRHASH(curr_object),
++			    curr_object_offs + offset_in_page,
++			    object_ref, depth, disposition);
++#else
+ 			vm_map_page_info_populate(flavor, (uintptr_t)info,
+ 			    (vm_object_id_t)VM_KERNEL_ADDRHASH(curr_object),
+ 			    curr_object_offs + offset_in_page,
+ 			    object_ref, depth, disposition);
++#endif /* XNU_UM */
+ 			info          += stride;
+ 			curr_s_offset += effective_page_size;
+ 

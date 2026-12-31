@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent. Info.plist of UMTestEthernet.kext (tests/kernel-smoke/kext-bundle).
+     Matches IOResources once IOBSD is published; the only dependency outside the kernel's KPIs is Apple's
+     IONetworkingFamily, which the host takes from the boot KC (xnu-um --kc-boot ... --kext-bundle UMTestEthernet.kext). -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleExecutable</key>
+	<string>UMTestEthernet</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.xnu-um.test.UMTestEthernet</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>UMTestEthernet</string>
+	<key>CFBundlePackageType</key>
+	<string>KEXT</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1.0.0</string>
+	<key>OSBundleCompatibleVersion</key>
+	<string>1.0.0</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>UMTestEthernet</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>org.xnu-um.test.UMTestEthernet</string>
+			<key>IOClass</key>
+			<string>UMTestEthernet</string>
+			<key>IOMatchCategory</key>
+			<string>UMTestEthernet</string>
+			<key>IOProviderClass</key>
+			<string>IOResources</string>
+			<key>IOResourceMatch</key>
+			<string>IOBSD</string>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.iokit.IONetworkingFamily</key>
+		<string>1.0.0b1</string>
+		<key>com.apple.kpi.iokit</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.libkern</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.mach</key>
+		<string>19.0</string>
+	</dict>
+</dict>
+</plist>

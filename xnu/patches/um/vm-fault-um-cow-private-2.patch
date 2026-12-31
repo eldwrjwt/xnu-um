@@ -1,0 +1,199 @@
+--- a/osfmk/vm/vm_object_xnu.h	2026-12-26 11:00:44.687860726 +0000
++++ b/osfmk/vm/vm_object_xnu.h	2026-12-26 11:00:44.717861110 +0000
+@@ -128,6 +128,15 @@
+ #if XNU_UM
+ 	/* xnu-um (P-M10): page-aligned kernel VA of a kernel_pmap fault, else 0 (vm-fault-kernel-chunks.patch) */
+ 	vm_map_offset_t um_kva;
++	/*
++	 * xnu-um (P-COWPRIV, vm-fault-um-cow-private-2.patch): set by vm_fault_internal only around its slow-path
++	 * vm_fault_page call, when the top object is the object of an entry of the task's own map; else NULL.
++	 * um_cow_pmap/um_cow_va: the faulting pmap and page; um_cow_skipped: a disconnect was skipped.
++	 */
++	void           *um_cow_top;
++	void           *um_cow_pmap;
++	vm_map_offset_t um_cow_va;
++	boolean_t       um_cow_skipped;
+ #endif /* XNU_UM */
+ };
+ 
+--- a/osfmk/vm/vm_fault.c	2026-12-26 11:00:44.677860597 +0000
++++ b/osfmk/vm/vm_fault.c	2026-12-26 11:00:44.747861497 +0000
+@@ -192,51 +192,29 @@
+  */
+ static TUNABLE(bool, vm_um_cow_priv, "um_cow_priv", false);
+ uint64_t vm_um_cowp_st[16];
+-static struct {
+-	thread_t    th;
+-	vm_object_t top;
+-} vm_um_cowt[MAX_CPUS];
+-
+-static void
+-vm_um_cow_record(vm_object_t top)
++#if XNU_UM_COWPRIV_TEST
++/* test-only (never in a shipped build): see vm-fault-um-cow-private-2.patch */
++static TUNABLE(uint32_t, vm_um_cow_test, "um_cow_test", 0);
++static TUNABLE(uint64_t, vm_um_cow_test_va, "um_cow_test_va", 0x300000000ull);
++static TUNABLE(uint64_t, vm_um_cow_test_len, "um_cow_test_len", 0x1000000ull);
++uint64_t vm_um_cow_test_st[4];    /* forced slow, forced retry, retry sleeps */
++static bool
++vm_um_cow_test_in(vm_map_offset_t va)
+ {
+-	boolean_t ie = ml_set_interrupts_enabled(FALSE);
+-	thread_t me = current_thread();
+-
+-	/* at most one record per thread, none outside its slow-path vm_fault_page (it may have migrated) */
+-	for (int i = 0; i < MAX_CPUS; i++) {
+-		if (vm_um_cowt[i].th == me) {
+-			vm_um_cowt[i].th = THREAD_NULL;
+-			vm_um_cowt[i].top = VM_OBJECT_NULL;
+-		}
+-	}
+-	if (top != VM_OBJECT_NULL) {
+-		int c = cpu_number();
+-		vm_um_cowt[c].top = top;
+-		vm_um_cowt[c].th = me;
+-	}
+-	(void)ml_set_interrupts_enabled(ie);
++	return vm_um_cow_test != 0 && va >= vm_um_cow_test_va && va - vm_um_cow_test_va < vm_um_cow_test_len;
+ }
++#endif /* XNU_UM_COWPRIV_TEST */
+ 
+ static bool
+-vm_um_cow_keep(vm_object_t top)
++vm_um_cow_keep(vm_object_t top, vm_object_fault_info_t fi)
+ {
+-	thread_t me = current_thread();
+-	bool mine = false, same = false;
+ 	int why;
+ 
+-	for (int i = 0; i < MAX_CPUS; i++) {
+-		if (vm_um_cowt[i].th == me) {
+-			mine = true;
+-			same = vm_um_cowt[i].top == top;
+-			break;
+-		}
+-	}
+-	if (!mine) {
++	if (fi == NULL || fi->um_cow_top == NULL) {
+ 		os_atomic_inc(&vm_um_cowp_st[2], relaxed);
+ 		return false;
+ 	}
+-	if (!same) {
++	if (fi->um_cow_top != (void *)top) {
+ 		os_atomic_inc(&vm_um_cowp_st[3], relaxed);
+ 		return false;
+ 	}
+@@ -244,7 +222,11 @@
+ 		os_atomic_inc(&vm_um_cowp_st[4], relaxed);
+ 		return false;
+ 	}
++#if XNU_UM_COWPRIV_BROKEN_REFS
++	why = !top->internal ? 5 : top->named ? 7 :    /* deliberately broken test build: no refs check */
++#else
+ 	why = !top->internal ? 5 : os_ref_get_count_raw(&top->ref_count) > 2 ? 6 : top->named ? 7 :
++#endif
+ 	    top->true_share ? 8 : top->vo_copy != VM_OBJECT_NULL ? 9 : top->shadow == VM_OBJECT_NULL ? 10 : 0;
+ 	vm_object_unlock(top);
+ 	if (why != 0) {
+@@ -255,6 +237,15 @@
+ 		os_atomic_inc(&vm_um_cowp_st[1], relaxed);
+ 		return false;
+ 	}
++	/*
++	 * The copy is now the truth for this entry. Drop the task's own mapping of the source page at the faulting
++	 * address here, so that an exit without the enter (retry, interrupt, enter shortage, protection change)
++	 * cannot leave it reading the old page. Other mappings of the source page map the original object.
++	 */
++#if !XNU_UM_COWPRIV_BROKEN_OWN
++	pmap_remove((pmap_t)fi->um_cow_pmap, (addr64_t)fi->um_cow_va, (addr64_t)(fi->um_cow_va + PAGE_SIZE));
++#endif
++	fi->um_cow_skipped = TRUE;
+ 	os_atomic_inc(&vm_um_cowp_st[0], relaxed);
+ 	return true;
+ }
+@@ -2478,7 +2469,7 @@
+ 			 * avoid the pmap_disconnect() call.
+ 			 */
+ #if XNU_UM
+-			if (m->vmp_pmapped && vm_um_cow_keep(first_object)) {
++			if (m->vmp_pmapped && vm_um_cow_keep(first_object, fault_info)) {
+ 				um_cow_disc = false;
+ 			} else if (m->vmp_pmapped) {
+ 				pmap_disconnect(VM_PAGE_GET_PHYS_PAGE(m));
+@@ -5863,6 +5854,8 @@
+ 	pmap = real_map->pmap;
+ #if XNU_UM
+ 	/* the page lands at (caller_pmap, caller_pmap_addr) when given (vm_fault_wire), else at (pmap, vaddr) */
++	fault_info->um_cow_top = NULL;
++	fault_info->um_cow_skipped = FALSE;
+ 	fault_info->um_kva = caller_pmap != PMAP_NULL ?
+ 	    (caller_pmap == kernel_pmap ? vm_map_trunc_page(caller_pmap_addr, PAGE_MASK) : 0) :
+ 	    (pmap == kernel_pmap ? vm_map_trunc_page(vaddr, PAGE_MASK) : 0);
+@@ -6568,6 +6561,12 @@
+ 			 * the page has been copied and inserted
+ 			 */
+ 
++#if XNU_UM_COWPRIV_TEST
++			if (vm_um_cow_test_in(vaddr)) {
++				os_atomic_inc(&vm_um_cow_test_st[0], relaxed);
++				break;                         /* test: take the slow path */
++			}
++#endif /* XNU_UM_COWPRIV_TEST */
+ 			cur_m = m;
+ 			m = vm_page_grab_options(grab_options);
+ #if XNU_UM
+@@ -7351,9 +7350,12 @@
+ handle_copy_delay:
+ #if XNU_UM
+ 	/* P-COWPRIV: the entry is still valid here (map locked); vm_um_cow_keep rechecks the object under its lock */
+-	vm_um_cow_record((entry != VM_MAP_ENTRY_NULL && map == original_map && real_map == map &&
++	fault_info->um_cow_top = (entry != VM_MAP_ENTRY_NULL && map == original_map && real_map == map &&
+ 	    caller_pmap == PMAP_NULL && !entry->is_sub_map && !entry->is_shared && VME_OBJECT(entry) == object &&
+-	    object->internal) ? object : VM_OBJECT_NULL);
++	    object->internal) ? (void *)object : NULL;
++	fault_info->um_cow_pmap = (void *)real_map->pmap;
++	fault_info->um_cow_va = vm_map_trunc_page(vaddr, PAGE_MASK);
++	fault_info->um_cow_skipped = FALSE;
+ #endif /* XNU_UM */
+ 	vm_fault_unlock_ctx(ctx, vml_ctx_for_vaddr);
+ 	entry = VM_MAP_ENTRY_NULL;
+@@ -7431,7 +7433,7 @@
+ 	    fault_info,
+ 	    vml_ctx_for_vaddr);
+ #if XNU_UM
+-	vm_um_cow_record(VM_OBJECT_NULL);
++	fault_info->um_cow_top = NULL;      /* only this call saw it */
+ #endif /* XNU_UM */
+ 
+ 	/*
+@@ -7637,7 +7639,15 @@
+ 		goto done;
+ 	}
+ 
++#if XNU_UM_COWPRIV_TEST
++	bool um_test_retry = vm_um_cow_test == 2 && fault_info->um_cow_skipped && vm_um_cow_test_in(vaddr);
++	if (um_test_retry) {
++		os_atomic_inc(&vm_um_cow_test_st[1], relaxed);
++	}
++	if ((retry_object != object) || (retry_offset != offset) || um_test_retry) {
++#else
+ 	if ((retry_object != object) || (retry_offset != offset)) {
++#endif /* XNU_UM_COWPRIV_TEST */
+ 		if (m != VM_PAGE_NULL) {
+ 			assert(VM_PAGE_OBJECT(m) == m_object);
+ 
+@@ -7669,6 +7679,14 @@
+ 		}
+ 		vm_object_deallocate(object);
+ 		vm_fault_unlock_ctx(ctx, vml_ctx_for_vaddr);
++#if XNU_UM_COWPRIV_TEST
++		if (um_test_retry) {
++			/* no locks, no busy page: the copy sits in the top object, not entered, for 200 ms */
++			os_atomic_inc(&vm_um_cow_test_st[2], relaxed);
++			assert_wait_timeout((event_t)&vm_um_cow_test_st[2], THREAD_UNINT, 200, 1000 * NSEC_PER_USEC);
++			thread_block(THREAD_CONTINUE_NULL);
++		}
++#endif /* XNU_UM_COWPRIV_TEST */
+ 
+ 		goto RetryFault;
+ 	}

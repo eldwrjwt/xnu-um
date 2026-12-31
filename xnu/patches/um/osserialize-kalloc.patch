@@ -1,0 +1,261 @@
+xnu-um (k122y7, P-KM1 a + a2): OSSerialize buffers of at most KHEAP_MAX_SIZE bytes from kalloc_shared_data, and
+geometric growth once a buffer is kmem-sized.
+Every text() user copies the bytes (copyoutkdata's vm_map_copyin takes the kernel-buffer strategy up to
+msg_ool_size_small = KHEAP_MAX_SIZE), so small buffers need not be page-granular kernel_map allocations. An IORegistry
+property read then costs no VM map entry, object, populate or kernel pmap enter/remove (scratch/perf io1P: about 38%
+of io_get samples). Larger buffers keep the kmem path; growth across the limit moves the bytes. kmem_realloc_guard
+moves every page to a new range on each grow, so kmem-sized buffers now at least double (um_osser_grow, default 1)
+instead of the stock linear 4 KiB steps (O(n^2) page moves). Boot-args: um_osser_kalloc=0 (kmem always),
+um_osser_grow=0 (linear growth). DEVELOPMENT: OSSerialize_um_selftest() (sysctl machdep.um.osser_selftest)
+round-trips XML and binary dictionaries with OSData of sizes around KHEAP_MAX_SIZE; OSSerialize_um_timing() (sysctl
+machdep.um.osser_timing) times binary serializations of 12 KiB .. 1 MiB, linear vs geometric. Machine agent, 2026-12-25.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/libkern/c++/OSSerialize.cpp
++++ b/libkern/c++/OSSerialize.cpp
+@@ -63,6 +63,29 @@
+ 	return guard;
+ }
+ 
++#if XNU_UM
++/*
++ * xnu-um P-KM1 (a): buffers of at most KHEAP_MAX_SIZE bytes come from kalloc_shared_data instead of their own
++ * kernel_map allocation. Every user of text() copies the bytes: copyout / bcopy / memcpy / strlcpy, or
++ * copyoutkdata(), whose vm_map_copyin() takes the kernel-buffer strategy for len <= msg_ool_size_small
++ * (= KHEAP_MAX_SIZE, osfmk/ipc/ipc_init.c), so no small buffer is ever mapped into user space. A kmem allocation
++ * costs a VM map entry and object, a page populate and a kernel pmap enter + remove (on xnu-um: host mapping
++ * work too) per IORegistry property read; io_get spent about 38% of its samples there (scratch/perf io1P).
++ * The allocator follows from capacity alone (page multiples): <= the limit is kalloc, above it kmem, and
++ * ensureCapacity() moves the bytes when a buffer crosses the limit. Boot-arg um_osser_kalloc=0: kmem always.
++ */
++static TUNABLE(bool, OSSerialize_um_kalloc, "um_osser_kalloc", true);
++/* kmem-sized buffers grow to at least twice their capacity (kmem_realloc_guard moves every page on each grow) */
++TUNABLE_WRITEABLE(bool, OSSerialize_um_grow, "um_osser_grow", true);
++#define OSSERIALIZE_UM_KALLOC_MAX ((unsigned int)KHEAP_MAX_SIZE)
++
++static inline bool
++OSSerialize_um_small(unsigned int cap)
++{
++	return OSSerialize_um_kalloc && cap <= OSSERIALIZE_UM_KALLOC_MAX;
++}
++#endif /* XNU_UM */
++
+ 
+ char *
+ OSSerialize::text() const
+@@ -223,6 +246,18 @@
+ 
+ 	capacityIncrement = inCapacity;
+ 
++#if XNU_UM
++	if (OSSerialize_um_small(inCapacity)) {
++		data = (char *)kalloc_shared_data(inCapacity, Z_WAITOK_ZERO);
++		if (data != nullptr) {
++			capacity = inCapacity;
++			OSCONTAINER_ACCUMSIZE(capacity);
++			return true;
++		}
++		capacity = 0;
++		return false;
++	}
++#endif /* XNU_UM */
+ 	// allocate from the kernel map so that we can safely map this data
+ 	// into user space (the primary use of the OSSerialize object)
+ 
+@@ -287,6 +322,42 @@
+ 		return capacity;
+ 	}
+ 
++#if XNU_UM
++	/*
++	 * Geometric growth once the buffer is kmem-sized: kmem_realloc_guard moves every page of the old range to a
++	 * new range on each grow, so the stock linear steps (capacityIncrement, 4 KiB from IOUserClient) cost O(n^2)
++	 * page moves for n pages. Doubling makes it O(n); at most twice the final size, until free().
++	 */
++	if (OSSerialize_um_grow && newCapacity > OSSERIALIZE_UM_KALLOC_MAX && newCapacity - capacity < capacity) {
++		unsigned int dbl;
++
++		if (!os_mul_overflow(capacity, 2u, &dbl) && !round_page_overflow(dbl, &dbl)) {
++			newCapacity = dbl;
++		}
++	}
++	if (OSSerialize_um_small(capacity)) {
++		char *nd;
++
++		if (OSSerialize_um_small(newCapacity)) {
++			nd = (char *)krealloc_shared_data(data, capacity, newCapacity, Z_WAITOK_ZERO);
++		} else {
++			/* crossing the limit: a kmem buffer from now on (free() and later growth follow capacity) */
++			kmr = kmem_alloc_guard(kernel_map, newCapacity, /* mask */ 0,
++			    (kma_flags_t)(KMA_ZERO | KMA_DATA_SHARED), OSSerialize_guard());
++			nd = kmr.kmr_return == KERN_SUCCESS ? (char *)kmr.kmr_ptr : nullptr;
++			if (nd != nullptr) {
++				memcpy(nd, data, capacity);
++				kfree_shared_data(data, capacity);
++			}
++		}
++		if (nd != nullptr) {
++			OSCONTAINER_ACCUMSIZE((size_t)newCapacity - capacity);
++			data = nd;
++			capacity = newCapacity;
++		}
++		return capacity;
++	}
++#endif /* XNU_UM */
+ 	kmr = kmem_realloc_guard(kernel_map, (vm_offset_t)data, capacity,
+ 	    newCapacity, (kmr_flags_t)(KMR_ZERO | KMR_DATA | KMR_FREEOLD),
+ 	    OSSerialize_guard());
+@@ -308,6 +379,11 @@
+ OSSerialize::free()
+ {
+ 	if (capacity) {
++#if XNU_UM
++		if (OSSerialize_um_small(capacity)) {
++			kfree_shared_data(data, capacity);
++		} else
++#endif /* XNU_UM */
+ 		kmem_free_guard(kernel_map, (vm_offset_t)data, capacity,
+ 		    KMF_NONE, OSSerialize_guard());
+ 		OSCONTAINER_ACCUMSIZE( -((size_t)capacity));
+@@ -381,3 +457,141 @@
+ {
+ 	return (*callback)(target, ref, s);
+ }
++
++#if XNU_UM && (DEVELOPMENT || DEBUG)
++#include <libkern/c++/OSUnserialize.h>
++/*
++ * xnu-um P-KM1 (a) selftest (sysctl machdep.um.osser_selftest, machine/um/x86_64/um_sysctl.c): a dictionary with one
++ * OSData of each size below, serialized as XML and as binary into a buffer that starts at 4 KiB (so growth crosses
++ * the kalloc / kmem limit at KHEAP_MAX_SIZE), unserialized again and compared byte for byte. Returns the number of
++ * failures; msg gets a one-line summary.
++ */
++extern "C" int OSSerialize_um_selftest(char *msg, size_t msglen);
++
++int
++OSSerialize_um_selftest(char *msg, size_t msglen)
++{
++	static const unsigned int sizes[] = {
++		1, 100, 4000, 4096, 12000, KHEAP_MAX_SIZE - 64, KHEAP_MAX_SIZE - 1, KHEAP_MAX_SIZE, KHEAP_MAX_SIZE + 1,
++		KHEAP_MAX_SIZE + 64, KHEAP_MAX_SIZE + PAGE_SIZE, 3 * KHEAP_MAX_SIZE + 7,
++	};
++	unsigned char pat[251];
++	unsigned int cases = 0, fails = 0, crossed = 0, small = 0, maxcap = 0, firstfail = 0;
++
++	for (unsigned int i = 0; i < sizeof(pat); i++) {
++		pat[i] = (unsigned char)(i * 37u + 11u);
++	}
++	for (unsigned int k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
++		for (int bin = 0; bin < 2; bin++) {
++			unsigned int n = sizes[k];
++			bool ok = false;
++			OSSharedPtr<OSData> d = OSData::withCapacity(n);
++			OSSharedPtr<OSDictionary> dict = OSDictionary::withCapacity(1);
++			OSSharedPtr<OSSerialize> s = bin ? OSSerialize::binaryWithCapacity(4096) : OSSerialize::withCapacity(4096);
++
++			cases++;
++			if (d && dict && s) {
++				for (unsigned int off = 0; off < n; off += sizeof(pat)) {
++					unsigned int c = (n - off < (unsigned int)sizeof(pat)) ? n - off : (unsigned int)sizeof(pat);
++					(void)d->appendBytes(pat, c);
++				}
++				(void)dict->setObject("um-osser-selftest", d.get());
++				if (d->getLength() == n && dict->serialize(s.get())) {
++					OSSharedPtr<OSObject> o = bin ? OSUnserializeBinary(s->text(), s->getLength(), (OSString **)NULL)
++					    : OSUnserializeXML(s->text(), (size_t)s->getLength());
++					OSDictionary *rd = OSDynamicCast(OSDictionary, o.get());
++					OSData *r = rd ? OSDynamicCast(OSData, rd->getObject("um-osser-selftest")) : NULL;
++					ok = r != NULL && r->isEqualTo(d.get());
++				}
++				if (s->getCapacity() > OSSERIALIZE_UM_KALLOC_MAX) {
++					crossed++;
++				} else {
++					small++;
++				}
++				maxcap = s->getCapacity() > maxcap ? s->getCapacity() : maxcap;
++			}
++			if (!ok) {
++				if (fails++ == 0) {
++					firstfail = n | (bin ? 0x80000000u : 0);
++				}
++			}
++		}
++	}
++	snprintf(msg, msglen, "xnu-um osser selftest: %s, %u cases, %u failures (first 0x%x), %u kalloc-sized, %u grew past "
++	    "%u (kmem), max capacity %u, kalloc path %s", fails ? "FAIL" : "PASS", cases, fails, firstfail, small, crossed,
++	    (unsigned)OSSERIALIZE_UM_KALLOC_MAX, maxcap, OSSerialize_um_kalloc ? "on" : "off");
++	return (int)fails;
++}
++#endif /* XNU_UM && (DEVELOPMENT || DEBUG) */
++
++#if XNU_UM && (DEVELOPMENT || DEBUG)
++/*
++ * xnu-um P-KM1 (a2) timing selftest (sysctl machdep.um.osser_timing): binary serialization (as IOUserClient's
++ * is_io_registry_entry_get_properties_bin: binaryWithCapacity(4096)) of a dictionary of 3000-byte OSData entries,
++ * total about 12 KiB, 48 KiB, 200 KiB and 1 MiB, REPS times each with linear growth (um_osser_grow off) and geometric
++ * growth (on); us per op. Restores um_osser_grow. Other serializations running meanwhile only see a different growth
++ * step (both are correct).
++ */
++extern "C" int OSSerialize_um_timing(char *msg, size_t msglen);
++extern "C" uint64_t mach_absolute_time(void);
++extern "C" void absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
++
++int
++OSSerialize_um_timing(char *msg, size_t msglen)
++{
++	static const unsigned int nent[] = { 4, 16, 68, 350 };
++	const unsigned int REPS = 20;
++	bool saved = OSSerialize_um_grow;
++	unsigned char pat[3000];
++	int n = 0, fails = 0;
++
++	for (unsigned int i = 0; i < sizeof(pat); i++) {
++		pat[i] = (unsigned char)(i * 13u + 5u);
++	}
++	n += snprintf(msg + n, msglen - (size_t)n, "xnu-um osser timing (us/op linear -> geometric, final capacity):");
++	for (unsigned int k = 0; k < sizeof(nent) / sizeof(nent[0]) && n > 0 && (size_t)n < msglen; k++) {
++		OSSharedPtr<OSDictionary> dict = OSDictionary::withCapacity(nent[k]);
++		uint64_t us[2] = { 0, 0 };
++		unsigned int cap[2] = { 0, 0 }, len = 0;
++
++		if (!dict) {
++			fails++;
++			continue;
++		}
++		for (unsigned int e = 0; e < nent[k]; e++) {
++			char key[32];
++			OSSharedPtr<OSData> d = OSData::withBytes(pat, sizeof(pat));
++			snprintf(key, sizeof(key), "um-osser-timing-%u", e);
++			if (d) {
++				(void)dict->setObject(key, d.get());
++			}
++		}
++		for (int g = 0; g < 2; g++) {
++			uint64_t t0, t1, ns;
++
++			OSSerialize_um_grow = g != 0;
++			t0 = mach_absolute_time();
++			for (unsigned int r = 0; r < REPS; r++) {
++				OSSharedPtr<OSSerialize> s = OSSerialize::binaryWithCapacity(4096);
++				if (!s || !dict->serialize(s.get())) {
++					fails++;
++					break;
++				}
++				len = s->getLength();
++				cap[g] = s->getCapacity();
++			}
++			t1 = mach_absolute_time();
++			absolutetime_to_nanoseconds(t1 - t0, &ns);
++			us[g] = ns / 1000 / REPS;
++		}
++		n += snprintf(msg + n, msglen - (size_t)n, " %uB %llu->%llu (cap %u->%u)", len, (unsigned long long)us[0],
++		    (unsigned long long)us[1], cap[0], cap[1]);
++	}
++	OSSerialize_um_grow = saved;
++	if (n > 0 && (size_t)n < msglen) {
++		(void)snprintf(msg + n, msglen - (size_t)n, "; kalloc path %s, grow %s%s", OSSerialize_um_kalloc ? "on" : "off",
++		    saved ? "on" : "off", fails ? ", FAILURES" : "");
++	}
++	return fails;
++}
++#endif /* XNU_UM && (DEVELOPMENT || DEBUG) */

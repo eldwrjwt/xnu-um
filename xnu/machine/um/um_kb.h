@@ -1,0 +1,97 @@
+/*
+ * xnu-um: shape B stage B1 kernel halves (scratch nthreads PROTOTYPE; DESIGN-B.md 6.4, 11 B1).
+ *
+ * A kernel half is an XNU kernel thread that runs on its own host thread instead of a vCPU. While it runs it holds
+ * a slot (a borrowed XNU CPU in [um_ncpus, um_nslots), claimed with UM_SLOT_LOCKED: kernel_task threads may use the
+ * reserved class); when it blocks it gives the slot back and parks its host thread on a futex; a wakeup
+ * (thread_setrun) bumps the futex word instead of putting it on a run queue.
+ *
+ * Off unless the boot-arg um_kb=MASK (bit 0: thread_call worker threads) at um_shape_b >= 2 with a host that has the
+ * kernel-half ops (struct um_slot_ops covers kb_futex_wake). Off: every hook is one load and a branch, and the stock
+ * functions run unchanged.
+ *
+ * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+#ifndef _UM_KB_H_
+#define _UM_KB_H_
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <sys/cdefs.h>
+
+__BEGIN_DECLS
+
+#define UM_KB_THREAD_CALL 0x1u      /* um_kb bit 0: thread_call worker threads (continuation thread_call_thread) */
+#define UM_KB_IOWL        0x2u      /* bit 1: IOWorkLoop threads (THREAD_TAG_IOWORKLOOP, parked at a continuation) */
+#define UM_KB_MPSC        0x4u      /* bit 2: mpsc daemon threads (continuation _mpsc_queue_thread_continue) */
+
+extern bool um_kb_on;               /* set once by um_kb_enable, never cleared */
+extern bool um_tc_lat_on;           /* um_w_thread_call.c callout latency histogram (level >= 2) */
+
+struct um_slot_ops_b1;
+/* um_slot_cpus_registered (level >= 2, the slots are live): pairing starts for the threads in mask */
+void     um_kb_enable(uint32_t mask, const struct um_slot_ops_b1 *ops);
+/* machdep.um.slot text */
+int      um_kb_snapshot(char *buf, int len);
+/* x86_64/um_slot.c: a slot for the calling host thread (UM_SLOT_LOCKED, waits), %gs on it; and its release (the
+   timer rescan of an entry exit, %gs = 0, host release) */
+uint32_t um_slot_kb_claim(void);
+void     um_slot_kb_release(uint32_t slot);
+/* x86_64/um_slot.c: a timer this slot put on cpu 0's queue that is earlier than cpu 0's deadline -> rescan now
+   (a half can run for long; the entry-exit check alone would leave it late). No-op on a vCPU. */
+void     um_slot_kb_tnote(void);
+/* x86_64/um_slot.c: cpu is a vCPU, or a claimed slot whose active thread is the caller (um_w_smr.c debug check) */
+bool     um_slot_owned(uint32_t cpu);
+/* um_w_smr.c: at a slot release, still on the slot: true if a sleepable SMR section is still queued on it (must
+   not happen: the block hook stalls them like thread_dispatch); also wakes an SMR section waiter (dropped IPI) */
+bool     um_smr_slot_release_check(void);
+/* um_w_smr.c: boot-arg um_kb_smrt=SECONDS, the SMR test on halves; machdep.um.slot text */
+void     um_smrt_start(uint32_t secs);
+int      um_smr_snapshot(char *buf, int len);
+/* um_w_thread_call.c: per-group idle / active / blocked / pending counts (accounting drift check) */
+int      um_tc_snapshot(char *buf, int len);
+/* um_w_recount.c: a half starts running on this slot (the slot's last snapshot = now: nothing before is anyone's),
+   and stops (the time since is the thread's, at its current level) */
+struct thread;
+void     um_recount_slot_on(void);
+void     um_recount_slot_off(struct thread *th);
+
+/* B2 user halves (DESIGN-B 12, PROTOTYPE): boot-arg um_kb_user=NAME[,NAME...] (or *) at um_shape_b >= 2 pairs the new
+   threads of those processes at their first thread_setrun; each then runs its user code from its own host thread
+   (um_kb_user_run around the host call, no slot held) instead of a vCPU. Off: one load in um_user_loop. */
+extern bool um_kb_user_on;
+struct um_uregs;
+struct um_uevent;
+/* the current thread's pair index on its half if it is a paired user thread, else -1 (interrupts masked) */
+int      um_kb_user_cur(void);
+/* release the slot, run the user code (host uthread_run_b), claim a slot; 1 = not run (per-thread AST pending) */
+int64_t  um_kb_user_run(int idx, uint64_t ut, struct um_uregs *regs, struct um_uevent *ev, uint64_t *user_ns);
+/* um_w_thread_act.c AST hook: t locked at splsched, t != current_thread() */
+void     um_kb_user_kick(struct thread *t);
+/* adoption at the first return to user in a new address space (exec): want = filter etc.; adopt = move the current
+   thread from its vCPU to a half (does not return when it blocks; returns if no adoption slot is free) */
+bool     um_kb_user_want(struct thread *th);
+void     um_kb_user_adopt(uint32_t shift);   /* shift: idle-unpair backoff (um_kb_idle) */
+void     um_kb_note_repair(void);
+#define UM_KB_MAX_PAIRS 64u         /* = UM_KB_MAX in um_w_sched_prim.c (per-pair transport buffers in um_trap.c) */
+
+__END_DECLS
+
+/*
+ * Wrapper-TU helper: route a stock function's *calls* to a hook while its *definition* keeps a stock name, without
+ * editing the .c. The routing macro pastes UM_KB_PROBE_ onto the first token of its first argument (in its own body,
+ * so the argument is not macro-expanded first) and UM_KB_PICK(prefix, UM_KB_PROBE_ ## a) selects: in the definition
+ * that token is the parameter's type (UM_KB_PROBE_<type> is defined: prefix##1); at a call it is an expression
+ * identifier or a macro name such as THREAD_CONTINUE_NULL (prefix##0). Every call site of a function routed this
+ * way must start its first argument with an identifier (checked at build: a pasted "(" does not compile).
+ */
+#define UM_KB_CAT_(a, b)       a ## b
+#define UM_KB_CAT(a, b)        UM_KB_CAT_(a, b)
+#define UM_KB_2ND(a, b, ...)   b
+#define UM_KB_ISDEF(...)       UM_KB_2ND(__VA_ARGS__, 0, )
+#define UM_KB_PICK(prefix, probe) UM_KB_CAT(prefix, UM_KB_ISDEF(probe))
+#define UM_KB_PROBE_thread_t           ~, 1,
+#define UM_KB_PROBE_thread_continue_t  ~, 1,
+#define UM_KB_PROBE_thread_call_func_t ~, 1,
+
+#endif

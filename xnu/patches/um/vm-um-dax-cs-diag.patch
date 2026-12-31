@@ -1,0 +1,142 @@
+xnu-um (k122s, DAX code-signing bit diagnostics; slide-window fill race fix).
+Diagnostic only: the four places that clear a resident page's vmp_cs_validated (upl commit with UPL_IO_WIRE and
+CLEAR_DIRTY, upl commit otherwise, memory_object_control_uiomove, vm_fault_cs_clear) call um_dax_cs_reset_note() for
+private pages (DAX window pages and slide-window pages) before the stock reset; it counts and prints the first ones
+with a backtrace (machdep.um.dax_cs_reset*). The reset itself, and every code-signing decision, is stock.
+Slide window: um_srp_window fills now make the private page and set its cs bits (copied from the validated source
+page) in one object lock hold, as um_dax_fill_page does since k122f1 (machdep.um.srp_fill_pages / srp_fill_raced).
+Machine agent, 2026-12-24.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/bsd_vm.c
++++ b/osfmk/vm/bsd_vm.c
+@@ -56,6 +56,9 @@
+ #include <vm/vm_purgeable_internal.h>
+ #include <vm/vm_ubc.h>
+ #include <vm/vm_page_internal.h>
++#if XNU_UM
++extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (k122s, diagnostic only) */
++#endif
+ #include <vm/vm_object_internal.h>
+ 
+ #include <sys/kdebug_triage.h>
+@@ -278,6 +281,11 @@
+ 					 * We're modifying a code-signed
+ 					 * page: force revalidate
+ 					 */
++#if XNU_UM
++					if (__improbable(vm_page_is_private(dst_page))) {
++						um_dax_cs_reset_note(dst_page, 2);
++					}
++#endif
+ 					dst_page->vmp_cs_validated = VMP_CS_ALL_FALSE;
+ 
+ 					VM_PAGEOUT_DEBUG(vm_cs_validated_resets, 1);
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -140,6 +140,9 @@
+ extern bool um_pa_is_dax(uint64_t pa);
+ /* um_dax.c (k120 diagnostic): the object chain of a shared-cache page about to be rejected for code signing */
+ extern void um_dax_cs_diag(vm_page_t m, vm_object_t object);
++#if XNU_UM
++extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (k122s, diagnostic only) */
++#endif
+ #define UM_FW_COW_T0() (__improbable(um_fwatch_on) ? mach_absolute_time() : 0)
+ extern const struct memory_object_pager_ops um_dax_pager_ops, vnode_pager_ops, shared_region_pager_ops,
+     dyld_pager_ops;
+@@ -999,6 +1002,11 @@
+ static void
+ vm_fault_cs_clear(vm_page_t m)
+ {
++#if XNU_UM
++	if (__improbable(m->vmp_cs_validated != VMP_CS_ALL_FALSE && vm_page_is_private(m))) {
++		um_dax_cs_reset_note(m, 3);
++	}
++#endif
+ 	m->vmp_cs_validated = VMP_CS_ALL_FALSE;
+ 	m->vmp_cs_tainted = VMP_CS_ALL_FALSE;
+ 	m->vmp_cs_nx = VMP_CS_ALL_FALSE;
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -502,6 +502,7 @@
+  * The source page handling and the slide loop are those of the stock path below.
+  */
+ extern void um_slide_count_page(void);
++extern uint64_t um_srp_fill_raced, um_srp_fill_pages;     /* machine/um um_dax.c (k122s) */
+ extern void *um_phystokv(uint64_t pa);
+ #define UM_SRP_CLUSTER 16u
+ 
+@@ -617,17 +618,29 @@
+ 	}
+ 	/* a concurrent fill of the same page writes the same bytes */
+ 	memcpy(um_phystokv(pa), buf, PAGE_SIZE);
+-	if (vm_object_populate_with_private(dst_object, off, (ppnum_t)atop_64(pa), PAGE_SIZE) != KERN_SUCCESS) {
+-		return KERN_SUCCESS;    /* raced with another fault that entered it */
++	/*
++	 * k122s: make the private page and attach the source page's validation result in one object lock hold, as
++	 * um_dax_fill_page does since k122f1. vm_object_populate_with_private inserted it not busy and dropped the lock
++	 * before the bits were set, so a concurrent fault could find the page resident with cs_validated 0.
++	 */
++	if (!dst_object->private) {
++		return KERN_SUCCESS;
+ 	}
+ 	vm_object_lock(dst_object);
+-	m = vm_page_lookup(dst_object, off);
+-	if (m != VM_PAGE_NULL && vm_page_is_private(m)) {
+-		m->vmp_cs_validated = (unsigned)validated;
+-		m->vmp_cs_tainted = (unsigned)tainted;
+-		m->vmp_cs_nx = (unsigned)nx;
+-	}
++	if (vm_page_lookup(dst_object, off + dst_object->paging_offset) != VM_PAGE_NULL) {
++		vm_object_unlock(dst_object);
++		os_atomic_inc(&um_srp_fill_raced, relaxed);
++		return KERN_SUCCESS;    /* another fault entered it first */
++	}
++	m = vm_page_create_private((ppnum_t)atop_64(pa));
++	m->vmp_unusual = TRUE;
++	m->vmp_busy = FALSE;
++	m->vmp_cs_validated = (unsigned)validated;
++	m->vmp_cs_tainted = (unsigned)tainted;
++	m->vmp_cs_nx = (unsigned)nx;
++	vm_page_insert(m, dst_object, off + dst_object->paging_offset);
+ 	vm_object_unlock(dst_object);
++	os_atomic_inc(&um_srp_fill_pages, relaxed);
+ 	um_slide_count_page();
+ 	return KERN_SUCCESS;
+ }
+--- a/osfmk/vm/vm_upl.c
++++ b/osfmk/vm/vm_upl.c
+@@ -38,6 +38,9 @@
+ #include <vm/vm_purgeable_internal.h>
+ #include <vm/vm_object_internal.h>
+ #include <vm/vm_ubc.h>
++#if XNU_UM
++extern void um_dax_cs_reset_note(vm_page_t m, int site);       /* machine/um um_dax.c (k122s, diagnostic only) */
++#endif
+ #include <sys/kdebug.h>
+ #include <sys/kdebug_kernel.h>
+ 
+@@ -903,6 +906,11 @@
+ 					 * so it will need to be
+ 					 * re-validated.
+ 					 */
++#if XNU_UM
++					if (__improbable(vm_page_is_private(m))) {
++						um_dax_cs_reset_note(m, 0);
++					}
++#endif
+ 					m->vmp_cs_validated = VMP_CS_ALL_FALSE;
+ 
+ 					VM_PAGEOUT_DEBUG(vm_cs_validated_resets, 1);
+@@ -1041,6 +1049,11 @@
+ 			 * so it will need to be
+ 			 * re-validated.
+ 			 */
++#if XNU_UM
++			if (__improbable(vm_page_is_private(m))) {
++				um_dax_cs_reset_note(m, 1);
++			}
++#endif
+ 			m->vmp_cs_validated = VMP_CS_ALL_FALSE;
+ 
+ 			VM_PAGEOUT_DEBUG(vm_cs_validated_resets, 1);

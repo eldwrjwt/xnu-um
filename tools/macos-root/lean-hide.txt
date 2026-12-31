@@ -1,0 +1,39 @@
+# lean-hide.txt: paths (relative to the root) that the LEAN=1 layer hides with overlayfs whiteouts
+# (tools/macos-root/mklean.py, built by `mkroot.sh lean`). Nothing in root/ or any other layer is changed;
+# LEAN=0 boots without the layer and sees every path again. P-PERF12 (perf agent): kernelmanagerd validates
+# every dext (signature check, ~3.7 s) and has syspolicyd approve every third-party kext (~3.2 s, cold launch)
+# before the IOKit daemon checks in, and "registry quiet", which WindowServer waits for, comes only then.
+# Only hardware this VM does not have. Kept: com.apple.DriverKit-IOUserDockChannelSerial.dext (the one dext that
+# matches here; GUI=1 disables dext launches with dk=0x1001, see GUI_DK in tools/run-macos.sh).
+# One path per line; '#' starts a comment.
+
+# third-party RAID controllers (HighPoint), the only kexts in /Library/Extensions
+Library/Extensions/HighPointIOP.kext
+Library/Extensions/HighPointRR.kext
+
+# DriverKit dexts for PCI, USB, Bluetooth, WLAN, camera and game-controller hardware
+System/Library/DriverExtensions/AppleCentauriAlpha.dext
+System/Library/DriverExtensions/AppleCentauriBeta.dext
+System/Library/DriverExtensions/AppleCentauriControl.dext
+System/Library/DriverExtensions/IOUserBluetoothSerialDriver.dext
+System/Library/DriverExtensions/XboxGamepad.dext
+System/Library/DriverExtensions/com.apple.AppleSunriseBluetooth.dext
+System/Library/DriverExtensions/com.apple.AppleSunriseWLAN.dext
+System/Library/DriverExtensions/com.apple.AppleUserHIDDrivers.dext
+System/Library/DriverExtensions/com.apple.DriverKit-Apple16X50PCI.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetE1000.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetIXGBE.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetIXL.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleEthernetMLX5.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleUSBCHCOM.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleUSBFTDI.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleUSBPLCOM.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleUSBSLCOM.dext
+System/Library/DriverExtensions/com.apple.DriverKit-AppleUSBSerial.dext
+System/Library/DriverExtensions/com.apple.DriverKit-UVCUserService.dext
+System/Library/DriverExtensions/com.apple.DriverKit.AppleUserECM.dext
+
+# Bluetooth audio HAL plug-in: no Bluetooth controller here, and with bluetoothd disabled (lean-disabled.plist)
+# coreaudiod's plug-in reconnects to it in a loop (rootfs, 23 Dec: 197k "Connection invalid" lines per boot)
+System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver

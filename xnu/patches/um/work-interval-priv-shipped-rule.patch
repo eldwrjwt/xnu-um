@@ -1,0 +1,44 @@
+xnu-um: work_interval_ctl CREATE2 takes the privilege rule of Apple's shipped macOS 26 kernel: CA_CLIENT
+intervals need no PRIV_WORK_INTERVAL, and WORK_INTERVAL_FLAG_UNRESTRICTED is accepted for GROUP intervals of type
+DEFAULT, COREAUDIO or CA_CLIENT (read from BootKernelExtensions.kc _work_interval_ctl; the published source checks
+the privilege always). Without it every AppKit app aborts at its first scroll-wheel event ("Failed to create
+performance regulator work interval (error 1)"). GPU agent, round 15.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -68,9 +68,34 @@
+ 			return error;
+ 		}
+ 
++#if XNU_UM
++		/*
++		 * xnu-um: the privilege rule of Apple's shipped macOS 26 kernel (xnu-12377.121.6, read from the
++		 * BootKernelExtensions.kc work_interval_ctl; the published source checks PRIV_WORK_INTERVAL always).
++		 * CA_CLIENT intervals (AppKit/UIKit, one per app) need no privilege, and WORK_INTERVAL_FLAG_UNRESTRICTED
++		 * (sys/work_interval.h: "Skip privilege checks") is accepted for GROUP intervals of type DEFAULT,
++		 * COREAUDIO or CA_CLIENT. Without it every AppKit app aborts at its first scroll-wheel event
++		 * ("Failed to create performance regulator work interval (error 1)", then SIGABRT).
++		 */
++		{
++			uint32_t wi_flags = create_params.wicp_create_flags;
++			uint32_t wi_type = wi_flags & WORK_INTERVAL_TYPE_MASK;
++			if (wi_flags & WORK_INTERVAL_FLAG_UNRESTRICTED) {
++				if (!(wi_flags & WORK_INTERVAL_FLAG_GROUP) ||
++				    !(wi_type == WORK_INTERVAL_TYPE_DEFAULT || wi_type == WORK_INTERVAL_TYPE_COREAUDIO ||
++				    wi_type == WORK_INTERVAL_TYPE_CA_CLIENT)) {
++					return EINVAL;
++				}
++			} else if (wi_type != WORK_INTERVAL_TYPE_CA_CLIENT &&
++			    (error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {
++				return error;
++			}
++		}
++#else
+ 		if ((error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {
+ 			return error;
+ 		}
++#endif /* XNU_UM */
+ 
+ 		create_args = (struct kern_work_interval_create_args) {
+ 			.wica_id            = create_params.wicp_id,

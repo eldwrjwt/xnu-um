@@ -1,0 +1,5 @@
+# glass-hide.txt: the path that an autologin layer's -glass layer hides with an overlayfs whiteout (mklean.py, built by
+# `mkroot.sh autologin` when AL_REDUCE_TRANSPARENCY=1). tools/run-macos.sh mounts that layer over the autologin layer
+# when GLASS=1, so the user's Accessibility "Reduce transparency" preference is unset again (macOS's default glass and
+# blur materials). One path per line; '#' comments.
+Users/user/Library/Preferences/com.apple.universalaccess.plist

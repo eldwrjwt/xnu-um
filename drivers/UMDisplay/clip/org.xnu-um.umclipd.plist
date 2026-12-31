@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent. xnu-um clipboard agent (drivers/UMDisplay/clip/umclipd.c):
+     /Library/LaunchAgents/org.xnu-um.umclipd.plist (root:wheel 0644), binary /Library/xnu-um/umclipd.
+     Aqua sessions only; it exits 0 at once on a host without a viewer clipboard, and launchd leaves it stopped. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.xnu-um.umclipd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/xnu-um/umclipd</string>
+	</array>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>Nice</key>
+	<integer>-10</integer>
+	<key>StandardErrorPath</key>
+	<string>/private/tmp/umclipd.log</string>
+</dict>
+</plist>

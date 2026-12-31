@@ -1,0 +1,152 @@
+xnu-um P-M10: identity chunks for pageable kernel memory filled by vm_fault (kexts, IOKit pageable) (XNU_UM).
+
+vm-kernel-chunks.patch swaps in identity pages where wired kernel memory is populated (kernel_memory_populate). Pageable
+kernel memory (kext_alloc'd kext images, IOKit/BSD pageable maps) is instead filled one page at a time by vm_fault, so
+each page got an unrelated pa and its own host VMA (k49: 1.7k kext submap VMAs).
+ - vm_object_xnu.h: struct vm_object_fault_info gets um_kva, the page-aligned kernel VA of a kernel_pmap fault, else 0.
+ - vm_fault.c vm_fault_internal(): sets um_kva from (caller_pmap, caller_pmap_addr) when given (vm_fault_wire), else
+   (pmap, vaddr). The grab sites that place a page at that VA in the top object (vm_fault_page: placeholder,
+   internal-object placeholder, zero fill, COW push; vm_fault_internal fast paths: COW copy, decompression, zero fill) swap the grabbed page for vm_um_kchunk_page(um_kva) when it has
+   one (zeroed) and release the grabbed page, so grab accounting is unchanged. User faults are unaffected.
+ - counters per site: sysctl machdep.um.kchunk_fault (machine/um/x86_64/um_sysctl.c).
+Machine agent, coordinator grant for the P-M10 VM patches. Depends on vm-kernel-chunks.patch.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_object_xnu.h
++++ b/osfmk/vm/vm_object_xnu.h
+@@ -125,6 +125,10 @@
+ 	/* boolean_t */ fi_no_sleep:1,
+ 	    __vm_object_fault_info_unused_bits:19;
+ 	int             pmap_options;
++#if XNU_UM
++	/* xnu-um (P-M10): page-aligned kernel VA of a kernel_pmap fault, else 0 (vm-fault-kernel-chunks.patch) */
++	vm_map_offset_t um_kva;
++#endif /* XNU_UM */
+ };
+ 
+ #define vo_size                         vo_un1.vou_size
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -129,6 +129,37 @@
+ 
+ #define TRACEFAULTPAGE 0 /* (TEST/DEBUG) */
+ 
++#if XNU_UM
++/*
++ * xnu-um (P-M10, vm-fault-kernel-chunks.patch): pageable kernel memory (kexts, IOKit pageable buffers, ...) is
++ * filled here one page at a time, so kernel_memory_populate's identity-chunk hook (vm-kernel-chunks.patch) never sees
++ * it. For a kernel_pmap fault, swap the freshly grabbed page for the identity page of its kernel VA (zeroed), so its
++ * host mapping merges with its neighbours. The grabbed page goes back; grab accounting is unchanged.
++ */
++extern vm_page_t vm_um_kchunk_page(vm_offset_t va, kma_flags_t flags);  /* vm_resident.c */
++
++/* per grab site: [site][0] = kernel_pmap grabs, [site][1] = identity pages given (sysctl machdep.um.kchunk_fault) */
++uint64_t vm_um_fault_ident_st[8][2];
++
++static vm_page_t
++vm_um_fault_ident(vm_page_t m, vm_object_fault_info_t fi, unsigned site)
++{
++	vm_page_t ident;
++
++	if (m == VM_PAGE_NULL || fi == NULL || fi->um_kva == 0) {
++		return m;
++	}
++	os_atomic_inc(&vm_um_fault_ident_st[site][0], relaxed);
++	ident = vm_um_kchunk_page((vm_offset_t)fi->um_kva, KMA_NONE);
++	if (ident == VM_PAGE_NULL) {
++		return m;
++	}
++	os_atomic_inc(&vm_um_fault_ident_st[site][1], relaxed);
++	vm_page_release(m, VMP_RELEASE_NONE);
++	return ident;
++}
++#endif /* XNU_UM */
++
+ int vm_protect_privileged_from_untrusted = 1;
+ 
+ /*
+@@ -1658,6 +1689,9 @@
+ 			 * Allocate a new page for this object/offset pair as a placeholder
+ 			 */
+ 			m = vm_page_grab_options(grab_options);
++#if XNU_UM
++			m = vm_um_fault_ident(m, fault_info, 1);
++#endif /* XNU_UM */
+ #if TRACEFAULTPAGE
+ 			dbgTrace(0xBEEF000D, (unsigned int) m, (unsigned int) object);  /* (TEST/DEBUG) */
+ #endif
+@@ -1762,6 +1796,11 @@
+ 					 * Allocate a new page for this object/offset pair as a placeholder
+ 					 */
+ 					m = vm_page_grab_options(grab_options);
++#if XNU_UM
++					if (object == first_object) {
++						m = vm_um_fault_ident(m, fault_info, 2);
++					}
++#endif /* XNU_UM */
+ #if TRACEFAULTPAGE
+ 					dbgTrace(0xBEEF000D, (unsigned int) m, (unsigned int) object);  /* (TEST/DEBUG) */
+ #endif
+@@ -2170,6 +2209,9 @@
+ 				    (no_zero_fill
+ 				    ? VM_PAGE_GRAB_OPTIONS_NONE
+ 				    : VM_PAGE_GRAB_ZERO_FILL));
++#if XNU_UM
++				m = vm_um_fault_ident(m, fault_info, 3);
++#endif /* XNU_UM */
+ 
+ 				if (m == VM_PAGE_NULL) {
+ 					vm_fault_cleanup(object, VM_PAGE_NULL);
+@@ -2282,6 +2324,9 @@
+ 			 * Allocate a page for the copy
+ 			 */
+ 			copy_m = vm_page_grab_options(grab_options);
++#if XNU_UM
++			copy_m = vm_um_fault_ident(copy_m, fault_info, 4);
++#endif /* XNU_UM */
+ 
+ 			if (copy_m == VM_PAGE_NULL) {
+ 				vm_fault_page_release_page(m, &clear_absent_on_error);
+@@ -5087,6 +5132,12 @@
+ 	}
+ 
+ 	pmap = real_map->pmap;
++#if XNU_UM
++	/* the page lands at (caller_pmap, caller_pmap_addr) when given (vm_fault_wire), else at (pmap, vaddr) */
++	fault_info->um_kva = caller_pmap != PMAP_NULL ?
++	    (caller_pmap == kernel_pmap ? vm_map_trunc_page(caller_pmap_addr, PAGE_MASK) : 0) :
++	    (pmap == kernel_pmap ? vm_map_trunc_page(vaddr, PAGE_MASK) : 0);
++#endif /* XNU_UM */
+ 	fault_info->io_sync = FALSE;
+ 	fault_info->mark_zf_absent = FALSE;
+ 	fault_info->batch_pmap_op = FALSE;
+@@ -5786,6 +5837,9 @@
+ 
+ 			cur_m = m;
+ 			m = vm_page_grab_options(grab_options);
++#if XNU_UM
++			m = vm_um_fault_ident(m, fault_info, 5);
++#endif /* XNU_UM */
+ 			m_object = NULL;
+ 
+ 			if (m == VM_PAGE_NULL) {
+@@ -5998,6 +6052,9 @@
+ 					}
+ #endif /* HAS_MTE */
+ 					m = vm_page_grab_options(grab_options);
++#if XNU_UM
++					m = vm_um_fault_ident(m, fault_info, 6);
++#endif /* XNU_UM */
+ 					m_object = NULL;
+ 
+ 					if (m == VM_PAGE_NULL) {
+@@ -6242,6 +6299,9 @@
+ 				    (map->no_zero_fill
+ 				    ? VM_PAGE_GRAB_OPTIONS_NONE
+ 				    : VM_PAGE_GRAB_ZERO_FILL));
++#if XNU_UM
++				m = vm_um_fault_ident(m, fault_info, 7);
++#endif /* XNU_UM */
+ 				m_object = NULL;
+ 
+ 				if (m == VM_PAGE_NULL) {

@@ -1,0 +1,17 @@
+xnu-um: smr_hash array pointer decode for low kernel VAs (XNU_UM).
+
+smr_hash_array_decode() restores bits 55:48 as 0xff (kernel high half); um kernel VAs need 00 there,
+which is what XNU's own user-mode library build (__BUILDING_XNU_LIBRARY__) already does.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
+--- a/osfmk/kern/smr_hash.h
++++ b/osfmk/kern/smr_hash.h
+@@ -501,7 +501,7 @@
+ 	uintptr_t ptr = os_atomic_load(&smrh->smrh_array, relaxed);
+ 
+ 	array.smrh_order = (uint8_t)(ptr >> SMRH_ARRAY_ORDER_SHIFT);
+-#ifndef __BUILDING_XNU_LIBRARY__
++#if !defined(__BUILDING_XNU_LIBRARY__) && !(XNU_UM && defined(__x86_64__)) /* xnu-um: kernel VAs are low, like user mode */
+ 	/* when running in kernel space, top bits are supposed to be 0xff*/
+ 	ptr |= SMRH_ARRAY_ORDER_MASK;
+ #else

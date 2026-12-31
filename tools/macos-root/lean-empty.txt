@@ -1,0 +1,6 @@
+# lean-empty.txt: empty files the LEAN=1 layer adds (tools/macos-root/mklean.py --empty, built by `mkroot.sh lean`).
+# Stock cookie files only; LEAN=0 boots without the layer and do not see them. One path per line; '#' comments.
+
+# spindump (stock) skips symbolication while this exists. launchd's shutdown-stall task (`spindump -shutdownstall 2
+# -timelimit 5`, embedded in launchd) then finishes sooner; the raw reports still decode with `spindump -i`.
+private/var/db/.spindump_disable_symbolication

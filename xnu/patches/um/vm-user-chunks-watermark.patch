@@ -1,0 +1,60 @@
+xnu-um (P-PERF16): boot-arg um_uc_wm, the free-memory floor of the user window fills (vm_um_uchunk_take,
+vm_um_uchunk_scatter, vm_um_zf_part) in percent of vm_page_free_target. Default 100 (k120; 200 was the old 2x floor).
+Machine agent, round 13.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -5137,6 +5137,8 @@
+  * grabbed pages.
+  */
+ static TUNABLE(bool, vm_um_uchunk_scatter_on, "um_uchunk_scatter", true);
++extern uint32_t vm_um_uc_wm;                /* vm_resident.c: fill floor, percent of vm_page_free_target */
++#define VM_UM_UC_FLOOR() ((uint32_t)((uint64_t)vm_page_free_target * vm_um_uc_wm / 100))
+ 
+ static bool
+ vm_um_uchunk_scatter(vm_object_t object, vm_page_t *run, unsigned n, ppnum_t prefer)
+@@ -5144,7 +5146,7 @@
+ 	vm_grab_options_t go = vm_page_grab_options_for_object(object);
+ 	ppnum_t want = prefer;
+ 
+-	if (!vm_um_uchunk_scatter_on || vm_page_free_count < 2 * vm_page_free_target + n) {
++	if (!vm_um_uchunk_scatter_on || vm_page_free_count < VM_UM_UC_FLOOR() + n) {
+ 		return false;
+ 	}
+ 	for (unsigned i = 0; i < n; i++) {
+@@ -5201,7 +5203,7 @@
+ 		os_atomic_inc(&vm_um_zfp_st[4], relaxed);
+ 		return VM_PAGE_NULL;
+ 	}
+-	if (vm_page_free_count < 2 * vm_page_free_target + absent) {
++	if (vm_page_free_count < VM_UM_UC_FLOOR() + absent) {
+ 		os_atomic_inc(&vm_um_zfp_st[3], relaxed);
+ 		return VM_PAGE_NULL;
+ 	}
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -5993,6 +5993,14 @@
+  * Boot-arg um_uchunk_zero=0 restores discarded-only chunks.
+  */
+ static TUNABLE(bool, vm_um_uc_zero_ok, "um_uchunk_zero", true);
++/*
++ * vm-user-chunks-watermark.patch (P-PERF16): the free-memory floor of the window fills (chunk take here, scatter and
++ * the partial fill in vm_fault.c), in percent of vm_page_free_target: free pages must stay above it plus the pages
++ * the fill takes. Boot-arg um_uc_wm, default 100 (k120; was 200, the old 2x floor). At MEM=1G the pageout daemon
++ * holds free memory near the target, so 200 declined most fills there: wmab110 / wmab119 (n=2 each) had 20-25%
++ * fewer faults and less utrap time with 100 in every app launch phase, at the same free memory.
++ */
++TUNABLE(uint32_t, vm_um_uc_wm, "um_uc_wm", 100);
+ uint64_t vm_um_uc_st_zfall;
+ unsigned vm_um_uchunk_pages(void);
+ unsigned vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer, bool resident_ok);
+@@ -6042,7 +6050,7 @@
+ 		return 0;
+ 	}
+ 	vm_free_page_lock_spin();
+-	if (vm_page_free_count < 2 * vm_page_free_target + vm_um_kc_cp) {
++	if (vm_page_free_count < (uint32_t)((uint64_t)vm_page_free_target * vm_um_uc_wm / 100) + vm_um_kc_cp) {
+ 		vm_um_uc_st_lowmem++;
+ 		vm_free_page_unlock();
+ 		return 0;

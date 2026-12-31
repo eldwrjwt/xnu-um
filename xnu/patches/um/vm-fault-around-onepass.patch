@@ -1,0 +1,174 @@
+xnu-um P-PERF14 (2b): one-pass fault-around. vm_fault_um_around() enters the resident neighbours of a user read fault
+inside the faulting page's map entry with one map lookup and one object lock, vm_fault_enter() per page (read-only,
+resident pages only; skips pages that need code-signature validation). Called from machine/um/x86_64/um_faultaround.c
+(boot-arg um_fa_onepass=0 restores the per-page vm_fault() loop).
+Machine agent, round 13.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -4503,6 +4503,164 @@
+ 	vm_fault_unlock_ctx(ctx, vml_ctx_for_vaddr);
+ }
+ 
++#if XNU_UM
++/*
++ * xnu-um P-PERF14 (2b), vm-fault-around-onepass.patch: one-pass fault-around. The machine layer's fault-around
++ * (machine/um/x86_64/um_faultaround.c) used to run a range query and then one vm_fault() per resident neighbour, each
++ * with its own map lookup, entry lock, object lock and page walk. This enters the neighbours of vaddr's map entry in
++ * one pass: one lookup and one object lock for the block, then vm_fault_enter() per page, exactly as the soft-fault
++ * fast path enters a resident page for a read fault (same protection, code-signing, queue and ref/mod handling).
++ *
++ * Read-only, resident only: a page is entered read (or read+execute) only when it is resident in the top object or,
++ * with nothing in a pager on the way, in an object below it (the read fast path's walk). Private pages are entered too:
++ * the DAX and slide windows' pages are private (vm_object_populate_with_private), and they are what fault-around is for
++ * (vm_page_activate leaves them alone, as for a slow-path fault). Skipped: busy, laundry, guard,
++ * error / restart / absent pages, tainted pages and pages still needing code-signature validation (so this
++ * never validates early; cs.exec_signing), and pages already in the pmap. Stops at the first page needing a retry
++ * (pmap_enter would block) or a sleep and leaves that page and the rest to the caller. Only for a user map entry
++ * whose pmap is that of the map holding the entry (a plain entry or a nested submap such as the shared region); not
++ * for wired entries or 4K maps.
++ *
++ * Returns the number of pages entered; [*lo, *hi) is the part of [start, end) the entry covered (*lo == *hi: none; the
++ * caller handles the rest of the block page by page, as before).
++ */
++uint32_t vm_fault_um_around(vm_map_t original_map, vm_map_offset_t vaddr, vm_map_offset_t start, vm_map_offset_t end,
++    vm_map_offset_t *lo, vm_map_offset_t *hi);
++/* skipped neighbours (machdep.um.fa): [0] not resident [1] busy/laundry/guard/error/absent [2] tainted [3] needs
++ * code-signature validation [4] already in the pmap [5] vm_fault_enter failed / retry / sleep */
++uint64_t vm_um_fa_skip[6];
++
++uint32_t
++vm_fault_um_around(vm_map_t original_map, vm_map_offset_t vaddr, vm_map_offset_t start, vm_map_offset_t end,
++    vm_map_offset_t *lo, vm_map_offset_t *hi)
++{
++	struct vm_object_fault_info fault_info = {
++		.interruptible = THREAD_UNINT,
++	};
++	vm_map_t map = original_map, real_map = VM_MAP_NULL;
++	vm_object_t object = VM_OBJECT_NULL;
++	vm_map_entry_t entry = VM_MAP_ENTRY_NULL;
++	vm_object_offset_t offset = 0, off0, off1;
++	vm_prot_t prot = VM_PROT_NONE;
++	boolean_t wired = FALSE;
++	uint8_t object_lock_type = OBJECT_LOCK_SHARED;
++	pmap_t pmap;
++	uint32_t entered = 0;
++	kern_return_t kr;
++
++	VM_MAP_LOCK_CTX_DECLARE(ctx);
++
++	*lo = *hi = vaddr;
++	vaddr = vm_map_trunc_page(vaddr, PAGE_MASK);
++	if (VM_MAP_PAGE_SHIFT(original_map) != PAGE_SHIFT || original_map->pmap == kernel_pmap) {
++		return 0;
++	}
++	vm_map_lock_ctx_init(ctx);
++	kr = vm_map_lookup_object_and_lock_entry(&map, vaddr, VM_PROT_READ, &object, &entry, &offset, &prot, &wired,
++	    &fault_info, &real_map, ctx, NULL, false /* try_lock_entry */);
++	if (kr != KERN_SUCCESS) {
++		return 0;
++	}
++	pmap = real_map->pmap;
++	prot &= ~VM_PROT_WRITE;
++	if (map != real_map || wired || pmap == PMAP_NULL || pmap == kernel_pmap || !(prot & VM_PROT_READ) ||
++	    object == VM_OBJECT_NULL || (offset & PAGE_MASK) != 0) {
++		vm_fault_unlock_ctx(ctx, NULL);
++		return 0;
++	}
++	/* the block, clipped to the entry: object offsets [off0, off1) at [start, end) */
++	off0 = fault_info.lo_offset;
++	off1 = fault_info.hi_offset;
++	if (offset - off0 > vaddr - start) {
++		off0 = offset - (vaddr - start);
++	}
++	if (off1 - offset > end - vaddr) {
++		off1 = offset + (end - vaddr);
++	}
++	*lo = vaddr - (vm_map_offset_t)(offset - off0);
++	*hi = vaddr + (vm_map_offset_t)(off1 - offset);
++
++	vm_object_lock_shared(object);
++	if (object->blocked_access || (!object->pager_created && object->phys_contiguous) ||
++	    VM_OBJECT_PURGEABLE_FAULT_ERROR(object)) {
++		*lo = *hi;
++		goto out;
++	}
++	for (vm_object_offset_t off = off0; off < off1; off += PAGE_SIZE) {
++		vm_map_offset_t va = vaddr - (vm_map_offset_t)(offset - off);
++		vm_object_t cur = object;
++		vm_object_offset_t coff = off;
++		vm_page_t m;
++		bool need_retry = false, page_sleep_needed = false;
++		int type_of_fault = DBG_CACHE_HIT_FAULT;
++
++		if (off == offset) {
++			continue;
++		}
++		if (pmap_find_phys(pmap, va) != 0) {
++			os_atomic_inc(&vm_um_fa_skip[4], relaxed);
++			continue;
++		}
++		while ((m = vm_page_lookup(cur, coff)) == VM_PAGE_NULL) {
++			vm_external_state_t es = VM_EXTERNAL_STATE_UNKNOWN;
++			vm_object_t next = cur->shadow;
++
++			if ((cur->pager_created && MUST_ASK_PAGER(cur, coff, es)) || next == VM_OBJECT_NULL ||
++			    cur->shadow_severed) {
++				break;
++			}
++			coff += cur->vo_shadow_offset;
++			vm_object_lock_shared(next);
++			if (cur != object) {
++				vm_object_unlock(cur);
++			}
++			cur = next;
++			if (cur->blocked_access || (!cur->pager_created && cur->phys_contiguous)) {
++				break;
++			}
++		}
++		if (m == VM_PAGE_NULL) {
++			os_atomic_inc(&vm_um_fa_skip[0], relaxed);
++		} else if (cur->blocked_access || (!cur->pager_created && cur->phys_contiguous) ||
++		    VM_OBJECT_PURGEABLE_FAULT_ERROR(cur) || m->vmp_busy || m->vmp_laundry || vm_page_is_guard(m) ||
++		    (m->vmp_unusual && (m->vmp_error || m->vmp_restart || m->vmp_absent))) {
++			os_atomic_inc(&vm_um_fa_skip[1], relaxed);
++			m = VM_PAGE_NULL;
++		} else if (m->vmp_cs_tainted != 0) {
++			os_atomic_inc(&vm_um_fa_skip[2], relaxed);
++			m = VM_PAGE_NULL;
++		} else if (vm_fault_cs_need_validation(pmap, m, cur, PAGE_SIZE, 0)) {
++			os_atomic_inc(&vm_um_fa_skip[3], relaxed);
++			m = VM_PAGE_NULL;
++		}
++		if (m != VM_PAGE_NULL) {
++			kr = vm_fault_enter(m, pmap, va, PAGE_SIZE, 0, prot, VM_PROT_READ, FALSE, VM_KERN_MEMORY_NONE,
++			    &fault_info, &need_retry, &type_of_fault, &object_lock_type, &page_sleep_needed);
++			if (kr == KERN_SUCCESS && !need_retry && !page_sleep_needed) {
++				entered++;
++			} else {
++				os_atomic_inc(&vm_um_fa_skip[5], relaxed);
++			}
++		}
++		if (cur != object) {
++			vm_object_unlock(cur);
++		}
++		if (need_retry || page_sleep_needed) {
++			*hi = va;                   /* the caller runs vm_fault() from this page on */
++			break;
++		}
++		if (object_lock_type != OBJECT_LOCK_SHARED) {
++			*hi = va + PAGE_SIZE;
++			break;
++		}
++	}
++out:
++	vm_object_unlock(object);
++	vm_fault_unlock_ctx(ctx, NULL);
++	return entered;
++}
++#endif /* XNU_UM */
++
+ uint64_t vm_fault_resilient_media_initiate = 0;
+ uint64_t vm_fault_resilient_media_retry = 0;
+ uint64_t vm_fault_resilient_media_proceed = 0;

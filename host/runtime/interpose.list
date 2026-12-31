@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent
+   P-CR1 (runtime/hostthread.c): exported from the x86_64 xnu-um so dlopen'ed libraries bind to them */
+{
+	pthread_create;
+	pthread_sigmask;
+	sigprocmask;
+};

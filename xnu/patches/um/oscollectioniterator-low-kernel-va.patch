@@ -1,0 +1,28 @@
+xnu-um: OSCollectionIterator storage type without kernel-pointer top bits (XNU_UM).
+
+Stock LP64 code reads the storage type from bits 63:62 of collIterator and expects heap pointers to have
+11b there (kernel high half). um kernel VAs are < 2^41 (top bits 00 = "Unallocated"), which would leak
+and re-allocate iterator storage on every call. NULL / 10b-tagged inline / other non-NULL pointer instead.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
+--- a/libkern/c++/OSCollectionIterator.cpp
++++ b/libkern/c++/OSCollectionIterator.cpp
+@@ -256,7 +256,17 @@
+ OSCollectionIteratorStorageType
+ OSCollectionIterator::getStorageType()
+ {
+-#if __LP64__
++#if __LP64__ && XNU_UM && defined(__x86_64__)
++	// xnu-um: kernel pointers are low user VAs (top bits 00), so a heap pointer cannot be told apart by its top
++	// bits. Inline storage is still tagged 10b in the top bits; any other non-NULL value is a pointer.
++	if (collIterator == NULL) {
++		return OSCollectionIteratorStorageUnallocated;
++	}
++	if (((uintptr_t)collIterator >> 62) == OSCollectionIteratorStorageInline) {
++		return OSCollectionIteratorStorageInline;
++	}
++	return OSCollectionIteratorStoragePointer;
++#elif __LP64__
+ 	// Storage type is in the most significant 2 bits of collIterator
+ 	return (OSCollectionIteratorStorageType)((uintptr_t)(collIterator) >> 62);
+ #else

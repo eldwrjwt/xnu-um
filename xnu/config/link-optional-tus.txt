@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Sources under xnu/stubs/, xnu/machine/um/ and drivers/ that link.sh may drop when they fail to compile.
+# Anything not listed fails the link. One shell glob per line, relative to xnu-um/, then an optional reason.
+# Keep this empty unless a TU is genuinely optional; say who added it and why.

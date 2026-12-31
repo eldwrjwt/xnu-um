@@ -1,0 +1,334 @@
+xnu-um P-S9 step 3: pa-contiguous pages for user anonymous memory, so a stub's host mappings merge (XNU_UM).
+
+A user stub maps each guest page as a slice of the RAM memfd at offset pa; Linux merges neighbouring slices into one
+VMA only when the offsets follow the VAs (k64: about 12.6k single-page user rw- VMAs per VM).
+ - vm_resident.c: vm_um_uchunk_take() steals a whole free aligned physical chunk (the um_kchunk size, 16 pages at
+   64 KiB) whose host copies are all discarded (free-page reporting, so untouched pages cost no host memory; first
+   the chunk pa-next to the window below, else at most 64 candidates) while free memory is above
+   2 x vm_page_free_target + one chunk; the chunk stays unowned, so its pages free normally. vm_um_grab_near() steals one given free page.
+ - vm_fault.c vm_fault_internal(): a write zero-fill fault in a plain anonymous object (internal, no shadow, no
+   pager, no copy object, not purgeable, no owner, default cacheability) whose aligned 64 KiB VA window lies inside the
+   entry and has no resident page fills the window from such a chunk (vm_um_uchunk_fill): the other pages are
+   inserted, zeroed unless their host copy is already discarded (um_pmap_discarded: they read as zero), entered rw
+   (referenced + modified) and queued like zero-fill pages. Other user zero-fill, COW-copy and decompression grabs
+   take the pa after the page mapped just below (or before the one above) when it is free (vm_um_fault_near).
+ - boot-args um_uchunk=0, um_unear=0; counters: sysctl machdep.um.uchunk (machine/um/x86_64/um_sysctl.c).
+Machine agent, coordinator approval of the P-S9 kernel pieces. Depends on vm-kernel-chunks.patch and
+vm-fault-kernel-chunks.patch.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -4847,6 +4847,142 @@
+ 	return KERN_SUCCESS;
+ }
+ 
++#if XNU_UM
++/*
++ * xnu-um P-S9 step 3 (vm-user-chunks.patch): user anonymous pages with consecutive pa at consecutive VAs. A user stub
++ * maps each guest page as a slice of the RAM memfd at offset pa, and Linux merges neighbouring slices into one VMA
++ * only when the offsets follow the VAs (k64: about 12.6k single-page user rw- VMAs per VM).
++ *  - vm_um_uchunk_fill(): a write zero-fill fault in a plain anonymous object (internal, no shadow, no pager, no copy
++ *    object, not purgeable, no owner), whose aligned window of vm_um_uchunk_pages() pages (64 KiB) lies inside the
++ *    map entry and has no resident page, takes a whole free aligned physical chunk (vm_um_uchunk_take; only while
++ *    free memory is well above vm_page_free_target). Page i of the window gets chunk page i: the other pages are
++ *    inserted zeroed (pages whose host copy is discarded, um_pmap_discarded, already read as zero and are not
++ *    touched, so they cost no host memory until used), entered rw (referenced + modified, so the window has one host
++ *    protection), and queued like zero-fill pages. Under memory pressure the pageout daemon reclaims them as usual.
++ *  - vm_um_fault_near(): any other zero-fill, COW-copy or decompression page of a user fault is swapped for the
++ *    pa after the page mapped just below (or before the one above) when that page is free.
++ * Boot-args um_uchunk=0 / um_unear=0 turn either off. Counters: sysctl machdep.um.uchunk.
++ */
++extern unsigned vm_um_uchunk_pages(void);                           /* vm_resident.c */
++extern unsigned vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer);
++extern vm_page_t vm_um_grab_near(ppnum_t pn);
++extern bool um_pmap_discarded(ppnum_t pn);                          /* machine/um: host copy discarded (zero) */
++static TUNABLE(bool, vm_um_uchunk_on, "um_uchunk", true);
++static TUNABLE(bool, vm_um_unear_on, "um_unear", true);
++#define VM_UM_UC_MAX 64
++/* [0] eligible windows [1] chunks filled [2] extra pages inserted [3] of them zeroed [4] extra pages entered
++ * [5] near tried [6] near given */
++uint64_t vm_um_uc_fault_st[8];
++
++static vm_page_t
++vm_um_fault_near(vm_page_t m, pmap_t pmap, vm_map_offset_t va, bool zero)
++{
++	ppnum_t pn, want = 0;
++	vm_page_t n;
++
++	if (m == VM_PAGE_NULL || !vm_um_unear_on || pmap == PMAP_NULL || pmap == kernel_pmap) {
++		return m;
++	}
++	va = trunc_page_64(va);
++	if (va >= PAGE_SIZE && (pn = pmap_find_phys(pmap, va - PAGE_SIZE)) != 0) {
++		want = pn + 1;
++	} else if ((pn = pmap_find_phys(pmap, va + PAGE_SIZE)) > 1) {
++		want = pn - 1;
++	}
++	if (want == 0 || want == VM_PAGE_GET_PHYS_PAGE(m)) {
++		return m;
++	}
++	os_atomic_inc(&vm_um_uc_fault_st[5], relaxed);
++	n = vm_um_grab_near(want);
++	if (n == VM_PAGE_NULL) {
++		return m;
++	}
++	os_atomic_inc(&vm_um_uc_fault_st[6], relaxed);
++	if (zero && !um_pmap_discarded(want)) {
++		vm_page_zero_fill(n);
++	}
++	vm_page_release(m, VMP_RELEASE_NONE);
++	return n;
++}
++
++/* top object locked exclusive; returns the (busy, not inserted, zeroed) page for offset, or VM_PAGE_NULL */
++static vm_page_t
++vm_um_uchunk_fill(pmap_t pmap, vm_map_offset_t vaddr, vm_object_t object, vm_object_offset_t offset, vm_prot_t prot,
++    vm_prot_t fault_type, vm_object_fault_info_t fi)
++{
++	vm_page_t run[VM_UM_UC_MAX];
++	unsigned n = vm_um_uchunk_pages(), slot;
++	vm_map_offset_t ws, wsize;
++	vm_object_offset_t woff;
++	ppnum_t prefer = 0, pn;
++
++	if (!vm_um_uchunk_on || n < 2 || n > VM_UM_UC_MAX || pmap == PMAP_NULL || pmap == kernel_pmap ||
++	    !(fault_type & VM_PROT_WRITE) || (prot & (VM_PROT_WRITE | VM_PROT_EXECUTE)) != VM_PROT_WRITE ||
++	    fi->fi_change_wiring || (fi->pmap_options & ~PMAP_OPTIONS_ALT_ACCT) != 0 ||
++	    !object->internal || object->shadow != VM_OBJECT_NULL || object->pager_created ||
++	    object->vo_copy != VM_OBJECT_NULL || object->purgable != VM_PURGABLE_DENY || object->vo_owner != NULL ||
++	    object->phys_contiguous || object->private || object->code_signed ||
++	    !HAS_DEFAULT_CACHEABILITY(object->wimg_bits & VM_WIMG_MASK)) {
++		return VM_PAGE_NULL;
++	}
++	vaddr = trunc_page_64(vaddr);
++	wsize = (vm_map_offset_t)n << PAGE_SHIFT;
++	ws = vaddr & ~(wsize - 1);
++	slot = (unsigned)((vaddr - ws) >> PAGE_SHIFT);
++	if (offset < (vaddr - ws)) {
++		return VM_PAGE_NULL;
++	}
++	woff = offset - (vaddr - ws);
++	if (woff < fi->lo_offset || woff + wsize > fi->hi_offset || woff + wsize > object->vo_size) {
++		return VM_PAGE_NULL;
++	}
++	for (unsigned i = 0; i < n; i++) {
++		if (vm_page_lookup(object, woff + ((vm_object_offset_t)i << PAGE_SHIFT)) != VM_PAGE_NULL ||
++		    pmap_find_phys(pmap, ws + ((vm_map_offset_t)i << PAGE_SHIFT)) != 0) {
++			return VM_PAGE_NULL;
++		}
++	}
++	os_atomic_inc(&vm_um_uc_fault_st[0], relaxed);
++	if (ws >= PAGE_SIZE && (pn = pmap_find_phys(pmap, ws - PAGE_SIZE)) != 0) {
++		prefer = pn + 1;        /* the chunk right after the window below: both merge into one host VMA */
++	}
++	if (vm_um_uchunk_take(run, prefer) != n) {
++		return VM_PAGE_NULL;
++	}
++	os_atomic_inc(&vm_um_uc_fault_st[1], relaxed);
++	for (unsigned i = 0; i < n; i++) {
++		vm_page_t p = run[i];
++		ppnum_t ppn = VM_PAGE_GET_PHYS_PAGE(p);
++		int tof = DBG_ZERO_FILL_FAULT;
++
++		if (!um_pmap_discarded(ppn)) {
++			vm_page_zero_fill(p);
++			if (i != slot) {
++				os_atomic_inc(&vm_um_uc_fault_st[3], relaxed);
++			}
++		}
++		if (i == slot) {
++			continue;
++		}
++		vm_page_insert(p, object, woff + ((vm_object_offset_t)i << PAGE_SHIFT));
++		vm_fault_cs_clear(p);
++		os_atomic_inc(&vm_um_uc_fault_st[2], relaxed);
++		if (pmap_enter_options(pmap, ws + ((vm_map_offset_t)i << PAGE_SHIFT), ppn, prot,
++		    VM_PROT_READ | VM_PROT_WRITE, 0, FALSE,
++		    fi->pmap_options | PMAP_OPTIONS_INTERNAL | PMAP_OPTIONS_NOWAIT, NULL,
++		    PMAP_MAPPING_TYPE_INFER) == KERN_SUCCESS) {
++			p->vmp_pmapped = TRUE;
++			p->vmp_wpmapped = TRUE;
++			p->vmp_dirty = TRUE;
++			os_atomic_inc(&vm_um_uc_fault_st[4], relaxed);
++		}
++		vm_fault_enqueue_page(object, p, false, false, VM_KERN_MEMORY_NONE, false, &tof, KERN_SUCCESS);
++		vm_page_wakeup_done(object, p);
++	}
++	return run[slot];
++}
++#endif /* XNU_UM */
++
+ kern_return_t
+ vm_fault_internal(
+ 	vm_map_t           map,
+@@ -5839,6 +5975,9 @@
+ 			m = vm_page_grab_options(grab_options);
+ #if XNU_UM
+ 			m = vm_um_fault_ident(m, fault_info, 5);
++			if (caller_pmap == PMAP_NULL) {
++				m = vm_um_fault_near(m, pmap, vaddr, false);
++			}
+ #endif /* XNU_UM */
+ 			m_object = NULL;
+ 
+@@ -6054,6 +6193,9 @@
+ 					m = vm_page_grab_options(grab_options);
+ #if XNU_UM
+ 					m = vm_um_fault_ident(m, fault_info, 6);
++					if (caller_pmap == PMAP_NULL) {
++						m = vm_um_fault_near(m, pmap, vaddr, false);
++					}
+ #endif /* XNU_UM */
+ 					m_object = NULL;
+ 
+@@ -6295,12 +6437,24 @@
+ 				 * hopefully we hit a fast path most of the
+ 				 * time.
+ 				 */
++#if XNU_UM
++				m = VM_PAGE_NULL;
++				if (caller_pmap == PMAP_NULL && map == original_map && real_map == original_map &&
++				    !map->no_zero_fill) {
++					m = vm_um_uchunk_fill(pmap, vaddr, object, offset, prot, fault_type, fault_info);
++				}
++				if (m == VM_PAGE_NULL) {
++#endif /* XNU_UM */
+ 				m = vm_page_grab_options(grab_options |
+ 				    (map->no_zero_fill
+ 				    ? VM_PAGE_GRAB_OPTIONS_NONE
+ 				    : VM_PAGE_GRAB_ZERO_FILL));
+ #if XNU_UM
+ 				m = vm_um_fault_ident(m, fault_info, 7);
++				if (caller_pmap == PMAP_NULL) {
++					m = vm_um_fault_near(m, pmap, vaddr, !map->no_zero_fill);
++				}
++				}
+ #endif /* XNU_UM */
+ 				m_object = NULL;
+ 
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -5968,6 +5968,122 @@
+ 	return absorb;
+ }
+ 
++/*
++ * xnu-um P-S9 step 3 (vm-user-chunks.patch): pa-contiguous pages for user anonymous memory. A user stub maps each
++ * page as a slice of the RAM memfd at offset pa, so user pages at consecutive VAs merge into one host VMA only when
++ * their pa are consecutive too.
++ *  - vm_um_uchunk_take(): a whole aligned free physical chunk (um_kchunk size, 16 pages at 64 KiB) whose host
++ *    copies are all discarded (free-page reporting), for a zero-fill window; prefer = the chunk to try first
++ *    (pa-next to the window below); at most 64 candidates otherwise. The pages are stolen like
++ *    vm_page_find_contiguous does and handed out as ordinary grabbed pages: the chunk stays unowned (kva 0), so
++ *    vm_um_kchunk_absorb_locked() lets them go straight back to the free queue. Only while free memory is well above
++ *    vm_page_free_target (2x + one chunk).
++ *  - vm_um_grab_near(): physical page pn if it is free (the pa after the page mapped just below), else NULL.
++ * Both run under the free page lock and never block.
++ */
++uint64_t vm_um_uc_st_runs, vm_um_uc_st_adjacent, vm_um_uc_st_norun, vm_um_uc_st_lowmem, vm_um_uc_st_near_hit,
++    vm_um_uc_st_near_miss;
++unsigned vm_um_uchunk_pages(void);
++unsigned vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer);
++vm_page_t vm_um_grab_near(ppnum_t pn);
++
++extern bool um_pmap_discarded(ppnum_t pn);     /* machine/um: host copy discarded (reads as zero) */
++static uint32_t vm_um_uc_cursor;
++
++/*
++ * Physical chunk pc is unowned, all its pages are free regular pages and their host copies are discarded (free page
++ * lock held). Only such chunks are used: the window's pages that the task never touches then cost no host memory
++ * (they read as zero without being written), only guest pages, which the pageout daemon takes back under pressure.
++ */
++static bool
++vm_um_uc_chunk_ok_locked(uint32_t pc)
++{
++	if (!vm_um_kc_chunk_free_locked(pc)) {
++		return false;
++	}
++	for (uint32_t s = 0; s < vm_um_kc_cp; s++) {
++		if (!um_pmap_discarded(vm_um_kc_base + (pc << vm_um_kc_cshift) + s)) {
++			return false;
++		}
++	}
++	return true;
++}
++
++unsigned
++vm_um_uchunk_pages(void)
++{
++	return vm_um_kc_ready ? vm_um_kc_cp : 0;
++}
++
++unsigned
++vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer)
++{
++	uint32_t pc = UINT32_MAX;
++
++	if (!vm_um_kc_ready) {
++		return 0;
++	}
++	vm_free_page_lock_spin();
++	if (vm_page_free_count < 2 * vm_page_free_target + vm_um_kc_cp) {
++		vm_um_uc_st_lowmem++;
++		vm_free_page_unlock();
++		return 0;
++	}
++	if (prefer >= vm_um_kc_base && ((prefer - vm_um_kc_base) & (vm_um_kc_cp - 1)) == 0) {
++		uint32_t p = (prefer - vm_um_kc_base) >> vm_um_kc_cshift;
++		if (vm_um_uc_chunk_ok_locked(p)) {
++			pc = p;
++			vm_um_uc_st_adjacent++;
++		}
++	}
++	for (uint32_t n = 0; pc == UINT32_MAX && n < vm_um_kc_np && n < 64; n++) {
++		uint32_t c = vm_um_uc_cursor;
++
++		vm_um_uc_cursor = (c + 1 == vm_um_kc_np) ? 0 : c + 1;
++		if (vm_um_uc_chunk_ok_locked(c)) {
++			pc = c;
++		}
++	}
++	if (pc == UINT32_MAX) {
++		vm_um_uc_st_norun++;
++		vm_free_page_unlock();
++		return 0;
++	}
++	for (uint32_t i = 0; i < vm_um_kc_cp; i++) {
++		vm_page_t c = vm_um_kc_pnum_page(vm_um_kc_base + (pc << vm_um_kc_cshift) + i);
++		vm_page_free_queue_steal(VM_PAGE_GRAB_OPTIONS_NONE, c);
++		pages[i] = c;
++	}
++	vm_um_uc_st_runs++;
++	vm_free_page_unlock();
++	return vm_um_kc_cp;
++}
++
++vm_page_t
++vm_um_grab_near(ppnum_t pn)
++{
++	vm_page_t m;
++
++	if (pn == 0 || !vm_um_kc_ready) {
++		return VM_PAGE_NULL;
++	}
++	m = vm_um_kc_pnum_page(pn);
++	if (m == VM_PAGE_NULL || m->vmp_q_state != VM_PAGE_ON_FREE_Q) {        /* unlocked hint, rechecked below */
++		vm_um_uc_st_near_miss++;
++		return VM_PAGE_NULL;
++	}
++	vm_free_page_lock_spin();
++	if (vm_page_free_count > vm_page_free_target && vm_um_kc_page_free_locked(pn)) {
++		vm_page_free_queue_steal(VM_PAGE_GRAB_OPTIONS_NONE, m);
++		vm_um_uc_st_near_hit++;
++	} else {
++		m = VM_PAGE_NULL;
++		vm_um_uc_st_near_miss++;
++	}
++	vm_free_page_unlock();
++	return m;
++}
++
+ static void
+ vm_um_kchunk_init(void)
+ {

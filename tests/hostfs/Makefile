@@ -1,0 +1,62 @@
+# hostfs host-side tests. SPDX-License-Identifier: BSD-2-Clause-Patent
+# make            native (x86_64) build + run
+# make aarch64    static aarch64 build (run with qemu-aarch64 or tools/vmrun.sh)
+R      ?= ../..
+B      ?= /tmp/xnu-um-hostfs/build
+SRC     = $(R)/host/backends/hostfs.c $(R)/host/backends/hostfs_util.c \
+          $(R)/include/um/hostops.h $(wildcard $(R)/host/backends/hostfs*.h)
+CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I$(R)/include -I$(R)/host/backends
+CC     ?= cc
+XCC    ?= aarch64-linux-gnu-gcc
+
+all: run
+
+$(B)/x86_64/test_pure: test_pure.c $(SRC)
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -o $@ test_pure.c $(R)/host/backends/hostfs_util.c
+$(B)/x86_64/test_hostfs: test_hostfs.c $(SRC)
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_hostfs.c $(filter %.c,$(SRC))
+$(B)/aarch64/test_pure: test_pure.c $(SRC)
+	mkdir -p $(dir $@); $(XCC) $(CFLAGS) -static -o $@ test_pure.c $(R)/host/backends/hostfs_util.c
+$(B)/aarch64/test_hostfs: test_hostfs.c $(SRC)
+	mkdir -p $(dir $@); $(XCC) $(CFLAGS) -static -pthread -o $@ test_hostfs.c $(filter %.c,$(SRC))
+
+# the fd reserve: exact handle fd count, ENFILE at the cap, the reserve stays free, recovery (needs a hard
+# RLIMIT_NOFILE >= 5000, else that part reports SKIP)
+$(B)/x86_64/test_fdres: test_fdres.c $(SRC)
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_fdres.c $(filter %.c,$(SRC))
+
+# a host read that fails after some bytes fails the call (never a short count, which callers zero-fill);
+# the fault hook exists only with -DHOSTFS_TEST_FAULT, i.e. only in this test binary
+$(B)/x86_64/test_rdfault: test_rdfault.c $(SRC)
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -DHOSTFS_TEST_FAULT -pthread -o $@ test_rdfault.c $(filter %.c,$(SRC))
+
+$(B)/x86_64/hfsls: hfsls.c $(SRC)
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ hfsls.c $(filter %.c,$(SRC))
+
+native: $(B)/x86_64/test_pure $(B)/x86_64/test_hostfs $(B)/x86_64/test_fdres $(B)/x86_64/test_rdfault $(B)/x86_64/hfsls
+aarch64: $(B)/aarch64/test_pure $(B)/aarch64/test_hostfs
+
+run: native
+	$(B)/x86_64/test_pure
+	$(B)/x86_64/test_hostfs $(TESTDIR)
+	$(B)/x86_64/test_fdres $(or $(TESTDIR),/tmp)
+	$(B)/x86_64/test_rdfault $(or $(TESTDIR),/tmp)
+	python3 -I test_import.py $(B)/x86_64/hfsls $(R)/tools/hostfs-import $(or $(TESTDIR),/tmp)
+	bash sealed.sh $(abspath $(R)) $(abspath $(B)) $(or $(TESTDIR),/tmp)
+
+# the fast listing path on a sealed export, XNU_UM_HOSTFS_FASTLIST off and on (needs gcov; see sealed.sh)
+sealed:
+	bash sealed.sh $(abspath $(R)) $(abspath $(B)) $(or $(TESTDIR),/tmp)
+
+run-aarch64: aarch64
+	qemu-aarch64 -cpu max $(B)/aarch64/test_pure
+	qemu-aarch64 -cpu max $(B)/aarch64/test_hostfs $(TESTDIR)
+
+# guest-side check (boots the kernel; needs docker and xnu-um-dev): read-only workloads write nothing to the host,
+# written pages are not written back twice, F_GETPATH through hostfs and devfs. KERNEL=/HOSTBIN= absolute paths.
+guest:
+	./guest/run.sh
+
+clean:
+	rm -rf $(B)
+.PHONY: all native aarch64 run run-aarch64 sealed guest clean

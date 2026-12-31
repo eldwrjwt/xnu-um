@@ -1,0 +1,58 @@
+xnu-um: IOService::setRootMedia()/publishHiddenMedia() tolerate missing IOStorageFamily metaclasses (XNU_UM).
+
+IOStorageFamily is not in the xnu-um image, and the UMHostFS root nub is not a block device. IOFindBSDRoot
+(IOKitBSDInit.cpp:1001) -> setRootMedia -> publishHiddenMedia then trips the DEVELOPMENT asserts on the
+IOBlockStorageDriver and IOMedia metaclasses (getMetaClassWithName). Under XNU_UM:
+- setRootMedia: no IOBlockStorageDriver class means "no block storage root" (root = NULL), as a release kernel does;
+- publishHiddenMedia: no IOMedia class means no IOMedia instances, so applyToInstances is skipped (the hide flag is
+  still cleared).
+No change when the classes exist. These are the only getMetaClassWithName lookups of IOStorageFamily classes
+(IOBlockStorageDriver, IOMedia, IOPartitionScheme, IOBlockStorageDevice) in iokit/, libkern/, bsd/, osfmk/;
+other uses are by-name matching dictionaries, which are safe without the classes.
+Follow-up: IOStorageFamily from open source (UMBlock/APFS roots).
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
+--- a/iokit/Kernel/IOService.cpp	2026-12-21 19:20:56.013581424 +0000
++++ b/iokit/Kernel/IOService.cpp	2026-12-21 19:21:23.543932498 +0000
+@@ -5396,7 +5396,9 @@
+ 	bool                wasHiding;
+ 
+ 	iomediaClass = OSMetaClass::getMetaClassWithName(gIOMediaKey);
++#if !XNU_UM
+ 	assert(iomediaClass);
++#endif /* !XNU_UM: without IOStorageFamily there is no IOMedia class, hence no IOMedia to publish (below) */
+ 
+ 	LOCKWRITENOTIFY();
+ 	wasHiding = gIOServiceHideIOMedia;
+@@ -5407,7 +5409,11 @@
+ 
+ 	FindRootMediaContext ctx = { .services = NULL, .parent = parent };
+ 
++#if XNU_UM
++	if (wasHiding && iomediaClass) {
++#else
+ 	if (wasHiding) {
++#endif /* XNU_UM */
+ 		iomediaClass->applyToInstances(publishHiddenMediaApplier, &ctx);
+ 	}
+ 	if (ctx.services) {
+@@ -5449,7 +5455,19 @@
+ 	bool unhide;
+ 
+ 	ioblockstoragedriverClass = OSMetaClass::getMetaClassWithName(gIOBlockStorageDriverKey);
++#if XNU_UM
++	/*
++	 * xnu-um: IOStorageFamily is not part of the image (yet), so there is no IOBlockStorageDriver metaclass, and the
++	 * root (the UMHostFS nub) is not a block device anyway. Treat it as "not booting from a block device", which is
++	 * what a release kernel (assert compiled out, metaCast(NULL) never matches) already does. Unchanged when the
++	 * class exists.
++	 */
++	if (ioblockstoragedriverClass == NULL) {
++		root = NULL;
++	}
++#else
+ 	assert(ioblockstoragedriverClass);
++#endif /* XNU_UM */
+ 
+ 	while (root) {
+ 		if (root->metaCast(ioblockstoragedriverClass)) {

@@ -1,0 +1,51 @@
+xnu-um (slimxnu, k135c lost-page fix): vm_object_upl_request meets a page left in error by a failed page-in
+(not busy, not cleaning): the faulting thread would look it up again, see the error and free it, and with it a
+writer's new data. The page has no valid content, so it is freed here and the request sets up a new absent page.
+Internal, wired, dirty/precious, laundry or otherwise unusual pages stay as stock. Counters vm_um_upl_err[7]
+(read-only sysctl machdep.um.upl_err, machine/um um_sysctl.c); boot-arg um_upl_err_free=0 = stock, for diagnosis.
+XNU_UM only. 2026-12-28.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -6569,6 +6569,13 @@
+  *
+  */
+ 
++#if XNU_UM
++/* pages marked in error that a request met: freed; left as stock because internal, wired, dirty or precious, laundry,
++   other state, fix off */
++uint64_t vm_um_upl_err[7];
++static TUNABLE(bool, vm_um_upl_err_free, "um_upl_err_free", true);      /* 0: as stock, for diagnosis only */
++#endif /* XNU_UM */
++
+ __private_extern__ kern_return_t
+ vm_object_upl_request(
+ 	vm_object_t             object,
+@@ -7042,6 +7049,26 @@
+ 
+ 					continue;
+ 				}
++#if XNU_UM
++				if (__improbable(dst_page->vmp_error)) {
++					/*
++					 * A failed page-in left this page for its faulting thread, which looks it up again,
++					 * sees the error and frees it. It has no valid content. Taken here, that thread would
++					 * free the caller's new data. So free it now and set up a new (absent) page. Not busy
++					 * and not cleaning (checked above): no other UPL has it. Anything unusual: as stock.
++					 */
++					vm_object_lock_assert_exclusive(object);
++					int why = object->internal ? 1 : VM_PAGE_WIRED(dst_page) ? 2 :
++					    (dst_page->vmp_dirty || dst_page->vmp_precious) ? 3 : dst_page->vmp_laundry ? 4 :
++					    (dst_page->vmp_overwriting || dst_page->vmp_free_when_done || dst_page->vmp_pmapped ||
++					    dst_page->vmp_absent || dst_page->vmp_restart) ? 5 : vm_um_upl_err_free ? 0 : 6;
++					os_atomic_inc(&vm_um_upl_err[why], relaxed);
++					if (why == 0) {
++						VM_PAGE_FREE(dst_page);
++						continue;
++					}
++				}
++#endif /* XNU_UM */
+ 				if (dst_page->vmp_laundry) {
+ 					vm_pageout_steal_laundry(dst_page, FALSE);
+ 				}

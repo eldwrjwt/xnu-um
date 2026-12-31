@@ -1,0 +1,189 @@
+xnu-um (P-A64-K3, SMC; machine review): arm64 kernel VA in the shared um window. x86_64: no code change.
+- mach/arm/vm_param.h: XNU_UM block ahead of ARM_LARGE_MEMORY: VM_KERNEL_POINTER_SIGNIFICANT_BITS 41,
+  VM_MIN/MAX_KERNEL_ADDRESS = [UM_KWIN_BASE 0xFF_8000_0000, 0x17F_FFFF_FFFF].
+- zalloc.c pva encoding, smr_hash.h array order, OSCollectionIterator storage type: the x86_64-only XNU_UM low-VA
+  variants become XNU_UM on both arches.
+- kalloc.c arm64e: the array type bit is bit 41 (KALLOC_ARRAY_UM_BIT, the first bit above every kernel pointer): zone
+  encode sets it, zone decode clears it, VM decode no longer ORs it back (stock relies on sign extension from bit 46).
+  Written line-neutral (same line count as stock), so x86_64 __LINE__ values and .text stay byte-identical.
+
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -203,7 +203,21 @@
+ 
+ #ifndef __BUILDING_XNU_LIBRARY__
+ #if XNU_KERNEL_PRIVATE
+-#if defined(ARM_LARGE_MEMORY)
++#if XNU_UM
++/*
++ * xnu-um (P-A64-K3): the kernel runs inside a Linux process, so kernel VAs are ordinary user VAs, in the
++ * same host window as on x86_64 (include/um/hostops.h UM_KWIN_*, osfmk/mach/i386/vm_param.h XNU_UM):
++ * the image at its link address 0x0100_0000_0000 and every kmem_reserve allocation in
++ * [0x00FF_8000_0000, 0x0180_0000_0000). The whole window is kernel VA (no rel32 kext basement on arm64),
++ * so VM_MIN_KERNEL_AND_KEXT_ADDRESS (= VM_MIN_KERNEL_ADDRESS below) covers every host reservation.
++ * Below 2^41: 41-bit pointer packings still hold, and bit 55 is 0, so VM_KERNEL_STRIP_PTR() keeps
++ * the low T0SZ bits (the address) and drops PAC/TBI bits. Code that told kernel from user pointers
++ * by the top bits needs XNU_UM variants (zalloc pva, smr_hash, kalloc arrays, OSCollectionIterator).
++ */
++#define VM_KERNEL_POINTER_SIGNIFICANT_BITS  41
++#define VM_MIN_KERNEL_ADDRESS   ((vm_address_t) 0x000000FF80000000ULL)
++#define VM_MAX_KERNEL_ADDRESS   ((vm_address_t) 0x0000017FFFFFFFFFULL)
++#elif defined(ARM_LARGE_MEMORY)
+ /*
+  * +-----------------------+--------+--------+------------------------+
+  * | 0xffff_fed0_0000_0000 |-1216GB |  832GB | KASAN_SHADOW_MIN       |
+--- a/osfmk/kern/kalloc.c
++++ b/osfmk/kern/kalloc.c
+@@ -2123,22 +2123,22 @@
+ 
+ #if __arm64e__ || ZSECURITY_CONFIG(ZONE_TAGGING)
+ 
+-#if __arm64e__
++#if __arm64e__ && XNU_UM /* xnu-um (P-A64-K3): kernel VAs are low (< 2^41, mach/arm/vm_param.h XNU_UM) */
++#define KALLOC_ARRAY_TYPE_SHIFT VM_KERNEL_POINTER_SIGNIFICANT_BITS
++#define KALLOC_ARRAY_UM_BIT     (1ull << KALLOC_ARRAY_TYPE_SHIFT)   /* set by zone encode, cleared by decode */
++static_assert(VM_MAX_KERNEL_ADDRESS < KALLOC_ARRAY_UM_BIT);
++#else
++#define KALLOC_ARRAY_UM_BIT     0ull
++#endif
++#if __arm64e__ && !XNU_UM
+ #define KALLOC_ARRAY_TYPE_SHIFT (64 - T1SZ_BOOT - 1)
+-
++#endif
+ /*
+- * Zone encoding is:
+- *
+- *   <PAC SIG><1><1><PTR value><5 bits of size class>
+- *
+- * VM encoding is:
+- *
+- *   <PAC SIG><1><0><PTR value><14 bits of page count>
+- *
+- * The <1> is precisely placed so that <PAC SIG><1> is T1SZ worth of bits,
+- * so that PAC authentication extends the proper sign bit.
+- */
+-
++ * Zone encoding is <PAC SIG><1><1><PTR value><5 bits of size class>, VM encoding <PAC SIG><1><0><PTR value><14 bits
++ * of page count>. The <1> is precisely placed so that <PAC SIG><1> is T1SZ worth of bits, so that PAC authentication
++ * extends the proper sign bit. xnu-um arm64e: <0><1 or 0 @ bit 41><PTR value><size class or page count>; bit 41 is
++ * an address bit on every host with >= 42-bit user VA (data-PAC signatures never cover it). */
++#if __arm64e__
+ static_assert(T1SZ_BOOT + 1 + VM_KERNEL_POINTER_SIGNIFICANT_BITS <= 64);
+ #else /* __arm64e__ */
+ #define KALLOC_ARRAY_TYPE_SHIFT (64 - 8 - 1)
+@@ -2167,11 +2167,11 @@
+ 
+ 	if (ptr & zone_mask) {
+ 		kr.size = (32 + (ptr & 0x10)) << (ptr & 0xf);
+-		ptr &= ~0x1full;
++		ptr &= ~0x1full & ~KALLOC_ARRAY_UM_BIT;
+ 	} else if (__probable(ptr)) {
+ 		kr.size = (ptr & PAGE_MASK) << PAGE_SHIFT;
+ 		ptr &= ~PAGE_MASK;
+-		ptr |= zone_mask;
++		ptr |= zone_mask & ~KALLOC_ARRAY_UM_BIT;   /* xnu-um arm64e: VM arrays keep bit 41 clear */
+ 	} else {
+ 		kr.size = 0;
+ 	}
+@@ -2184,7 +2184,7 @@
+ void *
+ __kalloc_array_encode_zone(zone_t z, void *ptr, vm_size_t size __unused)
+ {
+-	return (void *)((vm_address_t)ptr | z->z_array_size_class);
++	return (void *)((vm_address_t)ptr | z->z_array_size_class | KALLOC_ARRAY_UM_BIT);
+ }
+ 
+ __static_testable __inline_testable __mockable
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -861,14 +861,14 @@
+ extern vm_page_t vm_um_grab_kernel(vm_grab_options_t options, ppnum_t *next);   /* vm_resident.c */
+ extern ppnum_t vm_um_kva_hint(vm_offset_t va, vm_size_t npages);
+ #endif /* XNU_UM */
+-#if XNU_UM && defined(__x86_64__)
++#if XNU_UM
+ /*
+- * xnu-um: kernel VAs are low user VAs (< 2^41, osfmk/mach/i386/vm_param.h XNU_UM window), so page pvas
++ * xnu-um: kernel VAs are low user VAs (< 2^41, osfmk/mach/{i386,arm}/vm_param.h XNU_UM window), so page pvas
+  * cannot carry "the top bit set" by sign extension. Set bit 31 explicitly to mark page pvas instead;
+  * queue pvas (small indices) keep bit 31 clear, exactly as in the stock encoding.
+  */
+ #define ZONE_PVA_UM_PAGE        0x80000000u
+-#endif /* XNU_UM && __x86_64__ */
++#endif /* XNU_UM */
+ 
+ __header_always_inline bool
+ zone_pva_is_queue(zone_pva_t page)
+@@ -916,23 +916,23 @@
+ __header_always_inline zone_pva_t
+ zone_pva_from_addr(vm_address_t addr)
+ {
+-#if XNU_UM && defined(__x86_64__)
++#if XNU_UM
+ 	return (zone_pva_t){ (uint32_t)(addr >> PAGE_SHIFT) | ZONE_PVA_UM_PAGE };
+ #else
+ 	// cannot use atop() because we want to maintain the sign bit
+ 	return (zone_pva_t){ (uint32_t)((intptr_t)addr >> PAGE_SHIFT) };
+-#endif /* XNU_UM && __x86_64__ */
++#endif /* XNU_UM */
+ }
+ 
+ __header_always_inline vm_address_t
+ zone_pva_to_addr(zone_pva_t page)
+ {
+-#if XNU_UM && defined(__x86_64__)
++#if XNU_UM
+ 	return (vm_offset_t)(page.packed_address & ~ZONE_PVA_UM_PAGE) << PAGE_SHIFT;
+ #else
+ 	// cause sign extension so that we end up with the right address
+ 	return (vm_offset_t)(int32_t)page.packed_address << PAGE_SHIFT;
+-#endif /* XNU_UM && __x86_64__ */
++#endif /* XNU_UM */
+ }
+ 
+ __header_always_inline struct zone_page_metadata *
+@@ -963,11 +963,11 @@
+ __header_always_inline vm_offset_t
+ zone_meta_to_addr(struct zone_page_metadata *meta)
+ {
+-#if XNU_UM && defined(__x86_64__)
++#if XNU_UM
+ 	return zone_pva_to_addr(zone_pva_from_meta(meta));
+ #else
+ 	return ptoa((int32_t)(meta - zone_info.zi_meta_base));
+-#endif /* XNU_UM && __x86_64__ */
++#endif /* XNU_UM */
+ }
+ 
+ __attribute__((overloadable))
+@@ -9596,7 +9596,7 @@
+ #endif /* DEBUG || DEVELOPMENT */
+ 
+ 	/* Validate struct zone_packed_virtual_address expectations */
+-#if XNU_UM && defined(__x86_64__)
++#if XNU_UM
+ 	static_assert((VM_MAX_KERNEL_ADDRESS >> PAGE_SHIFT) < ZONE_PVA_UM_PAGE, "page index must leave bit 31 free");
+ #elif !defined(__BUILDING_XNU_LIBRARY__) /* user-mode addresses are low*/
+ 	static_assert((intptr_t)VM_MIN_KERNEL_ADDRESS < 0, "the top bit must be 1");
+--- a/osfmk/kern/smr_hash.h
++++ b/osfmk/kern/smr_hash.h
+@@ -501,7 +501,7 @@
+ 	uintptr_t ptr = os_atomic_load(&smrh->smrh_array, relaxed);
+ 
+ 	array.smrh_order = (uint8_t)(ptr >> SMRH_ARRAY_ORDER_SHIFT);
+-#if !defined(__BUILDING_XNU_LIBRARY__) && !(XNU_UM && defined(__x86_64__)) /* xnu-um: kernel VAs are low, like user mode */
++#if !defined(__BUILDING_XNU_LIBRARY__) && !XNU_UM /* xnu-um: kernel VAs are low, like user mode */
+ 	/* when running in kernel space, top bits are supposed to be 0xff*/
+ 	ptr |= SMRH_ARRAY_ORDER_MASK;
+ #else
+--- a/libkern/c++/OSCollectionIterator.cpp
++++ b/libkern/c++/OSCollectionIterator.cpp
+@@ -256,7 +256,7 @@
+ OSCollectionIteratorStorageType
+ OSCollectionIterator::getStorageType()
+ {
+-#if __LP64__ && XNU_UM && defined(__x86_64__)
++#if __LP64__ && XNU_UM
+ 	// xnu-um: kernel pointers are low user VAs (top bits 00), so a heap pointer cannot be told apart by its top
+ 	// bits. Inline storage is still tagged 10b in the top bits; any other non-NULL value is a pointer.
+ 	if (collIterator == NULL) {

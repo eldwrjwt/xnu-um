@@ -1,0 +1,321 @@
+xnu-um (P-PERF18): run-ahead window fills for sequential growth of large anonymous mappings, and the COW split of the
+fault watch (XNU_UM).
+ - vm_fault.c vm_um_uchunk_ahead(): a 64 KiB zero-fill window filled from a chunk because the window below is
+   populated, in a map entry of at least 1 MiB, also fills up to um_uc_ahead more windows above it, each only from
+   the free chunk pa-next to the previous one (vm_resident.c vm_um_uchunk_take_next), so the host mapping keeps
+   growing as one VMA and the later windows take no fault. Only whole absent windows inside the entry and the object;
+   the um_uc_wm free-memory floor applies per window. Boot-arg um_uc_ahead=N (default 0: off). Counters: sysctl
+   machdep.um.uc_ahead. The window install loop moves to vm_um_uchunk_install() (unchanged).
+ - vm_fault.c COW copies (vm_fault_page and the vm_fault_internal fast path): while machdep.um.fwatch is on, the time
+   in vm_page_copy and in pmap_disconnect of the source page and whether the source is a DAX window page go to
+   um_fwatch_cow() (machdep.um.fwstat "cow(...)").
+ - vm_fault.c vm_fault_cs_handle_violation(): right before the stock panic for a rejected shared-cache page
+   (panic_on_cs_killed), um_dax_cs_diag() prints the page's object chain and DAX pager state (diagnostic only; the
+   validation and the decision are unchanged). k120, runtime desk-ac0-3.
+ - vm_fault.c vm_fault_um_loc(): bits 8..15 of the result carry the map entry's VM tag, for the per-task table of
+   machdep.um.fwatch=* (um_fwatch.c machdep.um.fwtasks; P1 G1 fault attribution); bit 16 marks an entry NATIVE-VM
+   G1.1 would make native (private anon, not shared/JIT/exec/wired/purgeable, sole owner of an unshadowed object),
+   else bits 17..20 name the first rule that fails (machdep.um.fwstat "g1(...)").
+Machine agent, round 14, under the coordinator grant for XNU_UM VM patches.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -135,6 +135,12 @@
+ extern bool um_fwatch_match(void);
+ extern void um_fwatch_note(int loc, vm_prot_t prot, int type_of_fault, kern_return_t kr, bool user);
+ extern void um_fwatch_zf(unsigned why);
++/* um_fwatch.c: one COW copy of the watched process: abs-time in vm_page_copy and pmap_disconnect, source in DAX */
++extern void um_fwatch_cow(uint64_t copy_t, uint64_t disc_t, bool disc, bool src_dax);
++extern bool um_pa_is_dax(uint64_t pa);
++/* um_dax.c (k120 diagnostic): the object chain of a shared-cache page about to be rejected for code signing */
++extern void um_dax_cs_diag(vm_page_t m, vm_object_t object);
++#define UM_FW_COW_T0() (__improbable(um_fwatch_on) ? mach_absolute_time() : 0)
+ extern const struct memory_object_pager_ops um_dax_pager_ops, vnode_pager_ops, shared_region_pager_ops,
+     dyld_pager_ops;
+ static int vm_fault_um_loc(vm_map_t map, vm_map_offset_t vaddr);
+@@ -2347,7 +2353,16 @@
+ 				return VM_FAULT_MEMORY_SHORTAGE;
+ 			}
+ 
++#if XNU_UM
++			uint64_t um_cow_t0 = UM_FW_COW_T0(), um_cow_t1 = 0;
++#endif /* XNU_UM */
+ 			vm_page_copy(m, copy_m);
++#if XNU_UM
++			bool um_cow_disc = m->vmp_pmapped;
++			if (um_cow_t0 != 0) {
++				um_cow_t1 = mach_absolute_time();
++			}
++#endif /* XNU_UM */
+ 
+ 			/*
+ 			 * If another map is truly sharing this
+@@ -2364,6 +2379,12 @@
+ 			if (m->vmp_pmapped) {
+ 				pmap_disconnect(VM_PAGE_GET_PHYS_PAGE(m));
+ 			}
++#if XNU_UM
++			if (um_cow_t0 != 0) {
++				um_fwatch_cow(um_cow_t1 - um_cow_t0, mach_absolute_time() - um_cow_t1, um_cow_disc,
++				    um_pa_is_dax(ptoa_64(VM_PAGE_GET_PHYS_PAGE(m))));
++			}
++#endif /* XNU_UM */
+ 
+ 			if (m->vmp_clustered) {
+ 				VM_PAGE_COUNT_AS_PAGEIN(m);
+@@ -3212,6 +3233,9 @@
+ 			src_vaddr = (vm_map_offset_t) phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(m) << PAGE_SHIFT);
+ 			tainted_contents = kalloc_data(PAGE_SIZE, Z_WAITOK);
+ 			bcopy((const char *)src_vaddr, tainted_contents, PAGE_SIZE);
++#if XNU_UM
++			um_dax_cs_diag(m, object);
++#endif /* XNU_UM */
+ 			printf("CODE SIGNING: tainted page %p phys 0x%x phystokv 0x%llx copied to %p\n", m, VM_PAGE_GET_PHYS_PAGE(m), (uint64_t)src_vaddr, tainted_contents);
+ 			panic("CODE SIGNING: process %d[%s]: "
+ 			    "rejecting invalid page (phys#0x%x) at address 0x%llx "
+@@ -4713,12 +4737,25 @@
+ 				loc = ops == &vnode_pager_ops ? 2 : ops == &um_dax_pager_ops ? 3 :
+ 				    ops == &shared_region_pager_ops ? 4 : ops == &dyld_pager_ops ? 5 : 6;
+ 			}
++		} else {
++			/*
++			 * NATIVE-VM G1.1 dry-run classifier (k121): bit 16 = this entry would be native; else bits 17..20 =
++			 * the first rule that fails (um_fwatch.c names them).
++			 */
++			int why = map != original_map ? 1 : entry->is_shared ? 2 : entry->used_for_jit ? 3 :
++			    entry->needs_copy ? 4 : (entry->protection & VM_PROT_EXECUTE) ? 5 : entry->wired_count ? 6 :
++			    entry->inheritance == VM_INHERIT_SHARE ? 7 : object->purgable != VM_PURGABLE_DENY ? 8 :
++			    object->true_share ? 9 : object->vo_copy != VM_OBJECT_NULL ? 10 :
++			    object->shadow != VM_OBJECT_NULL ? 11 : os_ref_get_count_raw(&object->ref_count) != 1 ? 12 : 0;
++			loc |= why == 0 ? 1 << 16 : why << 17;
+ 		}
+ 		vm_object_unlock(object);
+ 	}
+ 	if (map != original_map) {
+ 		loc += 8;       /* found in a submap: the shared region */
+ 	}
++	/* bits 8..15: the entry's VM tag (VM_MEMORY_*), for the per-task table of machdep.um.fwatch=* */
++	loc |= (int)(VME_ALIAS(entry) & 0xff) << 8;
+ 	vm_fault_unlock_ctx(ctx, NULL);
+ 	return loc;
+ }
+@@ -5086,6 +5123,7 @@
+  */
+ extern unsigned vm_um_uchunk_pages(void);                           /* vm_resident.c */
+ extern unsigned vm_um_uchunk_take(vm_page_t *pages, ppnum_t prefer, bool resident_ok);
++extern unsigned vm_um_uchunk_take_next(vm_page_t *pages, ppnum_t prefer);
+ extern vm_page_t vm_um_grab_near(ppnum_t pn);
+ extern bool um_pmap_discarded(ppnum_t pn);                          /* machine/um: host copy discarded (zero) */
+ static TUNABLE(bool, vm_um_uchunk_on, "um_uchunk", true);
+@@ -5250,6 +5288,91 @@
+ 	return sm;
+ }
+ 
++/*
++ * Zero (unless discarded), insert, enter rw and queue the window pages run[0..n) at ws / woff, except page skip
++ * (the faulting page, which vm_fault finishes; n: none). Top object locked exclusive.
++ */
++static void
++vm_um_uchunk_install(pmap_t pmap, vm_object_t object, vm_map_offset_t ws, vm_object_offset_t woff, vm_page_t *run,
++    unsigned n, unsigned skip, vm_prot_t prot, vm_object_fault_info_t fi)
++{
++	for (unsigned i = 0; i < n; i++) {
++		vm_page_t p = run[i];
++		ppnum_t ppn = VM_PAGE_GET_PHYS_PAGE(p);
++		int tof = DBG_ZERO_FILL_FAULT;
++
++		if (!um_pmap_discarded(ppn)) {
++			vm_page_zero_fill(p);
++			if (i != skip) {
++				os_atomic_inc(&vm_um_uc_fault_st[3], relaxed);
++			}
++		}
++		if (i == skip) {
++			continue;
++		}
++		vm_page_insert(p, object, woff + ((vm_object_offset_t)i << PAGE_SHIFT));
++		vm_fault_cs_clear(p);
++		os_atomic_inc(&vm_um_uc_fault_st[2], relaxed);
++		if (pmap_enter_options(pmap, ws + ((vm_map_offset_t)i << PAGE_SHIFT), ppn, prot,
++		    VM_PROT_READ | VM_PROT_WRITE, 0, FALSE,
++		    fi->pmap_options | PMAP_OPTIONS_INTERNAL | PMAP_OPTIONS_NOWAIT, NULL,
++		    PMAP_MAPPING_TYPE_INFER) == KERN_SUCCESS) {
++			p->vmp_pmapped = TRUE;
++			p->vmp_wpmapped = TRUE;
++			p->vmp_dirty = TRUE;
++			os_atomic_inc(&vm_um_uc_fault_st[4], relaxed);
++		}
++		vm_fault_enqueue_page(object, p, false, false, VM_KERN_MEMORY_NONE, false, &tof, KERN_SUCCESS);
++		vm_page_wakeup_done(object, p);
++	}
++}
++
++/*
++ * P-PERF18 run-ahead (boot-arg um_uc_ahead=N, default 0 = off): a window filled because the one below is populated
++ * (sequential growth) in a map entry of at least 1 MiB also fills up to N more windows above it, each only from the
++ * chunk pa-next to the previous one (vm_um_uchunk_take_next: one host VMA keeps growing) and only if the whole
++ * window is absent and inside the entry and the object. Saves the zero-fill faults of those windows; the
++ * free-memory floor (um_uc_wm) applies per window. Counters: machdep.um.uc_ahead.
++ */
++static TUNABLE(uint32_t, vm_um_uc_ahead, "um_uc_ahead", 0);
++uint64_t vm_um_uc_ahead_st[4];          /* tried, windows filled, stopped: not absent / bounds, stopped: no chunk */
++
++static void
++vm_um_uchunk_ahead(pmap_t pmap, vm_object_t object, vm_map_offset_t ws, vm_object_offset_t woff, unsigned n,
++    ppnum_t next, vm_object_offset_t ohi, vm_prot_t prot, vm_object_fault_info_t fi)
++{
++	vm_page_t run[VM_UM_UC_MAX];
++	vm_map_offset_t wsize = (vm_map_offset_t)n << PAGE_SHIFT;
++
++	if (fi->hi_offset - fi->lo_offset < (1ULL << 20)) {
++		return;
++	}
++	os_atomic_inc(&vm_um_uc_ahead_st[0], relaxed);
++	for (uint32_t k = 1; k <= vm_um_uc_ahead && k <= 64; k++) {
++		vm_map_offset_t w = ws + k * wsize;
++		vm_object_offset_t wo = woff + k * wsize;
++
++		if (wo < fi->lo_offset || wo + wsize > ohi) {
++			os_atomic_inc(&vm_um_uc_ahead_st[2], relaxed);
++			return;
++		}
++		for (unsigned i = 0; i < n; i++) {
++			if (pmap_find_phys(pmap, w + ((vm_map_offset_t)i << PAGE_SHIFT)) != 0 ||
++			    vm_page_lookup(object, wo + ((vm_object_offset_t)i << PAGE_SHIFT)) != VM_PAGE_NULL) {
++				os_atomic_inc(&vm_um_uc_ahead_st[2], relaxed);
++				return;
++			}
++		}
++		if (vm_um_uchunk_take_next(run, next) != n) {
++			os_atomic_inc(&vm_um_uc_ahead_st[3], relaxed);
++			return;
++		}
++		vm_um_uchunk_install(pmap, object, w, wo, run, n, n, prot, fi);
++		os_atomic_inc(&vm_um_uc_ahead_st[1], relaxed);
++		next = VM_PAGE_GET_PHYS_PAGE(run[n - 1]) + 1;
++	}
++}
++
+ /* top object locked exclusive; returns the (busy, not inserted, zeroed) page for offset, or VM_PAGE_NULL */
+ static vm_page_t
+ vm_um_uchunk_fill(pmap_t pmap, vm_map_offset_t vaddr, vm_object_t object, vm_object_offset_t offset, vm_prot_t prot,
+@@ -5334,34 +5457,9 @@
+ 	}
+ 	*why = 6;
+ 	os_atomic_inc(&vm_um_uc_fault_st[1], relaxed);
+-	for (unsigned i = 0; i < n; i++) {
+-		vm_page_t p = run[i];
+-		ppnum_t ppn = VM_PAGE_GET_PHYS_PAGE(p);
+-		int tof = DBG_ZERO_FILL_FAULT;
+-
+-		if (!um_pmap_discarded(ppn)) {
+-			vm_page_zero_fill(p);
+-			if (i != slot) {
+-				os_atomic_inc(&vm_um_uc_fault_st[3], relaxed);
+-			}
+-		}
+-		if (i == slot) {
+-			continue;
+-		}
+-		vm_page_insert(p, object, woff + ((vm_object_offset_t)i << PAGE_SHIFT));
+-		vm_fault_cs_clear(p);
+-		os_atomic_inc(&vm_um_uc_fault_st[2], relaxed);
+-		if (pmap_enter_options(pmap, ws + ((vm_map_offset_t)i << PAGE_SHIFT), ppn, prot,
+-		    VM_PROT_READ | VM_PROT_WRITE, 0, FALSE,
+-		    fi->pmap_options | PMAP_OPTIONS_INTERNAL | PMAP_OPTIONS_NOWAIT, NULL,
+-		    PMAP_MAPPING_TYPE_INFER) == KERN_SUCCESS) {
+-			p->vmp_pmapped = TRUE;
+-			p->vmp_wpmapped = TRUE;
+-			p->vmp_dirty = TRUE;
+-			os_atomic_inc(&vm_um_uc_fault_st[4], relaxed);
+-		}
+-		vm_fault_enqueue_page(object, p, false, false, VM_KERN_MEMORY_NONE, false, &tof, KERN_SUCCESS);
+-		vm_page_wakeup_done(object, p);
++	vm_um_uchunk_install(pmap, object, ws, woff, run, n, slot, prot, fi);
++	if (vm_um_uc_ahead != 0 && prefer != 0) {
++		vm_um_uchunk_ahead(pmap, object, ws, woff, n, VM_PAGE_GET_PHYS_PAGE(run[n - 1]) + 1, ohi, prot, fi);
+ 	}
+ 	return run[slot];
+ }
+@@ -6379,7 +6477,16 @@
+ 			 *	NOTE: This code holds the map lock across
+ 			 *	the page copy.
+ 			 */
++#if XNU_UM
++			uint64_t um_cow_t0 = UM_FW_COW_T0(), um_cow_t1 = 0;
++			bool um_cow_disc = false;
++#endif /* XNU_UM */
+ 			vm_page_copy(cur_m, m);
++#if XNU_UM
++			if (um_cow_t0 != 0) {
++				um_cow_t1 = mach_absolute_time();
++			}
++#endif /* XNU_UM */
+ 			vm_page_insert(m, object, vm_object_trunc_page(offset));
+ 			if (VM_MAP_PAGE_MASK(map) != PAGE_MASK) {
+ 				DEBUG4K_FAULT("map %p vaddr 0x%llx page %p [%p 0x%llx] copied to %p [%p 0x%llx]\n", map, (uint64_t)vaddr, cur_m, VM_PAGE_OBJECT(cur_m), cur_m->vmp_offset, m, VM_PAGE_OBJECT(m), m->vmp_offset);
+@@ -6393,6 +6500,9 @@
+ 			if (os_ref_get_count_raw(&object->ref_count) > 1 &&
+ 			    cur_m->vmp_pmapped) {
+ 				pmap_disconnect(VM_PAGE_GET_PHYS_PAGE(cur_m));
++#if XNU_UM
++				um_cow_disc = true;
++#endif /* XNU_UM */
+ 			} else if (VM_MAP_PAGE_SIZE(map) < PAGE_SIZE) {
+ 				/*
+ 				 * We've copied the full 16K page but we're
+@@ -6428,6 +6538,12 @@
+ 				DEBUG4K_FAULT("pmap_disconnect() page %p object %p offset 0x%llx phys 0x%x\n", cur_m, VM_PAGE_OBJECT(cur_m), cur_m->vmp_offset, VM_PAGE_GET_PHYS_PAGE(cur_m));
+ 				pmap_disconnect(VM_PAGE_GET_PHYS_PAGE(cur_m));
+ 			}
++#if XNU_UM
++			if (um_cow_t0 != 0) {
++				um_fwatch_cow(um_cow_t1 - um_cow_t0, mach_absolute_time() - um_cow_t1, um_cow_disc,
++				    um_pa_is_dax(ptoa_64(VM_PAGE_GET_PHYS_PAGE(cur_m))));
++			}
++#endif /* XNU_UM */
+ 
+ 			if (cur_m->vmp_clustered) {
+ 				VM_PAGE_COUNT_AS_PAGEIN(cur_m);
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -6101,6 +6101,38 @@
+ 	return vm_um_kc_cp;
+ }
+ 
++/*
++ * P-PERF18 (vm_um_uchunk_fill run-ahead): the chunk starting at page prefer only, if it is unowned, all free and the
++ * free-memory floor allows it (discarded or not: the caller zeroes pages that are not). Free page lock taken here.
++ */
++unsigned vm_um_uchunk_take_next(vm_page_t *pages, ppnum_t prefer);
++unsigned
++vm_um_uchunk_take_next(vm_page_t *pages, ppnum_t prefer)
++{
++	if (!vm_um_kc_ready || prefer < vm_um_kc_base || ((prefer - vm_um_kc_base) & (vm_um_kc_cp - 1)) != 0) {
++		return 0;
++	}
++	uint32_t pc = (prefer - vm_um_kc_base) >> vm_um_kc_cshift;
++	if (pc >= vm_um_kc_np) {
++		return 0;
++	}
++	vm_free_page_lock_spin();
++	if (vm_page_free_count < (uint32_t)((uint64_t)vm_page_free_target * vm_um_uc_wm / 100) + vm_um_kc_cp ||
++	    !vm_um_kc_chunk_free_locked(pc)) {
++		vm_free_page_unlock();
++		return 0;
++	}
++	for (uint32_t i = 0; i < vm_um_kc_cp; i++) {
++		vm_page_t c = vm_um_kc_pnum_page(vm_um_kc_base + (pc << vm_um_kc_cshift) + i);
++		vm_page_free_queue_steal(VM_PAGE_GRAB_OPTIONS_NONE, c);
++		pages[i] = c;
++	}
++	vm_um_uc_st_runs++;
++	vm_um_uc_st_adjacent++;
++	vm_free_page_unlock();
++	return vm_um_kc_cp;
++}
++
+ vm_page_t
+ vm_um_grab_near(ppnum_t pn)
+ {

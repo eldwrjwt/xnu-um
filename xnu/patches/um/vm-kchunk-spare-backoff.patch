@@ -1,0 +1,82 @@
+xnu-um P-M10 follow-up: the kernel-chunk spare thread backs off after a failed cpm_allocate (XNU_UM).
+
+vm_um_kchunk_thread retried cpm_allocate every 100 ms while no aligned run could be made. Each failure scans every
+page twice, and vm_page_find_contiguous runs zone_gc (TRIM, then DRAIN) and the buffer-cache collect between the
+scans, so a fragmented VM spent CPU on that and kept depopulating zones (scratch/smc/boot4.log: ten failures in a
+row during shutdown). Now: the spare thread's own failures skip the zone_gc retry, and after a failure it waits
+100 ms, doubling up to 30 s, before trying again (reset on success).
+Machine agent (P-M10 owner). Depends on vm-kernel-chunks.patch and vm-user-chunks.patch.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -5616,6 +5616,7 @@
+ #define VM_UM_KC_SPARE_RUN 8                            /* chunks per spare allocation, when cpm finds them */
+ static TUNABLE(uint32_t, vm_um_kchunk_spare_target, "um_kchunk_spare", 32);
+ static uint32_t vm_um_kc_spare[VM_UM_KC_SPARE_MAX], vm_um_kc_nspare, vm_um_kc_trim_cursor;
++static thread_t vm_um_kc_thread;        /* the spare thread: its cpm_allocate failures skip zone_gc */
+ uint64_t vm_um_kc_st_spare_used, vm_um_kc_st_spare_made, vm_um_kc_st_spare_fail, vm_um_kc_st_trimmed;
+ uint64_t vm_um_kc_st_near, vm_um_kc_st_reclaimed;      /* chunks placed after a VA neighbour's; lost slots retaken */
+ /* statistics: live chunks, created, no free run, low memory, identity pages, fallbacks, held, released, lost */
+@@ -6160,6 +6161,9 @@
+ static void
+ vm_um_kchunk_thread(void *arg __unused, wait_result_t wr __unused)
+ {
++	uint32_t backoff_ms = 100;      /* after a failed cpm_allocate: 100 ms, doubling up to 30 s */
++	uint64_t next_try = 0;          /* mach_absolute_time() before which cpm_allocate is not tried */
++
+ 	for (;;) {
+ 		vm_page_list_t trim = { };
+ 		vm_page_t list = VM_PAGE_NULL;
+@@ -6180,6 +6184,14 @@
+ 		/* a run of VM_UM_KC_SPARE_RUN pa-contiguous chunks if possible (consecutive VA chunks then merge), else one */
+ 		uint32_t nc = VM_UM_KC_SPARE_RUN;
+ 		bool got = false;
++		/*
++		 * A failed cpm_allocate scans every page (twice: it retries after zone_gc, except for this thread, see
++		 * vm_page_find_contiguous). Retrying that every 100 ms while memory is fragmented cost a lot of CPU and,
++		 * with zone_gc(ZONE_GC_DRAIN), kept depopulating zones (scratch/smc/boot4.log). So back off.
++		 */
++		if (want && mach_absolute_time() < next_try) {
++			want = false;
++		}
+ 		if (want && vm_page_free_count > vm_page_free_reserved + 4 * vm_um_kc_cp * VM_UM_KC_SPARE_RUN) {
+ 			got = cpm_allocate(ptoa(vm_um_kc_cp * nc), &list, 0, vm_um_kc_cp - 1, FALSE, 0) == KERN_SUCCESS;
+ 		}
+@@ -6230,7 +6242,15 @@
+ 			}
+ 			vm_page_free_list(list, FALSE);
+ 		} else if (want) {
++			uint64_t delta;
++
+ 			vm_um_kc_st_spare_fail++;
++			nanoseconds_to_absolutetime((uint64_t)backoff_ms * NSEC_PER_MSEC, &delta);
++			next_try = mach_absolute_time() + delta;
++			backoff_ms = MIN(backoff_ms * 2, 30000);
++		}
++		if (got) {
++			backoff_ms = 100;
+ 		}
+ 		/* sleep until a chunk user wants more, or 100 ms (trim, retry after a failure) */
+ 		assert_wait_timeout((event_t)&vm_um_kc_nspare, THREAD_UNINT, 100, NSEC_PER_MSEC);
+@@ -6249,6 +6269,7 @@
+ 	if (kernel_thread_start_priority(vm_um_kchunk_thread, NULL, BASEPRI_VM, &thread) != KERN_SUCCESS) {
+ 		panic("xnu-um kchunk: thread create failed");
+ 	}
++	vm_um_kc_thread = thread;
+ 	thread_set_thread_name(thread, "VM_um_kchunk");
+ 	thread_deallocate(thread);
+ }
+@@ -9173,7 +9194,11 @@
+ #if MACH_ASSERT
+ 	vm_page_verify_free_lists();
+ #endif
+-	if (list.vmpl_count == 0 && zone_gc_called < 2) {
++	if (list.vmpl_count == 0 && zone_gc_called < 2
++#if XNU_UM
++	    && current_thread() != vm_um_kc_thread
++#endif /* XNU_UM */
++	    ) {
+ 		printf("%s(num=%d,low=%d): found %d pages at 0x%llx...scanned %d pages...  yielded %d times...  dumped run %d times... stole %d pages... stole %d compressed pages... wired count is %d\n",
+ 		    __func__, contig_pages, max_pnum, npages, (vm_object_offset_t)start_pnum << PAGE_SHIFT,
+ 		        scanned, yielded, dumped_run, stolen_pages, compressed_pages, vm_page_wire_count);

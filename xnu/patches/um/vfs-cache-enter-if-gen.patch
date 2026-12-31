@@ -1,0 +1,56 @@
+xnu-um (UMHostFS name-cache guard, k126c): cache_enter_if_gen(dvp, vp, cnp, genp, gen), cache_enter_with_gen
+against a file system counter, compared under the name cache lock (covers negative entries, which
+cache_purge_negatives purges without bumping v_nc_generation). Machine agent, 2026-12-26 (coordinator design).
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/sys/vnode_internal.h
++++ b/bsd/sys/vnode_internal.h
+@@ -535,6 +535,9 @@
+ void    name_cache_lock(void);
+ void    name_cache_unlock(void);
+ void    cache_enter_with_gen(vnode_t dvp, vnode_t vp, struct componentname *cnp, int gen);
++#if XNU_UM
++int     cache_enter_if_gen(vnode_t dvp, vnode_t vp, struct componentname *cnp, const uint64_t *genp, uint64_t gen);
++#endif /* XNU_UM */
+ const char *cache_enter_create(vnode_t dvp, vnode_t vp, struct componentname *cnp);
+ 
+ extern int nc_disabled;
+--- a/bsd/vfs/vfs_cache.c
++++ b/bsd/vfs/vfs_cache.c
+@@ -2873,6 +2873,36 @@
+ 	NAME_CACHE_UNLOCK();
+ }
+ 
++#if XNU_UM
++/*
++ * xnu-um (UMHostFS name-cache guard, k126c): as cache_enter_with_gen, but against a file system's own counter.
++ * Enters only if *genp still equals gen, compared while holding the name cache lock. A file system that bumps
++ * *genp before it takes the name cache lock to purge (cache_purge, cache_purge_negatives) gets either a skipped
++ * enter or an entry its purge removes, never a stale entry that outlives the purge. Unlike v_nc_generation this
++ * also covers negative entries (cache_purge_negatives bumps no generation). Returns 1 if entered, else 0.
++ * Call without file system locks held (it takes the name cache lock exclusive).
++ */
++int
++cache_enter_if_gen(vnode_t dvp, vnode_t vp, struct componentname *cnp, const uint64_t *genp, uint64_t gen)
++{
++	int entered = 0;
++
++	if (cnp->cn_hash == 0) {
++		cnp->cn_hash = hash_string(cnp->cn_nameptr, cnp->cn_namelen);
++	}
++
++	NAME_CACHE_LOCK();
++
++	if (__atomic_load_n(genp, __ATOMIC_RELAXED) == gen) {
++		(void)cache_enter_locked(dvp, vp, cnp, NULL);
++		entered = 1;
++	}
++
++	NAME_CACHE_UNLOCK();
++	return entered;
++}
++#endif /* XNU_UM */
++
+ 
+ /*
+  * Add an entry to the cache.

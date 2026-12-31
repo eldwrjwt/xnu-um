@@ -1,0 +1,24 @@
+xnu-um P-UMR1: the kchunk spare thread makes spare chunks (cpm_allocate, which relocates pages with the page queues
+lock held) only while vm_page_free_count is above vm_page_free_target, not just above the reserve. Machine agent,
+round 13.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -6225,10 +6225,14 @@
+ 		if (want && mach_absolute_time() < next_try) {
+ 			want = false;
+ 		}
+-		if (want && vm_page_free_count > vm_page_free_reserved + 4 * vm_um_kc_cp * VM_UM_KC_SPARE_RUN) {
++		/*
++		 * P-UMR1: no spare chunks under memory pressure. cpm_allocate relocates pages with the page queues lock
++		 * held, competing with pageout for that lock and for the free pages; only make spares above free_target.
++		 */
++		if (want && vm_page_free_count > vm_page_free_target + 4 * vm_um_kc_cp * VM_UM_KC_SPARE_RUN) {
+ 			got = cpm_allocate(ptoa(vm_um_kc_cp * nc), &list, 0, vm_um_kc_cp - 1, FALSE, 0) == KERN_SUCCESS;
+ 		}
+-		if (!got && want && vm_page_free_count > vm_page_free_reserved + 4 * vm_um_kc_cp) {
++		if (!got && want && vm_page_free_count > vm_page_free_target + 4 * vm_um_kc_cp) {
+ 			nc = 1;
+ 			got = cpm_allocate(ptoa(vm_um_kc_cp), &list, 0, vm_um_kc_cp - 1, FALSE, 0) == KERN_SUCCESS;
+ 		}

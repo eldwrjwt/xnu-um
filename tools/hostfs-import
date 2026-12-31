@@ -1,0 +1,753 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026 xnu-um contributors.
+"""
+hostfs-import: populate an xnu-um hostfs export directory from an extracted / mounted macOS tree.
+
+The export scheme (see host/backends/hostfs.md):
+  - file data, directories, symlinks, hard links: native host objects (data decompressed)
+  - Darwin owner/mode(incl. setuid/sticky)/st_flags/btime/device type+rdev: xattr user.xnu-um.meta
+    ("v1 mode=0104755 uid=0 gid=0 flags=0x80000 btime=<ns> rdev=0x..."); host perms are u+rw(x) so an
+    unprivileged host user can always read/write the tree; setuid never reaches the host inode
+  - device nodes / fifos / sockets: empty regular placeholder files, type in user.xnu-um.meta
+  - Darwin xattrs: user.xnu-um.x.<name>; values > --inline-max go to <export>/.xnu-um/xattr/<id> with
+    a reference xattr user.xnu-um.r.<name> = <id>
+  - decmpfs (com.apple.decmpfs + UF_COMPRESSED): DECOMPRESSED by default (the XNU side does not run
+    decmpfs; hostfs reports no compression capability and rejects UF_COMPRESSED)
+
+Metadata sources, in increasing priority:
+  1. lstat() of the source (uid/gid mapped by --uid-map/--gid-map/--owner; macOS st_flags/st_birthtime
+     when running on macOS)
+  2. source xattrs: 'user.xnu-um.*' (re-import) or 'user.<darwin-name>' (Linux) / '<darwin-name>' (macOS)
+  3. AppleDouble '._name' companions (FinderInfo, xattrs, resource fork), produced by tar/zip of macOS files
+  4. an mtree(5) manifest (--mtree; e.g. `mtree -c -k uid,gid,mode,flags,type,link -p / > root.mtree`
+     on macOS) -- the only way to recover root ownership/flags/device nodes from an extraction done by
+     an unprivileged user.
+
+Never follows symlinks in the source; never writes outside DEST.
+"""
+import argparse
+import ctypes
+import ctypes.util
+import errno
+import os
+import secrets
+import stat
+import struct
+import sys
+import zlib
+
+XA_META = "user.xnu-um.meta"
+XA_X = "user.xnu-um.x."
+XA_R = "user.xnu-um.r."
+STORE = ".xnu-um"
+
+# Darwin st_flags names (mtree / chflags spelling) -> bit
+FLAG_NAMES = {
+    "nodump": 0x1, "uchg": 0x2, "uimmutable": 0x2, "uappnd": 0x4, "uappend": 0x4, "opaque": 0x8,
+    "compressed": 0x20, "tracked": 0x40, "datavault": 0x80, "hidden": 0x8000,
+    "arch": 0x10000, "archived": 0x10000, "schg": 0x20000, "schange": 0x20000, "simmutable": 0x20000,
+    "sappnd": 0x40000, "sappend": 0x40000, "restricted": 0x80000, "sunlnk": 0x100000,
+    "firmlink": 0x800000, "dataless": 0x40000000,
+}
+UF_COMPRESSED = 0x20
+SF_FIRMLINK = 0x800000
+SF_DATALESS = 0x40000000
+STRIP_FLAGS = UF_COMPRESSED | SF_FIRMLINK | SF_DATALESS
+
+MTREE_TYPES = {"file": stat.S_IFREG, "dir": stat.S_IFDIR, "link": stat.S_IFLNK, "char": stat.S_IFCHR,
+               "block": stat.S_IFBLK, "fifo": stat.S_IFIFO, "socket": stat.S_IFSOCK}
+
+
+class ImportError_(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ decmpfs
+
+def lzvn_decode(src, out_size):
+    """Decoder for raw LZVN streams (decmpfs types 7/8), following the opcode table of Apple's
+    open-source lzfse lzvn_decode_base.c. Every opcode class is exercised by tests/hostfs/test_import.py."""
+    dst = bytearray()
+    i = 0
+    D = 0
+    n = len(src)
+
+    def need(k):
+        if i + k > n:
+            raise ImportError_("lzvn: truncated stream")
+
+    def copy_lit(L):
+        nonlocal i
+        need(L)
+        dst.extend(src[i:i + L])
+        i += L
+
+    def copy_match(dist, M):
+        if dist == 0 or dist > len(dst):
+            raise ImportError_("lzvn: bad match distance %d" % dist)
+        s = len(dst) - dist
+        for j in range(M):
+            dst.append(dst[s + j])
+
+    while True:
+        need(1)
+        op = src[i]
+        if op == 0x06:                          # eos
+            break
+        if op in (0x0E, 0x16):                  # nop
+            i += 1
+            continue
+        if op == 0x1E or op == 0x26 or op == 0x2E or op == 0x36 or op == 0x3E or \
+           (op & 0xF0) == 0x70 or (op & 0xF0) == 0xD0:
+            raise ImportError_("lzvn: undefined opcode 0x%02x" % op)
+        if op == 0xE0:                          # large literal: E0 LL -> L = LL + 16
+            need(2)
+            L = src[i + 1] + 16
+            i += 2
+            copy_lit(L)
+            continue
+        if (op & 0xF0) == 0xE0:                 # small literal 1110LLLL
+            i += 1
+            copy_lit(op & 0x0F)
+            continue
+        if op == 0xF0:                          # large match: F0 MM -> M = MM + 16, distance = D
+            need(2)
+            M = src[i + 1] + 16
+            i += 2
+            copy_match(D, M)
+            continue
+        if (op & 0xF0) == 0xF0:                 # small match 1111MMMM, distance = D
+            i += 1
+            copy_match(D, op & 0x0F)
+            continue
+        if (op & 0xE0) == 0xA0:                 # medium distance: 101LLMMM DDDDDDMM DDDDDDDD
+            need(3)
+            L = (op >> 3) & 3
+            b1, b2 = src[i + 1], src[i + 2]
+            M = ((op & 7) << 2 | (b1 & 3)) + 3
+            dist = (b2 << 6) | (b1 >> 2)
+            i += 3
+            copy_lit(L)
+            D = dist
+            copy_match(D, M)
+            continue
+        if (op & 7) == 6:                       # previous distance: LLMMM110
+            L = op >> 6
+            M = ((op >> 3) & 7) + 3
+            i += 1
+            copy_lit(L)
+            copy_match(D, M)
+            continue
+        if (op & 7) == 7:                       # large distance: LLMMM111 DDDDDDDD DDDDDDDD
+            need(3)
+            L = op >> 6
+            M = ((op >> 3) & 7) + 3
+            dist = src[i + 1] | (src[i + 2] << 8)
+            i += 3
+            copy_lit(L)
+            D = dist
+            copy_match(D, M)
+            continue
+        # small distance: LLMMMDDD DDDDDDDD
+        need(2)
+        L = op >> 6
+        M = ((op >> 3) & 7) + 3
+        dist = ((op & 7) << 8) | src[i + 1]
+        i += 2
+        copy_lit(L)
+        D = dist
+        copy_match(D, M)
+    if len(dst) != out_size:
+        raise ImportError_("lzvn: produced %d bytes, expected %d" % (len(dst), out_size))
+    return bytes(dst)
+
+
+_lzfse = None
+
+
+def lzfse_decode(src, out_size):
+    global _lzfse
+    if _lzfse is None:
+        name = ctypes.util.find_library("lzfse")
+        if not name:
+            raise ImportError_("LZFSE-compressed file: install liblzfse (liblzfse.so) or import from a "
+                               "mounted volume that decompresses transparently")
+        _lzfse = ctypes.CDLL(name)
+        _lzfse.lzfse_decode_buffer.restype = ctypes.c_size_t
+        _lzfse.lzfse_decode_buffer.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
+                                               ctypes.c_size_t, ctypes.c_void_p]
+    out = ctypes.create_string_buffer(out_size + 1)
+    n = _lzfse.lzfse_decode_buffer(out, ctypes.c_size_t(out_size + 1), src, ctypes.c_size_t(len(src)), None)
+    if n != out_size:
+        raise ImportError_("lzfse: produced %d bytes, expected %d" % (n, out_size))
+    return out.raw[:out_size]
+
+
+def _chunk(kind, data, out_size):
+    if kind == "zlib":
+        if data[:1] == b"\xff":
+            return data[1:1 + out_size]
+        return zlib.decompress(data)[:out_size] if out_size else zlib.decompress(data)
+    if kind == "lzvn":
+        if data[:1] == b"\x06":
+            return data[1:1 + out_size]
+        return lzvn_decode(data, out_size)
+    if kind == "lzfse":
+        if data[:1] == b"\xff":
+            return data[1:1 + out_size]
+        return lzfse_decode(data, out_size)
+    if kind == "raw":
+        # types 9/10 ("uncompressed"): each chunk is a 0xCC marker byte followed by the data (macOS 26
+        # cryptex images: every type-9 value is 0xCC + exactly the uncompressed bytes)
+        if data[:1] == b"\xcc" and len(data) > out_size:
+            return data[1:1 + out_size]
+        return data[:out_size]
+    raise ImportError_(kind)
+
+
+def decmpfs_decode(hdr, rsrc):
+    """hdr = com.apple.decmpfs value, rsrc = com.apple.ResourceFork value (or None). Returns data."""
+    if len(hdr) < 16 or hdr[:4] != b"fpmc":
+        raise ImportError_("bad decmpfs header")
+    ctype, usize = struct.unpack_from("<IQ", hdr, 4)
+    payload = hdr[16:]
+    kinds = {1: "raw", 3: "zlib", 4: "zlib", 7: "lzvn", 8: "lzvn", 9: "raw", 10: "raw", 11: "lzfse", 12: "lzfse"}
+    if ctype not in kinds:
+        raise ImportError_("unsupported decmpfs type %d" % ctype)
+    kind = kinds[ctype]
+    in_xattr = ctype in (1, 3, 7, 9, 11)
+    if in_xattr:
+        if ctype == 1:
+            return payload[:usize]
+        if ctype == 3 and payload[:1] and (payload[0] & 0x0F) == 0x0F:
+            return payload[1:1 + usize]
+        return _chunk(kind, payload, usize)
+    if rsrc is None:
+        raise ImportError_("decmpfs type %d without resource fork" % ctype)
+    out = bytearray()
+    blk = 0x10000
+    if ctype == 4:
+        # resource-fork container: big-endian header, data at hdr_off; then LE block table at data+4
+        data_off = struct.unpack_from(">I", rsrc, 0)[0]
+        base = data_off + 4
+        count = struct.unpack_from("<I", rsrc, base)[0]
+        for k in range(count):
+            off, size = struct.unpack_from("<II", rsrc, base + 4 + 8 * k)
+            want = min(blk, usize - len(out))
+            out += _chunk("zlib", rsrc[base + off:base + off + size], want)
+    else:
+        # types 8/10/12: little-endian u32 offset table, first entry == table size
+        first = struct.unpack_from("<I", rsrc, 0)[0]
+        offs = list(struct.unpack_from("<%dI" % (first // 4), rsrc, 0))
+        for k in range(len(offs) - 1):
+            want = min(blk, usize - len(out))
+            out += _chunk(kind, rsrc[offs[k]:offs[k + 1]], want)
+    if len(out) != usize:
+        raise ImportError_("decmpfs: produced %d bytes, expected %d" % (len(out), usize))
+    return bytes(out)
+
+
+# ------------------------------------------------------------------ AppleDouble
+
+def parse_appledouble(blob):
+    """Returns dict of Darwin xattr name -> value (FinderInfo, ResourceFork and ATTR entries)."""
+    out = {}
+    if len(blob) < 26 or struct.unpack_from(">I", blob, 0)[0] != 0x00051607:
+        return None
+    n = struct.unpack_from(">H", blob, 24)[0]
+    for k in range(n):
+        eid, off, ln = struct.unpack_from(">III", blob, 26 + 12 * k)
+        if eid == 2 and ln:                                    # resource fork
+            out["com.apple.ResourceFork"] = blob[off:off + ln]
+        elif eid == 9:                                         # Finder info (+ Mac OS X xattr block)
+            fi = blob[off:off + 32]
+            if fi.strip(b"\0"):
+                out["com.apple.FinderInfo"] = fi
+            # copyfile(3) "ATTR" block follows the 32-byte Finder info (after 2 bytes of padding)
+            a = blob.find(b"ATTR", off + 32, off + 40)
+            if a >= 0 and ln > 32:
+                total, dstart, dlen = struct.unpack_from(">III", blob, a + 8)
+                flags, nattr = struct.unpack_from(">HH", blob, a + 32)
+                p = a + 36
+                for _ in range(nattr):
+                    eoff, elen, eflags, nlen = struct.unpack_from(">IIHB", blob, p)
+                    name = blob[p + 11:p + 11 + nlen].rstrip(b"\0").decode("utf-8", "surrogateescape")
+                    out[name] = blob[eoff:eoff + elen]
+                    p = (p + 11 + nlen + 3) & ~3
+    return out
+
+
+# ------------------------------------------------------------------ mtree
+
+def _mtree_unvis(s):
+    out = bytearray()
+    i = 0
+    b = s.encode("utf-8", "surrogateescape")
+    while i < len(b):
+        if b[i] == 0x5C and i + 3 < len(b) + 0 and b[i + 1:i + 4].isdigit():
+            out.append(int(b[i + 1:i + 4], 8))
+            i += 4
+        elif b[i] == 0x5C and i + 1 < len(b):
+            out.append(b[i + 1])
+            i += 2
+        else:
+            out.append(b[i])
+            i += 1
+    return out.decode("utf-8", "surrogateescape")
+
+
+def parse_mtree(path):
+    """mtree(5) spec (both the hierarchical `mtree -c` form and the flat path form).
+    Returns {relpath: {key: value}} with relpath like 'usr/bin/su' ('' = root)."""
+    res = {}
+    defaults = {}
+    cwd = []
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+        lines = f.read().replace("\\\n", "").splitlines()
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        words = line.split()
+        if words[0] == "/set":
+            for w in words[1:]:
+                k, _, v = w.partition("=")
+                defaults[k] = v
+            continue
+        if words[0] == "/unset":
+            for w in words[1:]:
+                defaults.pop(w, None)
+            continue
+        if words[0] == "..":
+            if cwd:
+                cwd.pop()
+            continue
+        name = _mtree_unvis(words[0])
+        kv = dict(defaults)
+        for w in words[1:]:
+            k, _, v = w.partition("=")
+            kv[k] = v
+        if "/" in name:                      # flat form: full path relative to the root
+            rel = os.path.normpath(name).lstrip("/")
+            if rel == ".":
+                rel = ""
+            res[rel] = kv
+        else:
+            rel = "/".join(cwd + [name]) if name != "." else "/".join(cwd)
+            res[rel] = kv
+            if kv.get("type") == "dir" and name != ".":
+                cwd.append(name)
+    return res
+
+
+def mtree_flags(s):
+    v = 0
+    for w in s.split(","):
+        w = w.strip()
+        if not w or w == "none":
+            continue
+        if w[:2].lower() == "0x":          # numeric bits (written by tools/macos-root for unnamed flags)
+            v |= int(w, 16)
+            continue
+        if w not in FLAG_NAMES:
+            raise ImportError_("unknown mtree flag %r" % w)
+        v |= FLAG_NAMES[w]
+    return v
+
+
+# ------------------------------------------------------------------ importer
+
+def cint(v):
+    """C-style integer literal: 0x.. hex, 0.. octal, else decimal (as written by user.xnu-um.meta)."""
+    v = v.strip()
+    neg = v.startswith("-")
+    if neg:
+        v = v[1:]
+    if v[:2].lower() == "0x":
+        r = int(v[2:], 16)
+    elif len(v) > 1 and v[0] == "0":
+        r = int(v[1:], 8)
+    else:
+        r = int(v, 10)
+    return -r if neg else r
+
+
+def darwin_dev(linux_rdev):
+    return ((os.major(linux_rdev) & 0xFF) << 24) | (os.minor(linux_rdev) & 0xFFFFFF)
+
+
+class Importer:
+    def __init__(self, a):
+        self.a = a
+        self.dest = os.path.abspath(a.dest)
+        self.links = {}
+        self.stats = {"dirs": 0, "files": 0, "symlinks": 0, "hardlinks": 0, "special": 0, "xattrs": 0,
+                      "sidecars": 0, "decompressed": 0, "appledouble": 0, "bytes": 0}
+        self.mtree = parse_mtree(a.mtree) if a.mtree else {}
+        self.uidmap = dict(self._pairs(a.uid_map))
+        self.gidmap = dict(self._pairs(a.gid_map))
+        self.case_seen = {}
+        self.errors = []
+
+    @staticmethod
+    def _pairs(lst):
+        for item in lst or []:
+            h, _, d = item.partition(":")
+            yield int(h), int(d)
+
+    def log(self, msg):
+        if self.a.verbose:
+            print(msg)
+
+    # --- destination helpers (dest paths are always built from validated components) ---
+    def dpath(self, rel):
+        p = os.path.join(self.dest, rel) if rel else self.dest
+        if os.path.commonpath([self.dest, os.path.abspath(p)]) != self.dest:
+            raise ImportError_("path escapes destination: %r" % rel)
+        return p
+
+    def store(self):
+        d = os.path.join(self.dest, STORE, "xattr")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        return d
+
+    def set_darwin_xattr(self, p, name, value):
+        if len(name.encode()) > 127:
+            raise ImportError_("xattr name too long: %r" % name)
+        if len(value) > self.a.inline_max:
+            sid = secrets.token_hex(8)
+            with open(os.path.join(self.store(), sid), "xb") as f:
+                f.write(value)
+            os.setxattr(p, XA_R + name, sid.encode(), follow_symlinks=False)
+            self.stats["sidecars"] += 1
+        else:
+            try:
+                os.setxattr(p, XA_X + name, value, follow_symlinks=False)
+            except OSError as e:
+                if e.errno not in (errno.E2BIG, errno.ENOSPC, errno.ERANGE):
+                    raise
+                sid = secrets.token_hex(8)
+                with open(os.path.join(self.store(), sid), "xb") as f:
+                    f.write(value)
+                os.setxattr(p, XA_R + name, sid.encode(), follow_symlinks=False)
+                self.stats["sidecars"] += 1
+        self.stats["xattrs"] += 1
+
+    def write_meta(self, p, mode, uid, gid, flags, rdev=None, btime_ns=None):
+        rec = "v1 mode=0%o uid=%d gid=%d flags=0x%x" % (mode, uid, gid, flags)
+        if rdev is not None:
+            rec += " rdev=0x%x" % rdev
+        if btime_ns is not None:
+            rec += " btime=%d" % btime_ns
+        os.setxattr(p, XA_META, rec.encode(), follow_symlinks=False)
+
+    # --- source metadata ---
+    def src_xattrs(self, sp, st):
+        """Darwin xattrs from the source object (not following symlinks)."""
+        out = {}
+        if stat.S_ISLNK(st.st_mode):
+            return out
+        try:
+            names = os.listxattr(sp, follow_symlinks=False)
+        except OSError:
+            return out
+        for nm in names:
+            try:
+                val = os.getxattr(sp, nm, follow_symlinks=False)
+            except OSError:
+                continue
+            if nm.startswith(XA_X):
+                out[nm[len(XA_X):]] = val
+            elif nm.startswith(XA_R):
+                srcstore = os.path.join(self.a.src_root_for(sp), STORE, "xattr", val.decode())
+                with open(srcstore, "rb") as f:
+                    out[nm[len(XA_R):]] = f.read()
+            elif nm.startswith("user.xnu-um."):
+                continue
+            elif sys.platform == "darwin":
+                out[nm] = val
+            elif nm.startswith("user."):
+                out[nm[5:]] = val
+        return out
+
+    def src_meta(self, sp, st):
+        """(mode, uid, gid, flags, rdev, btime_ns) from lstat + a previous user.xnu-um.meta."""
+        mode = stat.S_IFMT(st.st_mode) | stat.S_IMODE(st.st_mode)
+        uid = self.uidmap.get(st.st_uid, st.st_uid)
+        gid = self.gidmap.get(st.st_gid, st.st_gid)
+        if self.a.owner:
+            uid, gid = (int(x) for x in self.a.owner.split(":"))
+        flags = getattr(st, "st_flags", 0) or 0
+        rdev = darwin_dev(st.st_rdev) if (stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)) else None
+        bt = getattr(st, "st_birthtime", None)
+        btime = int(bt * 1e9) if bt else None
+        if not stat.S_ISLNK(st.st_mode):
+            try:
+                rec = os.getxattr(sp, XA_META, follow_symlinks=False).decode()
+                for w in rec.split()[1:]:
+                    k, _, v = w.partition("=")
+                    if k == "mode":
+                        m = cint(v)
+                        mode = (m if stat.S_ISREG(st.st_mode) else stat.S_IFMT(st.st_mode) | (m & 0o7777))
+                    elif k == "uid":
+                        uid = cint(v)
+                    elif k == "gid":
+                        gid = cint(v)
+                    elif k == "flags":
+                        flags = cint(v)
+                    elif k == "rdev":
+                        rdev = cint(v)
+                    elif k == "btime":
+                        btime = cint(v)
+            except OSError:
+                pass
+        return mode, uid, gid, flags, rdev, btime
+
+    def apply_mtree(self, rel, mode, uid, gid, flags, rdev, btime):
+        kv = self.mtree.get(rel)
+        if kv is None:
+            return mode, uid, gid, flags, rdev, btime, None
+        if "uid" in kv:
+            uid = int(kv["uid"])
+        if "gid" in kv:
+            gid = int(kv["gid"])
+        if "mode" in kv:
+            mode = stat.S_IFMT(mode) | (int(kv["mode"], 8) & 0o7777)
+        if "flags" in kv:
+            flags = mtree_flags(kv["flags"])
+        if "type" in kv and kv["type"] in ("char", "block", "fifo", "socket"):
+            mode = MTREE_TYPES[kv["type"]] | stat.S_IMODE(mode)
+        if "device" in kv:
+            dv = kv["device"]
+            if "," in dv:                         # format,major,minor or major,minor
+                parts = dv.split(",")
+                rdev = (int(parts[-2], 0) << 24) | int(parts[-1], 0)
+            else:
+                rdev = int(dv, 0)
+        if "birthtime" in kv:
+            s, _, ns = kv["birthtime"].partition(".")
+            btime = int(s) * 1000000000 + int((ns or "0").ljust(9, "0")[:9])
+        return mode, uid, gid, flags, rdev, btime, kv
+
+    # --- copying ---
+    def copy_data(self, sp, dp, data=None):
+        with open(dp, "wb") as out:
+            if data is not None:
+                out.write(data)
+                self.stats["bytes"] += len(data)
+                return
+            with open(sp, "rb") as inp:
+                bs = 1 << 20
+                zero = bytes(bs)
+                size = 0
+                while True:
+                    b = inp.read(bs)
+                    if not b:
+                        break
+                    size += len(b)
+                    if len(b) == bs and b == zero:
+                        out.seek(len(b), os.SEEK_CUR)    # keep it sparse
+                    else:
+                        out.write(b)
+                out.truncate(size)
+                self.stats["bytes"] += size
+
+    def check_case(self, reldir, name):
+        if not self.a.case_check:
+            return
+        key = (reldir, name.casefold())
+        if key in self.case_seen and self.case_seen[key] != name:
+            msg = "case collision in /%s: %r vs %r" % (reldir, self.case_seen[key], name)
+            if self.a.case_check == "error":
+                raise ImportError_(msg)
+            print("warning: " + msg, file=sys.stderr)
+        self.case_seen[key] = name
+
+    def import_entry(self, sp, rel, st, ad_xattrs=None):
+        dp = self.dpath(rel)
+        mode, uid, gid, flags, rdev, btime = self.src_meta(sp, st)
+        mode, uid, gid, flags, rdev, btime, mt = self.apply_mtree(rel, mode, uid, gid, flags, rdev, btime)
+        xattrs = self.src_xattrs(sp, st)
+        if ad_xattrs:
+            xattrs.update(ad_xattrs)
+        fmt = stat.S_IFMT(mode)
+        data = None
+
+        # decmpfs
+        if "com.apple.decmpfs" in xattrs and stat.S_ISREG(st.st_mode):
+            if self.a.decmpfs == "decompress":
+                data = decmpfs_decode(xattrs["com.apple.decmpfs"], xattrs.get("com.apple.ResourceFork"))
+                del xattrs["com.apple.decmpfs"]
+                xattrs.pop("com.apple.ResourceFork", None)
+                self.stats["decompressed"] += 1
+            elif self.a.decmpfs == "fail":
+                raise ImportError_("decmpfs-compressed file: /%s" % rel)
+        if self.a.decmpfs == "decompress":
+            flags &= ~UF_COMPRESSED
+        flags &= ~(SF_FIRMLINK | SF_DATALESS)
+
+        if stat.S_ISDIR(st.st_mode):
+            if not os.path.isdir(dp) or os.path.islink(dp):
+                os.mkdir(dp, 0o700)
+            os.chmod(dp, (mode & 0o777) | 0o700)
+            self.stats["dirs"] += 1
+        elif stat.S_ISLNK(st.st_mode):
+            if os.path.lexists(dp):
+                os.unlink(dp)
+            os.symlink(os.readlink(sp), dp)
+            self.stats["symlinks"] += 1
+            return  # Linux: no user.* xattrs on symlinks; metadata defaults (see hostfs.md)
+        elif stat.S_ISREG(st.st_mode) and fmt == stat.S_IFREG:
+            key = (st.st_dev, st.st_ino)
+            if st.st_nlink > 1 and key in self.links and data is None:
+                if os.path.lexists(dp):
+                    os.unlink(dp)
+                os.link(self.links[key], dp)
+                self.stats["hardlinks"] += 1
+                if mt is not None:     # manifest entry for this name: metadata is per inode
+                    self.write_meta(dp, mode, uid, gid, flags, None, btime)
+                return
+            if os.path.lexists(dp):
+                os.unlink(dp)
+            self.copy_data(sp, dp, data)
+            os.chmod(dp, (mode & 0o777) | 0o600)
+            if st.st_nlink > 1:
+                self.links[key] = dp
+            self.stats["files"] += 1
+        else:
+            # device node / fifo / socket (from the source type or declared by the mtree manifest)
+            if fmt == stat.S_IFREG:
+                fmt = stat.S_IFMT(st.st_mode)
+                mode = fmt | stat.S_IMODE(mode)
+            if os.path.lexists(dp):
+                os.unlink(dp)
+            with open(dp, "wb"):
+                pass
+            os.chmod(dp, 0o600)
+            self.stats["special"] += 1
+        self.write_meta(dp, mode, uid, gid, flags,
+                        rdev if fmt in (stat.S_IFCHR, stat.S_IFBLK) else None, btime)
+        for nm, val in sorted(xattrs.items()):
+            self.set_darwin_xattr(dp, nm, val)
+        if not self.a.no_times:
+            os.utime(dp, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
+
+    def walk(self, sroot, srel, drel):
+        """import directory sroot/srel into dest/drel"""
+        sp = os.path.join(sroot, srel) if srel else sroot
+        entries = sorted(os.scandir(sp), key=lambda e: e.name)
+        names = {e.name for e in entries}
+        dirs = []
+        for e in entries:
+            if not srel and e.name == STORE:
+                continue
+            if e.name.startswith("._") and e.name[2:] in names and self.a.appledouble:
+                continue   # consumed with its companion
+            if drel == "" and self.a.skip and e.name in self.a.skip:
+                continue
+            ad = None
+            if self.a.appledouble and ("._" + e.name) in names:
+                with open(os.path.join(sp, "._" + e.name), "rb") as f:
+                    ad = parse_appledouble(f.read())
+                if ad is not None:
+                    self.stats["appledouble"] += 1
+            st = e.stat(follow_symlinks=False)
+            rel = (drel + "/" + e.name) if drel else e.name
+            self.check_case(drel, e.name)
+            try:
+                self.import_entry(e.path, rel, st, ad)
+            except (ImportError_, OSError) as ex:
+                if not self.a.keep_going:
+                    raise
+                self.errors.append("/%s: %s" % (rel, ex))
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                dirs.append((e.name, rel, e.path, st))
+        for name, rel, path, st in dirs:
+            self.walk(sroot, (srel + "/" + name) if srel else name, rel)
+            if not self.a.no_times:
+                os.utime(self.dpath(rel), ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
+
+    def run(self):
+        a = self.a
+        os.makedirs(self.dest, exist_ok=True)
+        sst = os.stat(a.src)
+        self.import_entry(a.src, "", sst)
+        self.walk(a.src, "", "")
+        if a.data:
+            # merge the Data volume: firmlinked paths (System path -> Data path) land at the System path,
+            # everything else at the same relative path. /System/Volumes/Data becomes a link to the root.
+            fl = {}
+            flfile = a.firmlinks or os.path.join(a.src, "usr/share/firmlinks")
+            if os.path.exists(flfile):
+                for line in open(flfile, encoding="utf-8"):
+                    parts = line.rstrip("\n").split("\t")
+                    if len(parts) == 2:
+                        fl[parts[1].strip("/")] = parts[0].strip("/")
+            for e in sorted(os.scandir(a.data), key=lambda e: e.name):
+                if e.name.startswith("._") or e.name == STORE:
+                    continue
+                target = fl.get(e.name, e.name)
+                st = e.stat(follow_symlinks=False)
+                self.import_entry(e.path, target, st)
+                if stat.S_ISDIR(st.st_mode):
+                    self._walk_into(e.path, target)
+            dv = self.dpath("System/Volumes/Data")
+            for d in ("System", "System/Volumes"):
+                dd = self.dpath(d)
+                if not os.path.isdir(dd):
+                    os.mkdir(dd, 0o755)
+                    self.write_meta(dd, stat.S_IFDIR | 0o755, 0, 0, 0)
+            if os.path.isdir(dv) and not os.path.islink(dv) and not os.listdir(dv):
+                os.rmdir(dv)
+            if not os.path.lexists(dv):
+                os.symlink("../../..", dv)
+        os.chmod(self.dest, 0o755 | 0o700)
+        return self.stats
+
+    def _walk_into(self, spath, drel):
+        parent, name = os.path.split(spath)
+        self.walk(parent, name, drel)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("src", help="extracted or mounted macOS system volume (root of the tree)")
+    p.add_argument("dest", help="hostfs export directory to populate (created if missing)")
+    p.add_argument("--data", help="Data volume to merge (firmlink targets: Users, Library, private, ...)")
+    p.add_argument("--firmlinks", help="firmlinks list (default: SRC/usr/share/firmlinks)")
+    p.add_argument("--mtree", help="mtree(5) manifest with uid/gid/mode/flags/type/device of the original tree")
+    p.add_argument("--owner", help="force UID:GID for every object (e.g. 0:0) before --mtree is applied")
+    p.add_argument("--uid-map", action="append", metavar="HOST:DARWIN", help="map a source uid (repeatable)")
+    p.add_argument("--gid-map", action="append", metavar="HOST:DARWIN", help="map a source gid (repeatable)")
+    p.add_argument("--decmpfs", choices=("decompress", "keep", "fail"), default="decompress",
+                   help="decmpfs-compressed files: decompress (default), keep raw xattrs (not usable by xnu-um "
+                        "hostfs today), or fail")
+    p.add_argument("--no-appledouble", dest="appledouble", action="store_false",
+                   help="copy ._* files verbatim instead of merging them as metadata")
+    p.add_argument("--inline-max", type=int, default=1024, help="xattr values above this go to the sidecar store")
+    p.add_argument("--case-check", choices=("warn", "error"), help="report names colliding case-insensitively")
+    p.add_argument("--skip", action="append", help="top-level names to skip (repeatable)")
+    p.add_argument("--no-times", action="store_true", help="do not copy atime/mtime")
+    p.add_argument("-k", "--keep-going", action="store_true", help="continue after per-file errors")
+    p.add_argument("-v", "--verbose", action="store_true")
+    a = p.parse_args(argv)
+    a.src = os.path.abspath(a.src)
+    a.src_root_for = lambda _sp, root=a.src: root
+    if os.path.abspath(a.dest).startswith(a.src + os.sep):
+        p.error("dest must not be inside src")
+    imp = Importer(a)
+    try:
+        st = imp.run()
+    except ImportError_ as e:
+        print("hostfs-import: error: %s" % e, file=sys.stderr)
+        return 1
+    for e in imp.errors:
+        print("hostfs-import: skipped %s" % e, file=sys.stderr)
+    print("hostfs-import: " + " ".join("%s=%d" % kv for kv in st.items()) + " errors=%d" % len(imp.errors))
+    return 2 if imp.errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

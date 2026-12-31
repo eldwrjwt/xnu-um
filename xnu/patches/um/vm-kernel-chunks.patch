@@ -1,0 +1,697 @@
+xnu-um P-M10: identity chunks for wired kernel memory, so the host maps kernel memory in chunk-sized VMAs (XNU_UM).
+
+The host maps each kernel VA page as a slice of the guest RAM memfd at offset pa; Linux merges neighbouring slices
+only when the offsets follow the VAs. Wired kernel VA is cut into aligned chunks of um_kchunk KiB (default 64; 0 = off).
+The first page populated in VA chunk C takes an aligned, entirely free physical chunk P off the free queue; the page
+for VA v in C is then always P + (v - C), so a chunk's pages merge into one host VMA per populated run.
+ - vm_kern.c kernel_memory_populate_object_and_unlock(): each page about to be mapped is swapped for its identity
+   page (zeroed unless KMA_COMPRESSOR); the replaced page is released after the object is unlocked. Gobbled
+   (contiguous), KMA_LOMEM and KMA_NOENCRYPT allocations are left alone.
+ - vm_resident.c vm_page_free_queue_enter_list(): a freed page of an owned chunk goes back to the chunk unless free
+   memory is below vm_page_free_target; a chunk with no page in use returns its held pages to the free queue.
+ - new chunks are only made with free memory above vm_page_free_target (compressor: above reserved + 2 chunks);
+   otherwise, and when no free aligned run is found (bounded scan), the page given is used (no blocking).
+ - spare chunks: thread VM_um_kchunk keeps um_kchunk_spare (default 32, max 256) chunks off the free queue, made
+   with cpm_allocate (which relocates in-use pages), for when no free aligned run exists (compressor pressure);
+   below vm_page_free_target it hands held pages back instead. Pageable kernel memory (vm_fault) is in
+   vm-fault-kernel-chunks.patch.
+ - placement: a new chunk takes the physical chunk pa-next to its VA neighbour's when free; the spare thread
+   allocates runs of 8 chunks and a spare pa-next to the neighbour's is used first, so neighbouring chunks merge;
+   a lost slot whose page is still free is taken back.
+ - vm_page_is_relocatable() refuses identity pages in use, so contiguous allocations (cpm_allocate, the spare
+   thread) do not move pageable identity pages to arbitrary pa.
+State under the free page lock; counters in sysctl machdep.um.kchunk_*. Design: include/um/PROPOSALS.md P-M10.
+Machine agent, coordinator grant for the P-M10 VM patches.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_resident.c	2026-12-22 19:28:34.960508176 +0000
++++ b/osfmk/vm/vm_resident.c	2026-12-23 04:26:16.782427537 +0000
+@@ -1374,6 +1374,9 @@
+  * with that too.
+  */
+ #endif /* HAS_MTE */
++#if XNU_UM
++bool vm_um_kchunk_absorb_locked(vm_page_t mem, ppnum_t pnum, uint32_t *released);   /* P-M10, below */
++#endif /* XNU_UM */
+ static void
+ vm_page_free_queue_enter_list(vm_page_list_t list, vmp_release_options_t opts)
+ {
+@@ -1464,6 +1467,18 @@
+ 	vm_page_list_foreach_consume(mem, &list) {
+ 		ppnum_t pnum = VM_PAGE_GET_PHYS_PAGE(mem);
+ 		vm_memory_class_t class = vm_page_get_memory_class(mem, pnum);
++#if XNU_UM
++		if ((opts & (VMP_RELEASE_STARTUP | VMP_RELEASE_HIBERNATE)) == 0 && !mem->vmp_realtime &&
++		    class == VM_MEMORY_CLASS_REGULAR) {
++			uint32_t released = 0;
++			bool absorbed = vm_um_kchunk_absorb_locked(mem, pnum, &released);
++
++			result.vmpr_regular += released;
++			if (absorbed) {
++				continue;
++			}
++		}
++#endif /* XNU_UM */
+ 
+ 		if (mem->vmp_realtime) {
+ 			mem->vmp_realtime = false;
+@@ -5558,6 +5573,572 @@
+ }
+ #endif /* XNU_UM */
+ 
++#if XNU_UM
++/*
++ * xnu-um P-M10: identity chunks for wired kernel memory (include/um/PROPOSALS.md P-M10).
++ *
++ * The host maps a kernel VA page as a slice of the guest RAM memfd at offset pa, and merges neighbouring slices
++ * into one host VMA only when their offsets follow the VAs. So wired kernel VA is cut into aligned chunks of
++ * um_kchunk KiB (power of two, 16 KiB .. 2 MiB; 0 = off). The first page populated in VA chunk C takes an aligned,
++ * entirely free physical chunk P off the free queue; from then on the page for VA v in C is always
++ * P + (v - C), so all of C's pages merge into one host VMA per populated run.
++ *  - kernel_memory_populate_object_and_unlock() (vm_kern.c) swaps each page it is about to map for its identity
++ *    page (vm_um_kchunk_page) and releases the one it was given.
++ *  - vm_page_free_queue_enter_list() gives a freed page of an owned chunk back to its chunk (held), unless free
++ *    memory is below vm_page_free_target (the slot is then "lost": a later population there gets any page).
++ *  - when a chunk has no page in use any more, its held pages go back to the free queue and C is free.
++ *  - no blocking anywhere; whatever does not fit (no free aligned run, low memory) falls back to the page given.
++ * All state is under the free page lock. Held pages are in the state of a grabbed page (stolen like
++ * vm_page_find_contiguous does), not on any queue, and not counted in vm_page_free_count: sysctl
++ * machdep.um.kchunk_held reports them.
++ */
++static TUNABLE(uint32_t, vm_um_kchunk_kb, "um_kchunk", 64);
++struct vm_um_kchunk {
++	vm_offset_t kva;        /* VA chunk number (va >> vm_um_kc_vshift) + 1 of the owner; 0 = free */
++	uint16_t    nused;      /* identity pages in use */
++	uint16_t    nheld;      /* pages held by the chunk */
++};
++static struct vm_um_kchunk *vm_um_kc;
++static uint64_t *vm_um_kc_held, *vm_um_kc_used;        /* vm_um_kc_np x vm_um_kc_words bitmaps */
++static uint32_t *vm_um_kc_hash;                         /* VA chunk -> physical chunk index + 1 */
++static uint32_t vm_um_kc_hmask, vm_um_kc_np, vm_um_kc_cp, vm_um_kc_cshift, vm_um_kc_words, vm_um_kc_cursor;
++static uint32_t vm_um_kc_vshift;
++static ppnum_t  vm_um_kc_base;                          /* first pnum of physical chunk 0 (aligned) */
++static bool     vm_um_kc_ready;
++/*
++ * Spare chunks: whole physical chunks a thread (vm_um_kchunk_thread) keeps ready with cpm_allocate(), which can
++ * relocate in-use pages to make an aligned run. They serve new VA chunks when the free queue has no free aligned
++ * run (fragmented, under memory pressure: the compressor). The same thread hands held pages back when free memory
++ * is below vm_page_free_target (the slots become "lost").
++ */
++#define VM_UM_KC_SPARE   ((vm_offset_t)-1)
++#define VM_UM_KC_SPARE_MAX 256
++#define VM_UM_KC_SPARE_RUN 8                            /* chunks per spare allocation, when cpm finds them */
++static TUNABLE(uint32_t, vm_um_kchunk_spare_target, "um_kchunk_spare", 32);
++static uint32_t vm_um_kc_spare[VM_UM_KC_SPARE_MAX], vm_um_kc_nspare, vm_um_kc_trim_cursor;
++uint64_t vm_um_kc_st_spare_used, vm_um_kc_st_spare_made, vm_um_kc_st_spare_fail, vm_um_kc_st_trimmed;
++uint64_t vm_um_kc_st_near, vm_um_kc_st_reclaimed;      /* chunks placed after a VA neighbour's; lost slots retaken */
++/* statistics: live chunks, created, no free run, low memory, identity pages, fallbacks, held, released, lost */
++uint64_t vm_um_kc_st_live, vm_um_kc_st_created, vm_um_kc_st_norun, vm_um_kc_st_lowmem, vm_um_kc_st_identity,
++    vm_um_kc_st_fallback, vm_um_kc_st_held, vm_um_kc_st_released, vm_um_kc_st_lost;
++
++vm_page_t vm_um_kchunk_page(vm_offset_t va, kma_flags_t flags);
++bool vm_um_kchunk_absorb_locked(vm_page_t mem, ppnum_t pnum, uint32_t *released);
++
++static inline vm_page_t
++vm_um_kc_pnum_page(ppnum_t pn)
++{
++	uint32_t idx = pn - VM_PAGE_GET_PHYS_PAGE(vm_page_get(0));
++	vm_page_t m;
++
++	if (idx >= vm_pages_count) {
++		return VM_PAGE_NULL;
++	}
++	m = vm_page_get(idx);
++	return VM_PAGE_GET_PHYS_PAGE(m) == pn ? m : VM_PAGE_NULL;
++}
++
++static uint32_t *
++vm_um_kc_hslot(vm_offset_t key, bool *found)
++{
++	uint32_t h = (uint32_t)((key * 0x9e3779b97f4a7c15ull) >> 32) & vm_um_kc_hmask;
++
++	for (;; h = (h + 1) & vm_um_kc_hmask) {
++		uint32_t e = vm_um_kc_hash[h];
++		if (e == 0) {
++			*found = false;
++			return &vm_um_kc_hash[h];
++		}
++		if (vm_um_kc[e - 1].kva == key) {
++			*found = true;
++			return &vm_um_kc_hash[h];
++		}
++	}
++}
++
++static void
++vm_um_kc_hdelete(vm_offset_t key)
++{
++	bool found;
++	uint32_t *slot = vm_um_kc_hslot(key, &found);
++	uint32_t i = (uint32_t)(slot - vm_um_kc_hash), j = i;
++
++	if (!found) {
++		return;
++	}
++	vm_um_kc_hash[i] = 0;
++	/* backward-shift deletion (linear probing) */
++	for (;;) {
++		j = (j + 1) & vm_um_kc_hmask;
++		uint32_t e = vm_um_kc_hash[j];
++		if (e == 0) {
++			return;
++		}
++		uint32_t k = (uint32_t)((vm_um_kc[e - 1].kva * 0x9e3779b97f4a7c15ull) >> 32) & vm_um_kc_hmask;
++		if ((j > i && (k <= i || k > j)) || (j < i && (k <= i && k > j))) {
++			vm_um_kc_hash[i] = e;
++			vm_um_kc_hash[j] = 0;
++			i = j;
++		}
++	}
++}
++
++#define VM_UM_KC_BIT(bm, pc, s)   ((bm)[(size_t)(pc) * vm_um_kc_words + ((s) >> 6)] & (1ull << ((s) & 63)))
++#define VM_UM_KC_SET(bm, pc, s)   ((bm)[(size_t)(pc) * vm_um_kc_words + ((s) >> 6)] |= (1ull << ((s) & 63)))
++#define VM_UM_KC_CLR(bm, pc, s)   ((bm)[(size_t)(pc) * vm_um_kc_words + ((s) >> 6)] &= ~(1ull << ((s) & 63)))
++
++/*
++ * True if pn is an identity page in use by its chunk. vm_page_is_relocatable() refuses those: cpm_allocate (the
++ * spare thread, and any other contiguous allocation) would otherwise move pageable identity pages (kexts filled by
++ * vm_fault) to arbitrary pages and split their host mapping again. Unlocked read of one bit: a stale answer only
++ * costs one relocation more or less.
++ */
++static bool
++vm_um_kchunk_in_use(ppnum_t pn)
++{
++	uint32_t pc;
++
++	if (!vm_um_kc_ready || pn < vm_um_kc_base) {
++		return false;
++	}
++	pc = (pn - vm_um_kc_base) >> vm_um_kc_cshift;
++	return pc < vm_um_kc_np && vm_um_kc[pc].kva != 0 &&
++	       VM_UM_KC_BIT(vm_um_kc_used, pc, (pn - vm_um_kc_base) & (vm_um_kc_cp - 1));
++}
++
++/* page pn is a free regular page (free page lock held) */
++static bool
++vm_um_kc_page_free_locked(ppnum_t pn)
++{
++	vm_page_t m = vm_um_kc_pnum_page(pn);
++
++	return m != VM_PAGE_NULL && m->vmp_q_state == VM_PAGE_ON_FREE_Q && !m->vmp_lopage &&
++	       vm_page_get_memory_class(m, pn) == VM_MEMORY_CLASS_REGULAR;
++}
++
++/* physical chunk pc is unowned and all its pages are free regular pages (free page lock held) */
++static bool
++vm_um_kc_chunk_free_locked(uint32_t pc)
++{
++	if (pc >= vm_um_kc_np || vm_um_kc[pc].kva != 0) {
++		return false;
++	}
++	for (uint32_t s = 0; s < vm_um_kc_cp; s++) {
++		if (!vm_um_kc_page_free_locked(vm_um_kc_base + (pc << vm_um_kc_cshift) + s)) {
++			return false;
++		}
++	}
++	return true;
++}
++
++/*
++ * An unowned physical chunk whose pages are all free regular pages, or UINT32_MAX (free page lock held). It is
++ * for a VA chunk with no populated neighbour, so it prefers a chunk in the middle of 5 free ones: the VA neighbours
++ * that come next can then take the pa-adjacent chunks (vm_um_kc_near_locked), and their host mappings merge.
++ */
++static uint32_t
++vm_um_kc_find_run_locked(void)
++{
++	uint32_t first = UINT32_MAX;
++
++	for (uint32_t n = 0; n < vm_um_kc_np && n < 1024; n++) {
++		uint32_t pc = vm_um_kc_cursor;
++
++		vm_um_kc_cursor = (pc + 1 == vm_um_kc_np) ? 0 : pc + 1;
++		if (!vm_um_kc_chunk_free_locked(pc)) {
++			continue;
++		}
++		if (first == UINT32_MAX) {
++			first = pc;
++		}
++		if (pc >= 2 && pc + 2 < vm_um_kc_np && vm_um_kc_chunk_free_locked(pc - 1) &&
++		    vm_um_kc_chunk_free_locked(pc + 1) && vm_um_kc_chunk_free_locked(pc - 2) &&
++		    vm_um_kc_chunk_free_locked(pc + 2)) {
++			return pc;
++		}
++		if (n >= 256) {
++			break;          /* bounded under the free page lock */
++		}
++	}
++	return first;
++}
++
++/*
++ * For VA chunk key: the physical chunk right after the one of the VA chunk below, or right before the one of the
++ * VA chunk above, if it is free, so that neighbouring chunks are pa-contiguous too and their host mappings merge
++ * (the compressor fills its VA upwards, zones fill each run downwards). UINT32_MAX if neither (free page lock held).
++ */
++static uint32_t
++vm_um_kc_near_locked(vm_offset_t key)
++{
++	uint32_t *n;
++	bool f;
++
++	if (key > 1 && (n = vm_um_kc_hslot(key - 1, &f), f) && vm_um_kc_chunk_free_locked(*n)) {
++		return *n;
++	}
++	if ((n = vm_um_kc_hslot(key + 1, &f), f) && *n >= 2 && vm_um_kc_chunk_free_locked(*n - 2)) {
++		return *n - 2;
++	}
++	return UINT32_MAX;
++}
++
++/*
++ * Index of the spare to use for VA chunk key: the one pa-next to the chunk of the VA chunk below (or pa-before the
++ * chunk of the one above), else the lowest, so a spare run is used in pa order (free page lock held, nspare > 0).
++ */
++static uint32_t
++vm_um_kc_spare_pick_locked(vm_offset_t key)
++{
++	uint32_t want_lo = UINT32_MAX, want_hi = UINT32_MAX, best = 0, *n;
++	bool f;
++
++	if (key > 1 && (n = vm_um_kc_hslot(key - 1, &f), f)) {
++		want_lo = *n;                   /* (pc + 1) of the chunk below */
++	}
++	if ((n = vm_um_kc_hslot(key + 1, &f), f) && *n >= 2) {
++		want_hi = *n - 2;               /* (pc - 1) of the chunk above */
++	}
++	for (uint32_t i = 0; i < vm_um_kc_nspare; i++) {
++		if (vm_um_kc_spare[i] == want_lo || vm_um_kc_spare[i] == want_hi) {
++			return i;
++		}
++		if (vm_um_kc_spare[i] < vm_um_kc_spare[best]) {
++			best = i;
++		}
++	}
++	return best;
++}
++
++vm_page_t
++vm_um_kchunk_page(vm_offset_t va, kma_flags_t flags)
++{
++	vm_offset_t key;
++	uint32_t pc, s, *slot;
++	vm_page_t m = VM_PAGE_NULL;
++	bool found;
++
++	if (!vm_um_kc_ready || (flags & (KMA_LOMEM | KMA_NOENCRYPT))) {
++		return VM_PAGE_NULL;
++	}
++	key = (va >> vm_um_kc_vshift) + 1;
++	s = (uint32_t)(va >> PAGE_SHIFT) & (vm_um_kc_cp - 1);
++
++	vm_free_page_lock_spin();
++	slot = vm_um_kc_hslot(key, &found);
++	if (found) {
++		pc = *slot - 1;
++	} else {
++		bool low = vm_page_free_count < vm_page_free_reserved + 2 * vm_um_kc_cp ||
++		    (!(flags & KMA_COMPRESSOR) && vm_page_free_count < vm_page_free_target);
++
++		pc = UINT32_MAX;
++		if (!low) {
++			pc = vm_um_kc_near_locked(key);
++			if (pc != UINT32_MAX) {
++				vm_um_kc_st_near++;
++			} else {
++				pc = vm_um_kc_find_run_locked();
++			}
++		}
++		if (pc == UINT32_MAX && vm_um_kc_nspare > 0) {
++			/* no free aligned run (or little free memory): a spare chunk, already off the free queue */
++			uint32_t i = vm_um_kc_spare_pick_locked(key);
++			pc = vm_um_kc_spare[i];
++			vm_um_kc_spare[i] = vm_um_kc_spare[--vm_um_kc_nspare];
++			vm_um_kc[pc].kva = key;
++			*slot = pc + 1;
++			vm_um_kc_st_spare_used++;
++			vm_um_kc_st_live++;
++			if (vm_um_kc_nspare < vm_um_kchunk_spare_target / 2) {
++				thread_wakeup((event_t)&vm_um_kc_nspare);
++			}
++			goto take;
++		}
++		if (pc == UINT32_MAX) {
++			if (low) {
++				vm_um_kc_st_lowmem++;
++			} else {
++				vm_um_kc_st_norun++;
++			}
++			thread_wakeup((event_t)&vm_um_kc_nspare);
++			goto out;
++		}
++		for (uint32_t i = 0; i < vm_um_kc_cp; i++) {
++			vm_page_t c = vm_um_kc_pnum_page(vm_um_kc_base + (pc << vm_um_kc_cshift) + i);
++			vm_page_free_queue_steal(VM_PAGE_GRAB_OPTIONS_NONE, c);
++			VM_UM_KC_SET(vm_um_kc_held, pc, i);
++		}
++		vm_um_kc[pc].kva = key;
++		vm_um_kc[pc].nheld = (uint16_t)vm_um_kc_cp;
++		vm_um_kc[pc].nused = 0;
++		*slot = pc + 1;
++		vm_um_kc_st_created++;
++		vm_um_kc_st_live++;
++		vm_um_kc_st_held += vm_um_kc_cp;
++	}
++take:
++	if (VM_UM_KC_BIT(vm_um_kc_held, pc, s)) {
++		VM_UM_KC_CLR(vm_um_kc_held, pc, s);
++		VM_UM_KC_SET(vm_um_kc_used, pc, s);
++		vm_um_kc[pc].nheld--;
++		vm_um_kc[pc].nused++;
++		vm_um_kc_st_held--;
++		vm_um_kc_st_identity++;
++		m = vm_um_kc_pnum_page(vm_um_kc_base + (pc << vm_um_kc_cshift) + s);
++	} else if (!VM_UM_KC_BIT(vm_um_kc_used, pc, s) &&
++	    vm_um_kc_page_free_locked(vm_um_kc_base + (pc << vm_um_kc_cshift) + s)) {
++		/* a lost slot (freed while memory was short) whose page is still free: take it back (the caller releases
++		 * the page it grabbed, so this costs no free page) */
++		m = vm_um_kc_pnum_page(vm_um_kc_base + (pc << vm_um_kc_cshift) + s);
++		vm_page_free_queue_steal(VM_PAGE_GRAB_OPTIONS_NONE, m);
++		VM_UM_KC_SET(vm_um_kc_used, pc, s);
++		vm_um_kc[pc].nused++;
++		vm_um_kc_st_identity++;
++		vm_um_kc_st_reclaimed++;
++	}
++out:
++	if (m == VM_PAGE_NULL) {
++		vm_um_kc_st_fallback++;
++	}
++	vm_free_page_unlock();
++	if (m != VM_PAGE_NULL && !(flags & KMA_COMPRESSOR)) {
++		/* the page it replaces was zeroed (KMA_ZERO, zone_expand); the compressor overwrites its pages */
++		pmap_zero_page(VM_PAGE_GET_PHYS_PAGE(m));
++	}
++	return m;
++}
++
++/*
++ * Called by vm_page_free_queue_enter_list() for every page it frees, free page lock held. True: the page now
++ * belongs to its chunk (do not enqueue it). A chunk that has no page in use any more releases its held pages
++ * onto the free queue here (*released counts them).
++ */
++bool
++vm_um_kchunk_absorb_locked(vm_page_t mem, ppnum_t pnum, uint32_t *released)
++{
++	uint32_t pc, s;
++	struct vm_um_kchunk *k;
++	bool absorb;
++
++	if (!vm_um_kc_ready || pnum < vm_um_kc_base) {
++		return false;
++	}
++	pc = (pnum - vm_um_kc_base) >> vm_um_kc_cshift;
++	if (pc >= vm_um_kc_np || (k = &vm_um_kc[pc])->kva == 0) {
++		return false;
++	}
++	s = (pnum - vm_um_kc_base) & (vm_um_kc_cp - 1);
++	if (VM_UM_KC_BIT(vm_um_kc_used, pc, s)) {
++		VM_UM_KC_CLR(vm_um_kc_used, pc, s);
++		k->nused--;
++	}
++	absorb = vm_page_free_count >= vm_page_free_target && mem->vmp_q_state == VM_PAGE_NOT_ON_Q &&
++	    !VM_UM_KC_BIT(vm_um_kc_held, pc, s);
++	if (absorb) {
++		VM_UM_KC_SET(vm_um_kc_held, pc, s);
++		k->nheld++;
++		vm_um_kc_st_held++;
++	} else {
++		vm_um_kc_st_lost++;
++	}
++	if (k->nused == 0) {
++		/* nothing in use: the chunk goes, its held pages go to the free queue */
++		for (uint32_t i = 0; i < vm_um_kc_cp; i++) {
++			if (!VM_UM_KC_BIT(vm_um_kc_held, pc, i)) {
++				continue;
++			}
++			VM_UM_KC_CLR(vm_um_kc_held, pc, i);
++			if (absorb && i == s) {
++				absorb = false;         /* the caller enqueues this one */
++				continue;
++			}
++			ppnum_t pn = vm_um_kc_base + (pc << vm_um_kc_cshift) + i;
++			vm_page_t c = vm_um_kc_pnum_page(pn);
++			vm_page_free_queue_enter(VM_MEMORY_CLASS_REGULAR, c, pn);
++			(*released)++;
++		}
++		vm_um_kc_st_held -= k->nheld;
++		k->nheld = 0;
++		vm_um_kc_hdelete(k->kva);
++		k->kva = 0;
++		vm_um_kc_st_live--;
++		vm_um_kc_st_released++;
++	}
++	return absorb;
++}
++
++static void
++vm_um_kchunk_init(void)
++{
++	uint32_t kb = vm_um_kchunk_kb, cp, np, hsize;
++	ppnum_t first, last;
++	vm_offset_t addr;
++	vm_size_t size;
++
++	if (kb == 0 || (kb & (kb - 1)) != 0 || kb < (PAGE_SIZE >> 10) * 4 || kb > 2048 || vm_pages_count == 0) {
++		printf("xnu-um kchunk: off (um_kchunk=%u)\n", kb);
++		return;
++	}
++	cp = kb / (PAGE_SIZE >> 10);
++	first = VM_PAGE_GET_PHYS_PAGE(vm_page_get(0)) & ~(cp - 1);
++	last = VM_PAGE_GET_PHYS_PAGE(vm_page_get(vm_pages_count - 1)) + 1;
++#if XNU_VM_HAS_DELAYED_PAGES
++	last += vm_delayed_count;
++#endif
++	np = (uint32_t)((last - first + cp - 1) / cp);
++	for (hsize = 1; hsize < 2 * np; hsize <<= 1) {
++	}
++	vm_um_kc_words = (cp + 63) / 64;
++	size = round_page(np * sizeof(struct vm_um_kchunk) + 2ull * np * vm_um_kc_words * sizeof(uint64_t) +
++	    hsize * sizeof(uint32_t));
++	if (kmem_alloc(kernel_map, &addr, size, KMA_ZERO | KMA_PERMANENT | KMA_KOBJECT | KMA_DATA,
++	    VM_KERN_MEMORY_OSFMK) != KERN_SUCCESS) {
++		printf("xnu-um kchunk: off (no memory for %lu bytes of tables)\n", (unsigned long)size);
++		return;
++	}
++	vm_um_kc = (struct vm_um_kchunk *)addr;
++	vm_um_kc_held = (uint64_t *)(vm_um_kc + np);
++	vm_um_kc_used = vm_um_kc_held + (size_t)np * vm_um_kc_words;
++	vm_um_kc_hash = (uint32_t *)(vm_um_kc_used + (size_t)np * vm_um_kc_words);
++	vm_um_kc_hmask = hsize - 1;
++	vm_um_kc_np = np;
++	vm_um_kc_cp = cp;
++	vm_um_kc_cshift = (uint32_t)__builtin_ctz(cp);
++	vm_um_kc_vshift = PAGE_SHIFT + vm_um_kc_cshift;
++	vm_um_kc_base = first;
++	os_atomic_thread_fence(seq_cst);
++	vm_um_kc_ready = true;
++	printf("xnu-um kchunk: %u KiB identity chunks for wired kernel memory, %u physical chunks from pnum 0x%x, "
++	    "tables %lu KiB\n", kb, np, first, (unsigned long)(size >> 10));
++}
++STARTUP(ZALLOC, STARTUP_RANK_LAST, vm_um_kchunk_init);
++
++/* free page lock held: hand back up to max held pages of live chunks (they become lost slots) */
++static uint32_t
++vm_um_kc_trim_locked(uint32_t max, vm_page_list_t *out)
++{
++	uint32_t n = 0;
++
++	for (uint32_t i = 0; i < vm_um_kc_np && n < max; i++) {
++		uint32_t pc = vm_um_kc_trim_cursor;
++		struct vm_um_kchunk *k = &vm_um_kc[pc];
++
++		vm_um_kc_trim_cursor = (pc + 1 == vm_um_kc_np) ? 0 : pc + 1;
++		if (k->kva == 0 || k->kva == VM_UM_KC_SPARE || k->nheld == 0) {
++			continue;
++		}
++		for (uint32_t s = 0; s < vm_um_kc_cp && n < max; s++) {
++			if (VM_UM_KC_BIT(vm_um_kc_held, pc, s)) {
++				VM_UM_KC_CLR(vm_um_kc_held, pc, s);
++				k->nheld--;
++				vm_um_kc_st_held--;
++				vm_page_list_push(out, vm_um_kc_pnum_page(vm_um_kc_base + (pc << vm_um_kc_cshift) + s));
++				n++;
++			}
++		}
++	}
++	return n;
++}
++
++static void
++vm_um_kchunk_thread(void *arg __unused, wait_result_t wr __unused)
++{
++	for (;;) {
++		vm_page_list_t trim = { };
++		vm_page_t list = VM_PAGE_NULL;
++		bool want = false;
++
++		vm_free_page_lock_spin();
++		if (vm_page_free_count < vm_page_free_target && vm_um_kc_st_held > 0) {
++			vm_um_kc_st_trimmed += vm_um_kc_trim_locked(256, &trim);
++		}
++		want = vm_um_kc_nspare < MIN(vm_um_kchunk_spare_target, VM_UM_KC_SPARE_MAX);
++		vm_free_page_unlock();
++
++		while (trim.vmpl_head != VM_PAGE_NULL) {
++			vm_page_t m = _vm_page_list_pop(&trim.vmpl_head);
++			vm_page_release(m, VMP_RELEASE_NONE);
++		}
++
++		/* a run of VM_UM_KC_SPARE_RUN pa-contiguous chunks if possible (consecutive VA chunks then merge), else one */
++		uint32_t nc = VM_UM_KC_SPARE_RUN;
++		bool got = false;
++		if (want && vm_page_free_count > vm_page_free_reserved + 4 * vm_um_kc_cp * VM_UM_KC_SPARE_RUN) {
++			got = cpm_allocate(ptoa(vm_um_kc_cp * nc), &list, 0, vm_um_kc_cp - 1, FALSE, 0) == KERN_SUCCESS;
++		}
++		if (!got && want && vm_page_free_count > vm_page_free_reserved + 4 * vm_um_kc_cp) {
++			nc = 1;
++			got = cpm_allocate(ptoa(vm_um_kc_cp), &list, 0, vm_um_kc_cp - 1, FALSE, 0) == KERN_SUCCESS;
++		}
++		if (got) {
++			ppnum_t pn0 = VM_PAGE_GET_PHYS_PAGE(list);
++			uint32_t pc = (pn0 - vm_um_kc_base) >> vm_um_kc_cshift;
++			bool ok = ((pn0 - vm_um_kc_base) & (vm_um_kc_cp - 1)) == 0 && pn0 >= vm_um_kc_base &&
++			    pc + nc <= vm_um_kc_np;
++
++			/* cpm pages are gobbled (counted as wired): spare pages are neither wired nor free */
++			vm_page_lockspin_queues();
++			for (vm_page_t m = list; m != VM_PAGE_NULL; m = NEXT_PAGE(m)) {
++				m->vmp_gobbled = FALSE;
++				m->vmp_busy = TRUE;     /* the state of a page on (or just off) the free queue */
++			}
++			vm_page_gobble_count -= vm_um_kc_cp * nc;
++			vm_page_wire_count -= vm_um_kc_cp * nc;
++			vm_page_unlock_queues();
++
++			vm_free_page_lock_spin();
++			ok = ok && vm_um_kc_nspare + nc <= VM_UM_KC_SPARE_MAX;
++			for (uint32_t c = 0; ok && c < nc; c++) {
++				ok = vm_um_kc[pc + c].kva == 0;
++			}
++			for (uint32_t c = 0; ok && c < nc; c++) {
++				for (uint32_t i = 0; i < vm_um_kc_cp; i++) {
++					VM_UM_KC_SET(vm_um_kc_held, pc + c, i);
++				}
++				vm_um_kc[pc + c].kva = VM_UM_KC_SPARE;
++				vm_um_kc[pc + c].nheld = (uint16_t)vm_um_kc_cp;
++				vm_um_kc[pc + c].nused = 0;
++				vm_um_kc_spare[vm_um_kc_nspare++] = pc + c;
++				vm_um_kc_st_held += vm_um_kc_cp;
++				vm_um_kc_st_spare_made++;
++			}
++			vm_free_page_unlock();
++			if (ok) {
++				for (vm_page_t m = list; m != VM_PAGE_NULL;) {
++					vm_page_t n = NEXT_PAGE(m);
++					NEXT_PAGE(m) = VM_PAGE_NULL;
++					m = n;
++				}
++				continue;               /* more, if still short */
++			}
++			vm_page_free_list(list, FALSE);
++		} else if (want) {
++			vm_um_kc_st_spare_fail++;
++		}
++		/* sleep until a chunk user wants more, or 100 ms (trim, retry after a failure) */
++		assert_wait_timeout((event_t)&vm_um_kc_nspare, THREAD_UNINT, 100, NSEC_PER_MSEC);
++		thread_block(THREAD_CONTINUE_NULL);
++	}
++}
++
++static void
++vm_um_kchunk_thread_init(void)
++{
++	thread_t thread;
++
++	if (!vm_um_kc_ready || vm_um_kchunk_spare_target == 0) {
++		return;
++	}
++	if (kernel_thread_start_priority(vm_um_kchunk_thread, NULL, BASEPRI_VM, &thread) != KERN_SUCCESS) {
++		panic("xnu-um kchunk: thread create failed");
++	}
++	thread_set_thread_name(thread, "VM_um_kchunk");
++	thread_deallocate(thread);
++}
++STARTUP(EARLY_BOOT, STARTUP_RANK_MIDDLE, vm_um_kchunk_thread_init);
++#endif /* XNU_UM */
++
+ #if HAS_MTE
+ /*!
+  * @function _vm_page_wait_wakeup_fill_thread()
+@@ -7501,6 +8082,11 @@
+ boolean_t
+ vm_page_is_relocatable(vm_page_t m, vm_relocate_reason_t reloc_reason)
+ {
++#if XNU_UM
++	if (vm_um_kchunk_in_use(VM_PAGE_GET_PHYS_PAGE(m))) {
++		return FALSE;
++	}
++#endif /* XNU_UM */
+ 
+ 	if (VM_PAGE_WIRED(m) || m->vmp_gobbled || m->vmp_laundry || m->vmp_wanted ||
+ 	    m->vmp_cleaning || m->vmp_overwriting || m->vmp_free_when_done) {
+--- a/osfmk/vm/vm_kern.c	2026-12-22 19:28:34.970508304 +0000
++++ b/osfmk/vm/vm_kern.c	2026-12-23 04:26:16.782427537 +0000
+@@ -75,6 +75,7 @@
+ #include <vm/vm_page_internal.h>
+ #if XNU_UM
+ extern kern_return_t vm_um_page_alloc_list_at(vm_size_t, kma_flags_t, vm_page_t *, vm_offset_t); /* vm_resident.c */
++extern vm_page_t vm_um_kchunk_page(vm_offset_t va, kma_flags_t flags);                        /* vm_resident.c */
+ #endif /* XNU_UM */
+ #include <vm/vm_compressor_xnu.h>
+ #include <vm/vm_pageout_xnu.h>
+@@ -1598,6 +1599,9 @@
+ 	int              pe_flags;
+ 	bool             gobbled_list = page_list && page_list->vmp_gobbled;
+ 	struct vmpi_acct delayed_acct = { };
++#if XNU_UM
++	vm_page_t        um_spares = VM_PAGE_NULL;       /* pages replaced by identity pages (P-M10) */
++#endif /* XNU_UM */
+ 
+ 	assert(((flags & KMA_KOBJECT) != 0) == (is_kernel_object(object) != 0));
+ 	assert3u((bool)(flags & KMA_COMPRESSOR), ==, object == compressor_object);
+@@ -1642,6 +1646,18 @@
+ 		mem = page_list;
+ 		page_list = mem->vmp_snext;
+ 		mem->vmp_snext = NULL;
++#if XNU_UM
++		if (!gobbled_list) {
++			/* P-M10: map the identity page of va's chunk instead, so the host VMA can merge */
++			vm_page_t ident = vm_um_kchunk_page(addr + (vm_offset_t)pg_offset, flags);
++
++			if (ident != VM_PAGE_NULL) {
++				mem->vmp_snext = um_spares;
++				um_spares = mem;
++				mem = ident;
++			}
++		}
++#endif /* XNU_UM */
+ 
+ 		assert(mem->vmp_wire_count == 0);
+ 		assert(mem->vmp_q_state == VM_PAGE_NOT_ON_Q);
+@@ -1698,6 +1714,15 @@
+ 	if ((flags & (KMA_KOBJECT | KMA_COMPRESSOR)) == 0) {
+ 		vm_object_deallocate(object);
+ 	}
++#if XNU_UM
++	while (um_spares != VM_PAGE_NULL) {
++		vm_page_t spare = um_spares;
++
++		um_spares = spare->vmp_snext;
++		spare->vmp_snext = VM_PAGE_NULL;
++		vm_page_release(spare, VMP_RELEASE_NONE);
++	}
++#endif /* XNU_UM */
+ 
+ 	/*
+ 	 * Update the accounting:

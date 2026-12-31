@@ -1,0 +1,63 @@
+xnu-um P-PERF10: VM_PAGE_INFO_UM_RESIDENT, a vm_map_page_range_info_internal flavor that is VM_PAGE_INFO_BASIC minus the
+DIRTY / REF dispositions, so a residency query (machine/um fault-around) costs no pmap_is_modified /
+pmap_is_referenced per page (8.5% of busy vCPU time on a warm osascript launch, perf agent). XNU_UM only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_map_xnu.h	2026-12-23 09:03:13.844993090 +0000
++++ b/osfmk/vm/vm_map_xnu.h	2026-12-23 09:03:13.874993475 +0000
+@@ -1279,6 +1279,13 @@
+ 	vm_page_info_flavor_t   flavor,
+ 	vm_page_info_t          info,
+ 	mach_msg_type_number_t  *count);
++#if XNU_UM
++/*
++ * xnu-um P-PERF10: VM_PAGE_INFO_BASIC without the DIRTY / REF dispositions (no pmap_is_modified /
++ * pmap_is_referenced per page: they take the pmap lock). For residency queries such as machine/um fault-around.
++ */
++#define VM_PAGE_INFO_UM_RESIDENT        0x7e50
++#endif /* XNU_UM */
+ 
+ #ifdef MACH_KERNEL_PRIVATE
+ 
+--- a/osfmk/vm/vm_map.c	2026-12-23 09:03:13.834992964 +0000
++++ b/osfmk/vm/vm_map.c	2026-12-23 09:03:13.884993603 +0000
+@@ -18508,9 +18508,18 @@
+ 	vm_map_t                map = original_map;
+ 	vm_size_t               stride;
+ 	VM_MAP_LOCK_CTX_DECLARE(ctx);
++#if XNU_UM
++	bool                    um_no_refmod = false;
++#endif /* XNU_UM */
+ 
+ 	vmlp_api_start(VM_MAP_PAGE_RANGE_INFO_INTERNAL);
+ 
++#if XNU_UM
++	if (flavor == VM_PAGE_INFO_UM_RESIDENT) {
++		um_no_refmod = true;    /* P-PERF10: same as BASIC, minus DIRTY / REF */
++		flavor = VM_PAGE_INFO_BASIC;
++	}
++#endif /* XNU_UM */
+ 	switch (flavor) {
+ 	case VM_PAGE_INFO_BASIC:
+ 		if (*count != VM_PAGE_INFO_BASIC_COUNT) {
+@@ -18767,6 +18776,12 @@
+ 			} else if (vm_page_is_fictitious(m)) {
+ 				disposition |= VM_PAGE_QUERY_PAGE_FICTITIOUS;
+ 			} else {
++#if XNU_UM
++				if (um_no_refmod) {
++					/* P-PERF10: the caller only needs residency and the code-signing state */
++				} else
++#endif /* XNU_UM */
++				{
+ 				if (m->vmp_dirty || pmap_is_modified(VM_PAGE_GET_PHYS_PAGE(m))) {
+ 					disposition |= VM_PAGE_QUERY_PAGE_DIRTY;
+ 				}
+@@ -18774,6 +18789,7 @@
+ 				if (m->vmp_reference || pmap_is_referenced(VM_PAGE_GET_PHYS_PAGE(m))) {
+ 					disposition |= VM_PAGE_QUERY_PAGE_REF;
+ 				}
++				}
+ 
+ 				if (m->vmp_q_state == VM_PAGE_ON_SPECULATIVE_Q) {
+ 					disposition |= VM_PAGE_QUERY_PAGE_SPECULATIVE;

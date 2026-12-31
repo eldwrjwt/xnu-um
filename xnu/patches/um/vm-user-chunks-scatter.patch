@@ -1,0 +1,72 @@
+xnu-um P-S9 step 3 follow-up: scatter fill for user anonymous windows without a free chunk (XNU_UM).
+
+vm_um_uchunk_fill() (vm-user-chunks.patch) gave up when vm_um_uchunk_take() found no free aligned chunk, and the
+single page the fault then took made the whole 64 KiB window ineligible for later faults: one missed chunk cost the
+window 16 single-page faults, each two host round trips. Now the window is filled page by page instead: each page is
+the free pa-next page of the previous one when there is one (vm_um_grab_near; the first follows the window below), so
+runs still merge into host VMAs where free memory allows, else any free page (vm_page_grab_options). Only while free
+memory is above 2 x vm_page_free_target plus the window, and only for a window that continues a populated neighbour
+(seq, vm-user-chunks-zero-fallback.patch). Host-verified: without that condition the guest's free pages fell from 107k
+to 14k and the RAM memfd grew by 380 MB within 60 s of a KC boot. A failed grab releases the pages taken so far. Boot-arg
+um_uchunk_scatter=0 turns it off. Counter: scatter in sysctl machdep.um.uchunk.
+Machine agent, under the coordinator grant for XNU_UM VM patches.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_fault.c	2026-12-23 06:20:01.819712495 +0000
++++ b/osfmk/vm/vm_fault.c	2026-12-23 06:20:01.829712624 +0000
+@@ -4905,6 +4905,46 @@
+ 	return n;
+ }
+ 
++/*
++ * vm-user-chunks-scatter.patch: no free aligned chunk (vm_um_uchunk_take() failed). Fill the window anyway, page by
++ * page: each page is the free pa-next page of the one before it when there is one (vm_um_grab_near; the first one
++ * follows the window below), else any free page. Without this one missed chunk cost the window 16 single-page
++ * faults (the first page made the window ineligible), two host round trips each. Only while free memory is well above
++ * vm_page_free_target, as for chunks, and only for a window that continues a populated neighbour (seq in
++ * vm_um_uchunk_fill(); host-verified: without that condition the guest's free pages fell from 107k to 14k and the
++ * RAM memfd grew by 380 MB within 60 s of boot). Boot-arg um_uchunk_scatter=0 turns it off. true = run[0..n) are
++ * grabbed pages.
++ */
++static TUNABLE(bool, vm_um_uchunk_scatter_on, "um_uchunk_scatter", true);
++
++static bool
++vm_um_uchunk_scatter(vm_object_t object, vm_page_t *run, unsigned n, ppnum_t prefer)
++{
++	vm_grab_options_t go = vm_page_grab_options_for_object(object);
++	ppnum_t want = prefer;
++
++	if (!vm_um_uchunk_scatter_on || vm_page_free_count < 2 * vm_page_free_target + n) {
++		return false;
++	}
++	for (unsigned i = 0; i < n; i++) {
++		vm_page_t p = want != 0 ? vm_um_grab_near(want) : VM_PAGE_NULL;
++
++		if (p == VM_PAGE_NULL) {
++			p = vm_page_grab_options(go);
++		}
++		if (p == VM_PAGE_NULL) {
++			while (i > 0) {
++				vm_page_release(run[--i], VMP_RELEASE_NONE);
++			}
++			return false;
++		}
++		run[i] = p;
++		want = VM_PAGE_GET_PHYS_PAGE(p) + 1;
++	}
++	os_atomic_inc(&vm_um_uc_fault_st[7], relaxed);
++	return true;
++}
++
+ /* top object locked exclusive; returns the (busy, not inserted, zeroed) page for offset, or VM_PAGE_NULL */
+ static vm_page_t
+ vm_um_uchunk_fill(pmap_t pmap, vm_map_offset_t vaddr, vm_object_t object, vm_object_offset_t offset, vm_prot_t prot,
+@@ -4952,7 +4992,7 @@
+ 	 * is resident (vm-user-chunks-zero-fallback.patch), as sparse touches would pin them for nothing.
+ 	 */
+ 	bool seq = prefer != 0 || pmap_find_phys(pmap, ws + wsize) != 0;
+-	if (vm_um_uchunk_take(run, prefer, seq) != n) {
++	if (vm_um_uchunk_take(run, prefer, seq) != n && !(seq && vm_um_uchunk_scatter(object, run, n, prefer))) {
+ 		return VM_PAGE_NULL;
+ 	}
+ 	os_atomic_inc(&vm_um_uc_fault_st[1], relaxed);

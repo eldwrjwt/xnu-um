@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- hostfs.fs bundle for the xnu-um host-directory filesystem (UMHostFS). Minimal: mount(8) only needs
+     Contents/Resources/mount_hostfs; FSPersonalities names the file system for tools that enumerate bundles.
+     SPDX-License-Identifier: BSD-2-Clause-Patent -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>org.xnu-um.filesystems.hostfs</string>
+	<key>CFBundleName</key>
+	<string>hostfs</string>
+	<key>CFBundlePackageType</key>
+	<string>fs  </string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>FSPersonalities</key>
+	<dict>
+		<key>hostfs</key>
+		<dict>
+			<key>FSName</key>
+			<string>hostfs</string>
+			<key>FSMountExecutable</key>
+			<string>mount_hostfs</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

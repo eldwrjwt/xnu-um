@@ -1,0 +1,21 @@
+# Apple's source, unpacked and patched by xnu/build/prepare-src.sh
+/xnu/src/
+# build output
+/build/
+/xnu/out/
+/host/build/
+/host/skas/build/
+/tests/*/build/
+__pycache__/
+*.o
+# built test programs
+/xnu/machine/um/tests/test_*
+!/xnu/machine/um/tests/test_*.c
+/xnu/machine/um/tests/mt/b/
+/tests/userland/root/bin/
+/tests/userland/root/sbin/
+/tests/userland/root/usr/lib/
+# never in a repository
+osk.txt
+*.core
+*.pre[0-9]*

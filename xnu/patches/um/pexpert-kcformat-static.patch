@@ -1,0 +1,23 @@
+xnu-um: report the single-image primary KC as KCFormatStatic on x86_64 (XNU_UM).
+
+The xnu-um image is one statically linked MH_DYLIB, not an MH_FILESET BootKC. Stock x86_64 then reports
+KCFormatDynamic, which kalloc_type_view_parse() rejects (BOOTLOG B9). Its __kalloc_type/__kalloc_var
+sections are coalesced like a static kernelcache, so report KCFormatStatic (kalloc.c Static path).
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
+--- a/pexpert/gen/kcformat.c	2026-12-21 18:42:05.933862528 +0000
++++ b/pexpert/gen/kcformat.c	2026-12-21 18:42:05.963862914 +0000
+@@ -202,6 +202,13 @@
+ 			} else {
+ 				*type = KCFormatKCGEN;
+ 			}
++#elif XNU_UM
++			/*
++			 * xnu-um: the primary KC is the single statically linked MH_DYLIB image (no fileset, no
++			 * prelinked kexts), whose __kalloc_type/__kalloc_var sections are already coalesced: that is
++			 * the static kernelcache layout, not a dynamic (kextd-loaded) one.
++			 */
++			*type = KCFormatStatic;
+ #else
+ 			*type = KCFormatDynamic;
+ #endif

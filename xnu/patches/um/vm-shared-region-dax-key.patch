@@ -1,0 +1,51 @@
+P-PERF5 (b) strict (runtime test 3 on k123e: nokey 14/14): a UMHostFS shared cache file mapped through
+DAX (P-S4) has a DAX pager, not a vnode pager, at the bottom of the slide pager's backing chain, so the
+lookup found no vnode. Pass the referenced bottom pager to um_slide_share_lookup, which takes its vnode
+(um_dax_pager_vnode_get, outside the object lock). After um/vm-shared-region-hit-cs.patch. machine, 25 Dec.
+
+--- a/osfmk/vm/vm_shared_region_pager.c	2026-12-25 16:06:49.575442923 +0000
++++ b/osfmk/vm/vm_shared_region_pager.c	2026-12-25 16:06:49.585443052 +0000
+@@ -1479,8 +1479,8 @@
+ #if XNU_UM
+ 	{
+ 		extern uint64_t um_slide_alloc(uint64_t size);
+-		extern uint64_t um_slide_share_lookup(void *vnode, uint64_t file_off, uint64_t size, uint32_t slide,
+-		    bool exec);
++		extern uint64_t um_slide_share_lookup(void *vnode, void *dax_mo, uint64_t file_off, uint64_t size,
++		    uint32_t slide, bool exec);
+ 		pager->srp_um_size = round_page_64(slide_info->si_end - slide_info->si_start);
+ 		pager->srp_um_pa = 0;
+ 		pager->srp_um_shared = false;
+@@ -1489,9 +1489,12 @@
+ 		if (slide_info->si_start == backing_offset && !um_slide_share_on()) {
+ 			pager->srp_um_pa = um_slide_alloc(pager->srp_um_size);
+ 		} else if (slide_info->si_start == backing_offset) {
+-			/* P-PERF5 (b): the cache file's vnode at the bottom of the backing chain (its dyld uuid keys the run) */
++			/* P-PERF5 (b): the cache file at the bottom of the backing chain (its dyld uuid keys the run): a vnode
++			   pager's vnode, or (UMHostFS file mapped through DAX, P-S4) the pager itself, referenced across the
++			   lookup, which takes its vnode outside the object lock */
+ 			vm_object_t o = backing_object, next;
+ 			void *vp = NULL;
++			memory_object_t bmo = MEMORY_OBJECT_NULL;
+ 			vm_object_lock_shared(o);
+ 			while ((next = o->shadow) != VM_OBJECT_NULL) {
+ 				vm_object_lock_shared(next);
+@@ -1500,10 +1503,16 @@
+ 			}
+ 			if (o->pager != MEMORY_OBJECT_NULL && memory_object_is_vnode_pager(o->pager)) {
+ 				vp = vnode_pager_lookup_vnode(o->pager);
++			} else if (o->pager != MEMORY_OBJECT_NULL) {
++				bmo = o->pager;
++				memory_object_reference(bmo);
+ 			}
+ 			vm_object_unlock(o);
+-			pager->srp_um_pa = um_slide_share_lookup(vp, backing_offset, pager->srp_um_size, slide_info->si_slide,
+-			    slide_info->si_um_exec);
++			pager->srp_um_pa = um_slide_share_lookup(vp, bmo, backing_offset, pager->srp_um_size,
++			    slide_info->si_slide, slide_info->si_um_exec);
++			if (bmo != MEMORY_OBJECT_NULL) {
++				memory_object_deallocate(bmo);
++			}
+ 			pager->srp_um_shared = pager->srp_um_pa != 0;
+ 			if (!pager->srp_um_shared) {
+ 				pager->srp_um_pa = um_slide_alloc(pager->srp_um_size);

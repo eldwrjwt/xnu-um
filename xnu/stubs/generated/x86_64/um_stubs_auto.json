@@ -1,0 +1,93 @@
+{
+ "count": 11,
+ "symbols": {
+  "___llvm_profile_get_size_for_buffer_internal": {
+   "kind": "func",
+   "size": 0,
+   "from_excluded": null,
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/libkern/DEVELOPMENT/OSKext.cpo"
+   ]
+  },
+  "___llvm_profile_write_buffer_internal": {
+   "kind": "func",
+   "size": 0,
+   "from_excluded": null,
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/libkern/DEVELOPMENT/OSKext.cpo"
+   ]
+  },
+  "_acpi_sleep_cpu": {
+   "kind": "func",
+   "size": 0,
+   "from_excluded": "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/osfmk/DEVELOPMENT/start.o",
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/link/um/machine-x86_64-um_w_acpi.c.o"
+   ]
+  },
+  "_acpi_wake_prot": {
+   "kind": "data",
+   "size": 3754,
+   "from_excluded": "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/osfmk/DEVELOPMENT/start.o",
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/link/um/machine-x86_64-um_w_acpi.c.o"
+   ]
+  },
+  "_acpi_wake_prot_entry": {
+   "kind": "func",
+   "size": 0,
+   "from_excluded": "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/osfmk/DEVELOPMENT/start.o",
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/iokit/DEVELOPMENT/IOHibernateRestoreKernel.o"
+   ]
+  },
+  "_hibernate_machine_entrypoint": {
+   "kind": "data",
+   "size": 102,
+   "from_excluded": "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/osfmk/DEVELOPMENT/start.o",
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/iokit/DEVELOPMENT/IOHibernateIO.cpo"
+   ]
+  },
+  "_pmap_claim_reserved_ppl_page": {
+   "kind": "func",
+   "size": 0,
+   "from_excluded": "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/osfmk/DEVELOPMENT/pmap.o",
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/corecrypto/obj/2656dae3c465-cc_memory.o"
+   ]
+  },
+  "_pmap_free_reserved_ppl_page": {
+   "kind": "func",
+   "size": 0,
+   "from_excluded": "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/osfmk/DEVELOPMENT/pmap.o",
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/corecrypto/obj/2656dae3c465-cc_memory.o"
+   ]
+  },
+  "_real_mode_bootstrap_base": {
+   "kind": "data",
+   "size": 64,
+   "from_excluded": "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/osfmk/DEVELOPMENT/start.o",
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/link/um/machine-x86_64-um_w_acpi.c.o"
+   ]
+  },
+  "_real_mode_bootstrap_end": {
+   "kind": "data",
+   "size": 4096,
+   "from_excluded": "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/osfmk/DEVELOPMENT/start.o",
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/link/um/machine-x86_64-um_w_acpi.c.o"
+   ]
+  },
+  "_slave_pstart": {
+   "kind": "data",
+   "size": 16,
+   "from_excluded": "/k/xnu-um/xnu/out/x86_64/obj/DEVELOPMENT_X86_64/osfmk/DEVELOPMENT/start.o",
+   "referenced_by": [
+    "/k/xnu-um/xnu/out/x86_64/link/um/machine-x86_64-um_w_acpi.c.o"
+   ]
+  }
+ }
+}

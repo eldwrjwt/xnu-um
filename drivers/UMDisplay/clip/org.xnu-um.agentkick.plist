@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent. xnu-um: starts the GUI agents umresize and umclipd right after login
+     (drivers/UMDisplay/clip/agentkick.sh). Install as
+     private/var/db/ManagedConfigurationFiles/BackgroundTaskServices/LaunchDaemons/org.xnu-um.agentkick.plist
+     (root:wheel 0644; launchd bootstraps that directory with the system domain), script /Library/xnu-um/agentkick.sh
+     (root:wheel 0755). Runs once per boot and exits. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.xnu-um.agentkick</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>/Library/xnu-um/agentkick.sh</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>/private/tmp/xnu-um-agentkick.log</string>
+	<key>StandardErrorPath</key>
+	<string>/private/tmp/xnu-um-agentkick.log</string>
+</dict>
+</plist>

@@ -1,0 +1,252 @@
+{
+ "origin": "$WORK/macos26/stage/root/System/Library/KernelCollections/BootKernelExtensions.kc (sha256 c80161fa3065883753fc285339281361a8469cbb6fb27653c88e2a22eb4807a4); interface kexts: XNU-built System.kext",
+ "kexts": [
+  {
+   "id": "com.apple.kec.corecrypto",
+   "group": "code",
+   "provided_by": "drivers/UMCoreCrypto (corecrypto-2023 11fba65)",
+   "bundle_path": "/System/Library/Extensions/corecrypto.kext",
+   "flags": [
+    "kernel-external-component"
+   ],
+   "apple_version": "26.0",
+   "compat": "1.0",
+   "interim": false,
+   "version": "26.0"
+  },
+  {
+   "id": "com.apple.kec.pthread",
+   "group": "code",
+   "provided_by": "drivers/UMPthread (libpthread-539.100.4)",
+   "bundle_path": "/System/Library/Extensions/pthread.kext",
+   "flags": [
+    "kernel-external-component"
+   ],
+   "apple_version": "1",
+   "compat": "1.0",
+   "interim": false,
+   "version": "1"
+  },
+  {
+   "id": "com.apple.iokit.IOStorageFamily",
+   "group": "code",
+   "provided_by": "drivers/UMStorageFamily (IOStorageFamily-337.100.1)",
+   "bundle_path": "/System/Library/Extensions/IOStorageFamily.kext",
+   "flags": [],
+   "apple_version": "2.1",
+   "compat": "1.0",
+   "interim": false,
+   "version": "2.1"
+  },
+  {
+   "id": "com.apple.kernel",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "25.5.0",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.driver.AppleNMI",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/AppleNMI.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": null,
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/AppleNMI.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.iokit.ApplePlatformFamily",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/ApplePlatformFamily.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "1.0",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/ApplePlatformFamily.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.kpi.bsd",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/BSDKernel.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "8.0.0b1",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/BSDKernel.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.kpi.iokit",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/IOKit.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "7.0",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/IOKit.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.iokit.IONVRAMFamily",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/IONVRAMFamily.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "1.1",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/IONVRAMFamily.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.iokit.IOSystemManagementFamily",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/IOSystemManagement.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "1.0.0b1",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/IOSystemManagement.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.kpi.kasan",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/Kasan.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "8.0.0b1",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/Kasan.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.kpi.kcov",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/Kcov.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "8.0.0b1",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/Kcov.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.kpi.libkern",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/Libkern.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "8.0.0d0",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/Libkern.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.kpi.dsep",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/MACFramework.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "8.0.0b1",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/MACFramework.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.kpi.mach",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/Mach.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "8.0.0d0",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/Mach.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.kpi.private",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/Private.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "8.0.0b1",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/Private.kext/Info.plist",
+   "version": null
+  },
+  {
+   "id": "com.apple.kpi.unsupported",
+   "group": "interface",
+   "provided_by": "XNU",
+   "bundle_path": "/System/Library/Extensions/System.kext/PlugIns/Unsupported.kext",
+   "flags": [
+    "interface",
+    "kernel-resource"
+   ],
+   "apple_version": "osrelease",
+   "compat": "8.0.0b1",
+   "interim": false,
+   "source": "xnu/out/x86_64/obj/DEVELOPMENT_X86_64/config/System.kext/PlugIns/Unsupported.kext/Info.plist",
+   "version": null
+  }
+ ]
+}

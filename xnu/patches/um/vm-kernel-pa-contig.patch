@@ -1,0 +1,256 @@
+xnu-um: kernel VA pages get the pa after their VA neighbour's where it is free, so the host's per-page kernel mappings merge (XNU_UM).
+
+The host maps each kernel VA page with its own mmap of the guest RAM memfd at offset pa (kmem_map_phys); Linux merges
+neighbouring mappings only if the file offsets follow the VAs. Zone expansion and vm_page_alloc_list pushed pages
+LIFO (first page grabbed = highest VA) and took whatever the free queue gave, so the k42 kernel process held about
+29k VMAs 60 s into a KC boot and hit vm.max_map_count (65530: kmem_map_phys ENOMEM, panic) when the VM compressor
+filled its segments under memory pressure.
+Under XNU_UM:
+ - zone_expand and vm_page_alloc_list keep their page lists in grab order (first page at the lowest VA);
+ - they grab through vm_um_grab_kernel(), which takes the page after the previous one of the same allocation off
+   the free queue if it is free (as vm_page_find_contiguous steals), else falls back to vm_page_grab_options();
+ - the chain starts from vm_um_kva_hint(): after the page mapped just below the VA (kernel_memory_populate: the
+   compressor), or right before the page mapped just above (zone_expand fills a fresh VA run top down), else
+   after the last kernel grab. kernel_memory_populate uses vm_um_page_alloc_list_at() to pass its VA.
+Boot-arg um_kcontig=0 = stock page choice (the lists stay in grab order). Counters: sysctl machdep.um.kcontig_*.
+Machine agent, round 11 (coordinator item b: per-page kernel VA mappings).
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -5473,6 +5473,91 @@
+ 	}
+ }
+ 
++#if XNU_UM
++/*
++ * xnu-um: the host maps every kernel VA page with its own mmap of the guest RAM memfd at offset pa, and Linux
++ * merges neighbouring mappings only when the offsets follow the VAs. So kernel pages mapped at consecutive VAs
++ * should have consecutive pa, or the kernel process runs into vm.max_map_count (65530) with one VMA per page
++ * (k42: about 19k single-page VMAs on a quiet boot, ENOMEM at 63k when the compressor fills under pressure).
++ *
++ * vm_um_grab_kernel() grabs a page for kernel VA population, preferring physical page *next if it is free
++ * (stolen off the free queue like vm_page_find_contiguous does), and sets *next to the page after the one it
++ * returns. Callers keep a chain per allocation and keep their page lists in grab order, so one allocation gets
++ * ascending pa even when other threads grab pages in between. The chain starts from vm_um_kva_hint(va, n): the pa
++ * after the page mapped just below va (kernel_memory_populate: the compressor fills its segments a page at a time),
++ * or n pages before the page mapped just above the range (zone chunks), else after the last kernel grab. A hint only: any miss falls back to vm_page_grab_options().
++ * Boot-arg um_kcontig=0 = stock page choice (lists stay in grab order).
++ */
++static TUNABLE(bool, vm_um_kcontig, "um_kcontig", true);
++static ppnum_t vm_um_kcontig_last;      /* page after the last kernel grab (hint for allocations with no VA yet) */
++uint64_t vm_um_kcontig_hits, vm_um_kcontig_misses, vm_um_kcontig_vahints;   /* statistics, not exact */
++
++vm_page_t vm_um_grab_kernel(vm_grab_options_t options, ppnum_t *next);
++ppnum_t vm_um_kva_hint(vm_offset_t va, vm_size_t npages);
++
++ppnum_t
++vm_um_kva_hint(vm_offset_t va, vm_size_t npages)
++{
++	ppnum_t pn = 0;
++
++	if (vm_um_kcontig && startup_phase >= STARTUP_SUB_KMEM && va >= PAGE_SIZE) {
++		/* the page below: continue after it */
++		pn = pmap_find_phys(kernel_pmap, va - PAGE_SIZE);
++		if (pn != 0) {
++			pn++;
++		} else if ((pn = pmap_find_phys(kernel_pmap, va + ptoa(npages))) > npages) {
++			/* the page above (zone_expand fills a fresh VA run's chunks top down): end just before it */
++			pn -= (ppnum_t)npages;
++		} else {
++			pn = 0;
++		}
++	}
++	if (pn != 0) {
++		vm_um_kcontig_vahints++;
++		return pn;
++	}
++	return os_atomic_load(&vm_um_kcontig_last, relaxed);
++}
++
++vm_page_t
++vm_um_grab_kernel(vm_grab_options_t options, ppnum_t *next)
++{
++	vm_page_t m = VM_PAGE_NULL;
++	ppnum_t   pn = *next;
++
++	if (vm_um_kcontig && pn != 0 && startup_phase >= STARTUP_SUB_KMEM) {
++		/*
++		 * x86 has no linear pnum -> vm_page lookup, but vm_pages[] is in ascending pnum order (vm_page_create
++		 * asserts it) and um RAM is one region: guess the index, and use it only if its pnum matches.
++		 */
++		vm_free_page_lock_spin();
++		uint32_t idx = vm_pages_count ? pn - VM_PAGE_GET_PHYS_PAGE(vm_page_get(0)) : UINT32_MAX;
++		if (idx < vm_pages_count && vm_page_free_count > vm_page_free_reserved) {
++			m = vm_page_get(idx);
++			if (VM_PAGE_GET_PHYS_PAGE(m) == pn &&
++			    m->vmp_q_state == VM_PAGE_ON_FREE_Q && !m->vmp_lopage &&
++			    vm_page_get_memory_class(m, pn) == VM_MEMORY_CLASS_REGULAR) {
++				vm_page_free_queue_steal(options, m);
++				vm_um_kcontig_hits++;
++			} else {
++				m = VM_PAGE_NULL;
++			}
++		}
++		vm_free_page_unlock();
++	}
++	if (m == VM_PAGE_NULL) {
++		m = vm_page_grab_options(options);
++		if (m == VM_PAGE_NULL) {
++			return m;
++		}
++		vm_um_kcontig_misses++;
++	}
++	*next = VM_PAGE_GET_PHYS_PAGE(m) + 1;
++	os_atomic_store(&vm_um_kcontig_last, *next, relaxed);
++	return m;
++}
++#endif /* XNU_UM */
++
+ #if HAS_MTE
+ /*!
+  * @function _vm_page_wait_wakeup_fill_thread()
+@@ -8700,10 +8785,28 @@
+ 	    (size_t)page_count, flags, kr);
+ }
+ 
++#if XNU_UM
++/* vm_page_alloc_list() for pages that will be mapped at va (0: not known yet); see vm_um_grab_kernel() */
++kern_return_t vm_um_page_alloc_list_at(vm_size_t page_count, kma_flags_t flags, vm_page_t *list, vm_offset_t va);
++
++kern_return_t
++vm_page_alloc_list(vm_size_t page_count, kma_flags_t flags, vm_page_t *list)
++{
++	return vm_um_page_alloc_list_at(page_count, flags, list, 0);
++}
++
++kern_return_t
++vm_um_page_alloc_list_at(vm_size_t page_count, kma_flags_t flags, vm_page_t *list, vm_offset_t va)
++#else
+ kern_return_t
+ vm_page_alloc_list(vm_size_t page_count, kma_flags_t flags, vm_page_t *list)
++#endif /* XNU_UM */
+ {
+ 	vm_page_t       page_list = VM_PAGE_NULL;
++#if XNU_UM
++	vm_page_t      *page_tail = &page_list;
++	ppnum_t         um_next = va ? vm_um_kva_hint(va, page_count) : vm_um_kva_hint(0, 0);
++#endif /* XNU_UM */
+ 	vm_page_t       mem;
+ 	kern_return_t   kr = KERN_SUCCESS;
+ 	int             page_grab_count = 0;
+@@ -8730,7 +8833,11 @@
+ 			if (flags & KMA_LOMEM) {
+ 				mem = vm_page_grablo(options);
+ 			} else {
++#if XNU_UM
++				mem = vm_um_grab_kernel(options, &um_next);
++#else
+ 				mem = vm_page_grab_options(options);
++#endif /* XNU_UM */
+ 			}
+ 
+ 			if (mem != VM_PAGE_NULL) {
+@@ -8760,8 +8867,15 @@
+ 		}
+ 
+ 		page_grab_count++;
++#if XNU_UM
++		/* grab order (see vm_um_grab_kernel): the first page maps at the lowest VA */
++		mem->vmp_snext = VM_PAGE_NULL;
++		*page_tail = mem;
++		page_tail = &mem->vmp_snext;
++#else
+ 		mem->vmp_snext = page_list;
+ 		page_list = mem;
++#endif /* XNU_UM */
+ 	}
+ 
+ 	if ((KMA_ZERO | KMA_NOENCRYPT) & flags) {
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -73,6 +73,9 @@
+ #include <vm/vm_map_lock_internal.h>
+ #include <vm/vm_object_internal.h>
+ #include <vm/vm_page_internal.h>
++#if XNU_UM
++extern kern_return_t vm_um_page_alloc_list_at(vm_size_t, kma_flags_t, vm_page_t *, vm_offset_t); /* vm_resident.c */
++#endif /* XNU_UM */
+ #include <vm/vm_compressor_xnu.h>
+ #include <vm/vm_pageout_xnu.h>
+ #include <vm/vm_init_xnu.h>
+@@ -1751,7 +1754,12 @@
+ 	assert(mte_kern_enabled() || (flags & KMA_TAG) == 0);
+ #endif /* HAS_MTE */
+ 
++#if XNU_UM
++	/* xnu-um: pa after the page below addr, so the host mapping can merge (vm_resident.c vm_um_grab_kernel) */
++	kr = vm_um_page_alloc_list_at(page_count, flags, &page_list, addr);
++#else
+ 	kr = vm_page_alloc_list(page_count, flags, &page_list);
++#endif /* XNU_UM */
+ 	if (kr == KERN_SUCCESS) {
+ 		vm_object_lock(object);
+ 		kernel_memory_populate_object_and_unlock(object, addr,
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -857,6 +857,10 @@
+ 	return page.packed_address == 0;
+ }
+ 
++#if XNU_UM
++extern vm_page_t vm_um_grab_kernel(vm_grab_options_t options, ppnum_t *next);   /* vm_resident.c */
++extern ppnum_t vm_um_kva_hint(vm_offset_t va, vm_size_t npages);
++#endif /* XNU_UM */
+ #if XNU_UM && defined(__x86_64__)
+ /*
+  * xnu-um: kernel VAs are low user VAs (< 2^41, osfmk/mach/i386/vm_param.h XNU_UM window), so page pvas
+@@ -4890,6 +4894,10 @@
+ 		struct zone_page_metadata *meta = NULL;
+ 		uint32_t new_va = 0, cur_pages = 0, min_pages = 0, pages = 0;
+ 		vm_page_t page_list = NULL;
++#if XNU_UM
++		vm_page_t *page_tail = &page_list;
++		ppnum_t um_next = 0;    /* set once addr is known (below) */
++#endif /* XNU_UM */
+ 		vm_offset_t addr = 0;
+ 		int waited = 0;
+ 
+@@ -4941,6 +4949,9 @@
+ 		}
+ 
+ 		ZONE_TRACE_VM_KERN_REQUEST_START(ptoa(z->z_chunk_pages - cur_pages));
++#if XNU_UM
++		um_next = vm_um_kva_hint(addr + ptoa(cur_pages), z->z_chunk_pages - cur_pages);
++#endif /* XNU_UM */
+ 
+ 		while (pages < z->z_chunk_pages - cur_pages) {
+ 			vm_grab_options_t grab_options = VM_PAGE_GRAB_NOPAGEWAIT;
+@@ -4951,6 +4962,19 @@
+ 				grab_options |= VM_PAGE_GRAB_MTE;
+ 			}
+ #endif /* ZSECURITY_CONFIG(ZONE_TAGGING) && HAS_MTE */
++#if XNU_UM
++			m = vm_um_grab_kernel(grab_options, &um_next);
++
++			if (m) {
++				/* grab order: ascending pa at ascending VA (vm_resident.c vm_um_grab_kernel) */
++				pages++;
++				m->vmp_snext = VM_PAGE_NULL;
++				*page_tail = m;
++				page_tail = &m->vmp_snext;
++				pmap_zero_page(VM_PAGE_GET_PHYS_PAGE(m));
++				continue;
++			}
++#else
+ 			m = vm_page_grab_options(grab_options);
+ 
+ 			if (m) {
+@@ -4960,6 +4984,7 @@
+ 				pmap_zero_page(VM_PAGE_GET_PHYS_PAGE(m));
+ 				continue;
+ 			}
++#endif /* XNU_UM */
+ 
+ 			if (pages >= min_pages &&
+ 			    !zone_expand_wait_for_pages(waited)) {

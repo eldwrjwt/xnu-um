@@ -1,0 +1,67 @@
+{
+  "x86_64": {
+    "groups": {
+      "osfmk/x86_64/start\\.s|osfmk/x86_64/boot_pt\\.c|osfmk/i386/i386_init\\.c|osfmk/i386/i386_vm_init\\.c|osfmk/i386/AT386/model_dep\\.c|osfmk/x86_64/lowmem_vectors\\.c": "01 boot, early init, physical memory map",
+      "osfmk/x86_64/pmap.*|osfmk/i386/pmap.*|osfmk/i386/phys\\.c|osfmk/i386/io_map\\.c": "02 pmap / physical memory",
+      "osfmk/x86_64/copyio\\.c|osfmk/x86_64/loose_ends\\.c|osfmk/x86_64/bcopy\\.s|osfmk/x86_64/bzero\\.s": "03 copyio, bcopy/bzero, physical copies",
+      "osfmk/x86_64/idt64\\.s|osfmk/x86_64/locore\\.s|osfmk/i386/trap.*|osfmk/i386/bsd_i386.*|osfmk/i386/machdep_call\\.c|bsd/dev/i386/systemcalls\\.c|bsd/dev/i386/unix_signal\\.c": "04 traps, syscalls, signals, user entry/exit",
+      "osfmk/x86_64/cswitch\\.s|osfmk/i386/pcb.*|osfmk/i386/fpu\\.c|osfmk/i386/fp_simd\\.s|osfmk/i386/machine_task\\.c|osfmk/i386/user_ldt\\.c": "05 threads: context switch, PCB, FPU state",
+      "osfmk/i386/cpu\\.c|osfmk/i386/cpu_threads\\.c|osfmk/i386/cpu_topology\\.c|osfmk/i386/cpuid\\.c|osfmk/i386/mp.*|osfmk/i386/gdt\\.c|osfmk/i386/ldt\\.c|osfmk/i386/ktss\\.c|osfmk/i386/lapic.*|osfmk/i386/pmCPU\\.c|osfmk/i386/machine_routines\\.c|osfmk/x86_64/machine_routines_asm\\.s|osfmk/i386/Diagnostics\\.c": "06 CPUs, SMP, interrupts, IPIs, power management",
+      "osfmk/i386/rtclock.*|osfmk/i386/tsc\\.c|osfmk/i386/i386_timer\\.c|osfmk/x86_64/machine_remote_time\\.c": "07 time and timers",
+      "osfmk/i386/locks_i386.*|osfmk/i386/i386_lock\\.s|osfmk/i386/lock_ticket_pv\\.c|osfmk/x86_64/counter\\.c|osfmk/x86_64/static_if\\.c": "08 locks, counters, static_if",
+      "osfmk/i386/commpage/.*": "09 commpage",
+      "pexpert/i386/.*": "10 platform expert (boot args, device tree, console, serial)",
+      "bsd/dev/i386/conf\\.c|bsd/dev/i386/cons\\.c|bsd/dev/i386/km\\.c|bsd/dev/i386/kern_machdep\\.c|bsd/dev/i386/stubs\\.c|bsd/dev/i386/sysctl\\.c": "11 BSD machine-dependent glue",
+      "osfmk/kdp/.*|bsd/dev/i386/(dtrace|fbt|sdt|fasttrap|instr_size|dis_tables).*": "12 debugger, DTrace",
+      "osfmk/i386/(acpi|mtrr|ucode|machine_check|hibernate.*|x86_hypercall|panic_hooks|panic_notify|pal_routines)\\.c|osfmk/x86_64/pal_routines_asm\\.s|osfmk/i386/vmx/.*|osfmk/x86_64/(kpc_x86|cpc_x86_64)\\.c": "13 firmware/ACPI, MCA, microcode, VMX, hibernation, PAL, perf counters",
+      "osfmk/x86_64/(WKdm.*|lz4_.*)": "14 compression kernels (pure)",
+      "iokit/Kernel/.*": "15 IOKit MD"
+    },
+    "files": {
+      "osfmk/x86_64/start\\.s": "replace",
+      "osfmk/x86_64/boot_pt\\.c": "stub",
+      "osfmk/i386/i386_init\\.c": "replace",
+      "osfmk/i386/i386_vm_init\\.c": "replace",
+      "osfmk/x86_64/lowmem_vectors\\.c": "stub",
+      "osfmk/x86_64/pmap.*|osfmk/i386/pmap.*": "replace",
+      "osfmk/i386/phys\\.c": "replace",
+      "osfmk/i386/io_map\\.c": "replace",
+      "osfmk/x86_64/copyio\\.c": "replace",
+      "osfmk/x86_64/idt64\\.s|osfmk/x86_64/locore\\.s": "replace",
+      "osfmk/i386/trap.*": "replace",
+      "osfmk/x86_64/cswitch\\.s": "replace",
+      "osfmk/i386/pcb_native\\.c": "replace",
+      "osfmk/i386/fpu\\.c": "replace",
+      "osfmk/i386/gdt\\.c|osfmk/i386/ldt\\.c|osfmk/i386/ktss\\.c|osfmk/i386/mp_desc\\.c": "replace",
+      "osfmk/i386/user_ldt\\.c": "stub",
+      "osfmk/i386/lapic.*|osfmk/i386/mp_native\\.c": "replace",
+      "osfmk/i386/pmCPU\\.c": "replace",
+      "osfmk/i386/rtclock_native\\.c|osfmk/i386/tsc\\.c": "replace",
+      "osfmk/i386/cpuid\\.c": "keep",
+      "osfmk/i386/commpage/.*": "keep",
+      "osfmk/x86_64/(WKdm.*|lz4_.*|bzero\\.s|bcopy\\.s)": "keep",
+      "osfmk/kdp/.*": "stub",
+      "bsd/dev/i386/(dtrace|fbt|sdt|fasttrap|instr_size|dis_tables).*": "stub",
+      "osfmk/i386/(acpi|mtrr|ucode|machine_check|hibernate.*|x86_hypercall)\\.c|osfmk/i386/vmx/.*|osfmk/x86_64/(kpc_x86|cpc_x86_64)\\.c": "stub",
+      "osfmk/i386/pal_routines\\.c|osfmk/x86_64/pal_routines_asm\\.s": "replace",
+      "pexpert/i386/pe_serial\\.c": "replace",
+      "pexpert/i386/pe_init\\.c|pexpert/i386/pe_identify_machine\\.c": "replace",
+      "pexpert/i386/pe_bootargs\\.c|pexpert/i386/pe_kprintf\\.c|pexpert/i386/pe_interrupt\\.c": "auto",
+      "bsd/dev/i386/unix_signal\\.c|bsd/dev/i386/systemcalls\\.c|bsd/dev/i386/kern_machdep\\.c|bsd/dev/i386/sysctl\\.c|bsd/dev/i386/conf\\.c": "keep",
+      "bsd/dev/i386/km\\.c|bsd/dev/i386/cons\\.c": "auto",
+      "iokit/Kernel/.*": "keep"
+    },
+    "symbols": {
+      "_ml_set_interrupts_enabled|_ml_get_interrupts_enabled|_ml_set_interrupts_enabled_with_debug|_ml_at_interrupt_context|_ml_cause_interrupt": "replace (soft irq mask: um_cpu_shared.irq_enabled)",
+      "_machine_idle|_machine_signal_idle.*|_cpu_idle.*": "replace (ops->cpu_idle)",
+      "_flush_tlb_raw|_invlpg|_set_cr3_raw|_get_cr3_raw|_get_cr3_base|_set_cr3_composed|_get_cr4|_set_cr4|_get_cr0|_set_cr0|_rdmsr.*|_wrmsr.*|_cr0.*": "replace (no CR/MSR access in EL0/CPL3)",
+      "_copyin.*|_copyout.*|_copyinstr|_copyoutstr|_copyio.*|_copypv|_copy_validate.*": "replace (user memory lives in the stub process: copy via pmap_um/physmap)",
+      "_pmap_.*|_kernel_pmap|_phys_.*": "replace (pmap_um)"
+    }
+  },
+  "arm64": {
+    "groups": {},
+    "files": {},
+    "symbols": {}
+  }
+}

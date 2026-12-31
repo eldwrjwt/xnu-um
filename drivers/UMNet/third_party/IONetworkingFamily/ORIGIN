@@ -1,0 +1,5 @@
+Headers of Apple's IONetworkingFamily, unmodified, APSL (see APPLE_LICENSE and each file's header).
+Origin: Apple's open-source project IONetworkingFamily tag IONetworkingFamily-188,
+commit bb910e2b458939f6b1f53c0fa6907f258b431ea4 (tarball sha256 fc2368de172b6304d72712e868b397b57461101db9d19c818de34fa4150cb3a2).
+MODULE_VERSION 3.4 = the com.apple.iokit.IONetworkingFamily 3.4 in the macOS 26.6.2 BootKernelExtensions.kc that
+UMNet.kext links against at load time. Only the headers are used (Kernel.framework/Headers/IOKit/network in an SDK).

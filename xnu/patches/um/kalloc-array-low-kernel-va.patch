@@ -1,0 +1,31 @@
+xnu-um: kalloc array pointers of VM (kalloc_large) allocations carry an explicit VM bit (XNU_UM).
+
+On x86_64 without ZONE_TAGGING, kalloc arrays encode bits 0..46 address, bit 47 = 1 VM / 0 zone, bits 48..63
+size. __kalloc_array_encode_vm() keeps bit 47 from the address, which is 1 for 0xffffff80... kernel VAs but 0 in
+the um window [0x010000000000, 0x018000000000). Every kalloc array above KHEAP_MAX_SIZE (16 KiB) then decoded as a
+zone array of <page count> bytes: an IPC space growing past 682 names (16 KiB -> 20 KiB table) ran
+ipc_space_rand_freelist(..., 682, 0), whose top = size - 1 wrapped, and wrote far past the table
+(fatal kernel SIGSEGV at _ipc_space_rand_freelist+0x94; machine agent, round 11).
+Under XNU_UM the bit is set explicitly; the decoder's sign extension from bit 46 gives the low address back.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
+--- a/osfmk/kern/kalloc.c
++++ b/osfmk/kern/kalloc.c
+@@ -2244,7 +2244,17 @@
+ vm_address_t
+ __kalloc_array_encode_vm(vm_address_t addr, vm_size_t size)
+ {
++#if XNU_UM
++	/*
++	 * xnu-um: kernel VAs are low (< 2^41, the um window), so bit 47 of a VM address is 0 and "keep bit"
++	 * would make the decoder take a kalloc_large array for a zone array (size = page count in bytes).
++	 * Set the VM bit explicitly; __kalloc_array_decode() sign-extends from bit 46, which restores the address.
++	 */
++	addr &= (1ull << KALLOC_ARRAY_TYPE_BIT) - 1;
++	addr |= 1ull << KALLOC_ARRAY_TYPE_BIT;
++#else
+ 	addr &= (2ull << KALLOC_ARRAY_TYPE_BIT) - 1; /* keep bit */
++#endif /* XNU_UM */
+ 	addr |= size << (KALLOC_ARRAY_TYPE_BIT + 1 - PAGE_SHIFT);
+ 
+ 	return addr;

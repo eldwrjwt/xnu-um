@@ -1,0 +1,786 @@
+/*
+ * um_native.c - P-G1 native anonymous memory, guest side (docs/NATIVE-VM.md G1.7/G1.8).
+ *
+ * The host gives a guest-physical window [um_nat_base, +um_nat_size) above the GPU window (own memfd,
+ * physmap-covered) and three ops: nat_alloc (a zero-filled range), nat_free (punch a subrange), nat_mincore
+ * (host residency, one byte per page). Native anonymous objects get their pages from it: one as_map maps a
+ * whole entry, the host allocates on first touch, and XNU never zero-fills, queues or compresses those pages.
+ *
+ * This file is step 1 of G1.8: the window and op detection, the state and the counters. Everything is off
+ * unless the host provides the window (UM_BOOTEXT_HAVE_NATIVE, nat_size != 0, the three ops in the table)
+ * and the boot-arg / boot_ext tunable um_native_anon=1 is set. Until runtime's prom7 the host has none of it.
+ */
+#define VM_UNSAFE_TYPES 1
+#include <mach/mach_types.h>
+#include <kern/kern_types.h>
+#include <kern/kalloc.h>
+#include <kern/locks.h>
+#include <vm/vm_page_internal.h>
+#include <vm/vm_object_internal.h>
+#include <kern/startup.h>
+#include <kern/misc_protos.h>
+#include <os/atomic_private.h>
+#include <mach/vm_param.h>
+#include <mach/vm_statistics.h>
+#include <vm/pmap.h>
+#include <kern/thread.h>
+#include <kern/sched.h>
+#include <kern/sched_prim.h>
+#include <um/hostops.h>
+#include "../um_private.h"
+
+static TUNABLE(uint32_t, um_native_anon, "um_native_anon", 0);
+
+uint64_t um_nat_base, um_nat_size;      /* guest-physical window (boot_ext only) */
+bool um_native_on;                      /* window + ops + um_native_anon=1 */
+/*
+ * vm_map_enter calls um_native_grant while this is set: native on, or the anon census (GPU 12-24, CoreAnimation
+ * surfaces: which tags and sizes of fresh private anonymous entries are there, to pick the G1 grant tags). Boot-arg
+ * um_anon_census=0 turns the census off. machdep.um.anoncensus: "tag/class:entries:KiB" per non-empty cell; classes
+ * <64K, 64K-1M, 1-4M, 4-16M, 16M+.
+ */
+bool um_native_hook;
+static TUNABLE(bool, um_anon_census, "um_anon_census", true);
+#define UM_AC_CLASSES 5u
+static uint64_t um_ac_n[256][UM_AC_CLASSES], um_ac_kb[256][UM_AC_CLASSES];
+static const char *um_native_why = "not started";
+
+static int64_t (*um_nat_alloc_op)(uint64_t size, uint64_t *pa);
+static int64_t (*um_nat_free_op)(uint64_t pa, uint64_t size);
+static int64_t (*um_nat_mincore_op)(uint64_t pa, uint64_t size, uint8_t *vec);
+
+/* counters (machdep.um.native): [0] ranges allocated, [1] bytes allocated, [2] ranges/subranges freed,
+   [3] bytes freed, [4] alloc failures, [5] mincore calls, [6] demotions (shared / named / wired / UPL), [7] debug-check violations,
+   [8] pages copied out by the fault fill, [9] grants, [10] grants refused by a cap, [11] fills of a page the host
+   never had (zero fill), [12] fills short of memory, [13] objects torn down, [14] zero-range punches,
+   [15] grants whose pmap map failed */
+uint64_t um_native_st[16];
+extern uint64_t um_native_tst[3];       /* G1 surface tags (below) */
+uint64_t um_native_live;                /* bytes of live native objects (granted, not yet torn down) */
+uint64_t um_nat_hw;                     /* high-water offset of nat_alloc ranges in the window */
+/* balloon (G1.9 part 1, at the end): [0] held pages, [1] target, [2] native resident pages (last sample),
+   [3] grabbed, [4] given back, [5] passes short of free pages, [6] passes, [7] peak held, [8] host punches,
+   [9] last shortfall pages, [10] sample failures */
+uint64_t um_nb_st[11];
+static void um_nb_start(void);
+bool um_pmap_discarded(ppnum_t pn);     /* <arch>/um_pmap.c: host copy already discarded */
+
+/* called from um_vm_init (early, before kalloc) after the GPU window; returns what physmap_max grows by */
+uint64_t um_native_early_window(uint64_t prev_end);
+uint64_t
+um_native_early_window(uint64_t prev_end)
+{
+	uint64_t b, s;
+
+	if (!UM_BEXT_HAS(nat_size) || !(um_bext->flags & UM_BOOTEXT_HAVE_NATIVE) || um_bext->nat_size == 0) {
+		um_native_why = "no window";
+		return 0;
+	}
+	b = um_bext->nat_base;
+	s = um_bext->nat_size;
+	/*
+	 * runtime 12-24: the window starts at or above the end of every earlier window. The gap is the GPU window's host
+	 * part (device rings, shm: host-backed memfd memory, XNU_UM_GPU_HOST_MB) and is covered by the physmap too.
+	 */
+	if (b < prev_end || ((b | s) & ((2ull << 20) - 1)) != 0 || atop_64(b + s) > (uint64_t)PPNUM_MAX ||
+	    atop_64(s) > UINT32_MAX || b - prev_end > (1ull << 30)) {
+		um_native_why = "window below an earlier window, not 2 MiB aligned, or too large";
+		return 0;
+	}
+	um_nat_base = b;
+	um_nat_size = s;
+	return b + s - prev_end;        /* physmap_max = nat_base + nat_size */
+}
+
+bool um_pa_is_native(uint64_t pa);
+bool
+um_pa_is_native(uint64_t pa)
+{
+	return pa - um_nat_base < um_nat_size;
+}
+
+static void
+um_native_start(void)
+{
+	if (um_nat_size == 0) {
+		printf("xnu-um native: off (%s)\n", um_native_why);
+		um_native_hook = um_anon_census;
+		return;
+	}
+	um_nat_alloc_op = um_hostop_sz(nat_alloc);
+	um_nat_free_op = um_hostop_sz(nat_free);
+	um_nat_mincore_op = um_hostop_sz(nat_mincore);
+	if (um_nat_alloc_op == NULL || um_nat_free_op == NULL || um_nat_mincore_op == NULL) {
+		um_native_why = "host has no nat_alloc/nat_free/nat_mincore";
+	} else if (!um_native_anon) {
+		um_native_why = "um_native_anon=0";
+	} else {
+		um_native_why = "on";
+		um_native_on = true;
+	}
+	printf("xnu-um native: window [%#llx, %#llx) %llu MiB, %s\n", um_nat_base, um_nat_base + um_nat_size,
+	    um_nat_size >> 20, um_native_why);
+	um_native_hook = um_native_on || um_anon_census;
+	if (um_native_on) {
+		um_nb_start();
+	}
+}
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, um_native_start);
+
+/* a new zero-filled native range of size bytes (page multiple); 0 or a negative errno */
+int64_t um_native_alloc(uint64_t size, uint64_t *pa);
+int64_t
+um_native_alloc(uint64_t size, uint64_t *pa)
+{
+	int64_t r;
+
+	if (!um_native_on || size == 0 || (size & PAGE_MASK) != 0) {
+		return -22;   /* EINVAL */
+	}
+	r = um_nat_alloc_op(size, pa);
+	if (r == 0 && (!um_pa_is_native(*pa) || !um_pa_is_native(*pa + size - 1) || (*pa & PAGE_MASK) != 0)) {
+		panic("xnu-um native: host nat_alloc returned [%#llx, +%#llx) outside the window", *pa, size);
+	}
+	if (r == 0) {
+		os_atomic_max(&um_nat_hw, *pa + size - um_nat_base, relaxed);
+		os_atomic_inc(&um_native_st[0], relaxed);
+		os_atomic_add(&um_native_st[1], size, relaxed);
+	} else {
+		os_atomic_inc(&um_native_st[4], relaxed);
+	}
+	return r;
+}
+
+/* give back a page-aligned subrange of earlier um_native_alloc ranges */
+void um_native_free(uint64_t pa, uint64_t size);
+void
+um_native_free(uint64_t pa, uint64_t size)
+{
+	int64_t r;
+
+	if (size == 0) {
+		return;
+	}
+	assert(um_native_on && um_pa_is_native(pa) && um_pa_is_native(pa + size - 1));
+	r = um_nat_free_op(pa, size);
+	if (r != 0) {
+		panic("xnu-um native: host nat_free [%#llx, +%#llx) = %lld", pa, size, r);
+	}
+	os_atomic_inc(&um_native_st[2], relaxed);
+	os_atomic_add(&um_native_st[3], size, relaxed);
+}
+
+/* resident pages of [pa, +size) on the host, or -1; vec (optional) gets one byte per page, bit 0 = resident */
+int64_t um_native_resident(uint64_t pa, uint64_t size, uint8_t *vec);
+int64_t
+um_native_resident(uint64_t pa, uint64_t size, uint8_t *vec)
+{
+	uint8_t buf[256];
+	int64_t n = 0;
+
+	if (!um_native_on) {
+		return -1;
+	}
+	os_atomic_inc(&um_native_st[5], relaxed);
+	for (uint64_t o = 0; o < size;) {
+		uint64_t c = MIN(size - o, (uint64_t)sizeof(buf) << PAGE_SHIFT);
+		uint8_t *v = vec != NULL ? vec + (o >> PAGE_SHIFT) : buf;
+		if (um_nat_mincore_op(pa + o, c, v) != 0) {
+			return -1;
+		}
+		for (uint64_t i = 0; i < (c >> PAGE_SHIFT); i++) {
+			n += v[i] & 1;
+		}
+		o += c;
+	}
+	return n;
+}
+
+/*
+ * G1.8 step 3: the native object registry and the fault fill (decided 12-24: fault hook plus registry; the object
+ * stays internal anonymous memory with no pager). An entry maps a VM object to its native range [pa, pa + size)
+ * at object offset 0. The vm_fault hooks (xnu/patches/um, next step) call um_native_fault_fill() with the object
+ * locked when the object carries the um_native bit; until then nothing registers and every lookup misses.
+ */
+struct um_nobj {
+	struct um_nobj *next;
+	const void     *object;
+	uint64_t        pa, size;
+	pmap_t          pmap;           /* the pmap whose ranges may map [pa, pa + size) (NULL: none any more) */
+};
+#define UM_NREG_BUCKETS 1024u
+static struct um_nobj *um_nreg[UM_NREG_BUCKETS];
+static LCK_GRP_DECLARE(um_native_lck_grp, "um_native");
+static LCK_MTX_DECLARE(um_nreg_lock, &um_native_lck_grp);
+static uint32_t um_nreg_n;
+
+static inline uint32_t
+um_nreg_bucket(const void *object)
+{
+	return (uint32_t)(((uintptr_t)object >> 6) * 0x9E3779B1u) & (UM_NREG_BUCKETS - 1);
+}
+
+bool um_native_register(const void *object, uint64_t pa, uint64_t size, pmap_t pmap);
+bool
+um_native_register(const void *object, uint64_t pa, uint64_t size, pmap_t pmap)
+{
+	struct um_nobj *e = kalloc_type(struct um_nobj, Z_WAITOK | Z_ZERO);
+
+	if (e == NULL) {
+		return false;
+	}
+	e->object = object;
+	e->pa = pa;
+	e->size = size;
+	e->pmap = pmap;
+	lck_mtx_lock(&um_nreg_lock);
+	e->next = um_nreg[um_nreg_bucket(object)];
+	um_nreg[um_nreg_bucket(object)] = e;
+	um_nreg_n++;
+	lck_mtx_unlock(&um_nreg_lock);
+	return true;
+}
+
+/* machdep.um.native (um_sysctl.c); um_nr_st: um_pmap.c native ranges */
+extern uint64_t um_nr_st[4];
+int um_native_report(char *buf, size_t len);
+int
+um_native_report(char *buf, size_t len)
+{
+	return scnprintf(buf, len, "%s window:%#llx+%#llx alloc:%llu/%llu free:%llu/%llu fail:%llu mincore:%llu "
+	           "bad:%llu grant:%llu capped:%llu mapfail:%llu live:%llu objs:%u fill:%llu fillzero:%llu fillshort:%llu "
+	           "term:%llu zero:%llu ranges:%llu clip:%llu psplit:%llu dropped:%llu hw:%#llx balloon:%llu btarget:%llu bres:%llu "
+	           "bgrab:%llu brel:%llu bshort:%llu bgap:%llu bpass:%llu bpeak:%llu bpunch:%llu bfail:%llu demote:%llu "
+	           "tgrant:%llu tgrantkb:%llu tcapped:%llu", um_native_why,
+	           um_nat_base,
+	           um_nat_size, um_native_st[0], um_native_st[1], um_native_st[2], um_native_st[3], um_native_st[4],
+	           um_native_st[5], um_native_st[7], um_native_st[9], um_native_st[10], um_native_st[15], um_native_live,
+	           um_nreg_n, um_native_st[8], um_native_st[11], um_native_st[12], um_native_st[13], um_native_st[14],
+	           um_nr_st[0], um_nr_st[1], um_nr_st[2], um_nr_st[3], um_nat_hw, um_nb_st[0], um_nb_st[1], um_nb_st[2],
+	           um_nb_st[3], um_nb_st[4], um_nb_st[5], um_nb_st[9], um_nb_st[6], um_nb_st[7], um_nb_st[8], um_nb_st[10],
+	           um_native_st[6], um_native_tst[0], um_native_tst[1], um_native_tst[2]);
+}
+
+/* the native range of object, or false */
+bool um_native_lookup(const void *object, uint64_t *pa, uint64_t *size);
+bool
+um_native_lookup(const void *object, uint64_t *pa, uint64_t *size)
+{
+	bool found = false;
+
+	lck_mtx_lock(&um_nreg_lock);
+	for (struct um_nobj *e = um_nreg[um_nreg_bucket(object)]; e != NULL; e = e->next) {
+		if (e->object == object) {
+			*pa = e->pa;
+			*size = e->size;
+			found = true;
+			break;
+		}
+	}
+	lck_mtx_unlock(&um_nreg_lock);
+	return found;
+}
+
+/* forget object; returns its range (the caller frees what is left of it) */
+bool um_native_unregister(const void *object, uint64_t *pa, uint64_t *size);
+bool
+um_native_unregister(const void *object, uint64_t *pa, uint64_t *size)
+{
+	struct um_nobj *e = NULL;
+
+	lck_mtx_lock(&um_nreg_lock);
+	for (struct um_nobj **pp = &um_nreg[um_nreg_bucket(object)]; *pp != NULL; pp = &(*pp)->next) {
+		if ((*pp)->object == object) {
+			e = *pp;
+			*pp = e->next;
+			um_nreg_n--;
+			break;
+		}
+	}
+	lck_mtx_unlock(&um_nreg_lock);
+	if (e == NULL) {
+		return false;
+	}
+	*pa = e->pa;
+	*size = e->size;
+	kfree_type(struct um_nobj, e);
+	return true;
+}
+
+/*
+ * G1.8 step 4 (machine 12-24): native objects. A plain anonymous private entry that passes the grant policy
+ * (G1.9 part 4) gets, at vm_map_enter, a new internal object with the um_native bit, a native range of the same size
+ * and one pmap native range: one as_map maps the whole entry, and the host fills pages on first touch.
+ *
+ * The invariant (G1.8): a page resident in the object is never range-mapped. It holds by construction, so no
+ * demotion hooks are needed:
+ *  - while a page is not resident in the object, its data is the window page at pa + offset (zero if the host never
+ *    had it), and only the grant pmap's ranges can map it;
+ *  - every XNU path that wants the page (a fault after a range piece was dropped or write-protected, a CoW copy for a
+ *    child or a vm_map_copyin, a wire, a UPL) goes through vm_fault_page, whose hook (um_native_fault_fill) first
+ *    clips the page out of the grant pmap's ranges, then copies the window page into a RAM page of the object and
+ *    punches the window page (phys_discard), so the data has exactly one home. The object then behaves as stock
+ *    anonymous memory for that page (pageout, compressor, CoW, per-page revokes);
+ *  - range-based revokes (pmap_remove, pmap_protect) reach the ranges directly (um_pmap.c umnr_*);
+ *  - vm_object_collapse never collapses a native object into its shadow parent (its absent pages are not zero), and
+ *    vm_object_coalesce never extends one (xnu/patches/um/vm-um-native-anon.patch); vm_object_zero punches;
+ *  - vm_object_terminate frees the whole native range (nat_free) after clipping any range left on it.
+ * A fork, memory entry or remap therefore needs no demotion for correctness: the sharer's faults pull the pages it
+ * touches into RAM. The cost of a pulled page is one host mincore, one copy and one punch. G1 surfaces (coordinator)
+ * still demote on share (um_native_demote below, boot-arg um_native_demote=1, the default): the whole range leaves
+ * the grant pmap at vm_object_mark_shared / VM_OBJECT_SET_TRUE_SHARE, so a shared object has no window mapping at all;
+ * um_native_demote=0 only counts the shares (the per-page pull above then does the work).
+ */
+extern kern_return_t um_pmap_native_map(pmap_t pmap, uint64_t va, uint64_t size, uint64_t pa, vm_prot_t prot);
+extern void um_pmap_native_unmap_pa(pmap_t pmap, uint64_t pa, uint64_t size);
+extern uint32_t um_pmap_native_ranges(pmap_t pmap, uint64_t *bytes);
+
+/* grant caps (G1.9 part 4; boot-args so the A/B can sweep them) */
+static TUNABLE(uint32_t, um_native_task_mb, "um_native_task_mb", 64);   /* per pmap, mapped native bytes */
+static TUNABLE(uint32_t, um_native_max_mb, "um_native_max_mb", 0);      /* live native objects; 0: MEM/4 */
+static TUNABLE(uint32_t, um_native_entry_mb, "um_native_entry_mb", 16); /* largest entry made native */
+/* G1 surfaces: extra VM tags granted (boot-args um_native_tag0..3 = tag 1..255; none by default, the anon census
+   picks them), with their own per-task budget on top of um_native_task_mb (mapped native bytes, so live ones) */
+static TUNABLE(uint32_t, um_native_tag0, "um_native_tag0", 0);
+static TUNABLE(uint32_t, um_native_tag1, "um_native_tag1", 0);
+static TUNABLE(uint32_t, um_native_tag2, "um_native_tag2", 0);
+static TUNABLE(uint32_t, um_native_tag3, "um_native_tag3", 0);
+static TUNABLE(uint32_t, um_native_tag_mb, "um_native_tag_mb", 64);
+static TUNABLE(uint32_t, um_native_untagged_kb, "um_native_untagged_kb", 1024);  /* untagged entries below this */
+static TUNABLE(uint32_t, um_native_demote_on, "um_native_demote", 1);
+uint64_t um_native_tst[3];      /* [0] tagged grants, [1] their KiB, [2] tagged grants refused by the tagged budget */
+
+/* 0: not granted; 1: base policy; 2: an extra (surface) tag */
+static int
+um_native_tag_ok(int alias, uint64_t size)
+{
+	switch (alias) {
+	case VM_MEMORY_MALLOC_TINY:
+	case VM_MEMORY_MALLOC_SMALL:
+	case VM_MEMORY_MALLOC_NANO:
+	case VM_MEMORY_STACK:
+		return 1;
+	case 0:
+		return size < ((uint64_t)um_native_untagged_kb << 10);  /* untagged anon below 1 MiB by default */
+	default:
+		if (alias == (int)um_native_tag0 || alias == (int)um_native_tag1 || alias == (int)um_native_tag2 ||
+		    alias == (int)um_native_tag3) {
+			return 2;
+		}
+		return 0;
+	}
+}
+
+/* punch window pages of a live object (they read zero after; the range stays allocated to the object) */
+static void
+um_native_discard(uint64_t pa, uint64_t size)
+{
+	int64_t r = um_ops->phys_discard(pa, size);
+
+	if (r != 0) {
+		panic("xnu-um native: phys_discard [%#llx, +%#llx) = %lld", pa, size, r);
+	}
+}
+
+/*
+ * vm_map_enter (patch; map locked exclusive): a new anonymous entry [va, va + size) of pmap with no object yet.
+ * Returns a native object for it (the caller sets it as the entry's object at offset 0), or VM_OBJECT_NULL: stock.
+ */
+vm_object_t um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot,
+    vm_prot_t maxprot, int alias);
+vm_object_t
+um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot, vm_prot_t maxprot,
+    int alias)
+{
+	const vm_prot_t rw = VM_PROT_READ | VM_PROT_WRITE;
+	uint64_t pa = 0, mapped = 0, gmax, tcap;
+	vm_object_t object;
+	int how = 0;
+
+	if (um_anon_census && pmap != PMAP_NULL && pmap != kernel_pmap && (prot & VM_PROT_ALL) == rw &&
+	    (maxprot & rw) == rw) {
+		uint32_t t = (uint32_t)alias & 0xffu;
+		uint32_t c = size < (64ull << 10) ? 0 : size < (1ull << 20) ? 1 : size < (4ull << 20) ? 2 :
+		    size < (16ull << 20) ? 3 : 4;
+		os_atomic_inc(&um_ac_n[t][c], relaxed);
+		os_atomic_add(&um_ac_kb[t][c], size >> 10, relaxed);
+	}
+	if (!um_native_on || pmap == PMAP_NULL || pmap == kernel_pmap || size == 0 || (size & PAGE_MASK) != 0 ||
+	    (prot & VM_PROT_ALL) != rw || (maxprot & rw) != rw || size > ((uint64_t)um_native_entry_mb << 20) ||
+	    (how = um_native_tag_ok(alias, size)) == 0) {
+		return VM_OBJECT_NULL;
+	}
+	gmax = um_native_max_mb != 0 ? (uint64_t)um_native_max_mb << 20 : max_mem / 4;
+	tcap = (uint64_t)um_native_task_mb << 20;
+	if (how == 2) {
+		tcap += (uint64_t)um_native_tag_mb << 20;       /* surface tags: their own budget on top */
+	}
+	(void)um_pmap_native_ranges(pmap, &mapped);
+	if (os_atomic_load(&um_native_live, relaxed) + size > gmax || mapped + size > tcap) {
+		os_atomic_inc(&um_native_st[10], relaxed);
+		if (how == 2) {
+			os_atomic_inc(&um_native_tst[2], relaxed);
+		}
+		return VM_OBJECT_NULL;
+	}
+	if (um_native_alloc(size, &pa) != 0) {
+		return VM_OBJECT_NULL;
+	}
+	object = vm_object_allocate(size, serial);
+	if (!um_native_register(object, pa, size, pmap)) {
+		um_native_free(pa, size);
+		vm_object_deallocate(object);
+		return VM_OBJECT_NULL;
+	}
+	os_atomic_add(&um_native_live, size, relaxed);
+	vm_object_lock(object);
+	object->um_native = TRUE;
+	vm_object_unlock(object);
+	if (um_pmap_native_map(pmap, va, size, pa, prot) != KERN_SUCCESS) {
+		os_atomic_inc(&um_native_st[15], relaxed);
+		vm_object_deallocate(object);   /* vm_object_terminate -> um_native_terminate frees the range */
+		return VM_OBJECT_NULL;
+	}
+	os_atomic_inc(&um_native_st[9], relaxed);
+	if (how == 2) {
+		os_atomic_inc(&um_native_tst[0], relaxed);
+		os_atomic_add(&um_native_tst[1], size >> 10, relaxed);
+	}
+	return object;
+}
+
+/*
+ * vm_fault_page hook (object locked exclusive, offset page aligned, no page resident at offset): bring the window
+ * page into the object as a RAM page. 1: a page was inserted; 0: nothing to bring (not native at offset, or the host
+ * never had the page: the stock zero fill, or the compressor for a page pulled and paged out earlier, is right);
+ * -1: no free page (the caller returns VM_FAULT_MEMORY_SHORTAGE and the fault retries).
+ */
+int um_native_fault_fill(vm_object_t object, vm_object_offset_t offset);
+int
+um_native_fault_fill(vm_object_t object, vm_object_offset_t offset)
+{
+	uint64_t pa = 0, size = 0;
+	bool found = false;
+	uint8_t res = 0;
+	vm_page_t m;
+
+	if (!um_native_on || vm_page_lookup(object, offset) != VM_PAGE_NULL) {
+		return 0;
+	}
+	lck_mtx_lock(&um_nreg_lock);
+	for (struct um_nobj *e = um_nreg[um_nreg_bucket(object)]; e != NULL; e = e->next) {
+		if (e->object == object) {
+			pa = e->pa;
+			size = e->size;
+			found = true;
+			if (offset < size && e->pmap != PMAP_NULL) {
+				/* first: no user thread of the grant pmap can touch the window page any more */
+				um_pmap_native_unmap_pa(e->pmap, pa + offset, PAGE_SIZE);
+			}
+			break;
+		}
+	}
+	lck_mtx_unlock(&um_nreg_lock);
+	if (!found || offset >= size) {
+		return 0;
+	}
+	if (um_native_resident(pa + offset, PAGE_SIZE, &res) < 0 || (res & 1) == 0) {
+		os_atomic_inc(&um_native_st[11], relaxed);
+		return 0;
+	}
+	m = vm_page_grab_options(VM_PAGE_GRAB_OPTIONS_NONE);
+	if (m == VM_PAGE_NULL) {
+		os_atomic_inc(&um_native_st[12], relaxed);
+		return -1;
+	}
+	memcpy(um_phystokv(ptoa_64(VM_PAGE_GET_PHYS_PAGE(m))), um_phystokv(pa + offset), PAGE_SIZE);
+	vm_page_insert(m, object, offset);
+	m->vmp_dirty = TRUE;
+	vm_page_wakeup_done(object, m);
+	vm_page_lockspin_queues();
+	vm_page_activate(m);
+	vm_page_unlock_queues();
+	um_native_discard(pa + offset, PAGE_SIZE);       /* one home for the data: the RAM page */
+	os_atomic_inc(&um_native_st[8], relaxed);
+	return 1;
+}
+
+/* vm_object_terminate hook (object locked exclusive, last reference): free the native range */
+void um_native_terminate(vm_object_t object);
+void
+um_native_terminate(vm_object_t object)
+{
+	struct um_nobj *e = NULL;
+
+	lck_mtx_lock(&um_nreg_lock);
+	for (struct um_nobj **pp = &um_nreg[um_nreg_bucket(object)]; *pp != NULL; pp = &(*pp)->next) {
+		if ((*pp)->object == object) {
+			e = *pp;
+			*pp = e->next;
+			um_nreg_n--;
+			break;
+		}
+	}
+	if (e != NULL && e->pmap != PMAP_NULL) {
+		um_pmap_native_unmap_pa(e->pmap, e->pa, e->size);       /* normally none left: the entry was removed */
+	}
+	lck_mtx_unlock(&um_nreg_lock);
+	object->um_native = FALSE;
+	if (e == NULL) {
+		return;
+	}
+	um_native_free(e->pa, e->size);
+	os_atomic_sub(&um_native_live, e->size, relaxed);
+	os_atomic_inc(&um_native_st[13], relaxed);
+	kfree_type(struct um_nobj, e);
+}
+
+/* vm_object_zero hook (MADV_ZERO; object locked exclusive): the window pages of [start, end) read zero after */
+void um_native_zero(vm_object_t object, vm_object_offset_t start, vm_object_offset_t end);
+void
+um_native_zero(vm_object_t object, vm_object_offset_t start, vm_object_offset_t end)
+{
+	uint64_t pa, size;
+
+	if (!um_native_lookup(object, &pa, &size) || start >= size) {
+		return;
+	}
+	end = MIN(end, size);
+	start = trunc_page_64(start);
+	end = round_page_64(end);
+	if (start < end) {
+		um_native_discard(pa + start, end - start);
+		os_atomic_inc(&um_native_st[14], relaxed);
+	}
+}
+
+/*
+ * vm_object_mark_shared / VM_OBJECT_SET_TRUE_SHARE hook (patch; object locked exclusive): the object is about to be
+ * reachable some other way than its grant entry (a named entry, a share remap or fork share, wiring, a UPL / IOPL).
+ * Demote it: take the whole range out of the grant pmap, so no pmap maps a window page any more and every access goes
+ * through vm_fault, whose fill copies the window page out (one home for the data). The object stays native for its
+ * absent offsets until they are filled or it is terminated; it is never range-mapped again.
+ */
+void um_native_demote(vm_object_t object);
+void
+um_native_demote(vm_object_t object)
+{
+	bool done = false;
+
+	lck_mtx_lock(&um_nreg_lock);
+	for (struct um_nobj *e = um_nreg[um_nreg_bucket(object)]; e != NULL; e = e->next) {
+		if (e->object == object) {
+			if (e->pmap != PMAP_NULL) {
+				if (um_native_demote_on) {
+					um_pmap_native_unmap_pa(e->pmap, e->pa, e->size);
+					e->pmap = PMAP_NULL;
+				}
+				done = true;            /* um_native_demote=0: counted only, the next share counts again */
+			}
+			break;
+		}
+	}
+	lck_mtx_unlock(&um_nreg_lock);
+	if (done) {
+		os_atomic_inc(&um_native_st[6], relaxed);
+	}
+}
+
+/* pmap_destroy (um_pmap.c) of a pmap that had native ranges: forget it before it is freed */
+void um_native_pmap_gone(pmap_t pmap);
+void
+um_native_pmap_gone(pmap_t pmap)
+{
+	lck_mtx_lock(&um_nreg_lock);
+	for (uint32_t b = 0; b < UM_NREG_BUCKETS; b++) {
+		for (struct um_nobj *e = um_nreg[b]; e != NULL; e = e->next) {
+			if (e->pmap == pmap) {
+				e->pmap = PMAP_NULL;
+			}
+		}
+	}
+	lck_mtx_unlock(&um_nreg_lock);
+}
+
+/*
+ * G1.9 part 1: the zero-sum balloon (docs/NATIVE-VM.md G1.9). A resident native page lives in the host memfd,
+ * outside vm_pages[], so XNU does not see it as used. Each one is paid for by one guest RAM page that XNU cannot
+ * use. The balloon thread does three things on every pass:
+ *   - samples the native resident count with nat_mincore over the window, up to the high-water mark of nat_alloc;
+ *   - sets target = max(0, resident - um_native_slack_mb);
+ *   - grabs free pages up to the target (gobbled: counted as wired, kept on a private list) and punches their host
+ *     copies (phys_discard, skipped for pages free-page reporting already discarded), or gives pages back above
+ *     target + UM_NB_HYST.
+ * Container memory then stays at about MEM plus the fixed overhead, whatever native holds, and XNU applies its
+ * normal pressure (pageout, compressor, memorystatus) to its own pages. The thread grabs only while
+ * vm_page_free_count stays above vm_page_free_min. Below that the pageout daemon is already running (vm_page_grab
+ * woke it), and the pass counts the shortfall instead (bshort, bgap: the reclaimer of G1.9 part 2 works on it).
+ * Boot-args: um_native_balloon=0 turns it off; um_native_slack_mb [8]; um_native_balloon_ms, the idle pass period
+ * [1000] (a pass that hits UM_NB_STEP runs again after 20 ms).
+ */
+static TUNABLE(uint32_t, um_native_balloon, "um_native_balloon", 1);
+static TUNABLE(uint32_t, um_native_slack_mb, "um_native_slack_mb", 8);
+static TUNABLE(uint32_t, um_native_balloon_ms, "um_native_balloon_ms", 1000);
+#define UM_NB_STEP      8192u   /* pages grabbed or given back per pass at most (32 MiB) */
+#define UM_NB_HYST      256u    /* give back only when over the target by more than this (1 MiB) */
+#define UM_NB_BATCH     64u     /* pages per page-queue lock hold */
+
+static uint8_t   um_nb_vec[16384];      /* nat_mincore vector, 64 MiB of window per host call (balloon thread only) */
+static vm_page_t um_nb_list;            /* held pages, linked through vmp_snext (balloon thread only) */
+
+/* native resident pages in [um_nat_base, + high-water), or -1 */
+static int64_t
+um_nb_resident(void)
+{
+	uint64_t hw = os_atomic_load(&um_nat_hw, relaxed);
+	int64_t n = 0;
+
+	for (uint64_t o = 0; o < hw;) {
+		uint64_t c = MIN(hw - o, (uint64_t)sizeof(um_nb_vec) << PAGE_SHIFT);
+		if (um_nat_mincore_op(um_nat_base + o, c, um_nb_vec) != 0) {
+			return -1;
+		}
+		for (uint64_t i = 0; i < (c >> PAGE_SHIFT); i++) {
+			n += um_nb_vec[i] & 1;
+		}
+		o += c;
+	}
+	os_atomic_inc(&um_native_st[5], relaxed);
+	return n;
+}
+
+/* grab up to want free pages into the balloon; returns how many */
+static uint32_t
+um_nb_grow(uint32_t want)
+{
+	vm_page_t got[UM_NB_BATCH];
+	uint32_t done = 0;
+
+	while (done < want) {
+		uint32_t n = 0, b = MIN(want - done, UM_NB_BATCH);
+
+		while (n < b && vm_page_free_count > vm_page_free_min) {
+			vm_page_t m = vm_page_grab_options(VM_PAGE_GRAB_NOPAGEWAIT);
+			if (m == VM_PAGE_NULL) {
+				break;
+			}
+			got[n++] = m;
+		}
+		if (n == 0) {
+			break;
+		}
+		vm_page_lockspin_queues();
+		for (uint32_t i = 0; i < n; i++) {
+			/* the cpm convention: gobbled pages count as wired until vm_page_free_prepare_queues */
+			got[i]->vmp_gobbled = TRUE;
+			vm_page_gobble_count++;
+			vm_page_wire_count++;
+		}
+		vm_page_unlock_queues();
+		for (uint32_t i = 0; i < n; i++) {
+			ppnum_t pn = VM_PAGE_GET_PHYS_PAGE(got[i]);
+			if (!um_pmap_discarded(pn)) {
+				um_native_discard(ptoa_64(pn), PAGE_SIZE);
+				um_nb_st[8]++;
+			}
+			got[i]->vmp_snext = um_nb_list;
+			um_nb_list = got[i];
+		}
+		done += n;
+		if (n < b) {
+			break;
+		}
+	}
+	return done;
+}
+
+/* give up to n balloon pages back to the free queues; returns how many */
+static uint32_t
+um_nb_shrink(uint32_t n)
+{
+	uint32_t done = 0;
+
+	while (done < n && um_nb_list != VM_PAGE_NULL) {
+		vm_page_t m = um_nb_list;
+		um_nb_list = m->vmp_snext;
+		m->vmp_snext = VM_PAGE_NULL;
+		vm_page_free_unlocked(m);       /* ungobbles; the host makes a zero page at the next touch */
+		done++;
+	}
+	return done;
+}
+
+static void
+um_nb_thread(void *arg __unused, wait_result_t wr __unused)
+{
+	const uint64_t slack = atop_64((uint64_t)um_native_slack_mb << 20);
+
+	for (;;) {
+		uint64_t held = um_nb_st[0], target, ms = um_native_balloon_ms;
+		int64_t res = um_nb_resident();
+
+		if (res < 0) {
+			um_nb_st[10]++;
+		} else {
+			target = (uint64_t)res > slack ? (uint64_t)res - slack : 0;
+			if (held < target) {
+				uint32_t want = (uint32_t)MIN(target - held, (uint64_t)UM_NB_STEP), got = um_nb_grow(want);
+				held += got;
+				um_nb_st[3] += got;
+				if (got < want) {
+					um_nb_st[5]++;
+				} else if (held < target) {
+					ms = 20;
+				}
+			} else if (held > target + UM_NB_HYST) {
+				uint32_t want = (uint32_t)MIN(held - target, (uint64_t)UM_NB_STEP), r = um_nb_shrink(want);
+				held -= r;
+				um_nb_st[4] += r;
+				if (held > target + UM_NB_HYST) {
+					ms = 20;
+				}
+			}
+			um_nb_st[1] = target;
+			um_nb_st[2] = (uint64_t)res;
+			um_nb_st[9] = held < target ? target - held : 0;
+			um_nb_st[0] = held;
+			um_nb_st[7] = MAX(um_nb_st[7], held);
+			um_nb_st[6]++;
+		}
+		assert_wait_timeout((event_t)&um_nb_list, THREAD_UNINT, (uint32_t)MAX(ms, 1), NSEC_PER_MSEC);
+		thread_block(THREAD_CONTINUE_NULL);
+	}
+}
+
+static void
+um_nb_start(void)
+{
+	thread_t th;
+
+	if (!um_native_balloon) {
+		printf("xnu-um native: balloon off (um_native_balloon=0)\n");
+		return;
+	}
+	if (kernel_thread_start_priority(um_nb_thread, NULL, MINPRI_KERNEL, &th) == KERN_SUCCESS) {
+		thread_set_thread_name(th, "um_native_balloon");
+		thread_deallocate(th);
+		printf("xnu-um native: balloon on, slack %u MiB, every %u ms\n", um_native_slack_mb, um_native_balloon_ms);
+	}
+}
+
+/* machdep.um.anoncensus (um_sysctl.c) */
+int um_anon_census_report(char *buf, size_t len);
+int
+um_anon_census_report(char *buf, size_t len)
+{
+	int n = scnprintf(buf, len, "%s", um_anon_census ? "on" : "off (um_anon_census=0)");
+
+	for (uint32_t t = 0; t < 256; t++) {
+		for (uint32_t c = 0; c < UM_AC_CLASSES && n < (int)len - 48; c++) {
+			if (um_ac_n[t][c] != 0) {
+				n += scnprintf(buf + n, len - (size_t)n, " %u/%u:%llu:%llu", t, c, um_ac_n[t][c], um_ac_kb[t][c]);
+			}
+		}
+	}
+	return n;
+}

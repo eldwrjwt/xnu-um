@@ -1,0 +1,44 @@
+xnu-um (hostfs case e1): load_machfile and vm_map_fork make the host address space right after pmap_create_options
+(um_pmap_prepare, machine/um um_pmap.c), so a host that cannot (out of fds or memory) fails exec / posix_spawn
+(LOAD_RESOURCE -> ENOMEM) and fork (VM_MAP_NULL -> KERN_RESOURCE_SHORTAGE -> EAGAIN) instead of panicking later.
+The corpse footprint fork is left out (it never runs). x86_64 only. Machine agent, 2026-12-27.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/kern/mach_loader.c	2026-06-17 23:28:50.000000000 +0000
++++ b/bsd/kern/mach_loader.c	2026-12-27 12:42:07.092293426 +0000
+@@ -797,6 +797,16 @@
+ 	if (pmap == NULL) {
+ 		return LOAD_RESOURCE;
+ 	}
++#if XNU_UM && defined(__x86_64__)
++	{
++		extern int um_pmap_prepare(pmap_t pmap);        /* machine/um: the host address space, now */
++		extern void pmap_destroy(pmap_t pmap);          /* osfmk/vm/pmap.h (not visible to bsd) */
++		if (um_pmap_prepare(pmap) != KERN_SUCCESS) {
++			pmap_destroy(pmap);
++			return LOAD_RESOURCE;
++		}
++	}
++#endif /* XNU_UM */
+ 	int vm_map_pageshift = PAGE_SHIFT;
+ #if defined(__arm64__)
+ 	if (result->is_64bit_addr) {
+--- a/osfmk/vm/vm_map.c	2026-12-27 09:43:49.265300022 +0000
++++ b/osfmk/vm/vm_map.c	2026-12-27 12:24:39.768859326 +0000
+@@ -12869,6 +12869,16 @@
+ 		vmlp_api_end(VM_MAP_FORK, -1);
+ 		return VM_MAP_NULL;
+ 	}
++#if XNU_UM && defined(__x86_64__)
++	if (!(options & VM_MAP_FORK_CORPSE_FOOTPRINT)) {
++		extern int um_pmap_prepare(pmap_t pmap);        /* machine/um: the host address space, now */
++		if (um_pmap_prepare(new_pmap) != KERN_SUCCESS) {
++			pmap_destroy(new_pmap);
++			vmlp_api_end(VM_MAP_FORK, -1);
++			return VM_MAP_NULL;
++		}
++	}
++#endif /* XNU_UM */
+ 
+ 	vm_map_reference(old_map);
+ 	vm_map_ilk_lock(old_map);

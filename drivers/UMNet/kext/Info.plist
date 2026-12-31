@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent. Info.plist of UMNet.kext (drivers/UMNet/build-kext.sh).
+     UMNetController matches IOResources once IOBSD is published; without the host's net0 device (no --net) start()
+     fails quietly and nothing is attached. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleExecutable</key>
+	<string>UMNet</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.xnu-um.UMNet</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>UMNet</string>
+	<key>CFBundlePackageType</key>
+	<string>KEXT</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>MacOSX</string>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>1.0.0</string>
+	<key>OSBundleCompatibleVersion</key>
+	<string>1.0.0</string>
+	<key>OSBundleRequired</key>
+	<string>Network-Root</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>UMNetController</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>org.xnu-um.UMNet</string>
+			<key>IOClass</key>
+			<string>UMNetController</string>
+			<key>IOMatchCategory</key>
+			<string>UMNetController</string>
+			<key>IOProbeScore</key>
+			<integer>1000</integer>
+			<key>IOProviderClass</key>
+			<string>IOResources</string>
+			<key>IOResourceMatch</key>
+			<string>IOBSD</string>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.iokit.IONetworkingFamily</key>
+		<string>1.0.0b1</string>
+		<key>com.apple.kpi.bsd</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.iokit</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.libkern</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.mach</key>
+		<string>19.0</string>
+		<key>com.apple.kpi.unsupported</key>
+		<string>19.0</string>
+	</dict>
+</dict>
+</plist>

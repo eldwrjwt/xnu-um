@@ -1,0 +1,184 @@
+xnu-um (P-G1, NATIVE-VM.md G1.8 step 4): native anonymous objects, the grant and the copy-out fill.
+vm_map_enter offers every new plain anonymous entry to um_native_grant() (native on, or the anon census), which may give it a native object (a native
+window range mapped on the host by one pmap range). vm_fault_page's um_native hook now copies the window page into a
+RAM page of the object (and returns VM_FAULT_MEMORY_SHORTAGE when no page is free), replacing step 3's alias page.
+vm_object_terminate gives the range back; vm_object_zero punches it; vm_object_mark_shared and VM_OBJECT_SET_TRUE_SHARE
+demote it (its range leaves the grant pmap, later accesses fault and copy out); vm_object_collapse never collapses a native
+backing object (its absent pages are not zero) and vm_object_coalesce never extends one. Everything is inert unless
+um_native_anon=1 and the host has the P-G1 window.
+Machine agent, 2026-12-24.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -144,7 +144,7 @@
+ extern const struct memory_object_pager_ops um_dax_pager_ops, vnode_pager_ops, shared_region_pager_ops,
+     dyld_pager_ops;
+ static int vm_fault_um_loc(vm_map_t map, vm_map_offset_t vaddr);
+-extern bool um_native_fault_fill(vm_object_t object, vm_object_offset_t offset);   /* machine/um um_native.c */
++extern int um_native_fault_fill(vm_object_t object, vm_object_offset_t offset);    /* machine/um um_native.c */
+ #endif /* XNU_UM */
+ #if XNU_UM
+ /*
+@@ -1336,10 +1336,17 @@
+ 		} else {
+ 			m = vm_page_lookup(object, vm_object_trunc_page(offset));
+ 		}
+-		if (__improbable(m == VM_PAGE_NULL && object->um_native) &&
+-		    um_native_fault_fill(object, vm_object_trunc_page(offset))) {
+-			/* xnu-um P-G1: an alias page of the native window page (no copy, no zero fill) */
+-			m = vm_page_lookup(object, vm_object_trunc_page(offset));
++		if (__improbable(m == VM_PAGE_NULL && object->um_native)) {
++			/* xnu-um P-G1 (G1.8 step 4): the native window page, copied into a RAM page of the object */
++			int um_nf = um_native_fault_fill(object, vm_object_trunc_page(offset));
++			if (um_nf < 0) {
++				vm_fault_cleanup(object, first_m);
++				thread_interrupt_level(interruptible_state);
++				return VM_FAULT_MEMORY_SHORTAGE;
++			}
++			if (um_nf > 0) {
++				m = vm_page_lookup(object, vm_object_trunc_page(offset));
++			}
+ 		}
+ #if TRACEFAULTPAGE
+ 		dbgTrace(0xBEEF0004, (unsigned int) m, (unsigned int) object);  /* (TEST/DEBUG) */
+@@ -5930,7 +5937,7 @@
+ 		m = vm_page_lookup(cur_object, vm_object_trunc_page(cur_offset));
+ 		m_object = NULL;
+ 		if (__improbable(m == VM_PAGE_NULL && cur_object->um_native)) {
+-			/* xnu-um P-G1: the slow path (object locked exclusive) inserts the alias page */
++			/* xnu-um P-G1: the slow path (object locked exclusive) copies the window page in */
+ 			break;
+ 		}
+ 
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -3026,6 +3026,12 @@
+  */
+ __static_testable unsigned int vm_map_enter_restore_successes = 0;
+ __static_testable unsigned int vm_map_enter_restore_failures = 0;
++#if XNU_UM
++/* xnu-um P-G1 (docs/NATIVE-VM.md G1.8 step 4): machine/um um_native.c */
++extern bool um_native_hook;     /* native on, or the anon census */
++extern vm_object_t um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot,
++    vm_prot_t maxprot, int alias);
++#endif /* XNU_UM */
+ kern_return_t
+ vm_map_enter(
+ 	vm_map_t                map,
+@@ -3769,6 +3775,22 @@
+ 				assert(new_entry->use_pmap);
+ 			}
+ 
++#if XNU_UM
++			/* xnu-um P-G1: a plain anonymous entry may get a native object (um_native_grant decides) */
++			if (__improbable(um_native_hook) && !is_submap && object == VM_OBJECT_NULL && superpage_size == 0 &&
++			    VME_OBJECT(new_entry) == VM_OBJECT_NULL && !new_entry->needs_copy && new_entry->use_pmap &&
++			    !new_entry->iokit_acct && !new_entry->vme_permanent && !new_entry->used_for_jit &&
++			    map->pmap != kernel_pmap) {
++				vm_object_t um_nobj = um_native_grant(map->pmap, map->serial_id, new_entry->vme_start,
++				    new_entry->vme_end - new_entry->vme_start, new_entry->protection,
++				    new_entry->max_protection, VME_ALIAS(new_entry));
++				if (um_nobj != VM_OBJECT_NULL) {
++					VME_OBJECT_SET(new_entry, um_nobj, false, 0);
++					VME_OFFSET_SET(new_entry, 0);
++				}
++			}
++#endif /* XNU_UM */
++
+ 			if (is_submap) {
+ 				vm_map_t        submap;
+ 				boolean_t       submap_is_64bit;
+--- a/osfmk/vm/vm_object.c
++++ b/osfmk/vm/vm_object.c
+@@ -1417,6 +1417,12 @@
+  *		upon exit, the cache will be unlocked, and the
+  *		object will cease to exist.
+  */
++#if XNU_UM
++/* xnu-um P-G1 (docs/NATIVE-VM.md G1.8 step 4): machine/um um_native.c */
++extern void um_native_terminate(vm_object_t object);
++extern void um_native_zero(vm_object_t object, vm_object_offset_t start, vm_object_offset_t end);
++#endif /* XNU_UM */
++
+ static kern_return_t
+ vm_object_terminate(
+ 	vm_object_t     object)
+@@ -1463,6 +1469,11 @@
+ 
+ 	VM_OBJECT_SET_TERMINATING(object, TRUE);
+ 	VM_OBJECT_SET_ALIVE(object, FALSE);
++#if XNU_UM
++	if (__improbable(object->um_native)) {
++		um_native_terminate(object);    /* xnu-um P-G1: the native range goes back to the host */
++	}
++#endif /* XNU_UM */
+ 
+ 	if (!object->internal &&
+ 	    object->cached_list.next &&
+@@ -3030,6 +3041,11 @@
+ 	if (ret != KERN_SUCCESS) {
+ 		return ret;
+ 	}
++#if XNU_UM
++	if (__improbable(object->um_native)) {
++		um_native_zero(object, *cur_offset_p, end_offset);     /* xnu-um P-G1: window pages read zero */
++	}
++#endif /* XNU_UM */
+ 
+ 	while (*cur_offset_p < end_offset) {
+ 		vm_page_t m = vm_page_lookup(object, *cur_offset_p);
+@@ -5238,6 +5254,7 @@
+ 		 */
+ 
+ 		if (!backing_object->internal ||
++		    backing_object->um_native ||       /* xnu-um P-G1: its absent pages are not zero */
+ 		    backing_object->paging_in_progress != 0 ||
+ 		    backing_object->activity_in_progress != 0) {
+ 			/* try and collapse the rest of the shadow chain */
+@@ -5712,6 +5729,7 @@
+ 	 */
+ 
+ 	if ((os_ref_get_count_raw(&prev_object->ref_count) > 1) ||
++	    prev_object->um_native ||          /* xnu-um P-G1: a native object never grows */
+ 	    prev_object->pager_created ||
+ 	    prev_object->phys_contiguous ||
+ 	    (prev_object->shadow != VM_OBJECT_NULL) ||
+--- a/osfmk/vm/vm_object_internal.h
++++ b/osfmk/vm/vm_object_internal.h
+@@ -202,12 +202,23 @@
+ 	vm_object_lock_assert_exclusive(object);
+ 	object->shadowed = value;
+ }
++#if XNU_UM
++/* xnu-um P-G1 (docs/NATIVE-VM.md G1 surfaces): machine/um um_native.c; object locked exclusive */
++__BEGIN_DECLS
++extern void um_native_demote(vm_object_t object);
++__END_DECLS
++#endif /* XNU_UM */
+ static inline void
+ VM_OBJECT_SET_TRUE_SHARE(
+ 	vm_object_t object,
+ 	bool value)
+ {
+ 	vm_object_lock_assert_exclusive(object);
++#if XNU_UM
++	if (__improbable(value && object->um_native)) {
++		um_native_demote(object);       /* xnu-um P-G1: shared from now on, so no grant pmap maps its window */
++	}
++#endif /* XNU_UM */
+ 	object->true_share = value;
+ }
+ static inline void
+@@ -848,6 +859,11 @@
+ vm_object_mark_shared(vm_object_t object, vm_object_share_type_t share_type)
+ {
+ 	vm_object_lock_assert_exclusive(object);
++#if XNU_UM
++	if (__improbable(object->um_native)) {
++		um_native_demote(object);       /* xnu-um P-G1: shared from now on, so no grant pmap maps its window */
++	}
++#endif /* XNU_UM */
+ 	if (share_type == VM_SHARE_TYPE_PERMANENT) {
+ 		object->has_been_shared_permanently = true;
+ 	}
