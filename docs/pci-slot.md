@@ -22,6 +22,9 @@ The guest side is **UMPCIBridge.kext** (`drivers/UMPCIBridge`, `build.sh`): a ho
 publishes the slot's one function, its BARs at the kernel's fixed addresses and its MSI. Matching drivers then load
 as on a real Mac.
 
+The launcher has no setting for the slot. Give `um_pcislot=1` as an extra argument, and name with `HOSTBIN` a small
+script that starts `xnu-um "$@"` with `--pci-slot` added.
+
 ## The device program
 
 - The program runs as a separate process in its own user, network, IPC and mount namespaces (no network), in a
@@ -38,8 +41,9 @@ as on a real Mac.
 
 ## The memory BAR
 
-The memory BAR (BAR2, at most 1 GiB) sits in a fixed window below RAM, the last window of the kernel's linear map. It is mapped read-write and write-back and is never executable, in the kernel and in user
-programs, in every mode. Only the device's one memfd is mapped there, and only within that window.
+The memory BAR (BAR2, at most 1 GiB) sits in a fixed window below RAM, the last window of the kernel's linear map. It is
+mapped read-write and write-back and is never executable, in the kernel and in user programs, in every mode. Only the
+device's one memfd is mapped there, and only within that window.
 
 ## GPU devices and their guest drivers
 

@@ -108,16 +108,36 @@ In the normal mode every system call needs two thread switches. The fast mode av
 mapped into every guest process, and a program enters the kernel by a stack switch in its own thread. Threads of macOS
 are then real Linux threads.
 
-The host half is `host/user/fast`, built with `make -C host fast` and switched on with `XNU_UM_INPROC=1` (x86_64 only). The
-kernel half is switched on with the boot-args `um_shape_b=2 um_kb_user=* um_inproc=1`; `um_heapf=3` adds the heap file. The
-kernel refuses the mode together with `um_pvlock=1`. It is off by default, and parts of it are still to be merged.
+The host half is `host/user/fast`, built with `make -C host fast` and switched on with `XNU_UM_INPROC=1` (x86_64 only).
+The kernel half is switched on with the boot-args `um_shape_b=2 um_kb_user=* um_inproc=1`; `um_heapf=3` adds the heap
+file. The kernel refuses the mode together with `um_pvlock=1`. It is off by default.
 
 | | normal mode | fast mode |
 |---|---|---|
 | user code runs | in a separate process, all system calls blocked | in a process that also maps kernel and host |
 | entering the kernel | shared slot and wake-up of another thread | stack switch in the same thread |
 | isolation | process boundary | weak, see below |
-| state | default | experimental, incomplete here |
+| state | default | experimental, off by default |
+
+### Memory that Linux owns
+
+Normally XNU hands out every page of a program's memory, also in fast mode. The switches below leave that to Linux: XNU
+keeps the map entry with its rights and limits, and Linux makes the page at the first touch. When XNU needs such a page
+itself, for example to share or copy it, it takes it back first. A page has one owner at a time. All switches are kernel
+boot-args, off by default, and all but the last need fast mode.
+
+| switch | what Linux owns | needs also |
+|---|---|---|
+| `um_hosted=1` | private anonymous memory; `um_hosted_fork=1` lets Linux copy it at a fork | |
+| `um_hand=1` | written private copies of data pages of the shared library cache | `um_hosted=1` |
+| `um_shm=1` | shared anonymous memory, memory entries and purgeable memory | |
+| `um_fs=1`, `um_fs_ro=1` | shared mappings of unsigned files on UMHostFS: writable ones, read-only ones | |
+| `um_fs_priv=1` | private writable mappings of such files | `um_hosted=1` |
+| `um_native_anon=1` | some anonymous memory (small malloc zones, stacks): whole ranges of one host file that Linux fills; works in the normal mode too | `um_native_demote` left at 1 |
+
+Files and pages with a code signature always stay with XNU. `um_ip_reuse=1` belongs to the same work: a finished host
+process is cleaned, checked and used again for the next program. A program whose rights changed at its start always gets
+a process that no other program had. None of these switches makes the weak isolation of fast mode better.
 
 ## Isolation
 
@@ -159,6 +179,8 @@ A host function must never call back into the kernel while it holds one of its l
 - **Screen, keyboard, mouse:** a frame buffer in shared memory and an event ring. See [display.md](display.md).
 - **Network:** a frame ring to a user-mode NAT (libslirp), off by default. See [drivers.md](drivers.md).
 - **SMC:** hands the user's key to Apple's own kext, `OSK=1`.
+- **PCI slot:** one PCI device played by a separate program that you name, off by default. See
+  [pci-slot.md](pci-slot.md).
 - **Apple's kexts:** the host reads them from Apple's kernel collection, binds them to our kernel by symbol and passes
   them on as already loaded (`host/loader/kc.c`, `kext.c`).
 

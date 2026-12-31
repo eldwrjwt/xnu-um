@@ -26,20 +26,23 @@
 ## What is xnu-um?
 
 **xnu-um** is to macOS what User-Mode Linux is to Linux. It builds Apple's open-source XNU kernel as a normal Linux user
-process and boots an unmodified macOS 26 on it: `launchd`, the shell, the window server, the Dock, Finder and applications.
+process and boots an unmodified macOS 26 on it: `launchd`, the shell, the window server, the Dock, Finder and
+applications.
 
-There is no virtual machine: no KVM, no kernel module, no root rights. macOS programs run directly on the CPU inside Linux
-processes, and the real XNU handles their system calls, Mach messages, memory and files.
+There is no virtual machine: no KVM, no kernel module, no root rights. macOS programs run directly on the CPU inside
+Linux processes, and the real XNU handles their system calls, Mach messages, memory and files.
 
 ## Highlights
 
-- **The real kernel.** Mach IPC, VM, BSD, VFS and IOKit come from Apple's published source, `xnu-12377.121.6`, not from a
-  reimplementation.
-- **Unmodified macOS.** Apple's own `launchd`, `dyld`, shared cache, daemons and applications, exactly as Apple ships them.
-- **Apple's own security extensions.** AMFI, Sandbox and other kernel extensions are linked from Apple's kernel collection.
+- **The real kernel.** Mach IPC, VM, BSD, VFS and IOKit come from Apple's published source, `xnu-12377.121.6`, not from
+  a reimplementation.
+- **Unmodified macOS.** Apple's own `launchd`, `dyld`, shared cache, daemons and applications, exactly as Apple ships
+  them.
+- **Apple's own security extensions.** AMFI, Sandbox and other kernel extensions are linked from Apple's kernel
+  collection.
 - **A full desktop.** Automatic login, Dock, Finder, Terminal, Safari, TextEdit; seen over VNC or as PNG files.
-- **Files stay on Linux.** The macOS root is a plain folder. Guests share one read-only copy, and Linux's page cache, and
-  each has its own writable layer.
+- **Files stay on Linux.** The macOS root is a plain folder. Guests share one read-only copy, and Linux's page cache,
+  and each has its own writable layer.
 - **Devices.** Display, keyboard and mouse, clipboard, network through a user-mode NAT (off by default), SMC.
 - **One small interface.** Kernel and host meet in a single table of functions, described in
   [docs/interface.md](docs/interface.md).
@@ -60,9 +63,9 @@ flowchart TB
     A -.->|"runs directly on the CPU"| D
 ```
 
-A *machine layer* takes the place of XNU's hardware code: page tables become `mmap` calls, CPUs become threads, interrupts
-become signals and wake-ups. [docs/architecture.md](docs/architecture.md) follows a system call, a page fault and an
-interrupt through all parts.
+A *machine layer* takes the place of XNU's hardware code: page tables become `mmap` calls, CPUs become threads,
+interrupts become signals and wake-ups. [docs/architecture.md](docs/architecture.md) follows a system call, a page fault
+and an interrupt through all parts.
 
 ## Status
 
@@ -74,9 +77,11 @@ With macOS 26.6.2 (25G83):
 | ✅ | Desktop with automatic login, Dock, Finder and applications |
 | ✅ | Display over VNC, keyboard, mouse, clipboard, screen resize |
 | ✅ | Outgoing network through NAT, no incoming connections |
-| 🚧 | **Fast mode:** programs and kernel in one address space. Boots to a shell and runs programs; off by default, some parts still to be merged |
+| 🚧 | **Fast mode:** programs and kernel in one address space. Boots to a shell and runs programs; off by default, isolation is weak |
+| 🚧 | **Memory owned by Linux:** in fast mode Linux can keep the programs' memory and file mappings itself. [Its switches](docs/architecture.md#memory-that-linux-owns), all off by default |
 | 🚧 | **arm64 programs** on an x86_64 host through a [translator](translator/README.md). In the tree, for test guests only |
-| 🚧 | **macOS 27.** The [kernel's part](docs/macos27.md) and the launcher's (`OS27=1`) are in this tree, off by default; kexts and root are not |
+| 🚧 | **macOS 27.** The [kernel's part](docs/macos27.md), the launcher's (`OS27=1`) and a [display driver](docs/iomfb.md) are in this tree, off by default. The root and the graphics driver it needs are not; no desktop yet |
+| 🚧 | **PCI slot:** a device program that you name can show the guest [one PCI device](docs/pci-slot.md). Off by default, x86_64 only; no device program is included |
 | ❌ | GPU and Metal: macOS draws in software, and programs that need Metal fail |
 | ❌ | Audio, camera, Bluetooth, USB, sleep; iMessage, FaceTime and phone features |
 
@@ -90,11 +95,13 @@ You need:
 
 - an x86_64 Linux host with Docker, Linux 5.9 or later;
 - 2 to 3 GiB of free memory for a text guest, about 4.5 GiB for a desktop;
-- a checkout and the toolchain image of the UniXNU project, which supply the XNU source and the Apple-target build tools;
-- the right to use macOS. It is **not** included: a script downloads Apple's public installer and unpacks it on your machine.
+- a checkout and the toolchain image of the UniXNU project, which supply the XNU source and the Apple-target build
+  tools;
+- the right to use macOS. It is **not** included: a script downloads Apple's public installer and unpacks it on your
+  machine.
 
-[QUICKSTART.md](QUICKSTART.md) has every step, from the container images to the desktop. When all is built, a boot is one
-line:
+[QUICKSTART.md](QUICKSTART.md) has every step, from the container images to the desktop. When all is built, a boot is
+one line:
 
 ```bash
 # A root shell in macOS
@@ -113,7 +120,7 @@ tools/bootslot.sh env RUN=desk1 GUI=1 OSK=1 AUTOLOGIN=1 SHELL=1 VIEW=1 tools/run
 include/um/   the interface between kernel and host, and the device protocols
 xnu/          the kernel: build scripts, patches to Apple's source, our machine layer (xnu/machine/um)
 host/         the Linux program xnu-um: loader, CPUs, memory, user processes, devices
-drivers/      our kernel drivers: file system, display and input, network, SMC, platform
+drivers/      our kernel drivers: file system, display and input, network, SMC, PCI bridge, platform
 translator/   a64run, runs arm64 macOS programs on the x86_64 kernel
 tools/        launcher, container wrappers, builder of the macOS root, measuring tools
 tests/        tests of the loader, processes, file system, network, display and userland
@@ -129,6 +136,7 @@ docs/         the documents below
 | [Interface](docs/interface.md) | the kernel/host interface, function by function |
 | [Kernel changes](docs/kernel-changes.md) | what we change in Apple's code, and why |
 | [Drivers](docs/drivers.md), [HostFS](docs/hostfs.md), [Display](docs/display.md) | devices and files |
+| [PCI slot](docs/pci-slot.md), [UMIOMFB](docs/iomfb.md) | an external device program; the display of macOS 27 |
 | [macOS root](docs/macos-root.md) | how the macOS folder is made |
 | [Performance](docs/performance.md), [Debugging](docs/debugging.md) | measuring and finding faults |
 | [arm64](docs/arm64.md), [Translator](translator/README.md), [macOS 27](docs/macos27.md) | arm64 hosts and arm64 programs |
@@ -145,7 +153,7 @@ docs/         the documents below
 ## Licence
 
 Our own code is [BSD-2-Clause-Patent](LICENSE); each file has an SPDX line. XNU and the Apple headers in `third_party/`
-folders are under Apple's APSL 2.0, with their origin in the `SOURCES.md` files. This repository contains no Apple binary,
-no Apple key and no macOS file.
+folders are under Apple's APSL 2.0, with their origin in the `SOURCES.md` files. This repository contains no Apple
+binary, no Apple key and no macOS file.
 
 This is a research project and has no connection with Apple. macOS, Finder and Safari are trademarks of Apple Inc.

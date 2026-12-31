@@ -111,8 +111,8 @@ change the kernel's address range and the places that pack a pointer into fewer 
 ### macOS 27 and arm64 programs
 
 `cs-16k-hash`, `a64-shared-region`, `a64-exec`, `a64-16k-addresses`, `a64-exec-static`, `a64-memadd`, `os27-syscalls`,
-`os27-spawn-lockdown` and `os27-kevent-pager`. They are the calls into `x86_64/a64` and what has to stand inside XNU's own functions.
-All are off by default; see [macos27.md](macos27.md).
+`os27-spawn-lockdown` and `os27-kevent-pager`. They are the calls into `x86_64/a64` and what has to stand inside XNU's
+own functions. All are off by default; see [macos27.md](macos27.md).
 
 ### Logs
 
@@ -153,13 +153,17 @@ are most likely to need:
 | `um_fs_ro` | 0 | the same for mappings that cannot be written |
 | `um_fs_priv` | 0 | with `um_hosted=1`: the same for private mappings that can be written |
 | `um_hand` | 0 | with `um_hosted=1`: a written private copy of a shared-region data page belongs to Linux |
+| `um_native_anon` | 0 | some anonymous memory comes in whole ranges from one host file; in the in-process mode only with `um_native_demote=1` (default) |
 | `um_ip_reuse` | 0 | in-process mode: finished host processes are cleaned, checked and used again |
+| `um_pcislot` | 0 | the kernel's part of the PCI slot, see [pci-slot.md](pci-slot.md) |
+| `um_iomfb` | 0 | UMIOMFB offers its display, see [iomfb.md](iomfb.md) |
 | `um_csr` | 0x7f, launcher 0x6f | System Integrity Protection flags |
 
-Switches for logs are in [debugging.md](debugging.md).
+"In-process mode" is the fast mode. The switches that give memory to Linux are explained in
+[architecture.md](architecture.md#memory-that-linux-owns). Switches for logs are in [debugging.md](debugging.md).
 
 Switches that only tests need exist in test builds only (`UM_TESTS=1` in the environment of the build). Such an image
 says `TEST BUILD` at the start, and `xnu/build/check-product.sh` refuses it.
 
-Some code is in the tree but off, and was never shown to help or to be complete: `um_native_anon`, `um_shape_b`,
+Some code is in the tree but off, and was never shown to help or to be complete: `um_shape_b` without the fast mode,
 `um_user_release`, `um_uc_ahead`, `um_fault_around`.

@@ -24,7 +24,7 @@ Run `xnu-um` without arguments for its options. Normally `tools/run-macos.sh` st
 | `user/skas/` | user processes of the normal mode, see [its README](user/skas/README.md) |
 | `user/sysrw/` | system call rewrite |
 | `user/fast/` | fast mode |
-| `dev/` | file system, display and input, network, SMC |
+| `dev/` | file system, display and input, network, SMC, PCI slot |
 | `tools/`, `tests/` | tools without a boot; unit tests |
 
 ## Adding a module

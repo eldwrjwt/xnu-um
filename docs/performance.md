@@ -22,13 +22,13 @@ What keeps these costs down:
 - many mappings in one call;
 - waiting virtual CPUs that sleep in the host.
 
-The fast mode removes the hand-over between two threads. See [architecture.md](architecture.md#fast-mode-experimental);
-its kernel half is not in this tree.
+The fast mode removes the hand-over between two threads, but its isolation is weak. Its further switches leave more of
+the memory work to Linux. See [architecture.md](architecture.md#fast-mode-experimental).
 
 ## Compared with Linux
 
-How many times longer the same C programs take in a guest, in the normal mode with three virtual CPUs. The machine is a
-shared cloud machine with a Xeon 8275CL, 16 CPUs, 31 GB and no GPU.
+About how many times longer the same C programs take in a guest, in the normal mode with three virtual CPUs. The factors
+differ from machine to machine.
 
 | group | factor |
 |---|---|
