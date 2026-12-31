@@ -34,11 +34,14 @@ fi
 if [ "$have_net" = 0 ]; then
 	extra+=("--network=none")
 fi
-# The folder that holds this repo and osk.txt; XNU_UM_WORK names it for a copy of the repo kept elsewhere.
-KROOT=${XNU_UM_WORK:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}
+# Folders that may hold a key file: every folder above this script (a copy of the repo may lie deeper than the repo itself)
+# and XNU_UM_WORK. A mounted folder is also looked at directly.
+keydirs=() d=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+while [ -n "$d" ]; do [ -e "$d/osk.txt" ] && keydirs+=("$d"); d=${d%/*}; done
+if [ -n "${XNU_UM_WORK:-}" ] && [ -e "$XNU_UM_WORK/osk.txt" ]; then keydirs+=("$(realpath "$XNU_UM_WORK")"); fi
 need_osk=0 prev=
 for a in "$@"; do case $a in XNU_UM_OSK_FILE=*|--env=XNU_UM_OSK_FILE=*) need_osk=1 ;; esac; done
-if [ "$need_osk" = 0 ] && [ -e "$KROOT/osk.txt" ]; then
+if [ "$need_osk" = 0 ]; then
 	for a in "$@"; do
 		v=
 		case $prev in -v|--volume) v=$a ;; esac
@@ -46,12 +49,16 @@ if [ "$need_osk" = 0 ] && [ -e "$KROOT/osk.txt" ]; then
 		prev=$a
 		case $v in /*:/*) ;; *) continue ;; esac
 		src=$(realpath -m "${v%%:*}"); dst=${v#*:}; dst=${dst%%:*}
-		case $KROOT/ in "${src%/}"/*) ;; *) continue ;; esac
-		mask="/dev/null:${dst%/}${KROOT#"${src%/}"}/osk.txt:ro"
-		if [ "$have_mask" = 1 ]; then
-			for b in "$@"; do case $b in "$mask"|"-v$mask"|"--volume=$mask") continue 2 ;; esac; done
-		fi
-		extra+=(-v "$mask")
+		dirs=("${keydirs[@]}"); [ -e "${src%/}/osk.txt" ] && dirs+=("$src")
+		for d in "${dirs[@]}"; do
+			case $d/ in "${src%/}"/*) ;; *) continue ;; esac
+			mask="/dev/null:${dst%/}${d#"${src%/}"}/osk.txt:ro"
+			case " ${extra[*]} " in *" $mask "*) continue ;; esac
+			if [ "$have_mask" = 1 ]; then
+				for b in "$@"; do case $b in "$mask"|"-v$mask"|"--volume=$mask") continue 2 ;; esac; done
+			fi
+			extra+=(-v "$mask")
+		done
 	done
 fi
 exec docker run --rm "${extra[@]}" "$@"
