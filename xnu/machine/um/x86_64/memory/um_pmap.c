@@ -3240,6 +3240,10 @@ um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool neste
 	int handled = 0;
 
 	UM_LOCK_SH(x);
+	if (__improbable(x->grands != NULL)) {
+		UM_UNLOCK_SH(x);        /* nested since the caller looked: see um_enter_user_sh */
+		return -1;
+	}
 	slot = um_lookup_slot_locked(x, va, &owner);
 	if (owner == x && nested_only) {
 		UM_UNLOCK_SH(x);
@@ -3754,6 +3758,13 @@ static int
 um_enter_user_sh(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, uint32_t fault, bool wired,
     unsigned int options, uint32_t cache)
 {
+	/*
+	 * The caller's look at x->grands before the lock is only a hint: pmap_nest links a grand under UM_LOCK. With a grand, a change of x
+	 * also goes into the grand's queue, which x's lock does not cover, and the grand has to be flushed: exclusive.
+	 */
+	if (__improbable(x->grands != NULL)) {
+		return -1;
+	}
 	if (x->nnest != 0 && umnest_find(x->nest, x->nnest, va) >= 0) {
 		return -1;
 	}
@@ -4156,12 +4167,17 @@ pmap_remove_options(
 	x = um_ext(map);
 	if (um_pmlock_split && !x->is_kernel && x->grands == NULL && x->nr.n == 0) {
 		UM_LOCK_SH(x);
-		if (x->pt.root != NULL) {
-			(void)umpt_visit(&x->pt, trunc_page_64(s64), round_page_64(e64), um_remove_cb_sh, x);
+		const bool alone = x->grands == NULL;   /* again, under the lock: see um_enter_user_sh */
+		if (__probable(alone)) {
+			if (x->pt.root != NULL) {
+				(void)umpt_visit(&x->pt, trunc_page_64(s64), round_page_64(e64), um_remove_cb_sh, x);
+			}
+			um_q_sync_locked(x);
 		}
-		um_q_sync_locked(x);
 		UM_UNLOCK_SH(x);
-		return;
+		if (__probable(alone)) {
+			return;
+		}
 	}
 	UM_LOCK();
 	um_remove_range_locked(x, trunc_page_64(s64), round_page_64(e64));
