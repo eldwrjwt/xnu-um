@@ -47,7 +47,7 @@ TUNABLE(uint32_t, um_hosted_arg, "um_hosted", 0);
 static TUNABLE(uint32_t, um_hosted_fork_arg, "um_hosted_fork", 0);
 #if XNU_UM_TESTS
 static TUNABLE_STR(um_hosted_name, 64, "um_hosted_name", "*");          /* programs, comma separated; "*": all */
-static TUNABLE_STR(um_p1_name, 64, "um_native_name", "");               /* the same for P1 memory; empty: any program */
+static TUNABLE_STR(um_p1_name, 64, "um_native_name", "");               /* the same for native memory (um_native.c); empty: any program */
 #else
 #define um_hosted_name "*"                                              /* every program of the in-process mode */
 #define um_p1_name ""
@@ -2090,7 +2090,7 @@ um_ho_name_in(const char *l)
 	return false;
 }
 
-/* um_native_grant: may the current program get P1 memory? */
+/* um_native_grant: may the current program get native memory (um_native.c)? */
 bool
 um_hosted_p1_ok(void)
 {
@@ -3597,7 +3597,7 @@ const struct um_nkind um_kind_hosted = {
  * at the same time are independent of each other for the same reason: one that converts a range spoils the other's clone.
  */
 uint32_t um_hosted_fork;
-/* a clone starts with no kernel pages mapped and is not used again: with little to copy the old way is faster (measured: up to 4 MiB). Speed only: 0,
+/* a clone starts with no kernel pages mapped and is not used again: with little to copy the old way is faster. Speed only: 0,
    always by clone, until that is looked at */
 TUNABLE_WRITEABLE(uint32_t, um_hosted_fork_min_kb, "um_hosted_fork_min_kb", 0);
 /* [0] forks by clone, [1] not tried: thread not in its process, [2] nothing left to clone, [3] a range that cannot be

@@ -22,8 +22,8 @@
 #define UMQ_OP_UNMAP   2u
 #define UMQ_OP_PROTECT 3u
 #define UMQ_OP_MASK    0xffu   /* == UM_AS_OP_MASK: the op number; bits above are flags */
-#define UMQ_OP_ORIG    0x200u  /* == UM_AS_OP_ORIG (B5): this process keeps the original library pages */
-#define UMQ_OP_ADDITIVE 0x100u /* == UM_AS_OP_ADDITIVE (P-AS1b): the op tears nothing down */
+#define UMQ_OP_ORIG    0x200u  /* == UM_AS_OP_ORIG: this process keeps the original library pages */
+#define UMQ_OP_ADDITIVE 0x100u /* == UM_AS_OP_ADDITIVE: the op tears nothing down */
 #define UMQ_MAX        64u   /* the host mailbox takes up to 72 ops per round trip */
 
 struct umq_op {                    /* == struct um_as_op (hostops.h) */
@@ -42,10 +42,10 @@ struct umq {
 /*
  * An unmap of [va, end) is about to be queued: erase what the queue would map or protect in that range first. None
  * of it was sent, and the unmap erases it anyway, so the host ends in the same state. Such a map can name a DAX
- * window extent the host has already taken back (pv entry gone, so um_dax_relscan does not flush this queue):
- * k113r2 / k119 / runtime g9d-lt-p9-2 as_batch EINVAL on (MAP, UNMAP) of the same va at teardown.
- * k122u erased only plain maps at the queue's end that lay inside the range; on hosts with P-AS1b nearly every first
- * map of a page is additive (MAP | ADDITIVE), which k122u kept. Now (k122z5) every map or protect, with any flags:
+ * window extent the host has already taken back (pv entry gone, so um_dax_relscan does not flush this queue), and
+ * the host then fails as_batch with EINVAL on (MAP, UNMAP) of the same va at teardown. Erasing only plain maps at
+ * the queue's end is not enough: with additive ops nearly every first map of a page is MAP | ADDITIVE. So every map
+ * or protect, with any flags:
  *   inside [va, end): removed;  overlapping one end: cut to the part outside;  covering it on both sides: split in
  *   two (head in place, tail right after it, pa advanced), if the queue has room for the extra op and the unmap.
  * Unmaps are kept. Ops outside the range are skipped, not stopped at: reordering ops on disjoint ranges is

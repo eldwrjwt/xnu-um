@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64: P-PERF5 (b) strict variant, the dyld cache uuid of a slid mapping's backing file.
+ * xnu-um x86_64: shared slid pages across VMs, strict variant: the dyld cache uuid of a slid mapping's backing file.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
  *
@@ -7,7 +7,7 @@
  * file behind a shared-region pager's backing chain (the subcache that holds the mapping). The run key
  * (um_slide_key.h) uses it as the file's identity. The bottom object's pager is either a vnode pager (vp: the caller
  * holds an iocount on it from shared_region_map_and_slide, hence the non-blocking get) or, for a UMHostFS file
- * mapped through DAX (P-S4), a DAX pager (mo, referenced by the caller; its vnode is taken with getwithvid).
+ * mapped through DAX, a DAX pager (mo, referenced by the caller; its vnode is taken with getwithvid).
  * Called at shared-region pager creation, no mutex held. A plain kernel-context read: nothing here touches code
  * signing, and page validation is unchanged.
  * Returns 0, else sets *why (UM_SLIDE_NOKEY_*: no vnode, get failed, read failed / short, zero uuid) and returns the

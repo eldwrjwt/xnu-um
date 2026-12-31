@@ -1,10 +1,10 @@
 /*
- * xnu-um x86_64: free-page reporting (P-S5; written by the skas agent, integrated by the machine agent). Hands the host copies of free guest pages back to the host, so that memory a VM
+ * xnu-um x86_64: free-page reporting. Hands the host copies of free guest pages back to the host, so that memory a VM
  * touched once and freed (a finished build, a closed app) stops counting against the host / container.
  *
- * Boot-arg um_free_report=<seconds> [default 5; 0 = off]. On by default again since k47: the runtime agent measured
- * it on the v6 host (B22: RAM memfd 796 MiB with it against 974 MiB without, peak 1.34 against 1.49 GiB).
- * Needs the v6 host op phys_discard (absent: off).
+ * Boot-arg um_free_report=<seconds> [default 5; 0 = off]. On by default: with it the guest RAM memfd and the peak of the
+ * host's memory are clearly smaller.
+ * Needs the hostops v6 op phys_discard (absent: off).
  * Nothing is marked at EARLY_BOOT: a page written and freed before then would keep its old data under the mark. The
  * first sweep, um_free_report_first seconds after start [30], punches what is free by then.
  * Every <seconds>, while vm_page_free_count stays above vm_page_free_target + chunk, a kernel thread walks vm_pages[]
@@ -17,7 +17,7 @@
  *   4. releases them with VMP_RELEASE_SKIP_FREE_CHECK, so the mark survives the release.
  * Walking the array (instead of vm_page_grab) matters on x86_64: vm_page_queue_enter_clump puts a released page back
  * next to its free neighbours and promotes full clumps to the head of the queue, so grab/release would hand the
- * same, already reported pages back every time (prototype v1 reported under 1000 pages per sweep that way).
+ * same, already reported pages back every time.
  * A page freed later goes through pmap_recycle_page, which clears the mark, so a later sweep reports it again.
  * Free pages carry no data XNU relies on (grabbers zero-fill when they need zeroes), so dropping their host copy is
  * always safe. The host re-creates a zero page at the first touch.
@@ -52,7 +52,7 @@ static ppnum_t        fr_pn[FR_CHUNK_MAX];
 
 /* statistics (one writer: the sweeper thread) */
 uint64_t um_freerep_sweeps, um_freerep_grabbed, um_freerep_pages, um_freerep_runs, um_freerep_errors, um_freerep_ns;
-/* machdep.um.freerep (um_sysctl.c; runtime P-MEM1 item 1): active (sweeper running), most pages held off the free queue at once, wakeups skipped because free <= target + chunk */
+/* machdep.um.freerep (um_sysctl.c): active (sweeper running), most pages held off the free queue at once, wakeups skipped because free <= target + chunk */
 uint32_t um_freerep_active;
 uint64_t um_freerep_held_max, um_freerep_skipped_floor;
 uint32_t um_freerep_secs(void);

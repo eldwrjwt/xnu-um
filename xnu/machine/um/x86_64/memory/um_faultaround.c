@@ -5,7 +5,7 @@
  * UM-COMPONENT: osfmk
  *
  * Every user fault that reaches vm_fault costs a host round trip (uthread_run returns, the kernel resolves
- * it, the queued as_* op goes out with the next run): about 50 us, against a few us for the vm_fault
+ * it, the queued as_* op goes out with the next run), which costs much more than the vm_fault
  * itself. After a read or execute fault has been resolved, the neighbouring pages of the same aligned
  * block (boot-arg um_fault_around=<pages>, a power of two <= 64; default 0 = off) that are already resident in the VM object chain
  * but not yet in the pmap are entered too, by running vm_fault() on each with VM_PROT_READ. Their
@@ -18,19 +18,19 @@
  * just fails), code-signing validation and ref/mod bookkeeping exactly as for a real fault; holes and other
  * map entries in the block are handled by the range query and vm_fault() themselves.
  *
- * Off by default (host-verified A/B, tests/mt proc.fork_cow_cost, 1 vCPU): with 16 pages a fork+exit+wait4
- * took 6 instead of 7 vm faults and a dyld exec 10 instead of 12, but the time difference stayed inside the
- * noise (933-1005 vs 1005-1015 us). And it changes code-signing behaviour: an executable neighbour is entered
+ * Off by default: in tests/mt proc.fork_cow_cost it saves a few vm faults per fork and exec, but no time
+ * beyond the noise. And it changes code-signing behaviour: an executable neighbour is entered
  * (so validated) before the process touches it, so a tampered page loses CS_VALID early (cs.exec_signing
  * fails); a Mac does not prefault like this. Revisit with real macOS binaries, which have more text.
  *
- * P-S4 DAX exception (boot-arg um_dax_fault_around=<pages>, default 16, 0 = off): when the faulting page is a DAX
- * window page (um_dax.c), the block is entered even with um_fault_around off. The DAX pager has already populated
- * and code-signature-validated the same aligned cluster in its data_request, so this adds no validation or I/O;
+ * DAX exception (boot-arg um_dax_fault_around=<pages>, default 64 like um_dax_cluster, 0 = off): when the
+ * faulting page is a DAX window page (um_dax.c), the block is entered even with um_fault_around off. The DAX pager
+ * has already populated and code-signature-validated the same aligned cluster in its data_request, so this adds no
+ * validation or I/O;
  * what it buys is that the stub maps contiguous file pages, which Linux merges into one VMA, instead of one VMA
  * per touched page (vm.max_map_count cannot be raised without root).
  *
- * P-PERF14 (2b), one pass (boot-arg um_fa_onepass, default 1): the part of the block inside the faulting page's map
+ * One pass (boot-arg um_fa_onepass, default 1): the part of the block inside the faulting page's map
  * entry is entered by vm_fault_um_around() (xnu/patches/um/vm-fault-around-onepass.patch: one map lookup and one
  * object lock for the block, vm_fault_enter() per resident page); only the rest of the block (other entries, or the
  * pages after one that needed a retry) goes through the range query and one vm_fault() per page as before.
@@ -57,7 +57,7 @@
 #define UM_FA_MAX 64
 
 static TUNABLE(uint32_t, um_fault_around_pages, "um_fault_around", 0);
-static TUNABLE(uint32_t, um_dax_fault_around_pages, "um_dax_fault_around", 64);   /* P-S9 step 2: = um_dax_cluster */
+static TUNABLE(uint32_t, um_dax_fault_around_pages, "um_dax_fault_around", 64);   /* = um_dax_cluster */
 extern bool um_pa_is_dax(uint64_t pa);       /* um_dax.c */
 extern bool um_pa_is_slide(uint64_t pa);     /* um_slide.c: populated slide-window pages, same treatment */
 
@@ -155,7 +155,7 @@ um_fault_around_range(vm_map_t map, pmap_t pmap, vm_map_offset_t va, vm_map_offs
 	if (um_fa_onepass) {
 		__c11_atomic_fetch_add((_Atomic uint64_t *)&um_fa_st[2], 1, __ATOMIC_RELAXED);
 	}
-	/* P-PERF10: residency + CS state only (no per-page pmap_is_modified / pmap_is_referenced under the pmap lock) */
+	/* residency + CS state only (no per-page pmap_is_modified / pmap_is_referenced under the pmap lock) */
 	if (vm_map_page_range_info_internal(map, start, end, PAGE_SHIFT, VM_PAGE_INFO_UM_RESIDENT,
 	    (vm_page_info_t)info, &count) != KERN_SUCCESS) {
 		return;

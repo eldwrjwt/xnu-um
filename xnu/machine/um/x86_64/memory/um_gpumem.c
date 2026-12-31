@@ -1,8 +1,8 @@
 /*
- * xnu-um x86_64: the GPU memory window (P-G6.1 / P-G8, include/um/PROPOSALS.md).
+ * xnu-um x86_64: the GPU memory window.
  *
  * The host has a memfd of its own behind its own guest-physical window, after the slide window:
- * boot_ext.gpu_base / gpu_size (P-BI1, UM_BOOTEXT_HAVE_GPU) is the kernel's part. The part after it is the host's: the
+ * boot_ext.gpu_base / gpu_size (UM_BOOTEXT_HAVE_GPU) is the kernel's part. The part after it is the host's: the
  * display's shared memory lives there, and um_pmap.c (um_pa_is_mirrorable) accepts it because this window exists. The
  * window is sparse on the host (memory only for pages written) and is mapped linearly in the physmap, so phystokv(pa)
  * works for it.
@@ -11,7 +11,7 @@
  * mappings (as_map of window pa) are unmanaged in the pmap (no pv heads, no ref/mod emulation), like device memory
  * that the host can mirror (um_pa_is_mirrorable).
  *
- * Nobody hands out pages of the kernel's part: the GPU driver and its allocator were removed on 31 Dec 2026. The only
+ * Nobody hands out pages of the kernel's part: the GPU driver and its allocator were removed. The only
  * page in use is the first one, for um_copypv_selftest at boot.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -28,7 +28,7 @@ uint64_t um_gpumem_base, um_gpumem_size;
 
 /*
  * Called from um_vm_init (early, before kalloc) with the end of the window before it (slide, DAX or RAM): returns
- * the size to add to physmap_max. The window must start there and be 2 MiB aligned (P-G8 layout).
+ * the size to add to physmap_max. The window must start there and be 2 MiB aligned.
  */
 uint64_t um_gpumem_early_window(uint64_t prev_end);
 uint64_t
