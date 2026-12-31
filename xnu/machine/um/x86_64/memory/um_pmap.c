@@ -96,7 +96,7 @@ unsigned        pmap_memory_region_current;
 int             allow_data_exec  = VM_ABI_32;
 int             allow_stack_exec = 0;
 int             nx_enabled = 1;
-boolean_t       no_shared_cr3 = FALSE;
+boolean_t       no_shared_cr3 = FALSE;  /* read by XNU code; no boot-arg here: meaningless on xnu-um */
 boolean_t       pmap_smep_enabled = FALSE;
 boolean_t       pmap_smap_enabled = FALSE;
 int             pmap_pagezero_mitigation = 1;
@@ -2670,8 +2670,6 @@ pmap_bootstrap(
 
 	pmap_cpu_init();
 
-	(void) PE_parse_boot_argn("-no_shared_cr3", &no_shared_cr3, sizeof(no_shared_cr3));
-	no_shared_cr3 = FALSE;   /* meaningless on xnu-um */
 #if MACH_ASSERT
 	PE_parse_boot_argn("pmap_asserts", &pmap_asserts_enabled, sizeof(pmap_asserts_enabled));
 	PE_parse_boot_argn("pmap_stats_assert", &pmap_stats_assert, sizeof(pmap_stats_assert));
