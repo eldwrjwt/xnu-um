@@ -19,6 +19,7 @@ for a in "$@"; do
 		--cpuset-cpus|--cpuset-cpus=*) have_cpuset=1 ;;
 		--memory|--memory=*|-m) have_mem=1 ;;
 		--network|--network=*|--net|--net=*) have_net=1 ;;
+		--mount|--mount=*) echo "drun: use -v, not --mount (the key file is hidden only in -v mounts)" >&2; exit 2 ;;
 		/dev/null:*/osk.txt:ro|--volume=/dev/null:*/osk.txt:ro|-v/dev/null:*/osk.txt:ro) have_mask=1 ;;
 	esac
 done
