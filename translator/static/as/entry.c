@@ -4,7 +4,9 @@
  * - app-sandbox: the program's own entry call must have returned 0. That it was in some sandbox before is not enough.
  * - app-sandbox and inherit: it makes no entry of its own; the process must have been in a sandbox with a container when a64run started.
  * When: arm64 dyld sets libSystemInitialized in its dyld_all_image_infos directly after libSystem's initializer and before any other. That byte is looked at whenever the
- * program stops (call, trap, fault) until it is set, and before the first code outside dyld and the shared region is read. Anything unclear ends the program. */
+ * program stops (call, trap, fault) until it is set, and before the first code outside dyld and the shared region is read. Anything unclear ends the program.
+ * Which dyld: the one from the file starts, and may go on in the shared region's copy of dyld, which unmaps the file's and has a state of its own. The header of the
+ * shared cache says where that copy lies and where it starts. From its first instruction on only its state counts, and the file's addresses are no longer dyld's. */
 #include "run.h"
 #include "as.h"
 #include "um_a64sr.h"
@@ -15,7 +17,8 @@
 bool g_entry_waits;			/* the rule is not met yet */
 static bool g_inherit, g_was_in, g_entered;
 static const struct image *g_dyld;
-static uint64_t g_infos, g_infos2;	/* dyld's state: in the file /usr/lib/dyld, and in the shared region's copy, to which dyld changes over */
+static uint64_t g_infos;		/* the state of the dyld that runs */
+static uint64_t g_next, g_next_infos;	/* the shared region's dyld: its first instruction and its state; 0: none */
 
 static int sandbox_ms(int what, void *q) { return st_sys(381, (uint64_t)"Sandbox", (uint64_t)what, (uint64_t)q, 0, 0, 0, NULL); }
 
@@ -80,6 +83,23 @@ static uint64_t infos_of(uint64_t header)
 	return found ? found - text + header : 0;
 }
 
+/* dyld_cache_header in dyld_cache_format.h: magic, sharedRegionStart, dyldInCacheMH and dyldInCacheEntry; the last three are addresses without the slide. */
+static void find_next(void)
+{
+	char magic[8];
+	uint64_t start, mh, entry, cache = region_at();
+	if (!cache || !a64_copy_in(magic, cache, sizeof magic) || memcmp(magic, "dyld_v1 ", sizeof magic))
+		return;
+	if (!a64_copy_in(&start, cache + 0xe0, 8) || !a64_copy_in(&mh, cache + 0x78, 8) || !a64_copy_in(&entry, cache + 0x80, 8) || !mh || !entry)
+		return;
+	mh += cache - start;
+	entry += cache - start;
+	if (!in_region(mh) || !in_region(entry))
+		return;
+	g_next_infos = infos_of(mh);
+	g_next = entry;
+}
+
 void entry_begin(const struct image *dyld)
 {
 	if (!g_entry_waits)
@@ -88,22 +108,15 @@ void entry_begin(const struct image *dyld)
 	g_infos = infos_of(dyld->header);
 	if (!g_infos)
 		quit("%s belongs into the app sandbox, but the place where dyld says that libSystem is ready is not known", g_path);
+	find_next();		/* now: later the program could change what is read */
 }
 
 static bool libsystem_ready(void)
 {
 	uint8_t b = 0;
-	uint64_t h = 0;
-	if (!a64_copy_in(&b, g_infos + 25, 1) || !a64_copy_in(&h, g_infos + 32, 8))	/* libSystemInitialized, dyldImageLoadAddress */
-		quit("%s belongs into the app sandbox, but dyld's state can not be read", g_path);
-	if (b)
-		return true;
-	if (!in_region(h))
-		return false;		/* still the one from the file */
-	if (!g_infos2 && !(g_infos2 = infos_of(h)))
-		quit("%s belongs into the app sandbox, but the state of the shared region's dyld is not found", g_path);
-	if (!a64_copy_in(&b, g_infos2 + 25, 1))
-		quit("%s belongs into the app sandbox, but the state of the shared region's dyld can not be read", g_path);
+	if (!a64_copy_in(&b, g_infos + 25, 1))		/* libSystemInitialized */
+		quit("%s belongs into the app sandbox, but the state of dyld %s at %#llx can not be read", g_path, g_dyld ? "from the file" : "in the shared region",
+			(unsigned long long)g_infos);
 	return b;
 }
 
@@ -131,6 +144,13 @@ void entry_call(const uint64_t a[8], int e)
 /* Code at addr is about to be read for the first time. */
 void entry_code(uint64_t addr)
 {
+	if (g_next && addr == g_next) {		/* dyld changes over */
+		if (!g_next_infos)
+			quit("%s belongs into the app sandbox, but the state of the shared region's dyld is not found", g_path);
+		g_infos = g_next_infos;
+		g_dyld = NULL;
+		g_next = 0;
+	}
 	if (in_region(addr) || (g_dyld && addr >= g_dyld->lo && addr < g_dyld->hi))
 		return;
 	entry_look();

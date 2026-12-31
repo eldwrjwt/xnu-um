@@ -26,7 +26,7 @@ pq) basic PQTEST ;;
 moves) basic MOVESTEST ;;
 push) basic PUSHTEST; V+=(-v "$H/static/as":/as:ro -v "$H/static/thr":/thr:ro) ;;
 fp) basic FPTEST ;;
-unit) basic UNITTEST; V+=(-v "$H/src":/src:ro -v "$E":/dyn:ro) ;;
+unit) basic UNITTEST; V+=(-v "$H/src":/src:ro -v "$H/static/as":/as:ro -v "$H/static/thr":/thr:ro -v "$E":/dyn:ro) ;;
 map) saved MAPTEST ;;
 unmap) saved UNMAPTEST; T=5400 ;;
 own) saved OWNTIME; T=3600 ;;
