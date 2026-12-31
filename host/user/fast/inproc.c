@@ -862,28 +862,60 @@ void um_ip_dax_see(uint64_t va, uint64_t size) { see(me(), va, size); }
 static __thread uint32_t t_ktmp;
 static _Atomic uint64_t st_ktmp_no;
 /* klk held: map kernel memory in this process, with the key in a guest process. 0 or errno */
+/* a failed mapping call of the kernel window ends in a kernel panic with only an error number: say which call it was */
+static void map_failed(const char *call, uint64_t va, uint64_t size, int e)
+{
+	static _Atomic int said;
+	static char b[16384];
+	long n = 0, r;
+
+	if (atomic_fetch_add(&said, 1) >= 8)                   /* the first one is the cause */
+		return;
+	const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+	while (fd >= 0 && (r = read(fd, b, sizeof(b))) > 0)
+		for (long i = 0; i < r; i++)
+			n += b[i] == '\n';
+	if (fd >= 0)
+		close(fd);
+	um_log("inproc: %s for %#llx + %#llx failed: Linux error %d (%s); this process has %ld mappings", call,
+	       (unsigned long long)va, (unsigned long long)size, e, strerror(e), n);
+}
 int um_ip_kmmap(uint64_t va, uint64_t size, int pr, int fd, uint64_t off)
 {
 	const int k = um_ip_self ? um_ip_pk : -1;
 	if (va < UM_KWIN_END)
 		see(me(), va, size);
-	if (k < 0)
-		return UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, va, size, pr, MAP_SHARED | MAP_FIXED, fd, off)) == (long)va ? 0 : errno;
+	if (k < 0) {
+		if (UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, va, size, pr, MAP_SHARED | MAP_FIXED, fd, off)) == (long)va)
+			return 0;
+		const int e = errno;
+		map_failed("mmap", va, size, e);
+		return e;
+	}
 	const uint32_t l = t_ktmp++;
 	atomic_signal_fence(memory_order_seq_cst);
 	const int away = size <= KTMP_SZ && l < (IP_END - IP_KTMP) / KTMP_SZ;
 	const uint64_t at = away ? IP_KTMP + l * KTMP_SZ : va;
+	const char *call = NULL;
 	int e = 0;
 	if (!away)
 		atomic_fetch_add(&st_ktmp_no, 1);
-	if (UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, at, size, PROT_NONE, MAP_SHARED | MAP_FIXED, fd, off)) != (long)at)
+	if (UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, at, size, PROT_NONE, MAP_SHARED | MAP_FIXED, fd, off)) != (long)at) {
 		e = errno;
-	else if (UM_IP_LK(LK_KPROT, 0, ia_key_set(at, size, pr, k)) ||
-	         (away && UM_IP_LK(LK_KREMAP, 0, syscall(SYS_mremap, at, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, va)) != (long)va)) {
-		e = errno;
-		if (away)
-			UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, at, size));
+		call = "mmap";
+	} else {
+		if (UM_IP_LK(LK_KPROT, 0, ia_key_set(at, size, pr, k)))
+			call = "pkey_mprotect";
+		else if (away && UM_IP_LK(LK_KREMAP, 0, syscall(SYS_mremap, at, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, va)) != (long)va)
+			call = "mremap";
+		if (call) {
+			e = errno;
+			if (away)
+				UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, at, size));
+		}
 	}
+	if (call)
+		map_failed(call, va, size, e);
 	atomic_signal_fence(memory_order_seq_cst);
 	t_ktmp--;
 	return e;
@@ -1073,7 +1105,7 @@ int64_t um_ip_hf_range_ok(uint64_t v, uint64_t size);      /* mem.c */
 static int g_hf_fd = -1, g_hf_guard = 1;              /* XNU_UM_INPROC_HFGUARD=0: a touched hole gives a zero page (tests) */
 static uint64_t g_hf_ro, g_hf_rosz;                    /* the read-only zones */
 static int g_hf_sfd = -1;                              /* the server's userfaultfd */
-static _Atomic uint64_t st_hf_map, st_hf_map_ns, st_hf_had, st_hf_noguard[2], st_hf_fill, st_hf_fillp, st_hf_fill_ns, st_hf_pun, st_hf_punp, st_hf_pun_ns,
+static _Atomic uint64_t st_hf_map, st_hf_map_ns, st_hf_had, st_hf_noguard[2], st_hf_fill, st_hf_intr, st_hf_fillp, st_hf_fill_ns, st_hf_pun, st_hf_punp, st_hf_pun_ns,
 	st_hf_pun_max, st_hf_reg, st_hf_reg_ns;
 static _Atomic int st_hf_errno[2];                     /* the last failure of each caller of hf_guard: hf_map, child_main */
 static void hf_noguard(int who, int e)
@@ -1178,6 +1210,25 @@ int64_t um_ip_heap_probe(const uint64_t *pa, uint32_t n)
 	}
 	return r;
 }
+/* Older Linux ends fallocate on a memfd with EINTR when any signal is pending, and gives back what it had; newer Linux
+   only does so for a fatal one. The kicks of the slots are such signals. So the second call has them all blocked: they
+   come when it is done. */
+static int hf_alloc(off_t at, off_t size)
+{
+	const uint64_t all = ~0ull;
+	uint64_t old;
+	int e = fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, at, size) ? errno : 0;
+
+	if (e != EINTR)
+		return e;
+	atomic_fetch_add_explicit(&st_hf_intr, 1, memory_order_relaxed);
+	syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all, &old, 8);
+	do {    /* EINTR is left only when Linux itself has something for this thread to do, which it does on the way out */
+		e = fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, at, size) ? errno : 0;
+	} while (e == EINTR);
+	syscall(SYS_rt_sigprocmask, SIG_SETMASK, &old, NULL, 8);
+	return e;
+}
 int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 {
 	if (va + size > um_ip_hf_base + um_ip_hf_size || pa - IP_HFPA != va - um_ip_hf_base ||
@@ -1186,8 +1237,11 @@ int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 		return EINVAL;
 	}
 	const uint64_t t0 = um_now_ns();
-	if (fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, (off_t)(va - um_ip_hf_base), (off_t)size))
-		return errno;
+	const int e = hf_alloc((off_t)(va - um_ip_hf_base), (off_t)size);
+	if (e) {
+		map_failed("fallocate (heap file)", va, size, e);
+		return e;
+	}
 	atomic_fetch_add_explicit(&st_hf_fill, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&st_hf_fillp, size >> IP_PGSH, memory_order_relaxed);
 	atomic_fetch_add_explicit(&st_hf_fill_ns, um_now_ns() - t0, memory_order_relaxed);
@@ -1258,10 +1312,11 @@ static void hf_stats(void)
 	       (unsigned long long)sb.st_blocks / 2, (unsigned long long)m, (unsigned long long)(m ? atomic_load(&st_hf_map_ns) / m : 0),
 	       (unsigned long long)atomic_load(&st_hf_had), (unsigned long long)r, (unsigned long long)(r ? atomic_load(&st_hf_reg_ns) / r : 0),
 	       (unsigned long long)atomic_load(&st_hf_noguard[0]), atomic_load(&st_hf_errno[0]), (unsigned long long)atomic_load(&st_hf_noguard[1]), atomic_load(&st_hf_errno[1]));
-	um_log("inproc: heap file: made %llu pages in %llu calls (avg %llu ns), punched %llu pages in %llu calls (avg %llu ns, max %llu ns), processes now %u",
+	um_log("inproc: heap file: made %llu pages in %llu calls (avg %llu ns), punched %llu pages in %llu calls (avg %llu ns, max %llu ns), processes now %u, "
+	       "made again after a signal %llu",
 	       (unsigned long long)atomic_load(&st_hf_fillp), (unsigned long long)f, (unsigned long long)(f ? atomic_load(&st_hf_fill_ns) / f : 0),
 	       (unsigned long long)atomic_load(&st_hf_punp), (unsigned long long)u, (unsigned long long)(u ? atomic_load(&st_hf_pun_ns) / u : 0),
-	       (unsigned long long)atomic_load(&st_hf_pun_max), atomic_load(&g_nlive));
+	       (unsigned long long)atomic_load(&st_hf_pun_max), atomic_load(&g_nlive), (unsigned long long)atomic_load(&st_hf_intr));
 	const uint64_t tf = atomic_load(&st_hf_tmf);
 	if (tf)
 		um_log("inproc: heap file: test: %llu pages touched with %llu Linux faults, %llu ns per fault", (unsigned long long)atomic_load(&st_hf_tn),
