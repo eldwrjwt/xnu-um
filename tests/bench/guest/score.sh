@@ -1,6 +1,6 @@
 #!/bin/sh
-# score.sh [SECS 10 [SETTLE 30]]: the scheme scorecard (coordinator 2026-12-26: one script every mode runs unchanged,
-# ours beside native Linux; tails 05:2x). The same file runs in the guest (CLI boot, BENCH_CMD) and on native Linux
+# score.sh [SECS 10 [SETTLE 30]]: the scheme scorecard (one script every mode runs unchanged,
+# ours beside native Linux). The same file runs in the guest (CLI boot, BENCH_CMD) and on native Linux
 # (tools/bench/score-native.sh sets SB = the Linux scorebench, FINDROOT = the macOS export's System tree).
 #   1. SETTLE s ("@@PERF memmark idle" after it: memmon's idle memory), "@@PERF profstart".
 #   2. Per op of `scorebench list`: "@@PERF loopstart sc-OP SECS" (perfrec window: host CPU per thread, perf samples),
@@ -14,11 +14,11 @@
 #      create, stat, read, in SCENDIR [guest /private/var/tmp/perfbench/tree.scen.PID, which bench.sh trashes after
 #      the boot]; nothing removed), scen-shell (/bin/sh: 300 pipelines echo | tr | wc, about 600 processes).
 #   4. "@@PERF profstop", "@@PERF memmark end" (memmon's peak covers the whole pass), "@@PERF score done".
-#   PRIME [1] (4th argument; coordinator 12-27 05:2x): one unmeasured pass, outside every loopstart window, before each
+#   PRIME [1] (4th argument): one unmeasured pass, outside every loopstart window, before each
 #      row that reads files or starts programs (find, sh8, scen-compress, scen-shell), so that both sides start with the
-#      host page cache and the guest's name / vnode caches warm ("@@PERF sc prime OP real="). Rows from before this
-#      change (no "@@PERF sc prime" lines) are cold-start rows: the guest arms ran first and read cold host files.
-#   FILES [0] (5th argument; coordinator 12-27 18:0x): after sh8, small-file rows frd4k (open + 4 KiB read + close of
+#      host page cache and the guest's name / vnode caches warm ("@@PERF sc prime OP real="). Rows without a "@@PERF
+#      sc prime" line are cold-start rows.
+#   FILES [0] (5th argument): after sh8, small-file rows frd4k (open + 4 KiB read + close of
 #      FINDROOT/Library/CoreServices/SystemVersion.plist, the same file on both sides) and fwr4k (open + 4 KiB write at
 #      offset 0 + close of FWDIR/sb-fwr4k; FWDIR default /private/var/tmp/perfbench, native /tmp; the file is left),
 #      then forkexec (fork + exec /usr/bin/true + wait).
@@ -74,7 +74,7 @@ if [ "$FILES" = 1 ]; then
 	win forkexec
 	$SB phase forkexec $((SECS - 2))
 	sleep 2
-	# process start, same program on both sides (coordinator 28 Dec 08:1x): thread create+join, fork+exit,
+	# process start, same program on both sides: thread create+join, fork+exit,
 	# posix_spawn of scorebench itself
 	for op in thrcj forkexit spawnself; do
 		win $op
@@ -83,7 +83,7 @@ if [ "$FILES" = 1 ]; then
 	done
 fi
 if [ "$SCEN" = 1 ]; then
-	# scenario set (coordinator 2026-12-27): the same source / file tree on both sides, timed by `scorebench time`
+	# scenario set: the same source / file tree on both sides, timed by `scorebench time`
 	TD=${SCENDIR:-/private/var/tmp/perfbench/tree.scen.$$}; mkdir -p "$TD"
 	find "$FINDROOT/Library/CoreServices" -type f -size -1024k 2>/dev/null | sort | head -n 2000 > "$TD/list.txt"
 	echo "@@PERF scen list files=$(wc -l < "$TD/list.txt" | tr -d ' ') dir=$TD"

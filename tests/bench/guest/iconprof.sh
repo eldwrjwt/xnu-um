@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # tests/bench/guest/iconprof.sh [SETTLE_S [SECS [GAP_MS]]]: what iconservicesagent does while the logged-in desktop
-# idles (GUI=1 AUTOLOGIN=1; coordinator, 2026-12-24: 868k faults in a 300 s idle window of machine's k120 boot).
+# idles (GUI=1 AUTOLOGIN=1).
 #   1. wait for the Dock (uid 501), then SETTLE_S [60] s;
 #   2. snapshots of iconservicesagent: vmmap -summary, footprint, heap summary, vm_stat, the icon stores
 #      (/Library/Caches/com.apple.iconservices.store and the user's C/com.apple.iconservices: count, KiB, newest);

@@ -3,12 +3,12 @@
  * Run as root (macOS only; built by build.sh).
  *
  *   kdrec run OUT SECS [NBUF_K [timer|vm|timer,vm|wait]]
- *       "wait" records a light set for wait chains (perf 28 Dec, login idle gap): no traps, faults, VM or DYLD
+ *       "wait" records a light set for wait chains (login idle gap): no traps, faults, VM or DYLD
  *       (the bulk of the events), only interrupts, Mach and BSD syscalls, IPC, sched, BSD proc, TRACE and APPS.
  *       "timer" also records MACH subclass DBG_MACH_EXCP_DECI (timer-interrupt service latency DECR_TRAP_LATENCY,
  *       timer callouts, deadline programming): tests/bench/guest/tmrlat.sh.
  *       "vm" also records MACH subclass DBG_MACH_WORKINGSET (VM_MAP_LOOKUP_OBJECT in vm_map_lookup_and_lock_object:
- *       the object and VM tag of each fault's map entry; tools/bench census, perf 12-27).
+ *       the object and VM tag of each fault's map entry; tools/bench census).
  *       Owns kdebug: remove, set NBUF_K*1024 event buffers (default 512), set up, install a type filter (below),
  *       enable. Writes OUT.thr (kd_threadmap at enable: thread id, pid, name). Then drains the buffers every 100 ms
  *       into OUT.raw (64-byte kd_buf records) until SECS s pass or the file OUT.stop exists. At the end: disable,

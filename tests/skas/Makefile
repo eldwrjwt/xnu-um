@@ -18,7 +18,7 @@ $(LIB): FORCE
 $(TLIB): $(LIB)
 	$(MAKE) -C $(SKAS) CC=$(CC) test
 FORCE:
-# P-DQ1 queue-flush race (26 Dec): TEST ONLY hook (flush hold), libumskas-test.a
+# queue-flush race: TEST ONLY hook (flush hold), libumskas-test.a
 $(BUILD)/dqrace_blob.bin: dqrace_blob_x86_64.S
 	@mkdir -p $(BUILD)
 	$(CC) -c $< -o $(BUILD)/dqrace_blob.o
@@ -57,7 +57,7 @@ $(BUILD)/iso_blob.bin: iso_blob_x86_64.S
 	objcopy -O binary -j .text $(BUILD)/iso_blob.o $@
 $(BUILD)/iso_test: iso_test.c $(BUILD)/iso_blob.bin $(LIB)
 	$(CC) $(CFLAGS) -DISOBLOB_PATH='"$(BUILD)/iso_blob.bin"' $< $(LIB) -o $@
-# RS_MMD test (P-MBX1): TEST ONLY hooks, like skas_test; built on request (make mmd), not part of all/check
+# RS_MMD test: TEST ONLY hooks, like skas_test; built on request (make mmd), not part of all/check
 $(BUILD)/mmd_blob.bin: mmd_blob_x86_64.S
 	@mkdir -p $(BUILD)
 	$(CC) -c $< -o $(BUILD)/mmd_blob.o
@@ -65,7 +65,7 @@ $(BUILD)/mmd_blob.bin: mmd_blob_x86_64.S
 $(BUILD)/mmd_test: mmd_test.c $(BUILD)/mmd_blob.bin $(TLIB)
 	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -DMMDBLOB_PATH='"$(BUILD)/mmd_blob.bin"' $< $(TLIB) -o $@
 mmd: $(BUILD)/mmd_test
-# forged-stop test (26 Dec): TEST ONLY hook (slot address), built on request (make fstop)
+# forged-stop test: TEST ONLY hook (slot address), built on request (make fstop)
 $(BUILD)/fstop_blob.bin: fstop_blob_x86_64.S
 	@mkdir -p $(BUILD)
 	$(CC) $(INC) -c $< -o $(BUILD)/fstop_blob.o
@@ -73,7 +73,7 @@ $(BUILD)/fstop_blob.bin: fstop_blob_x86_64.S
 $(BUILD)/fstop_test: fstop_test.c $(BUILD)/fstop_blob.bin $(TLIB)
 	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -DFSBLOB_PATH='"$(BUILD)/fstop_blob.bin"' $< $(TLIB) -o $@
 fstop: $(BUILD)/fstop_test
-# row C test (26 Dec): an honest task killed while in user mode; TEST ONLY hook (fail_next), built on request
+# row C test: an honest task killed while in user mode; TEST ONLY hook (fail_next), built on request
 $(BUILD)/rowc_test: rowc_test.c $(BUILD)/fstop_blob.bin $(TLIB)
 	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -DFSBLOB_PATH='"$(BUILD)/fstop_blob.bin"' $< $(TLIB) -lpthread -o $@
 rowc: $(BUILD)/rowc_test
@@ -110,10 +110,10 @@ $(BUILD)/kobj_bench: kobj_bench.c $(LIB)
 $(BUILD)/sys_bench: sys_bench.c $(LIB)
 	$(CC) $(CFLAGS) $< $(LIB) -o $@
 # TEST ONLY hook (forced bad DAX open, UM_BOOTEXT_STUB_GONE): libumskas-test.a
-# P-DX1 (28 Dec): a DAX fd eviction never closes an fd an unsent op of the same batch names; plain engine
+# a DAX fd eviction never closes an fd an unsent op of the same batch names; plain engine
 $(BUILD)/dx1_test: dx1_test.c $(LIB)
 	$(CC) $(CFLAGS) $< $(LIB) -o $@
-# P-BF1 (28 Dec): a failed queued batch lets no thread of the task run user code (TEST ONLY hooks: libumskas-test.a)
+# a failed queued batch lets no thread of the task run user code (TEST ONLY hooks: libumskas-test.a)
 $(BUILD)/bf_test: bf_test.c $(TLIB)
 	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS $< $(TLIB) -lpthread -o $@
 $(BUILD)/dax_test: dax_test.c $(TLIB)
@@ -133,7 +133,7 @@ check: all
 	$(BUILD)/slide_test
 	$(BUILD)/gpu_test
 	$(BUILD)/nat_test
-	# P-G7 window write tracking (userfaultfd WP_ASYNC; 77 = skipped), both mm-op paths and both run modes
+	# window write tracking (userfaultfd WP_ASYNC; 77 = skipped), both mm-op paths and both run modes
 	$(BUILD)/track_test mailbox
 	$(BUILD)/track_test ptrace
 	XNU_UM_SKAS_RUN=ring $(BUILD)/track_test mailbox
@@ -146,16 +146,16 @@ check: all
 	XNU_UM_SKAS_RUN=ring $(BUILD)/stress_test 8 1 4 2000
 	XNU_UM_SKAS_RUN=ring $(BUILD)/stress_test 4 2 4 1000
 	$(BUILD)/fault_bench ring spin=5000 sspin=5000 pages=2048
-	# P-PERF3 queueing is on by default in ring + mailbox mode; the same runs with it off
+	# queueing is on by default in ring + mailbox mode; the same runs with it off
 	XNU_UM_SKAS_DEFER=0 $(BUILD)/skas_test precise mailbox ring 20000 sspin=5000
 	XNU_UM_SKAS_DEFER=0 $(BUILD)/iso_test ring spin=20000 sspin=20000
 	XNU_UM_SKAS_RUN=ring XNU_UM_SKAS_DEFER=0 $(BUILD)/stress_test 8 1 4 2000
 	XNU_UM_SKAS_RUN=ring XNU_UM_SKAS_DEFER=0 $(BUILD)/stress_test 4 2 4 1000
 	XNU_UM_SKAS_DEFER=0 $(BUILD)/fault_bench ring spin=5000 sspin=5000 pages=2048
-	# P-DQ1: a resume during a queue flush waits for its ops (TEST ONLY flush hold; n/a with queueing off)
+	# a resume during a queue flush waits for its ops (TEST ONLY flush hold; n/a with queueing off)
 	$(BUILD)/dqrace_test 100 5000
 	XNU_UM_SKAS_DEFER=0 $(BUILD)/dqrace_test 10 2000
-	# P-PT1 page-table trim (on by default, 10 s): explicit trims (both run modes), background trims every 10 ms under
+	# page-table trim (on by default, 10 s): explicit trims (both run modes), background trims every 10 ms under
 	# churn, and a run with it off
 	$(BUILD)/pt_test
 	XNU_UM_SKAS_RUN=ring $(BUILD)/pt_test
@@ -182,7 +182,7 @@ check: all
 	XNU_UM_SKAS_NM=0 XNU_UM_SKAS_RUN=ring $(BUILD)/stress_test 4 8 4 1000
 	XNU_UM_SKAS_NM=0 XNU_UM_SKAS_RUN=ring XNU_UM_SKAS_CHECK=1 $(BUILD)/stress_test 8 4 4 1000 fork
 	XNU_UM_SKAS_NM=0 XNU_UM_SKAS_RUN=ring $(BUILD)/pt_test
-	# P-AS2 as_batch2 entry barrier: a sibling resumed inside the take-to-enter window (stalled 200 ms) sees the
+	# as_batch2 entry barrier: a sibling resumed inside the take-to-enter window (stalled 200 ms) sees the
 	# batch's unmap; as_destroy waits for the call; the control run without the barrier must show the stale mapping
 	XNU_UM_AS_DEFER=1 XNU_UM_AS2_TEST_STALL_US=200000 $(BUILD)/as2_test 3
 	XNU_UM_AS_DEFER=check XNU_UM_AS2_TEST_STALL_US=200000 $(BUILD)/as2_test 3
@@ -195,7 +195,7 @@ clean:
 	rm -rf $(CURDIR)/build
 .PHONY: all check clean FORCE
 
-# B5: the syscall rewrite; built on request
+# the syscall rewrite; built on request
 $(BUILD)/sysrw_blob.bin: sysrw_blob_x86_64.S
 	@mkdir -p $(BUILD)
 	$(CC) -c $< -o $(BUILD)/sysrw_blob.o

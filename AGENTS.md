@@ -75,7 +75,8 @@ Tests must run without network and must not read the user's key.
   file in `xnu/machine/um` over a patch.
 - Generated files (`xnu/machine/um/*/generated`) come from `xnu/machine/um/tools/gen-*.py`. Change
   the generator and the file together.
-- Comments say what the code does and why, in simple English. No diary, no names of people, no build numbers.
+- Comments and documents say what is true now and why, in simple English. No dates, no diary, no measured times of a
+  single change, no names of people or roles, no build numbers.
 - Names: `um_` for functions, boot arguments and sysctls (`machdep.um.*`), `XNU_UM_` for environment variables of the host.
 - A new behaviour gets one plain switch at most, off until it is measured. No automatic switching, no lists of program
   names, no guessing. Remove the switch once the decision is made.
@@ -106,8 +107,8 @@ that name; code outside them must build for both.
 
 ## Measuring and reporting
 
-- Write only what you measured or read in the code. Give the date, the setup and the number of runs. Say "estimate" for an
-  estimate and "not tested" for what you did not test.
+- Write only what you measured or read in the code. Say "estimate" for an estimate and "not tested" for what you did not
+  test. Results with date, setup and number of runs belong in the commit message or a report, not in documents or comments.
 - How to measure is in [docs/performance.md](docs/performance.md). Compare on the same CPUs, one change at a time.
 - A change may not add a memory leak or steady growth. More memory needs a clear gain in speed.
 - Fixed bugs leave [docs/known-issues.md](docs/known-issues.md) in the same commit; new ones enter it.

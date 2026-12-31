@@ -1,5 +1,5 @@
 /*
- * Unit test for the P-S4 DAX window indexes (mem/dax.c): reuse through the (dev, ino) hash, the slot table behind
+ * Unit test for the DAX window indexes (mem/dax.c): reuse through the (dev, ino) hash, the slot table behind
  * um_dax_unmap / um_dax_lookup / um_dax_lookup_range, and first-fit allocation from the g_scan hint, over the real
  * mem.c window in this process. A random sequence of maps and unmaps is checked step by step against a plain model
  * (a slot bitmap searched from the bottom, a list of live extents). Files are sparse, in a fresh mkdtemp under

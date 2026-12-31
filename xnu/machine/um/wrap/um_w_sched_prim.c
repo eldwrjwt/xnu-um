@@ -156,6 +156,17 @@ struct um_kb_pair {
 	uint32_t          idle_lim;     /* um_kb_idle: backstops without work before T leaves (0 = never) */
 	uint64_t          t_create;     /* mach_absolute_time at try_pair (pair start latency) */
 	uint64_t          ip_as;        /* in-process mode: the guest process the host thread runs in, 0 = the first process */
+	/* um_kb_keep: mean of the user runs (weight 1/8, ns); the row of kept slots (runs, start, end of the last run) */
+	uint64_t          run_avg_ns, kstreak_t0, last_end_ns;
+	uint32_t          kstreak;
+	/* um_kb_light: snapshots at the keep, and what must not have changed at the reclaim */
+	uint32_t          k_smode;
+	struct recount_snap k_last, k_at;
+	processor_t       k_bound;
+	int16_t           k_spri;
+	/* written by the pair's own thread only, summed by the snapshot: kept and got back, taken, not kept, light, light but
+	   bound again, runs of a light bind */
+	uint64_t          k_hit, k_lost, k_skip, k_light, k_lfall, k_uruns;
 };
 
 bool um_kb_on;
@@ -177,6 +188,15 @@ static uint32_t um_kb_max = 14000;               /* thread creation fails above;
 static uint32_t um_kb_res, um_kb_ulive;          /* places taken; live pairs of user threads */
 static uint64_t um_kb_ringed, um_kb_refused;
 static uint64_t um_kb_nohost_abs;                /* last time the host had no thread to give */
+/* boot-arg um_kb_keep=1: a short user run keeps the slot instead of giving it back and claiming one again. Short: the mean of
+   the thread's runs is below um_kb_keep_us; and not more than so many runs, or so long, in a row (the slot is given back once,
+   so that a waiter gets its turn and the time is charged). um_kb_light=1 (needs it): nothing is charged and nothing bound
+   when the slot was not taken and nothing about the thread changed */
+#define UM_KB_KEEP_STREAK_MAX 64u
+#define UM_KB_KEEP_STREAK_NS  1000000ull
+#define UM_KB_LIGHT_FLUSH_NS  1000000ull         /* after a longer user run the row is charged at once */
+static uint32_t um_kb_keep_us = 50;
+static bool     um_kb_keep_on, um_kb_light_on;
 
 static inline struct um_kb_pair *
 um_kb_at(uint32_t idx)
@@ -396,6 +416,8 @@ um_kb_pair_new(thread_t th, uint32_t user)
 	p->in_user = 0;
 	p->ut = 0;
 	p->ip_as = 0;
+	p->run_avg_ns = 0;
+	p->kstreak = 0;
 	struct um_kb_pair **b = &um_kb_hash[um_kb_h(th)];
 	os_atomic_store(&p->hnext, *b, release);
 	os_atomic_store(&p->hashed, 1, relaxed);
@@ -463,11 +485,10 @@ um_kb_self(void)
 	return (p != NULL && p->th == current_thread()) ? p : NULL;
 }
 
-/* the host thread takes a slot and makes it T's CPU (interrupts masked: a slot is released masked) */
+/* makes the claimed slot T's CPU (interrupts masked) */
 static void
-um_kb_bind(struct um_kb_pair *p)
+um_kb_bind_slot(struct um_kb_pair *p, uint32_t slot)
 {
-	uint32_t slot = um_slot_kb_claim();
 	cpu_data_t *cdp = cpu_datap((int)slot);
 	thread_t th = p->th;
 	processor_t pr = cdp->cpu_processor;
@@ -486,6 +507,13 @@ um_kb_bind(struct um_kb_pair *p)
 	ast_context(th);
 	thread_unlock(th);
 	KB_INC(KB_RUNS);
+}
+
+/* the host thread takes a slot and makes it T's CPU (interrupts masked: a slot is released masked) */
+static void
+um_kb_bind(struct um_kb_pair *p)
+{
+	um_kb_bind_slot(p, um_slot_kb_claim());
 }
 
 static void
@@ -1053,6 +1081,76 @@ um_kb_user_cur(void)
 	return (p != NULL && p->user) ? (int)p->idx : -1;
 }
 
+/* um_kb_keep, before a user run: keep the slot for it? */
+static bool
+um_kb_keep_want(struct um_kb_pair *p)
+{
+	if (p->run_avg_ns >= (uint64_t)um_kb_keep_us * 1000 || p->kstreak >= UM_KB_KEEP_STREAK_MAX ||
+	    (p->kstreak != 0 && p->last_end_ns - p->kstreak_t0 >= UM_KB_KEEP_STREAK_NS)) {
+		p->k_skip++;
+		return false;
+	}
+	return true;
+}
+
+static void
+um_kb_keep_slot(struct um_kb_pair *p, bool light)
+{
+	thread_t th = p->th;
+
+	if (light) {
+		/* the kernel time [k_last, k_at] stays with the pair until the shift, the settle or the next slot_off */
+		um_recount_light_keep(&p->k_last, &p->k_at);
+		p->k_spri = th->sched_pri;
+		p->k_smode = (uint32_t)th->sched_mode;
+		p->k_bound = th->bound_processor;
+	} else {
+		um_recount_slot_off(th);
+	}
+	um_slot_kb_keep(p->slot, !light);       /* the link pair <-> slot and cpu_data stay */
+}
+
+/* after the user run: the slot back, or another one */
+static void
+um_kb_keep_back(struct um_kb_pair *p, bool light, uint64_t t0, uint64_t user_ns)
+{
+	const uint32_t slot = p->slot;
+	thread_t th = p->th;
+
+	if (!um_slot_kb_reclaim(slot, !light)) {
+		/* taken: cpu_data and the link of that slot are the taker's */
+		p->k_lost++;
+		p->slot = UM_SLOT_NONE;
+		um_kb_bind(p);
+		if (light) {
+			um_recount_light_settle(th, &p->k_last, &p->k_at);
+		}
+	} else if (!light) {
+		p->k_hit++;
+		um_kb_bind_slot(p, slot);
+	} else {
+		p->k_hit++;
+		um_recount_light_shift(&p->k_at);       /* the user run is not T's kernel time */
+		/* th->ast after in_user = 0 and a fence (um_kb_user_kick); a change of its scheduling needs the bind's ast_context */
+		if (__probable(um_kb_slot_pair[slot] == p && (os_atomic_load(&th->ast, seq_cst) & AST_PER_THREAD) == 0 &&
+		    (cpu_datap((int)slot)->cpu_pending_ast & AST_PER_THREAD) == 0 && th->sched_pri == p->k_spri &&
+		    (uint32_t)th->sched_mode == p->k_smode && th->bound_processor == p->k_bound && th->state == TH_RUN)) {
+			p->k_light++;
+			if (user_ns > UM_KB_LIGHT_FLUSH_NS || p->kstreak + 1 >= UM_KB_KEEP_STREAK_MAX) {
+				um_recount_slot_off(th);
+				um_recount_slot_on();
+			}
+		} else {
+			p->k_lfall++;
+			um_recount_slot_off(th);        /* charge before the bind takes a new snapshot */
+			um_kb_bind_slot(p, slot);
+		}
+	}
+	if (p->kstreak++ == 0) {
+		p->kstreak_t0 = t0;
+	}
+}
+
 /*
  * B2 return_to_user on the half (DESIGN-B 12.1 steps 3-5), interrupts masked, the user state in regs: give the slot
  * back, run T's user code on its stub (no vCPU, no spin), claim a slot again. Returns 1 without running when a
@@ -1074,14 +1172,34 @@ um_kb_user_run(int idx, uint64_t ut, struct um_uregs *regs, struct um_uevent *ev
 		KB_INC(KB_UABORT);
 		return 1;
 	}
-	KB_INC(KB_URUNS);
-	um_kb_unbind(p);            /* %gs = 0: only host calls until the bind */
+	const bool keep = __improbable(um_kb_keep_on) && um_kb_keep_want(p), light = keep && um_kb_light_on;
+	if (light) {
+		p->k_uruns++;
+	} else {
+		KB_INC(KB_URUNS);
+	}
+	/* %gs = 0: only host calls until the bind */
+	if (keep) {
+		um_kb_keep_slot(p, light);
+	} else {
+		um_kb_unbind(p);
+	}
 	uint64_t t0 = um_ops->now_ns();
 	int64_t r = um_kb_urun != NULL ? um_kb_urun((um_uthread_t)ut, regs, ev, 0) :
 	    um_ops->uthread_run((um_uthread_t)ut, regs, ev);
 	*user_ns = um_ops->now_ns() - t0;
 	os_atomic_store(&p->in_user, 0, release);
-	um_kb_bind(p);
+	if (keep) {
+		os_atomic_thread_fence(seq_cst);        /* in_user before th->ast: a light bind does not take the thread's lock */
+		um_kb_keep_back(p, light, t0, *user_ns);
+	} else {
+		p->kstreak = 0;
+		um_kb_bind(p);
+	}
+	if (__improbable(um_kb_keep_on)) {
+		p->last_end_ns = t0 + *user_ns;
+		p->run_avg_ns = (uint64_t)((int64_t)p->run_avg_ns + ((int64_t)*user_ns - (int64_t)p->run_avg_ns) / 8);
+	}
 	um_kb_rr_ack(th);           /* asked (and kicked) during the run */
 	if (__improbable(r < 0)) {
 		KB_INC(KB_UERR);
@@ -1299,6 +1417,7 @@ um_ip_enable(uint32_t *mask, const struct um_slot_ops_b1 *ops)
 		um_ip_map_wait = ops->ip_kmem_map_wait;
 	}
 	um_kb_ip_create = ops->ip_as_create;
+	um_pmap_ip_waits();
 	um_ip_on = 1;
 	printf("xnu-um: inproc on: tasks %s run with this kernel mapped (WEAK isolation, development only)\n", um_kb_user_name);
 	/* parts that build on this mode are switched on here, one line each: um_<part>_enable(ops) */
@@ -1331,6 +1450,17 @@ um_kb_enable(uint32_t mask, const struct um_slot_ops_b1 *ops)
 		um_kb_user_on = true;
 		printf("xnu-um: shape B B2 user halves on (um_kb_user=%s): new threads of those tasks run on host threads%s\n",
 		    um_kb_user_name, um_kb_urun ? "" : " (host has no uthread_run_b: the vCPU spin applies)");
+	}
+	uint32_t keep = 0, light = 0;
+	(void)PE_parse_boot_argn("um_kb_keep", &keep, sizeof(keep));
+	(void)PE_parse_boot_argn("um_kb_keep_us", &um_kb_keep_us, sizeof(um_kb_keep_us));
+	(void)PE_parse_boot_argn("um_kb_light", &light, sizeof(light));
+	if (keep != 0 || light != 0) {
+		um_kb_keep_on = keep != 0 && UM_SLOT_OPS_HAS(ops, slot_reclaim) && UM_SLOT_OPS_HAS(ops, slot_keep);
+		um_kb_light_on = light != 0 && um_kb_keep_on;
+		printf("xnu-um: a slot is kept over user runs below %u us: %s; light bind %s\n", um_kb_keep_us,
+		    um_kb_keep_on ? "on" : keep != 0 ? "off, the host cannot do it" : "off",
+		    um_kb_light_on ? "on" : light != 0 ? "off, it needs um_kb_keep=1" : "off");
 	}
 	um_ip_enable(&mask, ops);
 	um_kb_mask = mask;
@@ -1379,6 +1509,20 @@ um_kb_snapshot(char *buf, int len)
 	    um_kb_st[KB_REPAIR], um_kb_st[KB_ADOPT_LATE], um_kb_cap, um_kb_grow_fail, um_kb_clat_n ? um_kb_clat_sum / um_kb_clat_n / 1000 : 0, um_kb_clat_max / 1000);
 	if (n > 0 && n < len) {
 		n += um_kb_hist(buf, len);
+	}
+	if (um_kb_keep_on && n > 0 && n < len) {
+		uint64_t k[6] = { 0 };
+		for (uint32_t i = 0; i < um_kb_cap; i++) {
+			const struct um_kb_pair *p = um_kb_at(i);
+			k[0] += p->k_hit;
+			k[1] += p->k_lost;
+			k[2] += p->k_skip;
+			k[3] += p->k_light;
+			k[4] += p->k_lfall;
+			k[5] += p->k_uruns;
+		}
+		n += snprintf(buf + n, len - n, "keep hit %llu lost %llu skip %llu light %llu fall %llu luruns %llu ", k[0], k[1], k[2],
+		    k[3], k[4], k[5]);
 	}
 	return n;
 }

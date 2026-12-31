@@ -1,5 +1,5 @@
 /*
- * P-G1S nat_swap_state (mem/swapstate.c): the coordinator's rule order (decision 7a, 27 Dec) on fixture text.
+ * nat_swap_state (mem/swapstate.c): the order of its rules on fixture text.
  * Every outcome (rule 1 -> 0, rule 2 -> 1 by SwapTotal and by /proc/swaps, rule 3 -> 0, rule 4 -> -EIO) plus
  * truncated, empty and malformed files. Pure: reads no host file (um_swap_state_init is not called).
  *

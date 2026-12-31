@@ -1,10 +1,9 @@
 #!/bin/sh
-# cliwork.sh [SETTLE 30]: CLI vCPU-count check on real work (coordinator 01:2x: CPUS 2 vs 4). Boot time comes from the
-# host monitor (shell=, iokit_quiet=). After SETTLE s, runs nthreads' two phases with the same commands as its
-# cli-cR*.mac runs, each under /usr/bin/time -p:
+# cliwork.sh [SETTLE 30]: CLI vCPU-count check on real work (CPUS 2 vs 4). Boot time comes from the
+# host monitor (shell=, iokit_quiet=). After SETTLE s, runs two phases, each under /usr/bin/time -p:
 #   sh8: 8 parallel shells, each counting to 30000 in shell arithmetic;
-#   mix: 8 parallel loops, each running 20 x "dbench cpu 1 40 1000" (dbench = copy of nthreads' guest/out/dbench,
-#        installed as /Library/xnu-um/perf/dbench).
+#   mix: 8 parallel loops, each running 20 x "dbench cpu 1 40 1000" (dbench = a small benchmark program installed as
+#   /Library/xnu-um/perf/dbench).
 # Prints "@@PERF cliwork PHASE real|user|sys S" and memmarks settle / sh8 / mix / end. Read-only.
 P=/Library/xnu-um/perf
 SETTLE=${1:-30}

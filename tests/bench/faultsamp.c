@@ -534,7 +534,7 @@ static int cmd_watch(const char *name, int secs, int gap_ms, int nwin, int maxwa
 	return 0;
 }
 
-/* ---- faultsamp proc PID SECS [GAP_MS [DUMP]]: one process's faults (P-PERF19, iconservicesagent) ---- */
+/* ---- faultsamp proc PID SECS [GAP_MS [DUMP]]: one process's faults (iconservicesagent) ---- */
 #define PROC_PIDREGIONINFO 7
 #define NPG (1 << 17)
 static struct { uint64_t pg; uint32_t n, w, tag, used; } pgt[NPG];   /* sampled pages: fault count per page */
@@ -905,7 +905,7 @@ static int cmd_mmapcoh(const char *path, int pages)
 	return 0;
 }
 
-/* ---- faultsamp mem: per-process memory (P-PERF20, wired / anon breakdown of a GUI guest) ---- */
+/* ---- faultsamp mem: per-process memory (wired / anon breakdown of a GUI guest) ---- */
 struct rusage_info_v1_ {
 	unsigned char ri_uuid[16];
 	uint64_t ri_user_time, ri_system_time, ri_pkg_idle_wkups, ri_interrupt_wkups, ri_pageins, ri_wired_size,

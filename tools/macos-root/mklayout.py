@@ -15,10 +15,10 @@ at runtime:
                            ../Volumes/Preboot/Cryptexes/OS/System/Library/dyld; --dyld copy: a real directory of
                            reflink copies.
   System/DriverKit/System/Library/dyld -> ../../../Volumes/Preboot/Cryptexes/OS/System/DriverKit/System/Library/dyld
-                           the DriverKit shared cache, which dexts need (P-CS3, codesign agent)
+                           the DriverKit shared cache, which dexts need
   /<path> -> /System/Cryptexes/OS/<path>   for each OS cryptex path the root lacks (cryptex_only(): 79 in
                            macOS 26.6.2, e.g. usr/lib/libLaunchServicesSupport.dylib). macOS grafts the cryptex and
-                           dyld falls back to it; with ignition_level=1 there is no graft (P-CS3)
+                           dyld falls back to it; with ignition_level=1 there is no graft
   Library/Filesystems/hostfs.fs/Contents/{Info.plist,Resources/mount_hostfs}   (mount_hostfs ad-hoc signed)
                            the mount(8) helper launchd's `mount -P 2` executes to remount / read-write
                            (drivers/UMHostFS/tools/mount_hostfs).
@@ -46,7 +46,7 @@ SEALED_VOLUMES = ("Preboot",)
 DYLD_REL = "System/Library/dyld"
 DYLD_TARGET = "../Volumes/Preboot/Cryptexes/OS/System/Library/dyld"
 CRYPTEX_DYLD = "System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld"
-# P-CS3 (codesign agent): the DriverKit shared cache exists only in the OS cryptex; dexts load from here
+# the DriverKit shared cache exists only in the OS cryptex; dexts load from here
 DK_DYLD_REL = "System/DriverKit/System/Library/dyld"
 DK_DYLD_TARGET = "../../../Volumes/Preboot/Cryptexes/OS/System/DriverKit/System/Library/dyld"
 CRYPTEX_OS = "System/Volumes/Preboot/Cryptexes/OS"
@@ -57,7 +57,7 @@ PREBOOT_RW_DIRS = ("System/Volumes/Preboot/com.apple.security.cryptexd",)
 
 
 def cryptex_only(exp):
-    """P-CS3: paths of the OS cryptex with no counterpart in the root (topmost missing entry only; the dyld cache
+    """paths of the OS cryptex with no counterpart in the root (topmost missing entry only; the dyld cache
     directories excluded). macOS grafts the cryptex at boot and dyld falls back to it (the shared cache's OS cryptex
     path, set by libignition); with ignition_level=1 the graft never runs, so these get a symlink
     /<path> -> /System/Cryptexes/OS/<path> instead"""
@@ -159,7 +159,7 @@ def main():
     if not os.path.isfile(os.path.join(run, DYLD_REL, "dyld_shared_cache_x86_64h")):
         sys.exit("mklayout: %s does not lead to the x86_64h shared cache" % DYLD_REL)
 
-    # 1b. P-CS3: the DriverKit shared cache and the cryptex-only files (symlinks; replaced in place, nothing deleted)
+    # 1b. the DriverKit shared cache and the cryptex-only files (symlinks; replaced in place, nothing deleted)
     links = [(DK_DYLD_REL, DK_DYLD_TARGET)] + [(r, "/System/Cryptexes/OS/" + r) for r in cryptex_only(run)]
     for rel, target in links:
         p = os.path.join(run, rel)

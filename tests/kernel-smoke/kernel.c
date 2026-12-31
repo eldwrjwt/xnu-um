@@ -199,7 +199,7 @@ static void wait_until(uint32_t cpu, volatile uint64_t *ctr, uint64_t target, in
 	}
 }
 
-/* ---------------- P-M6 kernel page faults (set_kfault_entry) ----------------
+/* ---------------- kernel page faults (set_kfault_entry) ----------------
  * Pages of one kmem_reserve region, all left unmapped; kfault maps page i to g_kf_pa + i*KF_PG.
  * Special pages: KF_EXEC (instruction fetch, mapped RX with generated code), KF_REC (kfault touches
  * KF_REC2 first: a nested kernel fault inside kfault), KF_BLOCK (kfault blocks in cpu_idle), KF_IRQ
@@ -288,7 +288,7 @@ static int image_has_pc(uint64_t pc) { return pc >= bi->kernel_va && pc < bi->ke
 
 static void test_kfault(uint64_t *pa_next)
 {
-	kprintf("[kfault] P-M6 kernel page-fault upcall (set_kfault_entry)\n");
+	kprintf("[kfault] kernel page-fault upcall (set_kfault_entry)\n");
 	g_kf_va = ops->kmem_reserve(KF_N * KF_PG, KF_PG);
 	check(g_kf_va != 0, "kmem_reserve for kfault region");
 	if (!g_kf_va)
@@ -502,7 +502,7 @@ static void thread_hs(void *arg)
 	smoke_switch(&g_ctx_a, &g_ctx_main);
 }
 
-/* ---------------- P-M9: kernel-mode exception upcall (x86_64) ---------------- */
+/* ---------------- kernel-mode exception upcall (x86_64) ---------------- */
 #if defined(__x86_64__)
 static volatile uint32_t g_kt_n, g_kt_last_trap, g_kt_refuse, g_kt_nest;
 static int ktrap(uint32_t cpu, uint32_t trapno, void *vr)
@@ -530,7 +530,7 @@ static int ktrap(uint32_t cpu, uint32_t trapno, void *vr)
 
 static void test_ktrap(void)
 {
-	kprintf("[ktrap] P-M9 kernel exception upcall (set_ktrap_entry)\n");
+	kprintf("[ktrap] kernel exception upcall (set_ktrap_entry)\n");
 	ops->set_ktrap_entry(ktrap);
 	if (parse_hex_arg("smoke_ktrap_fatal") == 1) {
 		kprintf("  ud2 with ktrap refusing: expect the host crash dump\n");
@@ -730,9 +730,9 @@ static void test_kext_info(void)
 		return;
 	}
 	const struct kinfo_hdr *h = (const struct kinfo_hdr *)(uintptr_t)a;
-	kprintf("[kext-info] P-K1 table at %p: %u entries, prelink XML %llu bytes\n", (void *)h, h->count,
+	kprintf("[kext-info] table at %p: %u entries, prelink XML %llu bytes\n", (void *)h, h->count,
 	        (unsigned long long)h->prelink_len);
-	check(h->magic == 0x314b4d55u && h->version == 1 && h->entry_size == sizeof(struct kinfo), "P-K1 header");
+	check(h->magic == 0x314b4d55u && h->version == 1 && h->entry_size == sizeof(struct kinfo), "kext-info header");
 	if (h->magic != 0x314b4d55u || h->entry_size != sizeof(struct kinfo))
 		return;
 	const struct kinfo *e = (const struct kinfo *)(h + 1);
@@ -807,7 +807,7 @@ void um_kernel_entry(const struct um_hostops *o, const struct um_boot_info *b)
 	if (b->kernel_slide == 0)
 		kprintf("  image mapped at its link address %p (slide 0)\n", smoke_image_base());
 	{
-		/* P-M5: like pmap_bootstrap, the first reservation takes the whole kext basement
+		/* like pmap_bootstrap, the first reservation takes the whole kext basement
 		   [UM_KWIN_BASE, UM_KIMAGE_BASE) (kmem_reserve is first-fit from UM_KWIN_BASE) */
 		void *bm = ops->kmem_reserve(UM_KIMAGE_BASE - UM_KWIN_BASE, 0x4000);
 		check(bm == (void *)(uintptr_t)UM_KWIN_BASE, "first kmem_reserve takes the kext basement at UM_KWIN_BASE");

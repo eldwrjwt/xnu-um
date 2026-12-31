@@ -1,8 +1,8 @@
 /*
  * xpcdelay: how long an XPC connection to a mach service that cannot be looked up takes to report the error, in a
- * sandboxed and an unsandboxed process (macOS only; built by build.sh). Rootfs saw iconservicesagent's libTCC wait
- * 31.35 s for XPC_ERROR_CONNECTION_INVALID after launchd denied its sandboxed look-up of com.apple.tccd (xpc_error 159),
- * with the agent idle; on a stock Mac the error is immediate.
+ * sandboxed and an unsandboxed process (macOS only; built by build.sh). libTCC can wait half a minute for
+ * XPC_ERROR_CONNECTION_INVALID after launchd denied its sandboxed look-up of com.apple.tccd (xpc_error 159), with the
+ * process idle; on a stock Mac the error is immediate.
  *
  *   xpcdelay NAME N [sandbox|plain [sync|async [PRIV [main|queue|workloop [SLEEPERS]]]]]
  *       The loop runs on the main thread, or in one block on a serial dispatch queue or a dispatch workloop

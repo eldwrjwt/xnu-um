@@ -1,5 +1,5 @@
 /*
- * Probe helper for test-helper (P-MTL2): started by the real core/helper.c (fd 3 control socket, fd 4 the
+ * Probe helper for test-helper: started by the real core/helper.c (fd 3 control socket, fd 4 the
  * "guest RAM" memfd), it receives a CONFIG-like message carrying two eventfds {irq, doorbell}, locks itself with the
  * real core/sandbox.c and checks the policy from the inside. Every result goes back as one control message
  * "ok <name>" or "FAIL <name>: <detail>"; the last one is "done <failures>".

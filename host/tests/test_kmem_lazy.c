@@ -1,6 +1,6 @@
 /*
- * xnu-um host: unit test of the P-M11 lazy kernel mappings (mem/mem.c: kmem_map_lazy, kmem_pte_install,
- * kmem_pte_zap) and of the P-S9 slide window (um_slide_window, physmap and kmem_map_phys of window pa). Runs the real mem.c against a 64 MiB guest RAM memfd in this process. Absent pages are detected
+ * xnu-um host: unit test of the lazy kernel mappings (mem/mem.c: kmem_map_lazy, kmem_pte_install,
+ * kmem_pte_zap) and of the slide window (um_slide_window, physmap and kmem_map_phys of window pa). Runs the real mem.c against a 64 MiB guest RAM memfd in this process. Absent pages are detected
  * with a SIGBUS/SIGSEGV handler (the runtime routes these to kfault; here they only longjmp back).
  * If userfaultfd is not usable on this host, the behaviour checks are skipped (exit 0) after the -ENOTSUP check.
  *
@@ -103,7 +103,7 @@ static double now_us(void)
 int main(void)
 {
 	setenv("XNU_UM_DAX", "0", 1);
-	setenv("XNU_UM_GPU_MB", "64", 1);      /* P-G8: 64 MiB kernel part + 4 MiB host part */
+	setenv("XNU_UM_GPU_MB", "64", 1);      /* 64 MiB kernel part + 4 MiB host part */
 	setenv("XNU_UM_GPU_HOST_MB", "4", 1);
 	struct sigaction sa = { 0 };
 	sa.sa_sigaction = on_fault;
@@ -118,7 +118,7 @@ int main(void)
 	struct um_hostops ops;
 	memset(&ops, 0, sizeof ops);
 
-	/* P-G6: the RAM memfd is sealed against shrinking only; hole punching (freerep) still works */
+	/* the RAM memfd is sealed against shrinking only; hole punching (freerep) still works */
 	{
 		int seals = fcntl(um_physmem_fd(), F_GET_SEALS);
 		CHECK(seals == F_SEAL_SHRINK, "RAM memfd seals = F_SEAL_SHRINK only (got %#x)", seals);
@@ -130,7 +130,7 @@ int main(void)
 		      *(volatile uint64_t *)um_phys_to_host(base + 3 * pg) == 0, "hole punch allowed and reads zero after");
 	}
 
-	/* P-S9 slide window (default 512 MiB since P-ML2; DAX is off here, so it starts right after RAM) */
+	/* slide window (default 512 MiB; DAX is off here, so it starts right after RAM) */
 	uint64_t spa = 0, ssz = 0, soff = 0;
 	CHECK(um_slide_window(&spa, &ssz, &soff) == 1, "slide window present by default");
 	CHECK(spa == base + ram && ssz == (512ull << 20) && soff == ram, "slide window pa %#llx size %#llx off %#llx",
@@ -253,7 +253,7 @@ int main(void)
 	CHECK(ops.kmem_pte_install(vr, 8 * pg) == 0 && try_read((uint64_t *)(vr + 7 * pg), &x) == 0 && x == 0,
 	      "read-only install of never-written RAM reads zero");
 
-	/* P-S9: kmem_map_phys of a window pa aliases the window page; lazy maps stay RAM-only */
+	/* kmem_map_phys of a window pa aliases the window page; lazy maps stay RAM-only */
 	{
 		uint8_t *vs = ops.kmem_reserve(4 * pg, pg);
 		CHECK(ops.kmem_map_phys(vs, spa + 4 * pg, 4 * pg, UM_PROT_READ) == 0, "kmem_map_phys of slide window pa");
@@ -263,7 +263,7 @@ int main(void)
 		CHECK(ops.kmem_map_lazy(vs, spa, pg, UM_PROT_READ) == -UM_DARWIN_EINVAL, "map_lazy of a window pa refused");
 	}
 
-	/* P-PERF5 (a): a freed slide run is given back: the memfd pages are punched and read zero, also through the
+	/* a freed slide run is given back: the memfd pages are punched and read zero, also through the
 	   kernel alias; misaligned, outside or overrunning ranges are refused */
 	{
 		struct stat st;
@@ -283,7 +283,7 @@ int main(void)
 		      "slide discard refuses unaligned, RAM, overrunning and empty ranges");
 	}
 
-	/* P-G8 GPU window: own memfd, right after the slide window, linear in the physmap, host part after the kernel
+	/* GPU window: own memfd, right after the slide window, linear in the physmap, host part after the kernel
 	   part; kmem_map_phys RW; discard punches the GPU memfd only; lazy maps refused */
 	{
 		uint64_t gpa = 0, gsz = 0, kpa = 0, ksz = 0;
@@ -346,7 +346,7 @@ int main(void)
 	CHECK(vmas_in((uint64_t)(uintptr_t)vt, (uint64_t)(uintptr_t)vt + M * pg) == 1, "timing range is one VMA");
 	printf("cost: install %.2f us/page, zap %.2f us/page (%u single-page calls each)\n", (t1 - t0) / M,
 	       (t2 - t1) / M, M);
-	/* P-G6: growing stays possible (last: the memfd keeps the larger size) */
+	/* growing stays possible (last: the memfd keeps the larger size) */
 	{
 		struct stat st;
 		fstat(um_physmem_fd(), &st);

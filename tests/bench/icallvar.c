@@ -1,9 +1,9 @@
 /*
  * icallvar: Linux only. Why is natspeed's icall-0.06 case (indirect calls in random order to 16 one-instruction
- * functions, one per 4 KiB page) 1.2-1.26x slower in the guest than on Linux (P-PERF29 addendum B)? The timed loop and
+ * functions, one per 4 KiB page) slower in the guest than on Linux? The timed loop and
  * the speculation controls are the same on both sides; what differs is where the callees live. This program runs the
- * natspeed loop unchanged with the 16 callees placed differently, ONE variable changed from the Linux baseline at a time
- * (coordinator 12-26 12:4x), plus the guest-like combination as a check:
+ * natspeed loop unchanged with the 16 callees placed differently, ONE variable changed from the Linux baseline at a
+ * time, plus the guest-like combination as a check:
  *   base    private anonymous RWX mapping, kernel-chosen address (0x7f..., far from the PIE caller): natspeed's Linux case
  *   shared  MAP_SHARED mapping of a memfd (as the guest's stub maps guest RAM), kernel-chosen address
  *   low     private anonymous at 0x110000000 (the guest's region), still more than 4 GiB from the caller

@@ -1,5 +1,5 @@
 #!/bin/sh
-# hot.sh [PHASE_S [OPS,.. [STARVE]]]: WindowServer / daemon hot calls (perf agent, 2026-12-24): nrt.sh's settle + one
+# hot.sh [PHASE_S [OPS,.. [STARVE]]]: WindowServer / daemon hot calls: nrt.sh's settle + one
 # `nulltrap bench`, a PHASE_S [12] s phase per op (host XNU_UM_SKAS_STATS split), then (STARVE [1]) the
 # background-QoS starvation check `nulltrap starve 20 NBUSY` for NBUSY = 0, ncpu and 2*ncpu.
 P=/Library/xnu-um/perf

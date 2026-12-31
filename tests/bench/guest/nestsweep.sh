@@ -1,6 +1,6 @@
 #!/bin/sh
-# tests/bench/guest/nestsweep.sh [SETTLE_S [N [WINDOWS]]]: P-PERF32a in-boot sweep of the lazy nested fault-around
-# window (machdep.um.nest_around, private test kernel k130c-n512 only). CLI boot. After SETTLE_S [90] s, for each W in
+# tests/bench/guest/nestsweep.sh [SETTLE_S [N [WINDOWS]]]: in-boot sweep of the lazy nested fault-around window (needs
+# a test kernel with machdep.um.nest_around). CLI boot. After SETTLE_S [90] s, for each W in
 # WINDOWS ["64 128 256 512 64"]:
 #   sysctl -w machdep.um.nest_around=W, 12 s quiet, then
 #   a. `scorebench phase spawn 6` (posix_spawn(/usr/bin/true) + waitpid, back to back), "@@PERF ns ff W-spawn ...";

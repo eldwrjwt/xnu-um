@@ -1,13 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# wsmem.sh [SETTLE 60 [N1 1000 [N2 10000]]]: um_ws memory bound (coordinator 12-27 14:3x (3)): guest and host memory
+# wsmem.sh [SETTLE 60 [N1 1000 [N2 10000]]]: um_ws memory bound: guest and host memory
 # after N1 and after N2 execs. The switch is set from boot (boot-arg um_ws=0 or 3; one boot per arm, same sequence),
 # nothing here changes it. Execs cycle over every program of the list below that exists (more distinct programs than
 # um_ws's table of 96 programs, so eviction is exercised; each run with stdin /dev/null and an argument that makes it
 # exit at once). Memory marks "@@PERF memmark wsm-0 / wsm-N1 / wsm-N2" for the host's memmon.py (container anon, shmem,
 # per process kind), and in the guest at each mark: vm_stat (free, wired, active, compressor), machdep.um.ws_st, and
 # zprint's three largest zones. No timing is taken from this boot (memory only). Writes no files. Nothing is deleted.
-# Leak trend (wsk1, coordinator 14:5x): also a mark every STEP [2500] execs (wsm-dN), then phase 2: NREP [6000]
+# Leak trend: also a mark every STEP [2500] execs (wsm-dN), then phase 2: NREP [6000]
 # execs of one program repeated (/usr/bin/true), marks wsm-rN every STEP and wsm-r-end, then idle 30 s (wsm-r-idle30).
 SETTLE=${1:-60}; N1=${2:-1000}; N2=${3:-10000}; STEP=${4:-2500}; NREP=${5:-6000}
 L="/bin/cat /bin/chmod /bin/cp /bin/date /bin/dd /bin/df /bin/echo /bin/ed /bin/expr /bin/hostname /bin/link /bin/ln

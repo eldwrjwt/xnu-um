@@ -1,5 +1,5 @@
 #!/bin/sh
-# nrt.sh [PHASE_S [SETTLE_LOAD [MAXWAIT_S [OPS,.. [NBENCH]]]]]: null round trips (perf agent, "distance to native"). Waits until the
+# nrt.sh [PHASE_S [SETTLE_LOAD [MAXWAIT_S [OPS,.. [NBENCH]]]]]: null round trips ("distance to native"). Waits until the
 # 1-minute load is below SETTLE_LOAD [0.5] (at most MAXWAIT_S [300] s), runs `nulltrap bench` twice, then each op
 # back to back for PHASE_S [16] s with 4 s idle gaps, so the host's periodic XNU_UM_SKAS_STATS dumps that fall inside
 # a phase (console.log order) give the host-side split of that op alone.

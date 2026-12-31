@@ -1,13 +1,13 @@
 /*
- * syscount: count the host syscalls each thread of one Linux process makes over SECS seconds (coordinator 2026-12-26
- * 07:0x: the 10 s syscall count of the XNU kernel process, for the unexplained part of the Linux kernel split; no
- * strace on this host and kernel tracepoints need root). Linux only; same uid as the target (ptrace_scope 0).
+ * syscount: count the host syscalls each thread of one Linux process makes over SECS seconds (for the XNU
+ * kernel process; works without strace and without root). Linux only; same uid as the target (ptrace_scope
+ * 0).
  *   syscount PID SECS   attaches every existing thread of PID with PTRACE_SEIZE (no new threads, no children),
  *                       counts syscall entries (PTRACE_GET_SYSCALL_INFO), passes every signal through, then
  *                       interrupts and detaches every thread. Prints per thread and total:
  *                       "@@PERF syscount TID COMM nr=N count=C" and "@@PERF syscount total nr=N count=C".
  * It slows the traced threads (two ptrace stops per syscall): use it only in a shares-only boot.
- * SYSCOUNT_LOG=FILE (coordinator 08:4x, callers of the unexplained calls) also writes to FILE:
+ * SYSCOUNT_LOG=FILE (who makes the calls) also writes to FILE:
  *   "fa T TID FD MODE OFF LEN" per fallocate entry (T = CLOCK_MONOTONIC s), and at the end
  *   "fd NR FD COUNT TARGET" per (syscall, first argument) for read / write / pread64 / ppoll / poll (poll: the first
  *   pollfd's fd, read with PTRACE_PEEKDATA), TARGET = readlink of /proc/PID/fd/FD (pipe:[..], anon_inode:[eventfd],

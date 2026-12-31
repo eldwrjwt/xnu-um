@@ -78,6 +78,7 @@
 #include "um_kb.h"
 #include "um_heapf.h"
 #include "um_native_kind.h"
+#include "um_slot.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -398,6 +399,58 @@ um_rw_try_shared(void)
 	       __atomic_compare_exchange_n(&um_pmap_rw, &v, v + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 }
 
+/*
+ * In-process mode: readers pass a waiting writer. A waiting writer sets UM_RW_WW, which keeps new readers out. If Linux takes
+ * the CPU from that writer, or from a reader inside, all other readers wait for it although they could go in. So a reader in
+ * the wait loop goes in past a mark older than um_rw_barge_us (0: never), but never past an exclusive holder. A writer that has
+ * waited um_rw_hard_us makes the mark hard: no reader passes until a writer from the wait loop has the lock, so writers do not
+ * starve. UM_RW_WW is only a hint, so who excludes whom stays the same.
+ */
+static TUNABLE(uint32_t, um_rw_barge_us, "um_rw_barge_us", 20);
+static TUNABLE(uint32_t, um_rw_hard_us, "um_rw_hard_us", 2000);
+static uint64_t um_rw_barge_t, um_rw_hard_t;    /* the same in TSC ticks; um_rw_barge_t 0: off (every other mode) */
+static uint64_t um_rw_ww_t;                     /* when the mark was set */
+static uint32_t um_rw_hard;
+static uint64_t um_rw_barge_st[2];              /* readers that passed a mark; marks made hard */
+
+/*
+ * um_spin_yield=1: the wait for um_pmap_lock gives up its host CPU after 5 us, as every spin lock of XNU does with native
+ * threads (um_lock_spin_timebase). More host threads can be ready than there are CPUs; a waiter that only spins may hold the
+ * CPU that the holder needs. Interrupts stay masked and preemption off: only the host thread steps back once.
+ */
+static TUNABLE(uint32_t, um_spin_yield, "um_spin_yield", 0);
+static bool um_lk_yield;
+
+void
+um_pmap_ip_waits(void)
+{
+	uint64_t us = (um_tsc_hz ? um_tsc_hz : 1000000000ull) / 1000000;
+
+	__atomic_store_n(&um_rw_hard_t, um_rw_hard_us * us, __ATOMIC_RELAXED);
+	__atomic_store_n(&um_rw_barge_t, um_rw_barge_us * us, __ATOMIC_RELEASE);
+	__atomic_store_n(&um_lk_yield, um_spin_yield != 0, __ATOMIC_RELAXED);
+	printf("xnu-um pmap: readers pass a waiting writer after %u us, spin then yield %s\n", um_rw_barge_us,
+	    um_spin_yield != 0 ? "on" : "off");
+}
+
+static bool
+um_rw_try_barge(void)
+{
+	uint64_t lim = __atomic_load_n(&um_rw_barge_t, __ATOMIC_ACQUIRE);
+	uint32_t v = __atomic_load_n(&um_pmap_rw, __ATOMIC_ACQUIRE);
+
+	if (__probable(lim == 0) || (v & (UM_RW_W | UM_RW_WW)) != UM_RW_WW || __atomic_load_n(&um_rw_hard, __ATOMIC_RELAXED) != 0) {
+		return false;
+	}
+	uint64_t t = __atomic_load_n(&um_rw_ww_t, __ATOMIC_RELAXED), now = __builtin_ia32_rdtsc();
+	if (now < t || now - t < lim ||
+	    !__atomic_compare_exchange_n(&um_pmap_rw, &v, v + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+		return false;
+	}
+	__atomic_fetch_add(&um_rw_barge_st[0], 1, __ATOMIC_RELAXED);
+	return true;
+}
+
 /* spin (pause) until try() succeeds; the um_pmlock_tmo panic names the exclusive owner and every vCPU's wait */
 static void __attribute__((noinline))
 um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
@@ -406,20 +459,36 @@ um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
 	um_lk_where[c].line = line;
 	um_lkw_set(UM_LKW_LOCK_SPIN, pl != NULL ? 0x100000000ull | (uint64_t)(uintptr_t)pl : um_lk_owner_cpu);
 	uint64_t lim = (uint64_t)um_pmlock_tmo * (um_tsc_hz ? um_tsc_hz : 1000000000ull);
+	const bool barge = __atomic_load_n(&um_rw_barge_t, __ATOMIC_RELAXED) != 0;
+	const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
 	for (uint32_t i = 1;; i++) {
 		__builtin_ia32_pause();
+		if (__improbable(yield) && (i & 15) == 0) {
+			(void)um_lock_spin_timebase();
+		}
 		if (pl != NULL) {
 			if (*pl == 0 && __atomic_exchange_n(pl, 1, __ATOMIC_ACQUIRE) == 0) {
 				break;
 			}
 		} else if (excl) {
 			if ((um_pmap_rw & UM_RW_WW) == 0) {
-				__atomic_fetch_or(&um_pmap_rw, UM_RW_WW, __ATOMIC_RELAXED);
+				if (__improbable(barge)) {
+					__atomic_store_n(&um_rw_ww_t, __builtin_ia32_rdtsc(), __ATOMIC_RELAXED);
+				}
+				__atomic_fetch_or(&um_pmap_rw, UM_RW_WW, __ATOMIC_RELEASE);
+			}
+			if (__improbable(barge) && (i & 15) == 0 && __atomic_load_n(&um_rw_hard, __ATOMIC_RELAXED) == 0 &&
+			    __builtin_ia32_rdtsc() - t0 > um_rw_hard_t) {
+				__atomic_store_n(&um_rw_hard, 1, __ATOMIC_RELAXED);
+				__atomic_fetch_add(&um_rw_barge_st[1], 1, __ATOMIC_RELAXED);
 			}
 			if (um_rw_try_excl()) {
+				if (__improbable(barge)) {
+					__atomic_store_n(&um_rw_hard, 0, __ATOMIC_RELAXED);
+				}
 				break;
 			}
-		} else if (um_rw_try_shared()) {
+		} else if (um_rw_try_shared() || um_rw_try_barge()) {
 			break;
 		}
 		if (__improbable((i & 4095) == 0) && lim != 0 && __builtin_ia32_rdtsc() - t0 > lim) {
@@ -542,6 +611,10 @@ um_pmap_lockstat(char *buf, size_t sz, bool reset)
 {
 	uint64_t hz = um_tsc_hz ? um_tsc_hz : 1000000000ull, us = hz / 1000000 ? hz / 1000000 : 1;
 	int n = snprintf(buf, sz, "tsc_hz %llu", (unsigned long long)hz);
+	if (um_rw_barge_t != 0 && n < (int)sz) {
+		n += snprintf(buf + n, sz - (size_t)n, " barge:%llu/%llu", (unsigned long long)um_rw_barge_st[0],
+		    (unsigned long long)um_rw_barge_st[1]);
+	}
 	for (uint32_t i = 0; i < UM_LKS_N && n < (int)sz - 96; i++) {
 		struct um_lks *s = &um_lk_site[i];
 		if (s->line == 0 || s->acq == 0) {

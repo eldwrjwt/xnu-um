@@ -1,6 +1,6 @@
 /*
- * icallcode: Linux only. Closes the icall-0.06 question (P-PERF29 addenda B-D: 1.26x slower in the guest; placement,
- * SMT sibling and speculation controls ruled out). The darwin and Linux builds of natspeed have the same timed loop
+ * icallcode: Linux only. Why is the icall-0.06 loop slower in the guest? (Placement, SMT sibling and speculation
+ * controls do not explain it.) The darwin and Linux builds of natspeed have the same timed loop
  * instructions but different registers, encodings and alignment:
  *   darwin (Mach-O vmaddr = file offset + 0x100000000): prologue 0x1000010de, loop 0x1000010f0-0x10000110d (29 bytes,
  *          starts at line offset 48, crosses a 64-byte line); call *(%r14,%r15,8) (4 bytes)

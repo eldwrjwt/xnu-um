@@ -17,7 +17,7 @@
  *    Not nobrowse: CacheDelete maps "/" to /System/Volumes/Data and accepts a nobrowse volume only if it is an APFS
  *    volume with the Data role (an AppleAPFSVolume IORegistry entry's RoleValue), which a hostfs volume is not.
  *    With nobrowse, +[CacheDeleteVolume volumeWithPath:@"/"] is nil and WallpaperAerialsExtension crash-loops in
- *    CacheDeleteRegisterVolumePurgeNotification (grey desktop, seen 2026-12-23).
+ *    CacheDeleteRegisterVolumePurgeNotification (grey desktop).
  *    fseventsd: the Data mount's root is the run root, sealed like "/", so /System/Volumes/Data/.fseventsd cannot be
  *    created there. The mount passes args version 3 with fsevparent "System/Volumes/Data" (the writable directory
  *    the Data mount covers in "/"'s namespace), which keeps the Data volume's own .fseventsd there
@@ -25,23 +25,23 @@
  *    Then /System/Volumes/Data/.fseventsd is created (0700, if missing). fseventsd tries <mnt>/.fseventsd, then
  *    <mnt>/private/var/db/fseventsd, and only mkdirs the first when both are missing. On this layout the second is
  *    "/"'s own store (the same host directory), so without the mkdir both volumes would share one store.
- *  - dslocal (P-H5): right after the Data mount, host export 2, if the host has one, is mounted the same way at
+ *  - dslocal: right after the Data mount, host export 2, if the host has one, is mounted the same way at
  *    /private/var/db/dslocal, with f_fstypename "apfs" and f_mntfromname "/dev/hostfs2" (UMHOSTFS_ARGS_F_DEVNAME).
  *    opendirectoryd sets up SecureToken only when dslocal's statfs says "apfs" (libodaccesstoken), and then takes
  *    strrchr(f_mntfromname, '/') + 1 as an IOKit BSD name, so the name needs a '/'. This runs in launchd's
  *    mount-phase-2 boot task, before opendirectoryd starts (/etc/fstab entries are not mounted by `mount -P 2`).
  *    Without export 2 (the default) the mount fails with ENXIO, which is reported and ignored: nothing else changes.
  *    New mounts also take `-o devname` for the same from-name.
- *  - Preboot (P-PERF11): first, the root's own export is mounted a second time at /System/Volumes/Preboot, rooted
+ *  - Preboot: first, the root's own export is mounted a second time at /System/Volumes/Preboot, rooted
  *    at its System/Volumes/Preboot directory (struct umhostfs_args2, UMHOSTFS_ARGS_F_ROOTEXPORT; nobrowse, MNT_NOFOLLOW),
  *    so that directory is a volume of its own as on macOS. CarbonCore's FSNode universe init registers the volumes of
  *    statfs("/") and statfs("/System/Volumes/Preboot/") and aborts ("FileIDTree: volume for device id ... already
  *    exists": init_featureflags, ctkd) when both are the same mount. Same host files, so nothing else changes;
  *    from-name "hostfs:/System/Volumes/Preboot". A root without that directory fails the mount (reported, ignored).
  *    New mounts take `-o subdir=PATH` (a directory path inside the export) and `-o rootexport` (the root's export).
- * Static x86_64 Mach-O on the tests/userland runtime (raw syscalls, no libSystem); built by build.sh.
- * Origin: scratch tool of the xnu-machine agent (/tmp/xnu-um-machine/tools/mount_hostfs), moved here and
- * extended with new mounts.
+ * Static x86_64 Mach-O on the tests/userland runtime (raw syscalls, no libSystem);
+ * built by build.sh. It makes the mounts above,
+ * and new mounts by option.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include "lib/sys.h"

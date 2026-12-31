@@ -19,7 +19,7 @@ first setup are in [QUICKSTART.md](../QUICKSTART.md).
 | `import` | copies `stage/` to `root/` in the form that [hostfs.md](hostfs.md) describes |
 | `linkcheck` | compares the metadata of hard links with the installer's |
 
-| folder in `$WORK/macos26` | size (December 2026) |
+| folder in `$WORK/macos26` | size, about |
 |---|---|
 | `dl` | 18 GB |
 | `zip` | 13 GB |

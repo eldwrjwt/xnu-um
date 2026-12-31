@@ -4,7 +4,7 @@
  * rd= boot-arg and takes "BSD Major"/"BSD Minor" from it to form rootdev. vfs_mountroot() then
  * offers that device to every root-capable filesystem; hostfs claims it.
  *
- * Root media (P-CS1): the device behind the nub is a real IOMedia, as on a Mac, where the root mount's devvp is
+ * Root media: the device behind the nub is a real IOMedia, as on a Mac, where the root mount's devvp is
  * the APFS volume's IOMedia. umhostfs_publish_root_media() publishes a whole, read-only, 1 MiB IOMedia
  * (content hint "UMHostFS") on a provider that fails all I/O with kIOReturnUnsupported; IOMediaBSDClient
  * (UMStorageFamily, built in) makes it /dev/diskN, and the nub carries that disk's BSD Major/Minor under the

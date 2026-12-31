@@ -1,5 +1,5 @@
 /*
- * hostcost: Linux unit costs of the host operations the ring runtime uses (coordinator 2026-12-26 06:4x: split the
+ * hostcost: Linux unit costs of the host operations the ring runtime uses (splits the
  * desktop's Linux kernel time by cause as counts x measured unit costs; kernel samples need root here). Linux only.
  *   hostcost [SECS_PER_OP 2]   prints per op: "@@PERF hc OP wall_ns= sys_ns= user_ns= n=" (per op; sys / user from
  *   getrusage of the whole process, so threads are included)
@@ -21,7 +21,7 @@
  *                all pages touched), exit; bigproc_detail splits fork / create / exit sys and gives VmPTE
  *   thread       pthread_create + exit + pthread_join (per thread; stub threads for guest threads)
  *   getppid      the null syscall (reference)
- * Coordinator 08:4x (price the vCPU threads' non-futex calls of the desk diag): per call / cycle
+ * The vCPU threads' non-futex calls: per call / cycle
  *   getpid       getpid (cpu.c tgkill_ calls it before every tgkill; glibc does not cache it)
  *   kick         getpid + tgkill(UM_SIG_IRQ-like realtime signal) to a thread spinning on the other cpu, the next
  *                kick only after its handler ran (cpu.c wake_cpu's kicked flag); sender cost; kick_detail splits
@@ -402,7 +402,7 @@ static long op_thread(long n)
 	return n;
 }
 
-/* coordinator 08:4x ops (see the header) */
+/* the vCPU threads' non-futex calls (see the header) */
 static long op_getpid(long n)
 {
 	for (long i = 0; i < n; i++)

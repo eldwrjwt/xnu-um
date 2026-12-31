@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/leakph.sh [WARM 12 [PER 12 [SETTLE_S 90]]] (perf agent, 2026-12-25; coordinator: attribute the
-# +31 KB/round of host kernel-process anon in the ring0b leak baseline). WARM rounds of the mixed leak.sh round
+# tests/bench/guest/leakph.sh [WARM 12 [PER 12 [SETTLE_S 90]]] (which operation makes the host's kernel process grow
+# per round). WARM rounds of the mixed leak.sh round
 # (labels m1..), then PER rounds of each operation alone, with guest counters + host sampling marker after each round
 # (memctr.sh LABEL; host memmon.py with --kdetail splits the kernel process's anon by mapping class):
 #   s1..  spawn  300 x fork+exec of /usr/bin/true, sequential

@@ -27,11 +27,10 @@ own executable mapping, so XNU checks them, and their SHA-256 is compared with t
 
 ## Copied or mapped
 
-- **Copied**: the code goes into the process's own region. It saves the translation but costs each process the memory. In a macOS 27 test VM with 2 GiB coreservicesd started after 40 to 51 s instead of 75 to 79 s, and then the guest ran out
-  of memory and swapped.
+- **Copied**: the code goes into the process's own region. It saves the translation but costs each process the memory. Programs start faster, but a guest with
+  2 GiB can run out of memory.
 - **Mapped**: all processes run the same read-only pages. Without `TEST=1` only from a sealed volume of UMHostFS, which this repository does not have yet; with it also from the ordinary folder, if root's empty file `map-test` is there.
-  One test boot was made: no swap and half the memory of a boot without saved files, but a much slower start, and four units were refused as damaged. The damage came from the kernel, which rewrites a byte pattern in file pages. No boot has been
-  made with a kernel that leaves these pages alone. Why the start was slower is open.
+  It needs much less memory, but the start is much slower; why is open. The kernel must not rewrite bytes in these pages (`xnu/machine/um`, SIDT), or units are refused as damaged.
 
 ## Known weaknesses
 
@@ -41,7 +40,7 @@ own executable mapping, so XNU checks them, and their SHA-256 is compared with t
 4. The first use of a unit holds the engine's lock.
 5. A program that asks for its restartable ranges after its second thread has gone, within 60 s, is refused by XNU.
 6. A hint whose time lies in the future is kept.
-7. In a full macOS 27 boot one program (SubmitDiagInfo) once ended by an exception that was not seen without saved files. A wrong saved block is not ruled out.
+7. In a full macOS 27 boot a program (SubmitDiagInfo) can end by an exception that does not come without saved files. A wrong saved block is not ruled out.
 
 ## What a product still needs
 

@@ -1,5 +1,5 @@
 /*
- * xnu-um host: unit test of P-ML1, the per-memfd memory logger (mem/memlog.c). Runs the real mem.c with a
+ * xnu-um host: unit test of the per-memfd memory logger (mem/memlog.c). Runs the real mem.c with a
  * 128 MiB RAM memfd, a 64 MiB slide window (same memfd, past the RAM) and a 64 MiB GPU window, touches known amounts
  * of each plus one extra memfd of our own, and checks the logged ram / slide / gpu / own columns.
  *
@@ -89,7 +89,7 @@ int main(void)
 	um_memlog_sample("t2");
 	CHECK(near(col("slide"), 2) && near(col("ram"), 10), "after discard: slide 2 ram 10: %s", g_line);
 
-	/* P-ML2 window clamp (pure): RAM + slide + GPU must fit memory.max - 512 MiB */
+	/* window clamp (pure): RAM + slide + GPU must fit memory.max - 512 MiB */
 	{
 		const uint64_t G = 1ull << 30;
 		uint64_t s = 512 * M, k = 1024 * M, h = 32 * M;
@@ -105,10 +105,10 @@ int main(void)
 		CHECK(um_windows_clamp(1 * G, 1536 * M + 100 * M, &s, &k, &h) == 1 && s == 0 && k == 0 && h == 0,
 		      "almost no budget: both windows off (slide %llu gpu %llu)", (unsigned long long)(s >> 20),
 		      (unsigned long long)(k >> 20));
-		/* G1.9 native window: zero-sum against RAM, only a cap above RAM is charged */
+		/* native window: zero-sum against RAM, only a cap above RAM is charged */
 		const uint64_t R2 = 2 * G, used = R2 + 512 * M + 512 * M + 32 * M + 512 * M;   /* RAM, slide, gpu, reserve */
 		CHECK(um_native_clamp(R2, 3 * G, used, R2, R2 / 4) == R2,
-		      "machine's prom7 case (memory.max 3072, RAM 2048): native keeps its 2 GiB VA (was clamped to 0)");
+		      "memory.max 3072, RAM 2048: native keeps its 2 GiB VA (not clamped to 0)");
 		CHECK(um_native_clamp(R2, 0, used, R2, R2 / 4) == R2, "no memory.max: unchanged");
 		CHECK(um_native_clamp(R2, 3 * G, used, 0, R2 / 4) == 0, "no native window requested: stays off");
 		CHECK(um_native_clamp(R2, 8 * G, used, R2, 3 * G) == R2, "cap 1 GiB over RAM, fits: unchanged");

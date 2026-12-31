@@ -16,8 +16,7 @@ K=${K:-/k}
 R=${R:-$K/xnu-um}
 XNU=${XNU:-$K/UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache/xnu-work}
 # The xnu-um x86_64 objroot whose recorded commands we replay: obj/ (xnu-um-xnubuild image, /opt/xnu-um-llvm clang-24;
-# run this script in xnu-um-xnubuild). [xnu-build: the earlier clang-19 obj-clang19-discovery/ objroot is obsolete and scheduled for deletion
-# (coordinator request, 2026-12-21).] Take it if it is complete and its recorded compiler exists here.
+# run this script in xnu-um-xnubuild). Take it if it is complete and its recorded compiler exists here.
 if [ -z "${X86OBJROOT:-}" ]; then
 	for c in $R/xnu/out/x86_64/obj; do
 		j=$c/DEVELOPMENT_X86_64/bsd/DEVELOPMENT/devfs_vnops.o.json

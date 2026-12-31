@@ -36,7 +36,7 @@ The tag names the widest context the kernel may call an entry from. The same tag
 | POLL | not from an interrupt, no spin lock held; may switch threads |
 | ANY | anywhere; does not return |
 
-The tags come from reading both sides on 31 December 2026. Nothing checks them at run time.
+Nothing checks the tags at run time.
 
 ## Main table: threads, CPUs, time, interrupts
 
@@ -139,7 +139,7 @@ NULL unless the host was built with `make fast` and runs in fast mode.
 
 ## Known weak points
 
-Found by reading, not measured.
+These follow from the code. How much they cost in practice is not known.
 
 1. `kmem_map_phys`, `kmem_unmap` and `kmem_protect` run under the pmap lock and take the memory lock of `host/mem/mem.c`.
    `nat_free` holds that lock while it punches its file, so one punch can stop every change of a kernel mapping.

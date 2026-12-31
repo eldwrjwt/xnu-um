@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  *
- * test_fdone DIR: P-FD2, one host fd per open regular file. Unprivileged (permission checks must apply).
+ * test_fdone DIR: one host fd per open regular file. Unprivileged (permission checks must apply).
  *  1. read: the O_PATH handle is replaced by the read fd (one fd for the path, not O_PATH, O_RDONLY)
  *  2. write after the swap: the O_RDWR reopen through /proc/self/fd works from a read fd; one fd, O_RDWR
  *  3. file made unreadable (chmod 000) after the read: reads go on; the write reopen restores u+rw as before
@@ -257,7 +257,7 @@ main(int argc, char **argv)
 	CHECKEQ(open(p, O_RDONLY), -1);                  /* not root: the host refuses a new open */
 	CHECKEQ(hostfs_read(h2, 0, buf, sizeof(buf)), 3);
 	CHECK(memcmp(buf, "two", 3) == 0);
-	CHECKEQ(hostfs_write(h2, 0, "T", 1), 1);         /* the reopen restores u+rw, as before P-FD2 */
+	CHECKEQ(hostfs_write(h2, 0, "T", 1), 1);         /* the reopen restores u+rw */
 	host_read("f2", buf, sizeof(buf));
 	CHECK(strcmp(buf, "Two") == 0);
 	CHECKEQ(fds_of(p, &m), 1);

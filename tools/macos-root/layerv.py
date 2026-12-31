@@ -11,14 +11,14 @@ migrate (one-time, for a layer built before versioning, where $M/layer/NAME is a
   relative symlink to it. Overlays mounted on the directory keep it (a mount holds the directory, not the path);
 - rewrites every $M/ovl/*/lowers that names $M/layer/NAME so that it names NAME-<stamp> instead (the same
   directory, so those uppers keep exactly the layer they were made on, also after the next symlink swap);
-- writes a lowers file for an upper that has none yet (made before P-MR5: NAME over the export).
+- writes a lowers file for an upper that has none yet (made before NAME over the export).
 Run again (NAME already a symlink), it only re-pins uppers that name the symlink path (a boot that started during
 the migration); do that before the first `mkroot.sh layer` switches the symlink.
 New boots resolve $M/layer/NAME once at start (tools/run-macos.sh records the resolved path), so a later
 `mkroot.sh layer` (a new NAME-<stamp> directory plus a symlink swap) never changes a layer under a running or
 pinned overlay. Renames and new files only; nothing is deleted (AGENTS.md).
 list: every entry of $M/layer (symlink target or directory) and how many uppers ($M/ovl/*/lowers) pin each.
-The lowers paths are container paths (/k/...): run this in a container that mounts the work dir at /k.
+The lowers paths are container paths (/k/...): run this in a container that mounts the folder that holds this repo at /k.
 """
 import os, sys, time
 

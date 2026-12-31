@@ -1,5 +1,5 @@
 /*
- * B5 stage 3 on the real engine, without any system library: a file with our own code at the addresses and numbers of the
+ * The library part of the syscall rewrite on the real engine, without any system library: a file with our own code at the addresses and numbers of the
  * generated table stands in for libsystem_kernel behind a DAX window. Checks every site, the ways back to the original
  * pages, the bytes a task sees, page-table trim and eviction, and going back while a thread is calling.
  * XNU_UM_SYSRW=1 XNU_UM_SYSRW_LIB=1 liblink_test [tasks]

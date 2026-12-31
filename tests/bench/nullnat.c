@@ -1,5 +1,5 @@
 /*
- * nullnat: Linux host reference for nulltrap's hot-call ops (perf agent, 2026-12-24). It is not native macOS, which
+ * nullnat: Linux host reference for nulltrap's hot-call ops. It is not native macOS, which
  * cannot run here; it is the host floor for the same work: what Linux itself charges for the nearest equivalent.
  *   getppid    BSD null (nulltrap getppid)
  *   fx_wake    FUTEX_WAKE_PRIVATE with no waiter (ul_wake)

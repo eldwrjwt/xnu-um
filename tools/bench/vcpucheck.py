@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""vcpucheck.py RUN_DIR: stuck-vs-idle vCPU check for a bench boot (perf, coordinator 2026-12-26 14:3x). Read-only.
+"""vcpucheck.py RUN_DIR: stuck-vs-idle vCPU check for a bench boot. Read-only.
 
-Replaces host/tests/vcpuexit.py's irq-batch ratio as the validity rule for perf's boots (scrw boot 3 on): the ratio
-voids a boot whose third vCPU simply sleeps more (a faster arm, or a 1-2 thread workload), so it is printed as a hint
-only. Ring mode (user code on the vCPUs): a boot is valid ("vcpucheck OK") when all of these hold:
+The validity rule for timed boots. The irq-batch ratio of host/tests/vcpuexit.py voids a boot whose third vCPU simply
+sleeps more (a 1-2 thread workload), so it is printed as a hint only. Ring mode (user code on the vCPUs): a boot is
+valid ("vcpucheck OK") when all of these hold:
   1. kicks: on every vCPU, kick signals taken = sent (exit summary "xnu-um: vCPU K: ... kick signals S sent ... P-PVL:
      T signals taken"): no wake-up was lost.
   2. coverage: every scorecard window ("@@PERF sc ITEM ... secs=S ... cpu_user=U cpu_sys=Y cpu_idle=I ncpu=N") has
@@ -12,7 +12,7 @@ only. Ring mode (user code on the vCPUs): a boot is valid ("vcpucheck OK") when 
   3. busy: every scorecard window with at least N runnable threads (load >= N; score.sh's load is 2 x CPUs spinning
      threads) has (U+Y)/S >= N - 0.5: no runnable thread waited while a vCPU slept.
 In-process mode (console "in-process mode is on" or "shape B B2 user halves on": user threads run on host threads, the
-vCPUs carry kernel work only, and the guest's per-CPU times do not describe the vCPUs, inproc STATUS 12:40): rule 1
+vCPUs carry kernel work only, and the guest's per-CPU times do not describe the vCPUs): rule 1
 stays (the vCPUs still take kicks); rule 2 is not applicable ("coverage n/a"); rule 3 uses the host instead: the
 container's cgroup CPU (mem.jsonl cpu_usec, MEMMON samples) over each load >= N window must be >= A - 0.5 CPUs, A = the
 host allowance ("shape B: ... host allowance A CPUs"; else N). A window with fewer than 2 samples 4 s apart inside it is
@@ -170,7 +170,7 @@ def main():
             it, load, s, "coverage n/a" if inproc else "coverage %.3f" % cov, busy,
             "%.2f" % hbusy if hbusy is not None else "-", " (>= N runnable)" if need else "",
             ("  <- " + ", ".join(note)) if note else ""))
-    # kicks (coordinator 15:5x): exactly one vCPU off by exactly 1 is "1 kick in flight at halt" only when that vCPU is
+    # kicks: exactly one vCPU off by exactly 1 is "1 kick in flight at halt" only when that vCPU is
     # shown active in the last window before the halt: here, the last scorecard window's coverage >= 0.9 (every vCPU
     # took its clock ticks; ring mode only). In-process boots and boots without scorecard lines have no per-vCPU
     # evidence near the halt, so it stays FAIL. 2 or more, or more than one vCPU, or taken > sent: FAIL.

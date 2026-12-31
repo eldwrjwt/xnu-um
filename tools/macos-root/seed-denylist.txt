@@ -1,5 +1,5 @@
 # run roots ($M/ovl/<RUN>) that must never be a layer or seed source (autologin.py webkitseed/iconseed/userseed refuse
-# them). Line: RUN reason. Coordinator rule 25 Dec (metal): a root that had a metald kill may hold blank icons.
+# them): their icon stores may hold blank icons. Line: RUN reason.
 mtl2ac1 metald kill tests g45g g45h g45i
 mtl2ac2 metald kill test g45j
 mtl2ac3 2b-bundle test root (no kill; kept out)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# tests/bench/guest/cpath.sh [APP [EXE [SETTLE_S [PROF [PRE_S [KD_S [IDLE_S [TIMER_S [GATE [WTAL_S [TSPEC [KDOPT [PROBE_S [WLIM_S]]]]]]]]]]]]]]: desktop critical-path capture (perf, coordinator 2026-12-26 16:0x).
+# tests/bench/guest/cpath.sh [APP [EXE [SETTLE_S [PROF [PRE_S [KD_S [IDLE_S [TIMER_S [GATE [WTAL_S [TSPEC [KDOPT [PROBE_S [WLIM_S]]]]]]]]]]]]]]: desktop critical-path capture.
 # GUI=1 AUTOLOGIN=1 boot. Measures nothing itself; it records what the host-side analysis (scratch/perf/sb/cpath.py)
 # puts on one time axis with the host's vCPU busy series (scratch/perf/sb/busyts.py):
 #   1. Dock: poll every 0.5 s for uid 501's Dock; "@@PERF desktop dock uptime_s=S" and "@@PERF memmark dock".
@@ -11,7 +11,7 @@
 #   4. after SETTLE_S [20]: the unified log from boot to now at info level (`log show --info --style compact`),
 #      gzip -1, to /private/var/tmp/xnu-um-perf/log-boot.txt.gz (bench.sh copies that dir to RUN/guest/), plus the
 #      loginwindow KeyMilestones as in desktop.sh.
-# PROF=1 (profiled boot, shares only; coordinator 16:5x "where do the ~3 CPUs go"): also
+# PROF=1 (profiled boot, shares only): also
 #   - "@@PERF profstart" at the start and "@@PERF profstop" before the log export (perfrec's cpu-all.json window);
 #   - every 2 s `ps -axo pid=,time=,ucomm=` after a "T UPTIME_S" line, into $T/ps.txt (guest CPU per process, for
 #     per-window deltas);
@@ -22,29 +22,29 @@
 #   - every 6 s `top -l 1` per-process cumulative SYSBSD / SYSMACH / FAULTS / COW / MSGSENT / CSW into $T/top.txt
 #     (guest syscalls per window: each one a SIGSYS trip in a ring stub without the syscall rewrite).
 # PROF=2: only the ps / um.stats and top loops (no profstart / profstop, no `sample`): counts for unprofiled boots.
-# PROF=3: only the ps loop (every 3 s, no um.stats, no top): per-process guest CPU for the desktop-start profile (23:5x).
-# KD_S [0] > 0 (6th argument, coordinator 19:4x: Finder's restore chain): kdrec (tests/bench/kdrec.c: sched, syscalls,
+# PROF=3: only the ps loop (every 3 s, no um.stats, no top): per-process guest CPU for the desktop-start profile.
+# KD_S [0] > 0 (6th argument: Finder's restore chain): kdrec (tests/bench/kdrec.c: sched, syscalls,
 #   traps, faults, IPC, dyld) from cp0 for at most KD_S s, stopped (OUT.stop) right after the cold launch, into
 #   $T/kd-cp.{raw,thr,cthr,hdr}; "@@PERF cpath kd ..." with kdrec's own "@@PERF kd done" line (events, wrapped).
 # Lines: "@@PERF cpath ..." and the appwin "@@PERF app launch ..." lines. Copyright (c) 2026 xnu-um contributors.
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# IDLE_S [0] > 0 (7th argument, coordinator 19:5x: is there a per-stub idle cost): at the very end, after the log
+# IDLE_S [0] > 0 (7th argument: is there a per-stub idle cost): at the very end, after the log
 #   exports and with the ps / top loops already stopped, launch nothing for IDLE_S s between
 #   "@@PERF cpath idle start epoch=E uptime_s=U" and "@@PERF cpath idle end epoch=E uptime_s=U" (host thrcpu2 window).
-# TIMER_S [0] > 0 (8th argument, coordinator 20:4x: "UI timer p99" in desktop pairs, the same probe as machine's
-#   xdesk.sh TIMERP=1): after the idle tail, `scorebench phase timer TIMER_S 16000 0 def`, then the same with qos
+# TIMER_S [0] > 0 (8th argument: "UI timer p99" of the desktop): after the idle tail, `scorebench phase timer TIMER_S
+# 16000 0 def`, then the same with qos
 #   (16 ms sleeps; "@@PERF sc timer ... p50= p99= p999= max= nlat=" in us of lateness), each line prefixed
 #   "@@PERF cpath timer def|qos".
-# GATE [none] (9th argument THR:WIN_S:MAX_S, coordinator 21:0x: start the timer only when the guest is quiet): before
+# GATE [none] (9th argument THR:WIN_S:MAX_S, start the timer only when the guest is quiet): before
 #   the timer probe, `iostat -n 0 -w 5` until WIN_S s of consecutive 5 s samples each below THR busy CPUs (all vCPUs
 #   together, (100 - idle%) x hw.ncpu / 100; guest-side, so it reads lower than the host container's CPU), at most
 #   MAX_S s; "@@PERF cpath gate ok|cap|unavailable waited_s=W thr=THR last=b1,b2,..." between marks gate0 / gate1.
 #   APP may be a path (/Applications/Safari.app: open -a by path, no LaunchServices name lookup).
-# WTAL_S [0] > 0 (10th argument, coordinator 21:3x probe fix): from cp0 a `log stream` of loginwindow's KeyMilestones;
+# WTAL_S [0] > 0 (10th argument): from cp0 a `log stream` of loginwindow's KeyMilestones;
 #   after Dock + PRE_S, wait up to WTAL_S s for "ContinueAfterTALCheckin" before the cold launch ("@@PERF cpath tal
 #   seen|cap uptime_s=U waited_s=W"), and retry a launch whose open(1) failed once after 3 s (the failed line is
 #   printed as "@@PERF app launch-failed ...").
-# TSPEC [none] (11th argument REPS:SPIKE_US, coordinator 21:4x: the fault-spin timer decision): the def timer REPS
+# TSPEC [none] (11th argument REPS:SPIKE_US): the def timer REPS
 #   times, then qos once, with scorebench's spike lines ("@@PERF sc timer spike ... wall=EPOCH") for every lateness
 #   above SPIKE_US; lines prefixed "@@PERF cpath timer def-1|def-2|...|qos-N", marks timer-def-1-0 etc.
 #   0 = skip the WTAL_S wait (any 10th argument <= 0).
@@ -52,16 +52,14 @@
 #   "ff" = no kdrec option, only the ff lines. With KD_S > 0 or KDOPT ff, "@@PERF cpath ff STAGE ..." =
 #   machdep.um.fastfault, machdep.um.refclr, machdep.um.fa and machdep.um.stats (hex) at the TAL line, after each launch
 #   (cp-cold, cp-warm) and at the kd stop, so fast faults (absent from a trace) can be set against it.
-#   Since 27 Dec 15:0x the ff lines also carry ws_st= (machdep.um.ws_st on um_ws kernels, empty on others).
-# PROBE_S [0] > 0 (13th argument, coordinator 27 Dec: the guest-library CPU gap between modes): from cp0, in the
+#   The ff lines also carry ws_st= (machdep.um.ws_st on um_ws kernels, empty on others).
+# PROBE_S [0] > 0 (13th argument: is guest library code slower in one mode): from cp0, in the
 #   background, `scorebench probe PROBE_S 100 5`: every 100 ms one fixed ALU slice and one 32 MiB page-walk slice,
 #   timed; every 5 s "@@PERF probe wall=EPOCH n= alu_min= alu_p50= alu_p90= walk_min= walk_p50= walk_p90=" (us).
 #   Lane load / SMT moves alu, TLB and cache flushes move walk; more guest work moves neither. ~0.2% of a CPU.
-# WLIM_S [80] (14th argument, coordinator 27 Dec 14:4x; was a fixed 40 until then: slimxnu's dt3-b Safari window came
-#   at 41 s): appwin's window limit. Every "@@PERF app launch" line gets " limit_s=WLIM_S"; a launch whose open(1)
-#   succeeded but showed no window within the limit is printed as window_ms=>LIMIT_MS (e.g. window_ms=>80000), never
-#   as -1. A failed open (open_rc != 0) keeps appwin's window_ms=-1.0. Sets before this change: launches near 40 s
-#   there were cut off at 40 s.
+# WLIM_S [80] (14th argument): appwin's window limit. Every "@@PERF app launch" line gets " limit_s=WLIM_S"; a launch
+# whose open(1) succeeded but showed no window within the limit is printed as window_ms=>LIMIT_MS (e.g.
+# window_ms=>80000), never as -1. A failed open (open_rc != 0) keeps appwin's window_ms=-1.0.
 APP=${1:-Safari}; EXE=${2:-Safari}; SETTLE=${3:-20}; PROF=${4:-0}; PRE=${5:-10}; KD=${6:-0}; IDLE=${7:-0}; TMR=${8:-0}; GATE=${9:-}; WTAL=${10:-0}; TSPEC=${11:-}
 KDOPT=${12:-}; [ "$KDOPT" = - ] && KDOPT=
 PRB=${13:-0}
@@ -138,7 +136,7 @@ for k in cold warm; do
 	echo "@@PERF memmark l-$AL-$k-0"
 	/bin/launchctl asuser 501 $P/appwin launch "$APP" "$EXE" "$WLIM" 5 > $T/l.txt 2>&1; lfix
 	if [ "$WTAL" -gt 0 ] 2> /dev/null && grep -q 'open_rc=[1-9]' $T/l.txt; then
-		# LaunchServices refusal (-600 right after the cold quit, 26 Dec srwoff): one retry after 3 s
+		# LaunchServices refusal (-600 right after the cold quit): one retry after 3 s
 		sed 's/@@PERF app launch /@@PERF app launch-failed /' $T/l.txt
 		sleep 3
 		/bin/launchctl asuser 501 $P/appwin launch "$APP" "$EXE" "$WLIM" 5 > $T/l.txt 2>&1; lfix
@@ -164,7 +162,7 @@ if [ -n "$PSL" ]; then
 fi
 if [ "$PROF" = 1 ]; then
 	echo "@@PERF profstop"
-	# does `sample` work at all here (16:5x boot: the startup sample never wrote its file): 3 s of the settled WindowServer
+	# does `sample` work at all here (the startup sample can fail to write its file): 3 s of the settled WindowServer
 	/usr/bin/sample WindowServer 3 5 -mayDie -file $T/sample-ws-late.txt > $T/sample-ws-late-out.txt 2>&1
 	echo "@@PERF cpath prof ps-lines=$(wc -l < $T/ps.txt | tr -d ' ') top-lines=$(wc -l < $T/top.txt | tr -d ' ') sample-ws-bytes=$(wc -c < $T/sample-ws.txt 2> /dev/null | tr -d ' ') sample-ws-late-bytes=$(wc -c < $T/sample-ws-late.txt 2> /dev/null | tr -d ' ')"
 fi

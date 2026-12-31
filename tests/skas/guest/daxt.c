@@ -1,5 +1,5 @@
 /*
- * daxt: xnu-um P-S4 (DAX) guest test, run inside the macOS guest on a UMHostFS directory. Static, raw syscalls
+ * daxt: xnu-um (DAX) guest test, run inside the macOS guest on a UMHostFS directory. Static, raw syscalls
  * (tests/userland/lib: no Apple headers or libraries); build with build.sh here.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *

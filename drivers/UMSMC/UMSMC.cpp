@@ -41,7 +41,7 @@ umsmc_host(void)
 		return um_ops->smc_read_key;
 	}
 #endif
-	return NULL;   /* no SMC (or a hostops.h without P-SMC1) */
+	return NULL;   /* no SMC (or a hostops.h without the smc entries) */
 }
 
 #define UMSMC_NAMES 16

@@ -1,5 +1,5 @@
 /*
- * P-PERF17 microbenchmark: the user page-fault path on several vCPUs at once, the engine alone (no XNU).
+ * microbenchmark: the user page-fault path on several vCPUs at once, the engine alone (no XNU).
  * K vCPU threads each run one uthread that writes one byte to each of N fresh pages of its own region; every write
  * faults (UM_UEV_FAULT), the vCPU thread zero-fills the RAM page through its physmap and as_map's it, then resumes.
  *   shared: all K uthreads are threads of ONE task (one stub: its as->lock, mm thread and mmap_lock are shared;

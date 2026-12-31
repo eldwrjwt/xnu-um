@@ -1,5 +1,5 @@
 #!/bin/sh
-# ioprof.sh [PHASE_S [OPS,.. [REPS [SETTLE_S]]]]: profiled nulltrap phases (perf agent, 2026-12-25): nrt.sh's settle
+# ioprof.sh [PHASE_S [OPS,.. [REPS [SETTLE_S]]]]: profiled nulltrap phases: nrt.sh's settle
 # (plus SETTLE_S more seconds of sleep), then REPS rounds (default 1) over OPS. Each phase prints
 # "@@PERF loopstart nt_OP PHASE_S" (nt_OP_rN when REPS > 1; tools/bench/perfrec.py: host perf + per-thread CPU for
 # PHASE_S-3 s) and runs `nulltrap phase OP PHASE_S`, with 4 s idle gaps. Used for the IORegistry split (io_get

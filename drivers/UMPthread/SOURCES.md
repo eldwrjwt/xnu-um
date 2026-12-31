@@ -10,8 +10,8 @@
   ("libpthread-539.100.4"). Copied on 2026-12-21: `kern/` (7 files) plus `include/` and `private/` (headers that
   `kern_internal.h` needs: `pthread/qos.h`, `pthread/qos_private.h`, `sys/qos.h`, `sys/qos_private.h`, `sys/_pthread/*`).
   39 files.
-- UniXNU pins libpthread-519.120.4 (c0e60fb5, `UniXNU/feeds.toml`); this copy is the newer 539.100.4 tag, as given in the
-  coordinator's instructions. UniXNU's only libpthread patch applies to it with offsets.
+- UniXNU pins libpthread-519.120.4 (c0e60fb5, `UniXNU/feeds.toml`); this copy is the newer 539.100.4 tag.
+  UniXNU's only libpthread patch applies to it with offsets.
 - Patch applied in place: `patches/explicit-kernel-address.patch`, verbatim copy of
   `UniXNU/patches/libpthread/explicit-kernel-address.patch` (sha256 e07db8de…). It replaces `NULL` with `0` for
   `user_addr_t` and adds `(uintptr_t)` casts for `psynch_wait_update_owner`; without it clang reports int-conversion errors.

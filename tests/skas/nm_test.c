@@ -232,9 +232,9 @@ int main(int argc, char **argv)
 	      (unsigned long)n_bad_r12, (unsigned long)n_bad_img);
 	CHECK(minruns > 0, "every uthread ran (fewest syscalls: %lu)", (unsigned long)minruns);
 	if (nm && !si1.nm_steal_us) {
-		/* The property under test is "stub threads scale with vCPUs, not with uthreads". 2*nv+1 held when the host
-		 * was quiet but failed under load (8 for 16 uthreads on 3 vCPUs, prom5 12-24): a preempted slot owner makes
-		 * one more thread. Allow 3*nv, and still require fewer threads than uthreads when there are more of those. */
+		/* The property under test is "stub threads scale with vCPUs, not with uthreads". 2*nv+1 holds on a quiet host
+		 * but not under load: a preempted slot owner makes one more thread. Allow 3*nv, and still require fewer
+		 * threads than uthreads when there are more of those. */
 		CHECK(threads <= (uint64_t)(3 * nv) && (nu <= 3 * nv || threads < (uint64_t)nu),
 		      "N:M: %lu stub threads for %d uthreads (+%lu recreated) on %d vCPUs (bound %d)", (unsigned long)threads,
 		      nu, (unsigned long)n_recreate, nv, 3 * nv);

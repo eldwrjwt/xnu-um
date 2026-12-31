@@ -1,5 +1,5 @@
 /*
- * B5 stage 1: the syscall rewrite on the real engine (stub, seccomp filter, ring), with our own guest code.
+ * The syscall rewrite on the real engine (stub, seccomp filter, ring), with our own guest code.
  *   sysrw_test storm [t=N] [n=CALLS] [spin=ns] [sspin=ns] [cpus=a,b,..]   random registers, results, restarts, new states and kicks
  *   sysrw_test bench [t=N] [ms=N] [spin=ns] [sspin=ns] [place=sib|core|same|free] [cpus=a,b,c,d] [work=ns] [user=ns] [hog=N]
  * XNU_UM_SYSRW=1 patches the sites; without it the same program takes the SIGSYS path.
@@ -35,8 +35,8 @@
 static struct um_hostops ops;
 static __thread uint32_t my_cpu;
 static uint32_t cpu_self(void) { return my_cpu; }
-static int nospin;                       /* SYSRW_TEST_NOSPIN=1: runs as a B2 kernel half's (nthreads) */
-/* only in hosts with B2 user halves */
+static int nospin;                       /* SYSRW_TEST_NOSPIN=1: runs as the kernel half of the fast mode does */
+/* only in hosts with user halves */
 extern int64_t um_skas_uthread_run_nospin(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev) __attribute__((weak));
 static int64_t urun(um_uthread_t t, struct um_uregs *u, struct um_uevent *e)
 {

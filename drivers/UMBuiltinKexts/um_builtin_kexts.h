@@ -8,7 +8,7 @@
  *   (IONVRAMFamily, AppleNMI, IOSystemManagementFamily, ApplePlatformFamily).
  *
  * They enter OSKext as prelinked *interface* kexts without an executable range (a symbol set whose symbols are the
- * kernel's), placed in the synthesized __PRELINK_INFO before any host kext (xnu/machine/um/um_kext.cpp, P-M7). Then:
+ * kernel's), placed in the synthesized __PRELINK_INFO before any host kext (xnu/machine/um/um_kext.cpp). Then:
  * - Apple kexts' OSBundleLibraries resolve against them (prelinked libraries, fake kmod_info, loaded, never started);
  * - OSKext::registerIdentifier() refuses any later copy of the same ID ("Refusing new kext ...: already have
  *   prelinked"), so the KC/bundle originals of these IDs can never load. um_builtin_kext_owns() lets the host-kext

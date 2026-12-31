@@ -14,7 +14,7 @@ later publish an `IOBlockStorageDevice` and get the standard IOMedia / partition
   `UniXNU/feeds.toml` lists commit `e45fbe30…` (`ref = "main"`) for this feed. The checkout on disk is at the 337.100.1
   tag. UniXNU does not compile IOStorageFamily from source; it uses the kernelcache's copy.
 - `src.sha256` holds the pristine sha256 of every copied file. `cd src && sha256sum -c ../src.sha256` reports
-  0 mismatches (host-verified 2026-12-21).
+  0 mismatches.
 
 ## xnu-um files (BSD-2-Clause-Patent)
 
@@ -49,10 +49,10 @@ later publish an `IOBlockStorageDevice` and get the standard IOMedia / partition
   - IOStorageFamily has no kmod start routine. Its metaclasses, and the `IOMediaBSDClientGlobals` constructor
     (`devsw_add(-1, ...)`), run as static initialisers of the kernel image in `OSlibkernInit()`.
 
-Host-verified (2026-12-21, x86_64, `--hostfs root=... rd=hostfs`):
+Checked in a boot (x86_64, `--hostfs root=... rd=hostfs`):
 - The log shows `UMStorageFamily: com.apple.iokit.IOStorageFamily 2.1 (IOStorageFamily-337.100.1) registered (static),
   6 personalities`.
 - `/sbin/launchd` PASS on 1, 2 and 4 vCPUs.
-- The hostfs root is now reported as `BSD root: hostfs, major 2, minor 0` (it was major 1). The likely reason, not
-  verified, is that IOMediaBSDClient's `devsw_add(-1)` now takes the first free major.
+- The hostfs root is reported as `BSD root: hostfs, major 2, minor 0`. The likely reason, not
+  verified, is that IOMediaBSDClient's `devsw_add(-1)` takes the first free major.
 - No IOBlockStorageDevice provider exists yet, so none of the personalities has matched.

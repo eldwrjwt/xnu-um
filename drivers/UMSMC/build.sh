@@ -1,12 +1,12 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Build UMSMC.kext (P-SMC1..3): an x86_64 MH_KEXT_BUNDLE for the host binder, linked at load time against Apple's
+# Build UMSMC.kext: an x86_64 MH_KEXT_BUNDLE for the host binder, linked at load time against Apple's
 # com.apple.driver.AppleSMC from the boot KC (UMSMC : AppleSMC). Same flags and link as drivers/UMDisplay/build-kexts.sh.
 #   $OUT/UMSMC.kext/Contents/{Info.plist,MacOS/UMSMC}
 # Run inside xnu-um-xnubuild (needs xnu/out/x86_64 from `xnu/build/build.sh compile`):
 #   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k \
 #       -w /k/xnu-um xnu-um-xnubuild:latest drivers/UMSMC/build.sh          (output: $WORK/scratch/smc/kext)
-# EXTRA_CFLAGS: added to every compile (e.g. -include <patched um/hostops.h> before P-SMC1 is in include/um).
+# EXTRA_CFLAGS: added to every compile (e.g. -include <another um/hostops.h>).
 # Publish: tools/kext-publish.sh $OUT/UMSMC.kext
 set -u
 R=$(cd "$(dirname "$0")/../.." && pwd)

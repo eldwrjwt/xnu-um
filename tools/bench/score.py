@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""score.py DIR [DIR...]: the scheme scorecard table (coordinator 2026-12-26), one column per run, side by side.
+"""score.py DIR [DIR...]: the scheme scorecard table, one column per run, side by side.
 DIR is a guest run dir (bench.sh, BENCH_CMD=/Library/xnu-um/perf/score.sh) or a native one (tools/bench/
 score-native.sh); both hold console.log with the "@@PERF sc ..." lines of tests/bench/guest/score.sh.
 Per op: ns_per as us (the op's unit), and for the ops that record per-event latency p50 / p99 / max (us); "-ld" rows

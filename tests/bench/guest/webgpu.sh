@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # tests/bench/guest/webgpu.sh [ARMS [SECS [SETTLE_S]]]: Safari's WebKit GPU process during its first SECS [6] s
 # (logged-in desktop, GUI=1 AUTOLOGIN=1). Safari kills that process as "unresponsive" 3 s after its connection opens
-# when the GPU process's main thread cannot answer (metal agent, boots 82-83).
+# when the GPU process's main thread cannot answer.
 #   1. wait for the Dock (uid 501), then SETTLE_S [30] s; window restore off for the user (each launch starts alike);
 #   2. one Safari launch per word of ARMS [cold,warm,recompile], each a fresh `open -a Safari PAGE` after the last
 #      Safari was quit:

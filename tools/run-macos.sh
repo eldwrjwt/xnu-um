@@ -16,14 +16,14 @@
 # Environment (defaults in brackets):
 #   M        macOS work dir outside the repo        [macos26 beside this repo]
 #   RUN=NAME the per-agent root, the default way to boot: an overlay root named NAME (= OVL=NAME below) [default]
-#            (P-MR4: no clone, one shared page cache; was a reflink clone $M/run/NAME before 22 Dec)
+#            (no clone, one shared page cache)
 #   RUNROOT  a classic hostfs root directory instead (e.g. an existing clone $M/run/<task>); set it explicitly
 #   OVL=NAME same as RUN=NAME (docs/macos-root.md "Layers"): no clone. The container mounts a Linux overlayfs
 #            (unprivileged, tools/macos-root/ovl-exec.sh): lower = $OVL_LAYER [$M/layer/xnu-um, from
 #            `mkroot.sh layer`] over the pristine $M/root, shared read-only by all runs (one host page cache);
 #            upper/work = $M/ovl/NAME (created empty on first use; the guest's writes, copy-up on first write).
 #            OVL_FRESH=1 moves an existing $M/ovl/NAME aside first (a fresh run in O(1)).
-#            P-MR5: if $OVL_WARM_LAYER [$M/layer/warm] exists (`mkroot.sh warm`: one booted run's upper, frozen), it is the top lower
+#            if $OVL_WARM_LAYER [$M/layer/warm] exists (`mkroot.sh warm`: one booted run's upper, frozen), it is the top lower
 #            layer, so fresh runs skip macOS's first-boot work; OVL_WARM=0 leaves it out. An existing upper keeps
 #            the layer stack it was made on ($M/ovl/NAME/lowers); OVL_FRESH=1 moves it aside and uses the current one.
 #            Versioned layers: $M/layer/xnu-um and $M/layer/warm are symlinks to <name>-<stamp> directories, switched
@@ -42,54 +42,53 @@
 #            An explicit SKAS_SPIN / SKAS_SSPIN still wins. Unknown modes are refused.
 #   SKAS_RUN | XNU_UM_SKAS_RUN   the SKAS run engine [ring]: ring = `--skas run=ring,spin=$SKAS_SPIN,sspin=$SKAS_SSPIN`
 #            (host/user/skas/README.md: no ptrace stop per syscall; spin/sspin in ns [5000 5000]);
-#            ptrace = `--skas run=ptrace`, the engine's own default before 23 Dec. SKAS_OPTS=k=v,... adds more --skas
+#            ptrace = `--skas run=ptrace` (a ptrace stop per syscall). SKAS_OPTS=k=v,... adds more --skas
 #            keys (fault=, mm=, spawn=, pool=, check=). The host falls back to ptrace by itself without user FSGSBASE
 #   MEM CPUS                                        [1G 2; MEM 2G with SHELL=1 or KC_SYS=1; CPUS 3 with GUI=1]
-#            (CPUS: perf P-PERF19, wide lane n=2: 2 -> 3 vCPUs cuts LoginComplete by 20% and cold app launches by
-#            34-37%; 4 adds nothing and costs ~0.5 GiB more host memory. Text boots and the suites keep 2.) (skas agent's measurements:
-#            1G reaches the root shell as fast as 2G and caps guest RAM at ~950 MiB; interactive/GUI work keeps 2G.
-#            The docker cap is MEM + 1024 MiB (GUI=1 AUTOLOGIN=1: + 2048, + 2560 at CPUS>=3). Start boots via tools/bootslot.sh)
+#            (CPUS: a third vCPU makes login and cold app launches faster; a fourth adds nothing and costs ~0.5 GiB
+#            more host memory. Text boots and the suites keep 2. MEM: 1G reaches the root shell as fast as 2G and caps
+#            guest RAM at ~950 MiB; interactive/GUI work keeps 2G. The docker cap is MEM + 1024 MiB (GUI=1
+#            AUTOLOGIN=1: + 2048, + 2560 at CPUS>=3). Start boots via tools/bootslot.sh)
 #   HOST_PIN [1] GUI=1 overlay boots compare the host files listed in the xnu-um and autologin layers' .host (name sha256,
 #            next to HOSTBIN) and warn on a mismatch; strict refuses; 0 skips
-#   (GPU_PAIR is gone: an autologin layer made before 29 Dec that carries UMMetal.bundle always boots with its
+#   (GPU_PAIR is gone: an autologin layer that carries UMMetal.bundle always boots with its
 #            -nogpu whiteout over it, as GPU_PAIR=off did. macOS draws in software; there is no Metal device)
 #   GLASS    [0] AUTOLOGIN=1: 1 = macOS's default glass and blur materials. The autologin layer (mkroot.sh autologin
-#            builds from 25 Dec 00:21 on, e.g. autologin-20261225-002141) sets the user's Accessibility "Reduce
-#            transparency"; GLASS=1 mounts the layer's -glass whiteout over it, so the preference is unset. Only on
-#            a fresh upper (OVL_FRESH=1 or a new RUN): cfprefsd copies the preference into the upper on the first
-#            boot. A layer without -glass (autologin-20261224-144551 and older) is unchanged (no preference)
+#            builds) sets the user's Accessibility "Reduce transparency"; GLASS=1 mounts the layer's -glass whiteout
+#            over it, so the preference is unset. Only on a fresh upper (OVL_FRESH=1 or a new RUN): cfprefsd copies
+#            the preference into the upper on the first boot. A layer without -glass is unchanged (no preference)
 #   LAYERS_ONLY=1  print the overlay stack this run would mount (a pinned upper's own, else the current layers)
 #            and stop; nothing is written (tools/macos-root/test_run_macos_layers.py)
 #   TMO      seconds before `timeout` stops the run [150; CMD mode 360; SHELL=1 0]; 0 = no timeout
 #   DEBUG=1  add the machine layer's diagnostics: um_pslog=60 um_hangdump=60 (process list / idle thread dump)
 #   PLATFORM_UUID [per run root]  um.uuid=<uuid>: the VM's system-id, so IOPlatformUUID, IOPlatformSerialNumber and
-#            kern.bootuuid stay the same across boots (xnu/machine/um/um_identity.c). Default (25 Dec 05:15): an
+#            kern.bootuuid stay the same across boots (xnu/machine/um/um_identity.c). Default: an
 #            overlay run root draws one random identity on its first boot and keeps it in $M/ovl/NAME/platform-uuid
 #            (host-side, never in a layer). PLATFORM_UUID=random = the kernel default, random per boot; RUNROOT= boots
 #            keep the kernel default
 #   XNU_UM_HOSTFS_TRACE_SEALED=1  passed to the host: log each mutation sealed=1 refuses ("hostfs: sealed: EROFS ...")
 #   XNU_UM_HOSTFS_TRACE_ERR=1     passed to the host: log each failing hostfs op ("hostfs: err OP = -DARWIN_ERRNO PATH";
-#                                 not ENOENT/ENOATTR/EEXIST; =2 all); needs a host built with it (hostfs.c, 22 Dec)
+#                                 not ENOENT/ENOATTR/EEXIST; =2 all); needs a host built with it (hostfs.c)
 #   XNU_UM_HOSTFS_OPSTATS=N       passed to the host unchanged (hostfs per-op statistics; see host/hostfs.c for the
 #                                 values); default unset
-#   XNU_UM_DAX_GIVEBACK=1         passed to the host: drop mappings of released DAX windows (P-DX2; off by default)
-#   XNU_UM_SKAS_COLOC=1 (pins the vCPUs; use with SKAS_SPIN=0 SKAS_SSPIN=0), XNU_UM_PIN_VCPUS=1, XNU_UM_SKAS_ASPIN=1, XNU_UM_SKAS_ASPIN_NS=N, XNU_UM_SKAS_FAULT_SPIN=0|1 (prom17+: default 1), XNU_UM_CPU_HALTPOLL_NS=N, XNU_UM_SKAS_STATS=1, XNU_UM_SKAS_ALLOC=SEC (host memory census), XNU_UM_HOSTFS_FASTLIST=1, XNU_UM_HOSTFS_FOLD_MAX_KB=N,
-#   XNU_UM_SYSRW=0|1|auto         [auto, since 26 Dec: 1 with the ring engine (not coloc) and a HOSTBIN that supports it; 0 with
+#   XNU_UM_DAX_GIVEBACK=1         passed to the host: drop mappings of released DAX windows (off by default)
+#   XNU_UM_SKAS_COLOC=1 (pins the vCPUs; use with SKAS_SPIN=0 SKAS_SSPIN=0), XNU_UM_PIN_VCPUS=1, XNU_UM_SKAS_ASPIN=1, XNU_UM_SKAS_ASPIN_NS=N, XNU_UM_SKAS_FAULT_SPIN=0|1 (default 1), XNU_UM_CPU_HALTPOLL_NS=N, XNU_UM_SKAS_STATS=1, XNU_UM_SKAS_ALLOC=SEC (host memory census), XNU_UM_HOSTFS_FASTLIST=1, XNU_UM_HOSTFS_FOLD_MAX_KB=N,
+#   XNU_UM_SYSRW=0|1|auto         [auto, 1 with the ring engine (not coloc) and a HOSTBIN that supports it; 0 with
 #                                 a wrapper HOSTBIN]: libsystem_kernel's system calls jump to the ring instead of trapping (SIGSYS).
 #                                 Patched copies live only in host memory; anything not recognised, and a kernel without
 #                                 support (the host logs "syscall rewrite: OFF"), takes the ordinary path. Needs the ring engine;
-#                                 adds the boot-arg um_sysrw=1 (k128c+)
+#                                 adds the boot-arg um_sysrw=1
 #   um_cow_priv=0 (boot-arg)      turns off private copy-on-write pages; the launcher passes um_cow_priv=1 with the ring
-#                                 engine since 26 Dec (k128c)
+#                                 engine
 #   um_flush_defer=0 (boot-arg)   for older kernels, which can lose writes without it (host unmaps sent after the pmap lock
-#                                 was dropped). The launcher passes it to every kernel that has the switch; kernels since
-#                                 31 Dec have none. Remove when no kernel with that default is left in the pair list
+#                                 was dropped). The launcher passes it to every kernel that has the switch; newer
+#                                 kernels have none. Remove when no kernel with that default is in use
 #   um_pvlock=0 (boot-arg)        turns off parking vCPUs that wait for a kernel lock. The launcher passes um_pvlock=1 with
-#                                 the ring engine when kernel (k130c+) and HOSTBIN (prom18+, not a wrapper) support it
-#   XNU_UM_AS_DEFER=0|1           passed to the host unchanged (test hooks / P-PERF24 R1 R2 / P-AS2; rc10+ for the
-#                                 first three); default unset = the host's default (all off except AS_DEFER on, prom10)
+#                                 the ring engine when the kernel and HOSTBIN (not a wrapper) support it
+#   XNU_UM_AS_DEFER=0|1           passed to the host unchanged (queueing of address-space operations); default unset = the
+#                                 host's default (on)
 #   XNU_UM_DOCKER_ARGS_FILE=FILE  extra `docker run` options for the guest's container, one --name=value per line
-#            (xdocker). ALLOWLIST: tools/docker-args-check.sh refuses every option it does not list (privilege, namespaces,
+#            ALLOWLIST: tools/docker-args-check.sh refuses every option it does not list (privilege, namespaces,
 #            caps, devices, users, ports, mounts other than --volume=DIR:/xdv/N). --cpuset-cpus=LIST replaces $XNU_UM_CPUSET
 #   XNU_UM_HOST_ARGS="..."  extra host exports after run-macos's own: only `--hostfs root=/k/PATH,id=N[,ro=1]` or
 #            `--hostfs root=/xdv/M,id=N[,ro=1]`, N 3..15 (ids 0-2 are run-macos's), PATH of [A-Za-z0-9._/+-] only
@@ -100,18 +99,18 @@
 #            directory, NET_OPTS pcap='s directory, XNU_UM_HOST_ARGS exports without
 #            ro=1, and $K/scratch/imgcache (the host's image snapshots, shared by all VMs; K_RO_IMGCACHE=ro mounts it
 #            read-only: existing snapshots are used, new ones are not made and those images map from their files).
-#            Masked (empty): $K/osk.txt unless this boot's OSK=1 uses it (then read-only, for the host's SMC only;
+#            Masked (empty), with K_RO=0 too: $K/osk.txt unless this boot's OSK=1 uses it (then read-only, for the host's SMC only;
 #            never exported to the guest), the SLIDE_SHARE seed files under $K/scratch/rootfs (the seed reaches the
 #            host as a boot-arg), and the other run roots under $M/ovl (a tmpfs over $M/ovl, this run's bound back;
 #            skipped when a lower layer lies under $M/ovl). Anything else written under /k fails with EROFS.
 #   K_RO_RW="DIR ..."  with K_RO=1: more read-write binds (existing host paths under $K), for a HOSTBIN wrapper that
 #            writes its own files under /k (sockets, caches, logs)
 #
-#   KC       [1, the default since kernel k38] the host loads the real AppleImage4 / AMFI / Sandbox / ... (the KEXTS
+#   KC       [1] the host loads the real AppleImage4 / AMFI / Sandbox / ... (the KEXTS
 #            list + OSBundleLibraries closure) from $M/root/System/Library/KernelCollections/BootKernelExtensions.kc
 #            with --kc-boot (host/README.md "The loader"). The KC
 #            is read from the pristine export (read-only), not from the run root. Needs a kernel with the hostfs root
-#            IOMedia (k38: the codesign agent's rootmedia shim; P-CS1), or every /dev open fails with EIO under the
+#            IOMedia, or every /dev open fails with EIO under the
 #            real Sandbox. KC=0 opts out (the kernel's stand-ins then act; the stand-in boot-args such as
 #            um_quarantine_stub=1 stay, they are inert when the real kexts load). KC unset and no boot KC in $M/root:
 #            KC=0 with a note.
@@ -122,7 +121,7 @@
 #            com.apple.driver.AppleKeyStore com.apple.security.quarantine com.apple.AppleSystemPolicy
 #            com.apple.iokit.EndpointSecurity com.apple.AppleFSCompression.AppleFSCompressionTypeZlib
 #            com.apple.AppleFSCompression.AppleFSCompressionTypeDataless com.apple.iokit.IOSerialFamily, and from the
-#            System KC com.apple.driver.driverkit.serial (GPU agent: IOUserDockChannelSerial.dext waits for it, the
+#            System KC com.apple.driver.driverkit.serial (IOUserDockChannelSerial.dext waits for it, the
 #            registry then never goes quiet)].
 #            Replacing the list drops Sandbox: dirhelper's __mac_syscall("Sandbox", 0x105) then fails, /var/folders is
 #            never created and confstr(_CS_DARWIN_USER_*_DIR) returns EIO (kernelmanagerd, WindowServer die). To load
@@ -131,29 +130,25 @@
 #   LEAN     [1, also under GUI=1] disable the 37 daemons of tools/macos-root/lean-disabled.plist (no job in this VM:
 #            radios, audio helpers, accessories, firmware, diagnostics, dasd; WindowServer/loginwindow need none of them,
 #            and an auto-login session starts Dock/Finder and opens apps without them). coreaudiod stays on: without it
-#            10 session clients retry com.apple.audio.audiohald (~2000 failed lookups in 6 min). bluetoothd is off
-#            except in AUTOLOGIN=1 boots (there ContextStoreAgent's BTSessionAttach backoff overflows after ~508 s and
-#            retries ~2000/s, 1.4 CPU, perf dw2; with it on, bluetoothd idles at ~0.003 CPU, bt1 24 Dec): with
-#            no HCI controller it never drops its 'Bluetooth-For-SIGTERM' transaction, so shutdown waited 5 s for its
-#            SIGKILL (securityd waits on it as a client) and launchd's 2 s shutdown-stall spindump added 3-9 s more
-#            (P-PERF15). The lean layer hides coreaudiod's BT HAL plug-in, which reconnects in a loop without bluetoothd
-#            (~550 reconnects/s). rootfs LEAN A/B 23 Dec, GUI=1:
-#            login window UI 16-28% sooner than LEAN=0, about 60 fewer processes. Written into launchd's
+#            10 session clients retry com.apple.audio.audiohald without end. bluetoothd is off except in AUTOLOGIN=1
+#            boots (there ContextStoreAgent retries BTSessionAttach ~2000 times a second without it, which costs more
+#            than one CPU; with it on, bluetoothd is almost idle): with no HCI controller it never drops its
+#            'Bluetooth-For-SIGTERM' transaction, so shutdown waits 5 s for its SIGKILL (securityd waits on it as a
+#            client) and launchd's 2 s shutdown-stall spindump adds 3-9 s more. The lean layer hides coreaudiod's BT
+#            HAL plug-in, which reconnects in a loop without bluetoothd. With LEAN=1 the login window comes up sooner
+#            and about 60 fewer processes run. The list is written into launchd's
 #            private/var/db/com.apple.xpc.launchd/disabled.plist
 #            (merged; other keys stay); LEAN=0 takes them out again, also on a run made with LEAN=1. The user agents
 #            of tools/macos-root/lean-disabled-user.plist go into uid 501's disabled.501.plist the same way:
-#            SoftwareUpdateNotificationManager (only crashes here) and, since 25 Dec 02:05, appplaceholdersyncd
-#            (its "Clear entire cache" wipes the icon store every boot; ap1-ap4). Since 27 Dec also the IDS /
-#            telephony agents identityservicesd, imagent, callservicesd, CommCenter, StatusKitAgent,
-#            IDSRemoteURLConnectionAgent and IMTransferAgent: with apsd off (system list) they only retry it
-#            (3385 apsd lines by the desktop in perf's dp1). So with LEAN=1, iMessage, FaceTime and the phone
-#            (call relay, SMS) features are off; LEAN=0 brings them back. rootfs lane-1 pair rf-bwA/rf-bwB:
-#            guest CPU to the desktop 267.6 -> 246.6 s, 394 -> 362 processes, no crash exits; failed lookups
-#            per boot 899 -> 782 (51 of them now for these agents, no retry loop; apsd's 371 -> 245).
+#            SoftwareUpdateNotificationManager (only crashes here), appplaceholdersyncd (its "Clear entire cache"
+#            wipes the icon store every boot), and the IDS / telephony agents identityservicesd, imagent,
+#            callservicesd, CommCenter, StatusKitAgent, IDSRemoteURLConnectionAgent and IMTransferAgent: with apsd off
+#            (system list) they only retry it. So with LEAN=1, iMessage, FaceTime and the phone (call relay, SMS)
+#            features are off; LEAN=0 brings them back.
 #            LEAN_USER_LIST= names another list for an A/B.
 #            The lean layer also adds the stock cookie files of tools/macos-root/lean-empty.txt
 #            (/var/db/.spindump_disable_symbolication: the shutdown-stall spindump skips symbolication).
-#            RUN/OVL runs also get the lean layer $OVL_LEAN_LAYER [$M/layer/lean -> lean-<stamp>] (P-PERF12,
+#            RUN/OVL runs also get the lean layer $OVL_LEAN_LAYER [$M/layer/lean -> lean-<stamp>] (from
 #            `mkroot.sh lean`): overlayfs whiteouts that hide the paths of tools/macos-root/lean-hide.txt (the two
 #            HighPoint kexts in /Library/Extensions and 21 dexts for hardware the VM lacks), so kernelmanagerd has
 #            nothing to validate or have approved before "registry quiet"; and BTAudioHALPlugin.driver (above). It goes under the auto-login layer, only
@@ -162,7 +157,7 @@
 #            add or drop it on an existing run
 #   HOST_CORE [0] 1: allow host core dumps of the xnu-um processes (docker --ulimit core); 0 = core=1 (with a pipe
 #            core_pattern only 1 stops a dump; 0 still pipes it), because a dump reads every page of the shared memory windows and OOM-kills the container at its cap
-#   SLIDE_SHARE [0] 1: shared-cache slide sharing (runtime P-PERF5 b, strict: host-made pages only): boot-arg
+#   SLIDE_SHARE [0] 1: shared-cache slide sharing (strict: host-made pages only): boot-arg
 #            um_slide_fixed=<seed> plus host env XNU_UM_SLIDE_DIR=/slide, always both. The seed is 32 random nonzero
 #            bits per host boot, kept 0600 in $XDG_RUNTIME_DIR/xnu-um/slide-seed (else
 #            scratch/rootfs/slide-seed.<boot_id>), never a constant. host/build's um-slidegen (SLIDEGEN=FILE under $K)
@@ -177,8 +172,8 @@
 #   SYSCTL_CONF=FILE  (a file under $K) installed as /etc/sysctl.conf at every boot, which launchd applies early
 #            (stock sysctl.conf(5), e.g. kern.maxvnodes=65536); unset: the file is left as it is (stock: none)
 #   UM_CSR   [0x6f] um_csr= for the kernel (csr-active-config); UM_CSR= (empty) gives the kernel's own 0x7f. 0x6f drops only
-#            CSR_ALLOW_APPLE_INTERNAL, as no customer Mac has it: dyld then skips ~600 stats per launch (`true` -32%,
-#            n=3; CLI and desktop checks clean; DTrace untested). Default since 26 Dec 09:5x; earlier results ran at 0x7f
+#            CSR_ALLOW_APPLE_INTERNAL, as no customer Mac has it: dyld then skips ~600 stats per launch. DTrace is
+#            untested with it
 #   NOSLEEP  [1] no idle system, display or disk sleep (powerd's AC timers 0, the pmset equivalents of sleep 0
 #            displaysleep 0 disksleep 0 standby 0 autopoweroff 0 hibernatemode 0), merged into
 #            /Library/Preferences/com.apple.PowerManagement.plist at every boot. NOSLEEP=0 leaves the file alone
@@ -191,12 +186,12 @@
 #            GUI_KEXT_DIR=DIR (a directory under $K) [$R/build/kexts]: take the GUI UM*.kext bundles from DIR instead,
 #            e.g. a private UMDisplay/UMHID while build/kexts stays frozen for an A/B. UMNet and UMSMC keep their own.
 #            GUI_KEXTS_SKIP="UMx UMy" leaves more out. An explicit KC_SYS wins. IOSurface is always in KEXTS_ADD.
-#            The host gets `--gpu off=1` (a host built before the tidy-up still has the gpu0 backend: no idle Vulkan device).
+#            The host gets `--gpu off=1` (an older host still has the gpu0 backend: no idle Vulkan device).
 #            GUI_DK [0x1001] boot-arg dk= (kIODKEnable|kIODKDisableDextLaunch): no DriverKit dext is launched. The only
 #            dext that matches here, IOUserDockChannelSerial (DockChannel serial: hardware this VM lacks), hangs in about
-#            2 of 3 boots without checking in, and IOKit then stays busy 120 s while WindowServer waits for quiet (GPU
-#            agent, P-G10). The other 21 dexts in System/Library/DriverExtensions are for PCI/USB/Bluetooth devices the
-#            VM does not have. GUI_DK= (empty) leaves the boot-arg out; a dk= among the extra arguments also wins
+#            2 of 3 boots without checking in, and IOKit then stays busy 120 s while WindowServer waits for quiet. The
+#            other 21 dexts in System/Library/DriverExtensions are for PCI/USB/Bluetooth devices the VM does not have.
+#            GUI_DK= (empty) leaves the boot-arg out; a dk= among the extra arguments also wins
 #            DISPLAY=1 (exactly "1"; an X11 value such as ":0" is ignored) is the same as GUI=1
 #   SCREEN_PNG=DIR  (a directory under $K) the host's display backend writes changed frames there as PNGs
 #            (--display sink=headless,png=...; SCREEN_PNG_MS [2000] ms between checks, SCREEN_PNG_MAX [300] files)
@@ -204,15 +199,14 @@
 #            in a 0700 dir, no TCP; remote: ssh -L 127.0.0.1:5900:<that path> <this host>, VNC client on localhost:5900
 #   INPUT_SCRIPT=FILE  (a file under $K) keyboard/mouse script the display backend replays into the guest once, timed
 #            from host start (wait MS / type TEXT / tap USAGE / abs X Y / click N ...; host/dev/display/inscript.c)
-#   OSK=1    Apple SMC with the user's own OSK keys (P-SMC1..3, smc agent): the host reads the key file
+#   OSK=1    Apple SMC with the user's own OSK keys: the host reads the key file
 #            XNU_UM_OSK_FILE [$K/osk.txt]; this script passes only its path (docker -e XNU_UM_OSK_FILE=/k/...) and never
 #            reads, prints or copies the contents. The file must be under $K but outside $R (the repo) and $M (the
 #            guest-visible exports and layers); a group/other-readable file gets a warning. Loads build/kexts/UMSMC.kext
 #            and Apple's com.apple.Dont_Steal_Mac_OS_X (boot KC; needs KC=1), and passes the host `--smc osk=PATH`
 #            (never `--smc on`: that is an SMC without keys and overrides the env). Never in boot-args. The host needs
-#            the smc module (host/dev/smc); until the shared host/build has it use
-#            HOSTBIN=$K/scratch/smc/hbin/xnu-um2-osk (smc agent's wrapper). A wrong key makes DSMOS panic ("SMC returned
-#            incorrect key"). Off by default
+#            the smc module (host/dev/smc). A wrong key makes DSMOS panic ("SMC returned incorrect key"). Off by
+#            default
 #   AUTOLOGIN=1  log `user` (uid 501, guiuser.py) in automatically, with macOS's own auto-login: adds the layer
 #            $OVL_AUTOLOGIN_LAYER [$M/layer/autologin -> autologin-<stamp>] on top of the stack (RUN/OVL only). It holds
 #            only the user's record with an empty password (dslocal ShadowHash), autoLoginUser in
@@ -232,15 +226,15 @@
 #            for IOGraphicsFamily) for the families they link against; with KC=0 only the bundles' OSBundleLibraries
 #            closure is loaded from the KCs, not the KEXTS list (Sandbox etc.)
 #   KEXT_REPORT=-  add --kext-report - (link report on stderr, i.e. in the log)
-#   NET      guest networking, OFF by default (P-N1). NET=1: host `--net slirp` (host/dev/net: outbound-only
+#   NET      guest networking, OFF by default. NET=1: host `--net slirp` (host/dev/net: outbound-only
 #            user-mode NAT, libslirp; guest 10.0.2.15 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3; no host listening
 #            socket, no port forward, docker publishes nothing), plus the UMNet kext (drivers/UMNet) as a KEXT_BUNDLES
 #            entry and com.apple.iokit.IONetworkingFamily from the boot KC (with KC=0: --kc-boot for the families only).
 #     NET_OPTS=k=v,...  extra --net options: pcap=FILE (container path, e.g. /k/scratch/...), deny=CIDR[:CIDR], mac=02:..
-#     NET_SEED=0        do not seed the default network set (P-N4) into a run that has none; configd then writes it
+#     NET_SEED=0        do not seed the default network set into a run that has none; configd then writes it
 #                       once IOKit is quiet (or after its 240 s WaitQuietTimeout)
 #     UMNET_KEXT=DIR    the UMNet.kext bundle [$R/build/kexts/UMNet.kext, the shared copy that tools/kext-publish.sh
-#                       publishes (P-B4); resolved once at start, so a republish during the boot does not affect it]
+#                       publishes; resolved once at start, so a republish during the boot does not affect it]
 #
 # Scripted mode: CMD='sw_vers; uname -a; ls -la /'   runs the commands once as root from the launchd job
 #            org.xnu-um.cmd (tools/macos-root/mkcmd.py; plist in private/var/db/ManagedConfigurationFiles/
@@ -266,7 +260,7 @@
 #            Default TMO is 0 (no timeout) in this mode. SHELL_USER=NAME: the shell runs as NAME, as for CMD_USER.
 # Without CMD/SHELL=1 both jobs are rewritten with Disabled=true if a previous run installed them.
 #
-# Boot-args (each one is needed today):
+# Boot-args (each one is needed):
 #   -v                        verbose boot: kernel printf and launchd's boot-task output reach the console.
 #   debug=0x14e               osfmk/kern/debug.h: DB_PRT 0x2 (panic print to serial) | DB_NMI 0x4 | DB_KPRT 0x8
 #                             (kprintf to the console) | DB_ARP 0x40 | 0x100 (obsolete DB_LOG_PI_SCRN); the flag
@@ -274,7 +268,7 @@
 #   serial=3                  SERIALMODE_OUTPUT|SERIALMODE_INPUT: serial console in and out, which is the host's
 #                             stdout/stdin on xnu-um.
 #   rd=hostfs                 root device: UMHostFS export 0. Without it the kernel waits for an IOMedia root.
-#   allow_legacy_mach_msg=1   accept the legacy mach_msg_trap (31) next to mach_msg2 (the machine agent keeps it
+#   allow_legacy_mach_msg=1   accept the legacy mach_msg_trap (31) next to mach_msg2 (kept
 #                             on for our own test binaries; harmless for Apple's libsystem_kernel).
 #   ignition_level=1          dyld's libignition (pid 1): run only the dylib_cache stage, which opens the shared
 #                             cache from the system volume's System/Library/dyld/. The default (0x5) first mounts
@@ -286,7 +280,7 @@
 #                             e.g. sw_vers, hangs.
 #   panic_on_crash_disabled=1 stock XNU: do not panic when a launchd-critical daemon (e.g. applekeystored, which
 #                             aborts on the missing Sandbox policy) exits; for development boots until Sandbox.kext
-#                             loads (P-M8).
+#                             loads.
 # Host options:
 #   --hostfs root=$RUNROOT,ci=1,sealed=1
 #                                 export 0; ci=1 (spelled out: a bare `ci` parses as 0) makes it case-insensitive
@@ -304,20 +298,20 @@
 #                                 applekeystored (keystore-init) and the volume-group lookups need. The firmlinked
 #                                 paths (/private, /Library, ...) are the same host files under both mounts; a file
 #                                 open through both paths has two vnodes, so their caches are not shared. DATA=0
-#                                 leaves it out; it is also left out for run roots from before mklayout made
-#                                 System/Volumes/Data a directory (symlink to the root there).
+#                                 leaves it out; it is also left out for run roots whose System/Volumes/Data is a
+#                                 symlink to the root instead of a directory.
 #   --hostfs root=$RUNROOT/private/var/db/dslocal,ci=1,id=2
-#                                 export 2 (P-H5): mount_hostfs mounts it at /private/var/db/dslocal next to the Data
+#                                 export 2: mount_hostfs mounts it at /private/var/db/dslocal next to the Data
 #                                 mount, as f_fstypename apfs from /dev/hostfs2, so opendirectoryd's SecureToken code
 #                                 finds an "APFS" volume there (on hostfs it SIGSEGVs after every successful local
 #                                 auth). After that mount dslocal is only reached through
-#                                 it. A kernel or mount_hostfs without P-H5 leaves it unused. DSLOCAL=0 (or DATA=0) leaves it out
+#                                 it. A kernel or mount_hostfs without support for it leaves it unused. DSLOCAL=0 (or DATA=0) leaves it out
 #   XNU_UM_DUMP_ON_TERM=1         dump guest state when `timeout` terminates the run.
 #   --cap-add SYS_PTRACE --security-opt seccomp=unconfined   the SKAS userspace engine uses ptrace.
 set -euo pipefail
 {   # the whole script is parsed before it runs: editing it while a boot is in progress cannot break that boot
 PREP_T0=$EPOCHREALTIME                              # prep time (printed before the guest container starts)
-R=$(cd "$(dirname "$0")/.." && pwd)
+R=$(cd "$(dirname "$0")/.." && pwd -P)              # -P: the masks and binds below compare resolved paths
 K=$(dirname "$R")                                   # mounted as /k; $R and $M both live under it
 M=${M:-$K/macos26}
 # RUN/OVL (overlay, the default) or an explicit RUNROOT (classic root directory)
@@ -335,14 +329,14 @@ USERCMD=${CMD:-}
 ISHELL=0; [ "${SHELL:-}" = 1 ] && ISHELL=1
 SHELL_BIN=${SHELL_BIN:-/bin/zsh}
 [ -n "$USERCMD" ] && [ "$ISHELL" = 1 ] && { echo "run-macos: set CMD or SHELL=1, not both"; exit 1; }
-# GUI=1: the display stack (GPU agent's first light). Named GUI, not DISPLAY: X11 exports DISPLAY in many shells
+# GUI=1: the display stack. Named GUI, not DISPLAY: X11 exports DISPLAY in many shells
 [ "${DISPLAY:-}" = 1 ] && GUI=1   # DISPLAY=1 = GUI=1; X11's DISPLAY (":0", "host:0.0") never equals "1"
 GPUO=
-case "${GPU_PAIR:-off}" in off) ;; *) echo "run-macos: GPU_PAIR is gone (the UMMetal line ended 29 Dec), ignored: GPU_PAIR=$GPU_PAIR" >&2 ;; esac
+case "${GPU_PAIR:-off}" in off) ;; *) echo "run-macos: GPU_PAIR is gone, ignored: GPU_PAIR=$GPU_PAIR" >&2 ;; esac
 if [ "${GUI:-0}" = 1 ]; then
 	KC_SYS=${KC_SYS:-1}
 	KEXTS_ADD="${KEXTS_ADD:+$KEXTS_ADD }com.apple.iokit.IOGraphicsFamily com.apple.iokit.IOSurface com.apple.AppleGraphicsDeviceControl com.apple.AppleGPUWrangler"
-	# every published UM*.kext (P-B4 tools/kext-publish.sh): the three the display stack needs first, then the rest
+	# every published UM*.kext (tools/kext-publish.sh): the three the display stack needs first, then the rest
 	# by name. UMNet and UMSMC belong to NET=1 and OSK=1
 	GKD=$(realpath -e "${GUI_KEXT_DIR:-$R/build/kexts}") && [ -d "$GKD" ] ||
 		{ echo "run-macos: GUI_KEXT_DIR ${GUI_KEXT_DIR:-}: not a directory"; exit 1; }
@@ -351,18 +345,18 @@ if [ "${GUI:-0}" = 1 ]; then
 	GK=
 	for b in UMPlatform UMDisplay UMHID; do
 		[ -f "$GKD/$b.kext/Contents/Info.plist" ] ||
-			{ echo "run-macos: GUI=1: no $GKD/$b.kext (GPU agent: tools/kext-publish.sh)"; exit 1; }
+			{ echo "run-macos: GUI=1: no $GKD/$b.kext (publish it with tools/kext-publish.sh)"; exit 1; }
 		GK="$GK $b"
 	done
 	for p in "$GKD"/UM*.kext; do
 		b=$(basename "$p" .kext)
-		# UMGPU was removed in the tidy-up (31 Dec): a UMGPU.kext still published in $GKD is not loaded
+		# UMGPU is not part of the display stack: a UMGPU.kext still published in $GKD is not loaded
 		case " UMPlatform UMDisplay UMHID UMNet UMSMC UMGPU ${GUI_KEXTS_SKIP:-} " in *" $b "*) continue ;; esac
 		[ -f "$p/Contents/Info.plist" ] || { echo "run-macos: GUI=1: $p has no Contents/Info.plist, skipped" >&2; continue; }
 		GK="$GK $b"
 	done
 	for b in $GK; do KEXT_BUNDLES="${KEXT_BUNDLES:+$KEXT_BUNDLES }$GKD/$b.kext"; done
-	GPUO="--gpu off=1"   # hosts built before the tidy-up still have the gpu0 backend: off keeps Vulkan closed
+	GPUO="--gpu off=1"   # older hosts still have the gpu0 backend: off keeps Vulkan closed
 	echo "run-macos: GUI=1: kexts$GK; $GPUO" >&2
 fi
 # SCREEN_PNG=DIR (under $K): the display backend saves each changed frame as a PNG there (host --display png=;
@@ -384,7 +378,7 @@ if [ -n "${INPUT_SCRIPT:-}" ]; then
 	if [ -n "$DISPO" ]; then DISPO="$DISPO,input=/k${ISF#"$K"}"; else DISPO="--display sink=headless,input=/k${ISF#"$K"}"; fi
 	echo "run-macos: INPUT_SCRIPT: $ISF replayed into input0" >&2
 fi
-# VIEW=1: interactive viewer (gpu agent, host/dev/display/vnc.c). The display backend serves RFB 3.8 (VNC) on a
+# VIEW=1: interactive viewer (host/dev/display/vnc.c). The display backend serves RFB 3.8 (VNC) on a
 # filesystem unix socket only (no TCP listener at all): mode 0600 in a 0700 directory, peers of another uid refused.
 # VIEW_SOCK overrides the path [$K/scratch/<RUN>/view.sock]. Remote use: your own SSH local forward,
 #   ssh -L 127.0.0.1:5900:<socket path> <this host>
@@ -400,7 +394,7 @@ if [ "${VIEW:-0}" = 1 ]; then
 	echo "run-macos: VIEW: VNC viewer on unix socket $VS (mode 0600, same uid only; no TCP)" >&2
 	echo "run-macos: VIEW: from your laptop: ssh -L 127.0.0.1:5900:$VS $(hostname -f 2>/dev/null || hostname)   then a VNC client on localhost:5900" >&2
 fi
-OSKE=()      # OSK=1: only the key file's path goes to the host (P-SMC2); its contents are never touched here
+OSKE=()      # OSK=1: only the key file's path goes to the host; its contents are never touched here
 SMCO=
 if [ "${OSK:-0}" = 1 ]; then
 	OSKF=$(realpath -e "${XNU_UM_OSK_FILE:-$K/osk.txt}" 2>/dev/null) && [ -f "$OSKF" ] ||
@@ -412,7 +406,7 @@ if [ "${OSK:-0}" = 1 ]; then
 	case "$(stat -c %a "$OSKF")" in ?00) ;; *) echo "run-macos: OSK=1: warning: $OSKF is readable by group/others (chmod 600)" >&2 ;; esac
 	[ "${KC:-1}" = 1 ] || { echo "run-macos: OSK=1 needs KC=1 (com.apple.Dont_Steal_Mac_OS_X comes from the boot KC)"; exit 1; }
 	[ -f "$R/build/kexts/UMSMC.kext/Contents/Info.plist" ] ||
-		{ echo "run-macos: OSK=1: no $R/build/kexts/UMSMC.kext (smc agent: tools/kext-publish.sh)"; exit 1; }
+		{ echo "run-macos: OSK=1: no $R/build/kexts/UMSMC.kext (publish it with tools/kext-publish.sh)"; exit 1; }
 	KEXT_BUNDLES="${KEXT_BUNDLES:+$KEXT_BUNDLES }$R/build/kexts/UMSMC.kext"
 	KEXTS_ADD="${KEXTS_ADD:+$KEXTS_ADD }com.apple.Dont_Steal_Mac_OS_X"
 	# the host must have the smc module, or DSMOS just waits ("Waiting for DSMOS"); a wrapper script is trusted
@@ -426,8 +420,8 @@ if [ "${OSK:-0}" = 1 ]; then
 	echo "run-macos: OSK=1: SMC key file $OSKF (path only)" >&2
 fi
 if [ -z "${MEM:-}" ]; then MEM=1G; { [ "${SHELL:-}" = 1 ] || [ "${KC_SYS:-0}" = 1 ]; } && MEM=2G; fi
-if [ -z "${CPUS:-}" ]; then CPUS=2; [ "${XNU_UM_MODE:-}" = coloc ] && CPUS=4; [ "${GUI:-0}" = 1 ] && CPUS=3; fi   # P-PERF19; an explicit CPUS= wins
-# P-S7 ring mode by default (host/user/skas/README.md); SKAS_RUN/XNU_UM_SKAS_RUN=ptrace switches back
+if [ -z "${CPUS:-}" ]; then CPUS=2; [ "${XNU_UM_MODE:-}" = coloc ] && CPUS=4; [ "${GUI:-0}" = 1 ] && CPUS=3; fi   # an explicit CPUS= wins
+# ring mode by default (host/user/skas/README.md); SKAS_RUN/XNU_UM_SKAS_RUN=ptrace switches back
 SKASRUN=${XNU_UM_SKAS_RUN:-${SKAS_RUN:-ring}}
 case "${XNU_UM_MODE:-ring}" in
 ring) ;;
@@ -474,23 +468,23 @@ if [ "${1:-}" = "--log" ]; then LOG=$2; shift 2; fi
 [ -n "$USERCMD" ] && [ -z "$LOG" ] && mkdir -p "$K/scratch/run-macos" && LOG=$(mktemp "$K/scratch/run-macos/cmd.XXXXXX.log")
 OVLW=()      # OVL=<name>: argv prefix that mounts the overlay inside the container (tools/macos-root/ovl-exec.sh)
 if [ -n "${OVL:-}" ]; then
-	# P-MR4: no run root clone. lower = $OVL_LAYER (xnu-um additions) over the pristine export $M/root, shared
+	# no run root clone. lower = $OVL_LAYER (xnu-um additions) over the pristine export $M/root, shared
 	# read-only by every run; upper/work = $M/ovl/$OVL (the guest's writes, copy-up on first write)
 	case "$OVL" in */*|.*|"") echo "run-macos: OVL must be a plain name"; exit 1 ;; esac
 	OD=$M/ovl/$OVL
 	if [ "${OVL_FRESH:-0}" = 1 ] && [ -e "$OD" ]; then
-		mv "$OD" "$OD.old-$(date +%Y%m%d-%H%M%S)"; echo "run-macos: moved the old $OD aside; clean up with: tools/trash.sh $OD.old-<time> (root-owned work/: coordinator)" >&2
+		mv "$OD" "$OD.old-$(date +%Y%m%d-%H%M%S)"; echo "run-macos: moved the old $OD aside; clean up with: tools/trash.sh $OD.old-<time>" >&2
 	fi
 	# an upper is only valid over the lower layers it was made on (overlayfs records their origins): $OD/lowers
 	# pins them. An existing run takes its whole stack from there, before any current layer symlink or .base pairing
 	# is looked at, so rebuilding or switching a layer (even in the middle of an A/B) never breaks a pinned upper.
-	# A non-empty upper with no file was made before P-MR5 (layer:root). OVL_FRESH=1 starts over on the current one
+	# A non-empty upper with no file was made on layer:root. OVL_FRESH=1 starts over on the current one
 	OLDL=; LOWERS=
 	if [ -d "$OD/upper" ] && [ -n "$(ls -A "$OD/upper")" ]; then OLDL=$(cat "$OD/lowers" 2>/dev/null || true); fi
 	WARMD=; LND=; ALD=
 	if [ -z "$OLDL" ]; then
 		LAYERL=${OVL_LAYER:-$M/layer/xnu-um}
-		# P-MR5: the warm layer (tools/macos-root/mkwarm.py, `mkroot.sh warm`): a booted run's frozen upper, so a fresh
+		# the warm layer (tools/macos-root/mkwarm.py, `mkroot.sh warm`): a booted run's frozen upper, so a fresh
 		# run starts with the first-boot work (LaunchServices database, logd uuidtext, ...) already done.
 		# Versioned layers: every symlink is resolved here, once; the rest of the boot uses only the resolved paths
 		WARMD=
@@ -507,7 +501,7 @@ if [ -n "${OVL:-}" ]; then
 		LAYERD=$(realpath -e "$LAYERL" 2>/dev/null) && [ -e "$LAYERD/Library/Filesystems/hostfs.fs/Contents/Resources/mount_hostfs" ] ||
 			{ echo "run-macos: no overlay layer $LAYERL; build it with: tools/macos-root/mkroot.sh layer"; exit 1; }
 		LOWERS="${WARMD:+/k${WARMD#"$K"}:}/k${LAYERD#"$K"}:/k${M#"$K"}/root"
-		# LEAN=1: the lean layer (P-PERF12; overlayfs whiteouts, `mkroot.sh lean`) over warm, only over the warm/xnu-um
+		# LEAN=1: the lean layer (overlayfs whiteouts, `mkroot.sh lean`) over warm, only over the warm/xnu-um
 		# versions it was made on (lean-<stamp>.base); otherwise the boot goes on without it (disabled overrides only)
 		LND=
 		if [ "${LEAN:-1}" = 1 ] && [ "${LEAN_LAYER:-1}" != 0 ]; then
@@ -570,16 +564,16 @@ if [ -n "${OVL:-}" ]; then
 				{ echo "run-macos: $OD is pinned to $LAYERD, which has no mount_hostfs: use OVL_FRESH=1"; exit 1; }
 			[ -z "$ALD" ] || [ -e "$ALD/private/etc/kcpassword" ] ||
 				echo "run-macos: AUTOLOGIN=1: pinned layer $(basename "$ALD") has no /etc/kcpassword: login window only" >&2
-			# a pin from before the P-CS3 cryptex links: loginwindow aborts ("Library not loaded:
-			# /usr/lib/libLaunchServicesSupport.dylib") and launchd respawns it every 10 s (gpu agent, gpu4 overlay)
+			# an older pin may lack the cryptex links: loginwindow aborts ("Library not loaded:
+			# /usr/lib/libLaunchServicesSupport.dylib") and launchd respawns it every 10 s
 			[ -L "$LAYERD/usr/lib/libLaunchServicesSupport.dylib" ] ||
-				echo "run-macos: WARNING: $OD is pinned to $(basename "$LAYERD"), which lacks the P-CS3 cryptex links" \
+				echo "run-macos: WARNING: $OD is pinned to $(basename "$LAYERD"), which lacks the cryptex links" \
 				    "(usr/lib/libLaunchServicesSupport.dylib ...): GUI boots crash loginwindow; use OVL_FRESH=1" >&2
 		fi
 	fi
-	# An autologin layer made before 29 Dec carries UMMetal.bundle (the UMMetal line has ended): this boot mounts
-	# its -nogpu whiteout over it (no Metal device); upper and $OD/lowers are unchanged. The lines keep their old
-	# text (judges read them)
+	# An older autologin layer carries UMMetal.bundle, which is not used: this boot mounts its -nogpu whiteout over it
+	# (no Metal device); upper and $OD/lowers are unchanged. Keep the wording of the lines below (log checkers read
+	# them)
 	MNTL=$LOWERS
 	if [ -n "$ALD" ] && [ -d "$ALD/Library/GPUBundles/UMMetal.bundle" ]; then
 		[ -d "$ALD-nogpu" ] || { echo "run-macos: GPU_PAIR=off: there is no $ALD-nogpu (mkroot.sh autologin)"; exit 1; }
@@ -598,7 +592,7 @@ if [ -n "${OVL:-}" ]; then
 	# LAYERS_ONLY=1: print the resolved stack and stop (nothing written; tools/macos-root/test_run_macos_layers.py)
 	[ "${LAYERS_ONLY:-0}" = 1 ] && { echo "run-macos: lowers $MNTL"; exit 0; }
 	# $OD itself and the log keep the caller's umask; what goes into the guest root must be readable for its non-root
-	# users (26 Dec: a caller's umask 077 made / private, and launchd retried every non-root daemon for ever)
+	# users (a caller's umask 077 made / private, and launchd retried every non-root daemon for ever)
 	mkdir -p "$OD"
 	[ -z "$LOG" ] || : >> "$LOG"
 	umask 022
@@ -678,14 +672,14 @@ if [ -n "$USERCMD" ]; then
 	mkcmd --stdin-cmd --cmd-file /dev/stdin --timeout "${CMD_TIMEOUT:-30}" --delay "${CMD_DELAY:-0}" \
 	    --halt "${CMD_HALT:-shutdown}" --process-type "${CMD_PTYPE:-Interactive}" ${CMD_USER:+--as "$CMD_USER"}
 elif [ "$ISHELL" = 1 ]; then
-	# the guest's TERM: the caller's, when the run root has its terminfo entry (else vt100, as before) (P-T1)
+	# the guest's TERM: the caller's, when the run root has its terminfo entry (else vt100)
 	GTERM=vt100
 	case "${TERM:-}" in ""|*/*|.*) ;; *) [ -t 0 ] && [ -e "$M/root/usr/share/terminfo/$(printf %x "'$TERM")/$TERM" ] &&
 		GTERM=$TERM ;; esac
 	mkcmd --shell "$SHELL_BIN" --term "$GTERM" --process-type "${CMD_PTYPE:-Interactive}" ${SHELL_USER:+--as "$SHELL_USER"}
 else
-	# no CMD/SHELL: move any leftover xnu-um job out of launchd's way (an `ls A* B*` test missed them whenever one
-	# directory had none, and an old CMD job then ran and shut the guest down)
+	# no CMD/SHELL: move any leftover xnu-um job out of launchd's way (an old CMD job would run and shut the guest
+	# down)
 	for j in private/var/db/ManagedConfigurationFiles/BackgroundTaskServices/LaunchDaemons/org.xnu-um.cmd.plist \
 	    private/var/db/ManagedConfigurationFiles/BackgroundTaskServices/LaunchDaemons/org.xnu-um.shell.plist \
 	    Library/LaunchDaemons/org.xnu-um.cmd.plist Library/LaunchDaemons/org.xnu-um.shell.plist; do
@@ -695,7 +689,7 @@ fi
 KCO=
 KCD=System/Library/KernelCollections
 NETO=
-SEEDA=()     # mkcmd.py --put/--seed SRC REL: files installed through the run root (P-N4, LEAN)
+SEEDA=()     # mkcmd.py --put/--seed SRC REL: files installed through the run root (LEAN)
 if [ "${NET:-0}" = 1 ]; then
 	UMNET_KEXT=${UMNET_KEXT:-$R/build/kexts/UMNet.kext}
 	[ -f "$UMNET_KEXT/Contents/Info.plist" ] ||
@@ -703,8 +697,8 @@ if [ "${NET:-0}" = 1 ]; then
 	UMNET_KEXT=$(realpath -e "$UMNET_KEXT")   # pin the published version (build/kexts/UMNet.kext is a symlink)
 	KEXT_BUNDLES="${KEXT_BUNDLES:+$KEXT_BUNDLES }$UMNET_KEXT"
 	NETO="--net slirp${NET_OPTS:+,$NET_OPTS} --kext com.apple.iokit.IONetworkingFamily"
-	# P-N4: a fresh root's SystemConfiguration preferences hold no network set. configd writes one only once IOKit is
-	# quiet, which it never is on xnu-um (P-N2: kernelmanagerd), or after its 240 s WaitQuietTimeout, so en0 stayed
+	# a fresh root's SystemConfiguration preferences hold no network set. configd writes one only once IOKit is
+	# quiet, which it never is on xnu-um (kernelmanagerd), or after its 240 s WaitQuietTimeout, so en0 stays
 	# down for the first 4 minutes. Seed the default set configd would write (en0: IPv4 DHCP, IPv6 automatic) unless
 	# the run already has a set (the run's own copy; with OVL the one the overlay shows).
 	NETP=Library/Preferences/SystemConfiguration/preferences.plist
@@ -728,18 +722,18 @@ LEANL=$(realpath -e "$LEANL") || { echo "run-macos: LEAN_LIST $LEAN_LIST: no suc
 case "$LEANL" in "$K"/*) ;; *) echo "run-macos: LEAN_LIST must be under $K"; exit 1 ;; esac
 SEEDA+=(--lean "/k${LEANL#"$K"}" private/var/db/com.apple.xpc.launchd/disabled.plist $LEANM)
 # SETUP_DONE=1 (default): mark Setup Assistant as done, as a finished install does. Without /var/db/.AppleSetupDone
-# WindowServer runs in "MacBuddy" mode and loginwindow is not started (GPU agent, first light). Seeded only if absent
+# WindowServer runs in "MacBuddy" mode and loginwindow is not started. Seeded only if absent
 if [ "${SETUP_DONE:-1}" = 1 ]; then
 	SEEDA+=(--seed /dev/null private/var/db/.AppleSetupDone --seed /dev/null private/var/db/.AppleDiagnosticsSetupDone)
 fi
-# vsdbutil (P-PERF16): com.apple.vsdbutil is KeepAlive while /var/db/volinfo.database is missing, and `vsdbutil -i`
-# exits without writing it here, so launchd reran it every 10 s. An empty database (no volume has owners enabled, as
+# vsdbutil: com.apple.vsdbutil is KeepAlive while /var/db/volinfo.database is missing, and `vsdbutil -i`
+# exits without writing it here, so launchd reruns it every 10 s. An empty database (no volume has owners enabled, as
 # on a stock install that never ran `vsdbutil -a`) stops the loop. Seeded only if absent
 SEEDA+=(--seed /dev/null private/var/db/volinfo.database)
 # NOSLEEP=1 (default): powerd's AC timers off, as `pmset -a sleep 0 displaysleep 0 disksleep 0 standby 0 autopoweroff 0
 # hibernatemode 0` writes them (tools/macos-root/power-nosleep.plist merged into /Library/Preferences/
-# com.apple.PowerManagement.plist; powerd's other keys stay). Stock defaults are 10 min: a logged-in guest idle-slept
-# and halted ~12 min after login (perf, 23 Dec). NOSLEEP=0 leaves the file alone (it does not put the timers back)
+# com.apple.PowerManagement.plist; powerd's other keys stay). Stock defaults are 10 min: a logged-in guest idle-sleeps
+# and halts ~12 min after login. NOSLEEP=0 leaves the file alone (it does not put the timers back)
 case "${NOSLEEP:-1}" in
 	1) SEEDA+=(--merge "/k${R#"$K"}/tools/macos-root/power-nosleep.plist" Library/Preferences/com.apple.PowerManagement.plist) ;;
 	0) ;;
@@ -751,12 +745,11 @@ if [ -n "${SYSCTL_CONF:-}" ]; then
 	SEEDA+=(--put "/k${SCF#"$K"}" private/etc/sysctl.conf)
 fi
 [ ${#SEEDA[@]} -gt 0 ] && mkcmd "${SEEDA[@]}"
-# bluetoothd (in the LEAN list since P-PERF15) may only be off where the lean layer hides coreaudiod's BT HAL plug-in,
-# which otherwise reconnects to it in a loop: an upper pinned to an older lean layer, LEAN_LAYER=0 and RUNROOT boots
-# keep it on (tools/macos-root/lean-btaudio.plist is taken out again after the merge above). AUTOLOGIN=1 boots keep
-# it on too (coordinator 24 Dec): the session's ContextStoreAgent retries BTSessionAttach ~2000/s from ~508 s without
-# it (perf dw2); bt1: 0 negative delays, bluetoothd 3.4 CPU-s in 1080 s, teardown 13 s (25 s off). It still misses
-# the 5 s SIGTERM, which AUTOLOGIN shutdowns wait for anyway (34-49 services). Login-window and text boots: off
+# bluetoothd (in the LEAN list) may only be off where the lean layer hides coreaudiod's BT HAL plug-in, which
+# otherwise reconnects to it in a loop: an upper pinned to an older lean layer, LEAN_LAYER=0 and RUNROOT boots keep it
+# on (tools/macos-root/lean-btaudio.plist is taken out again after the merge above). AUTOLOGIN=1 boots keep it on too:
+# without it the session's ContextStoreAgent retries BTSessionAttach ~2000/s from ~508 s on. bluetoothd misses the 5 s
+# SIGTERM, which AUTOLOGIN shutdowns wait for anyway. Login-window and text boots: off
 BTON=
 if [ "$LEANM" = on ] && [ -z "${LEAN_LIST:-}" ]; then
 	if [ "${AUTOLOGIN:-0}" = 1 ]; then
@@ -769,33 +762,32 @@ if [ -n "$BTON" ]; then
 	echo "run-macos: LEAN=1: $BTON" >&2
 	mkcmd --lean "/k${R#"$K"}/tools/macos-root/lean-btaudio.plist" private/var/db/com.apple.xpc.launchd/disabled.plist off
 fi
-# softwareupdated stays on in AUTOLOGIN=1 boots (coordinator 26 Dec): with it off Safari's SUAppStoreUpdateController keeps
-# failing its lookup and now and then uses a freed proxy object (SIGSEGV in objc_msgSend, b5: 3 of 10 launches off, 0 of
-# 10 on). It starts on the first request only (about 17 MiB resident afterwards). su-noauto.plist turns the automatic
-# checks and downloads off, so a NET=1 guest does not fetch updates by itself. Login-window and text boots: off
+# softwareupdated stays on in AUTOLOGIN=1 boots: with it off Safari's SUAppStoreUpdateController keeps failing its
+# lookup and now and then uses a freed proxy object (SIGSEGV in objc_msgSend). It starts on the first request only
+# (about 17 MiB resident afterwards). su-noauto.plist turns the automatic checks and downloads off, so a NET=1 guest
+# does not fetch updates by itself. Login-window and text boots: off
 if [ "$LEANM" = on ] && [ -z "${LEAN_LIST:-}" ] && [ "${AUTOLOGIN:-0}" = 1 ]; then
 	echo "run-macos: LEAN=1: AUTOLOGIN=1: softwareupdated stays available (Safari crashes without it), automatic updates off" >&2
 	mkcmd --lean "/k${R#"$K"}/tools/macos-root/lean-su.plist" private/var/db/com.apple.xpc.launchd/disabled.plist off
 	mkcmd --merge "/k${R#"$K"}/tools/macos-root/su-noauto.plist" Library/Preferences/com.apple.SoftwareUpdate.plist
 fi
 # LEAN=1 in headless boots (GUI=0) also disables tools/macos-root/lean-headless.plist: corebrightnessd, which with no
-# display ran 14-18 CPU-s per 300 s and kept mds/loginwindow/launchd/logd busy (docker agent, 25 Dec: a settled
-# headless guest 13.2% -> 3.2% of one CPU with it booted out). GUI=1 boots and
-# LEAN=0 take it out again (a run root reused across modes); a LEAN_LIST A/B leaves it alone
+# display stays busy and keeps mds/loginwindow/launchd/logd busy too. GUI=1 boots and LEAN=0 take it out again (a run
+# root reused across modes); a LEAN_LIST A/B leaves it alone
 LHM=$LEANM; [ "${GUI:-0}" = 1 ] && LHM=off
 [ -z "${LEAN_LIST:-}" ] && mkcmd --lean "/k${R#"$K"}/tools/macos-root/lean-headless.plist" \
 	private/var/db/com.apple.xpc.launchd/disabled.plist $LHM
 # LEAN=1, GUI=0 and no OSK=1: also tools/macos-root/lean-nodsmos.plist, mds and loginwindow. Their __TEXT is
 # DSMOS-encrypted (SG_PROTECTED_VERSION_1); without the DSMOS hook (OSK=1) the first fetch from it faults into the
 # apple-protect pager, which fails and retries every 10 ms in an uninterruptible wait (vm_apple_protect.c), forever:
-# two threads in U state (load average 2.0), ~0.8% of a CPU each, and `sample` on them hangs (25 Dec).
+# two threads in U state (load average 2.0), ~0.8% of a CPU each, and `sample` on them hangs.
 # GUI=1, OSK=1 and LEAN=0 take them out again; a LEAN_LIST A/B leaves them alone
 LNM=$LHM; [ "${OSK:-0}" = 1 ] && LNM=off
 [ -z "${LEAN_LIST:-}" ] && mkcmd --lean "/k${R#"$K"}/tools/macos-root/lean-nodsmos.plist" \
 	private/var/db/com.apple.xpc.launchd/disabled.plist $LNM
 # LEAN=1 in uid 501's launchd domain (gui/501, disabled.501.plist): tools/macos-root/lean-disabled-user.plist, the
-# agents that only crash here. SoftwareUpdateNotificationManager (softwareupdated is in the system list) died on
-# SIGSEGV ~30 s after each login and woke ReportCrash (P-PERF16). LEAN=0 takes them out again
+# agents that only crash here. SoftwareUpdateNotificationManager (softwareupdated is in the system list) dies on
+# SIGSEGV ~30 s after each login and wakes ReportCrash. LEAN=0 takes them out again
 # LEAN_USER_LIST=FILE (a plist under $K) replaces that user list, for trying a new one (as LEAN_LIST does for the system one)
 LEANU=${LEAN_USER_LIST:-$R/tools/macos-root/lean-disabled-user.plist}
 LEANU=$(realpath -e "$LEANU") || { echo "run-macos: LEAN_USER_LIST $LEAN_USER_LIST: no such file"; exit 1; }
@@ -868,7 +860,7 @@ HDATA=     # export 1 = the run root again, mounted at /System/Volumes/Data by m
 if [ "${DATA:-1}" != 0 ]; then
 	if [ -n "${OVL:-}" ] || { [ -d "$RUNROOT/System/Volumes/Data" ] && [ ! -L "$RUNROOT/System/Volumes/Data" ]; }; then
 		HDATA="--hostfs $HOPT,id=1"
-		# export 2 (P-H5, see Host options): not sealed; everything in dslocal is data
+		# export 2 (see Host options): not sealed; everything in dslocal is data
 		if [ "${DSLOCAL:-1}" != 0 ] && { [ -n "${OVL:-}" ] || [ -d "$RUNROOT/private/var/db/dslocal" ]; }; then
 			HDSL="--hostfs root=$CROOT/private/var/db/dslocal,ci=1,id=2"; HDATA="$HDATA $HDSL"
 		fi
@@ -876,12 +868,12 @@ if [ "${DATA:-1}" != 0 ]; then
 fi
 BA="-v debug=0x14e serial=3 rd=hostfs allow_legacy_mach_msg=1 ignition_level=1 panic_on_crash_disabled=1"
 BA="$BA um_quarantine_stub=1"
-# PLATFORM_UUID default (rootfs proposal, 25 Dec): one machine identity per run root. The first boot of an overlay run
-# root draws a random UUID and keeps it host-side in $OD/platform-uuid; every later boot of that root reuses it, so a
-# returning user is the same machine (ByHost prefs, Keychains/<UUID>, IndexSettings' per-host status: today each boot
-# of runtime-g13 left a new set, 8 identities in 8 boots). Never shared: each run root draws its own; layers are made
-# from upper/ only, so the file never reaches a layer; OVL_FRESH=1 moves the root aside with it (a fresh upper is a new
-# machine). PLATFORM_UUID=random keeps the old per-boot identity; RUNROOT= boots are unchanged.
+# PLATFORM_UUID default: one machine identity per run root. The first boot of an overlay run root draws a random UUID
+# and keeps it host-side in $OD/platform-uuid; every later boot of that root reuses it, so a returning user is the
+# same machine (ByHost prefs, Keychains/<UUID>, IndexSettings' per-host status: a new identity per boot leaves a new
+# set each time). Never shared: each run root draws its own; layers are made from upper/ only, so the file never
+# reaches a layer; OVL_FRESH=1 moves the root aside with it (a fresh upper is a new machine). PLATFORM_UUID=random
+# gives a new identity every boot; RUNROOT= boots have no file.
 if [ -z "${PLATFORM_UUID:-}" ] && [ -n "${OD:-}" ] && [ -d "$OD" ]; then
 	if [ ! -s "$OD/platform-uuid" ]; then
 		tr 'a-f' 'A-F' < /proc/sys/kernel/random/uuid > "$OD/platform-uuid.new" && mv "$OD/platform-uuid.new" "$OD/platform-uuid"
@@ -889,10 +881,10 @@ if [ -z "${PLATFORM_UUID:-}" ] && [ -n "${OD:-}" ] && [ -d "$OD" ]; then
 	fi
 	PLATFORM_UUID=$(cat "$OD/platform-uuid" 2>/dev/null) || { echo "run-macos: PLATFORM_UUID: cannot keep a machine identity in $OD/platform-uuid (write failed); PLATFORM_UUID=random boots without one"; exit 1; }
 fi
-# PLATFORM_UUID=random on an overlay root under GUI=1 (rootfs, 27 Dec): every boot is a new machine to the user session,
-# and the session's per-host state grows with each one: ByHost sets, and ControlCenter's chrono-controls config gains one
-# instance of each control per boot, which chronod, ControlCenter and localizationswitcherd walk at login (perf's
-# perfcpu root: 70 identities, 74 instances, chronod 3.75 -> 8.2 guest CPU-s at TAL as they grew). Warn, with the count
+# PLATFORM_UUID=random on an overlay root under GUI=1: every boot is a new machine to the user session, and the
+# session's per-host state grows with each one: ByHost sets, and ControlCenter's chrono-controls config gains one
+# instance of each control per boot, which chronod, ControlCenter and localizationswitcherd walk at login. Warn, with
+# the count
 if [ "${PLATFORM_UUID:-}" = random ] && [ "${GUI:-0}" = 1 ] && [ -n "${OD:-}" ] && [ -d "$OD" ]; then
 	# set -euo pipefail: find fails on a root with no ByHost dir yet; the count must never stop the boot
 	NBH=0
@@ -912,10 +904,10 @@ fi
 # NOSCREENSAVER=1 (default, GUI=1 boots): the user's idle screen saver off, the stock currentHost preference
 # `defaults -currentHost write com.apple.screensaver idleTime -int 0` writes (tools/macos-root/screensaver-idle0.plist
 # merged into ~user/Library/Preferences/ByHost/com.apple.screensaver.<IOPlatformUUID>.plist, owned by the user, 0600;
-# the file's other keys stay). Stock starts it after 20 min idle: WallpaperAerialsExtension then decoded video
-# (coordinator, 25 Dec). Per boot in the run root, never in a layer (ByHost files stay out of layers). mkcmd.py derives
-# the IOPlatformUUID from PLATFORM_UUID as the kernel does, so it needs a stable one: PLATFORM_UUID=random and RUNROOT=
-# boots keep the screen saver. No user `user` with a home yet: nothing written. NOSCREENSAVER=0 leaves the file alone
+# the file's other keys stay). Stock starts it after 20 min idle, and WallpaperAerialsExtension then decodes video.
+# Per boot in the run root, never in a layer (ByHost files stay out of layers). mkcmd.py derives the IOPlatformUUID
+# from PLATFORM_UUID as the kernel does, so it needs a stable one: PLATFORM_UUID=random and RUNROOT= boots keep the
+# screen saver. No user `user` with a home yet: nothing written. NOSCREENSAVER=0 leaves the file alone
 case "${NOSCREENSAVER:-1}" in
 	1) if [ "${GUI:-0}" = 1 ]; then
 		if [ -n "${PLATFORM_UUID:-}" ]; then
@@ -929,7 +921,7 @@ case "${NOSCREENSAVER:-1}" in
 	*) echo "run-macos: NOSCREENSAVER must be 0 or 1"; exit 1 ;;
 esac
 [ "${DEBUG:-0}" = 1 ] && BA="$BA um_pslog=60 um_hangdump=60"
-# SHELL=1 on a terminal (docker -it): the guest console is this terminal (tests/tty, P-T1, tty agent).
+# SHELL=1 on a terminal (docker -it): the guest console is this terminal (tests/tty).
 #  - boot-arg um_console_tty (xnu/machine/um/x86_64/um_serial.c): 1 = console tty bytes pass unchanged (zsh's line
 #    editor redraws with CR, curses with escape sequences); 2 = the same, and kernel printf is not shown (panics are).
 #  - um_tty_rows / um_tty_cols: this terminal's size, the console's initial TIOCGWINSZ (um_tty.c).
@@ -944,17 +936,17 @@ if [ "$TTYI" = 1 ]; then
 	[ "${TR:-0}" -gt 0 ] 2>/dev/null && [ "${TC:-0}" -gt 0 ] && BA="$BA um_tty_rows=$TR um_tty_cols=$TC"
 fi
 if [ "${GUI:-0}" = 1 ] && [ -n "${GUI_DK-0x1001}" ]; then
-	case " $* " in *" dk="*) ;; *) BA="$BA dk=${GUI_DK-0x1001}" ;; esac   # P-G10; see GUI_DK in the header
+	case " $* " in *" dk="*) ;; *) BA="$BA dk=${GUI_DK-0x1001}" ;; esac   # see GUI_DK in the header
 fi
 # UM_CSR (header): the SIP flags the booter would pass; an explicit um_csr= argument wins
 UM_CSR=${UM_CSR-0x6f}
 if [ -n "$UM_CSR" ]; then case " $* " in *" um_csr="*) ;; *) BA="$BA um_csr=$UM_CSR" ;; esac; fi
-# k128c+: private copy-on-write pages (header: um_cow_priv) and the syscall rewrite's kernel half. Ring only; an
+# private copy-on-write pages (header: um_cow_priv) and the syscall rewrite's kernel half. Ring only; an
 # explicit argument wins; kernels without them ignore both
 if [ "$SKASRUN" = ring ]; then
 	case " $* " in *" um_cow_priv="*) ;; *) BA="$BA um_cow_priv=1" ;; esac
 	KH=$KERNEL_H; case "$KH" in /k/*) KH=$K${KH#/k} ;; /*) ;; *) KH=$R/$KH ;; esac
-	# for older kernels (header); remove when no kernel with that default is left in the pair list
+	# for older kernels (header); remove when no kernel with that default is in use
 	if grep -aqF um_flush_defer "$KH" 2>/dev/null; then
 		case " $BA $* " in *" um_flush_defer="*) ;; *) BA="$BA um_flush_defer=0" ;; esac
 	fi
@@ -965,15 +957,15 @@ if [ "$SKASRUN" = ring ]; then
 	if [ ${#SRWE[@]} -gt 0 ]; then case " $* " in *" um_sysrw="*) ;; *) BA="$BA um_sysrw=1" ;; esac; fi
 fi
 BA="$BA $*"
-# um_pvlock=1 is refused with um_inproc / um_shape_b (coordinator 2026-12-27: nine fast-mode test boots passed it by hand;
-# lock_park's futexes are process-private, so wakes between guest processes would be lost). The last value given counts.
+# um_pvlock=1 is refused with um_inproc / um_shape_b (lock_park's futexes are process-private, so wakes between guest
+# processes would be lost). The last value given counts.
 pv_=0 ip_=0 sb_=0
 for a_ in $BA; do case $a_ in um_pvlock=*) pv_=${a_#*=} ;; um_inproc=*) ip_=${a_#*=} ;; um_shape_b=*) sb_=${a_#*=} ;; esac; done
 if [ "$pv_" != 0 ] && { [ "$ip_" != 0 ] || [ "$sb_" != 0 ]; }; then
 	echo "run-macos: um_pvlock=$pv_ must not be used with um_inproc=$ip_ um_shape_b=$sb_ (lost lock wakes); use um_pvlock=0" >&2
 	exit 2
 fi
-# SLIDE_SHARE=1 (runtime P-PERF5 b): both halves or neither. The seed file is made once per host boot (umask 077,
+# SLIDE_SHARE=1: both halves or neither. The seed file is made once per host boot (umask 077,
 # temp + mv); the boot-arg is masked in run-macos's own echo of the boot-args
 SLSE=; BAE=$BA; SLV=()
 if [ "${SLIDE_SHARE:-0}" = 1 ]; then
@@ -985,7 +977,7 @@ if [ "${SLIDE_SHARE:-0}" = 1 ]; then
 		 printf '%s\n' "$sd" > "$SLF.$$" && mv "$SLF.$$" "$SLF") || { echo "run-macos: SLIDE_SHARE: cannot write $SLF"; exit 1; }
 	fi
 	SLS=$(cat "$SLF"); case "$SLS" in ''|0|*[!0-9]*) echo "run-macos: SLIDE_SHARE: bad seed in $SLF"; exit 1 ;; esac
-	# strict variant (P-PERF5 b): um-slidegen slides the runs on the host from the guest's own dyld cache files into
+	# strict variant: um-slidegen slides the runs on the host from the guest's own dyld cache files into
 	# SLB/<id> (made once per seed and cache set, checked against its MANIFEST on the first use per host boot);
 	# only that dir is mounted, read-only, at /slide. The guest kernel only looks runs up; it never publishes pages.
 	# Anything that stops it (shadowed cache files, no tool, generation failed or over SLIDEGEN_TMO s) boots this VM
@@ -1041,7 +1033,7 @@ T=; [ "$TMO" != 0 ] && T="timeout $TMO"
 [ "$TTYI" = 1 ] && [ -n "$T" ] && T="timeout --foreground $TMO"
 # after EXIT=: the container's own cgroup (private cgroupns): memory.peak, memory.max and memory.events, so an
 # EXIT=137 (SIGKILL) says whether the OOM killer did it (oom_kill > 0) or something else (timeout -s KILL, docker kill)
-# xdocker (docker agent, 25 Dec): allowlisted extra docker options and hostfs exports; unset = nothing changes
+# allowlisted extra docker options and hostfs exports; unset = nothing changes
 DXA=(); CSA=${XNU_UM_CPUSET:+--cpuset-cpus=$XNU_UM_CPUSET}
 if [ -n "${XNU_UM_DOCKER_ARGS_FILE:-}" ]; then
 	bash "$R/tools/docker-args-check.sh" "$XNU_UM_DOCKER_ARGS_FILE" || { echo "run-macos: XNU_UM_DOCKER_ARGS_FILE refused"; exit 1; }
@@ -1072,20 +1064,15 @@ export XNU_UM_MKCMD_IN
 DI=()        # SHELL=1: the guest console reads the host's stdin
 if [ "$ISHELL" = 1 ]; then DI=(-i); [ -t 0 ] && DI+=(-t); fi
 echo "run-macos: root ${OVL:+overlay $OVL = $OD over $MNTL}$RUNROOT ($HOPT${HDATA:+; Data: export 1}${HDSL:+; dslocal: export 2}), host $HOSTBIN $SKASO, kernel $KERNEL${KCO:+ $KCO}${NETO:+ $NETO}${GPUO:+ $GPUO}${SMCO:+ $SMCO}, boot-args: $BAE" >&2
-# Hard cgroup memory cap (AGENTS.md "Host resources"): guest RAM + 1024 MiB host overhead, or + 1536 MiB for
-# a logged-in session (GUI=1 AUTOLOGIN=1), at least XNU_UM_JOB_MB (set by tools/bootslot.sh). Sized from cgroup
-# samples on the P-PT1 host (23 Dec 18:00, MEM=1G, k97, fresh uppers): a GUI=1 login-window boot peaks at
-# 1522/1565 MiB (memory.peak), so MEM+1024 is peak + 31%. A logged-in session's working set (anon + kernel + shmem +
-# active file) peaks at 1933 MiB with page tables at 270 MiB, so MEM+1536 is that + 32%; its memory.peak (2842-3001
-# MiB) is mostly reclaimable page cache. Before P-PT1, page tables reached 906 MiB (P-UMR1).
-# 24 Dec (perf P-PERF18, rootfs spA1): with the Metal stack a desktop session peaks at 2.46-2.56 GiB, 3 of 4 boots
-# at MEM+1536 hit that cap, and one was SIGKILLed at its shutdown (EXIT=137); GUI=1 AUTOLOGIN=1 now gets MEM+2048
-# bootslot's default estimate uses the same rule; a note is printed when XNU_UM_JOB_MB is lower than the cap
+# Hard cgroup memory cap (AGENTS.md "Host resources"): guest RAM + 1024 MiB host overhead, or + 2048 MiB for a
+# logged-in session (GUI=1 AUTOLOGIN=1), at least XNU_UM_JOB_MB (set by tools/bootslot.sh). At MEM=1G a GUI=1
+# login-window boot peaks at about 1.5 GiB (memory.peak) and a desktop session at up to 2.6 GiB; at a lower cap the
+# session can be SIGKILLed (EXIT=137). Part of the peak is reclaimable page cache. bootslot's default estimate uses
+# the same rule; a note is printed when XNU_UM_JOB_MB is lower than the cap
 case "$MEM" in *G|*g) MEMMB=$(( ${MEM%[Gg]} * 1024 ));; *M|*m) MEMMB=${MEM%[Mm]};; *) MEMMB=$(( MEM / 1048576 ));; esac
 HOVMB=1024
 [ "${GUI:-0}" = 1 ] && [ "${AUTOLOGIN:-0}" = 1 ] && HOVMB=2048
-# CPUS >= 3 (the GUI default since P-PERF19): desktop peaks 2.9-3.5 GiB at MEM=1G CPUS=3 (one of perf's two wide-lane
-# boots at its 3584 MiB cap), and rootfs st1 was OOM-killed at 3072 MiB with CPUS=2 (slab spike): MEM + 2560
+# CPUS >= 3 (the GUI default): the desktop can peak above 3 GiB at MEM=1G: MEM + 2560
 [ "$HOVMB" = 2048 ] && [ "$CPUS" -ge 3 ] 2>/dev/null && HOVMB=2560
 CAPMB=$(( MEMMB + HOVMB ))
 if [ "$HOVMB" -gt 1024 ] && [ -n "${XNU_UM_JOB_MB:-}" ] && [ "$XNU_UM_JOB_MB" -lt "$CAPMB" ]; then
@@ -1096,27 +1083,27 @@ fi
 echo "run-macos: container memory cap ${CAPMB} MiB" >&2
 PREP_T1=$EPOCHREALTIME
 echo "run-macos: prep $(awk -v a="$PREP_T0" -v b="$PREP_T1" 'BEGIN{printf "%.2f", b-a}') s" >&2
-# RLIMIT_CORE 1 unless HOST_CORE=1 (1, not 0: for a pipe core_pattern the kernel skips the dump only at 1, and 0
-# still pipes it; runtime, 24 Dec, P-ML2's stub value; with a file pattern 1 byte is no core either): a host core dump of a crashing xnu-um/stub process reads every page of the shared
-# memfd windows it maps (guest RAM + slide, GPU, skas mbox), and reading a shmem hole allocates it, charged to this
-# cgroup: tt1/tp1/tt3/su2 went +1-1.9 GiB in 5-10 s (ram+slide 1261 -> 2027, gpu -> 305, mbox -> 266) and were
-# OOM-killed at the cap (core_pattern pipes to systemd-coredump). Crash state still comes from XNU_UM_DUMP_ON_TERM
+# RLIMIT_CORE 1 unless HOST_CORE=1 (1, not 0: for a pipe core_pattern the kernel skips the dump only at 1, and 0 still
+# pipes it; with a file pattern 1 byte is no core either): a host core dump of a crashing xnu-um/stub process reads
+# every page of the shared memfd windows it maps (guest RAM + slide, GPU, skas mbox), and reading a shmem hole
+# allocates it, charged to this cgroup: 1-1.9 GiB more within seconds, enough for an OOM kill at the cap (core_pattern
+# pipes to systemd-coredump). Crash state still comes from XNU_UM_DUMP_ON_TERM
 COREUL=1; [ "${HOST_CORE:-0}" = 1 ] && COREUL=-1
 # K_RO=1 (header): $K read-only at /k, read-write binds for this boot's own outputs, secrets masked
-KV=(-v "$K":/k)
+KV=(-v "$K":/k); KROL=
+kmask() { # kmask HOSTFILE: an empty read-only file over it
+	local p; p=$(realpath -e "$1" 2>/dev/null) || return 0
+	case "$p" in "$K"/*) ;; *) return 0 ;; esac
+	case "$p" in *,*) echo "run-macos: K_RO: $p: no commas" >&2; exit 1 ;; esac
+	KV+=(--mount "type=bind,src=/dev/null,dst=/k${p#"$K"},readonly"); KROL="$KROL mask:${p#"$K"/}"
+}
 if [ "${K_RO:-0}" = 1 ]; then
-	KV=(-v "$K":/k:ro); KROL=
+	KV=(-v "$K":/k:ro)
 	krw() {   # krw HOSTPATH: bind the existing HOSTPATH read-write at its /k path (paths outside $K: nothing to do)
 		local p; p=$(realpath -e "$1" 2>/dev/null) || { echo "run-macos: K_RO: $1 does not exist" >&2; exit 1; }
 		case "$p" in "$K") echo "run-macos: K_RO: refusing $K itself read-write" >&2; exit 1 ;; "$K"/*) ;; *) return 0 ;; esac
 		case "$p" in *,*) echo "run-macos: K_RO: $p: no commas" >&2; exit 1 ;; esac
 		KV+=(--mount "type=bind,src=$p,dst=/k${p#"$K"}"); KROL="$KROL rw:${p#"$K"/}"
-	}
-	kmask() { # kmask HOSTFILE: an empty read-only file over it
-		local p; p=$(realpath -e "$1" 2>/dev/null) || return 0
-		case "$p" in "$K"/*) ;; *) return 0 ;; esac
-		case "$p" in *,*) echo "run-macos: K_RO: $p: no commas" >&2; exit 1 ;; esac
-		KV+=(--mount "type=bind,src=/dev/null,dst=/k${p#"$K"},readonly"); KROL="$KROL mask:${p#"$K"/}"
 	}
 	MR=$(realpath -e "$M")
 	if [ -n "${OVL:-}" ]; then
@@ -1137,10 +1124,15 @@ if [ "${K_RO:-0}" = 1 ]; then
 	done
 	for d in ${K_RO_RW:-}; do krw "$d"; done      # a harness's own output dirs (host paths under $K)
 	if [ "${K_RO_IMGCACHE:-rw}" = rw ]; then mkdir -p "$K/scratch/imgcache" && krw "$K/scratch/imgcache"; fi
-	[ "${OSK:-0}" = 1 ] && [ "$OSKF" = "$(realpath -e "$K/osk.txt" 2>/dev/null)" ] || kmask "$K/osk.txt"
-	for f in "$K"/scratch/rootfs/slide-seed.*; do [ -f "$f" ] && kmask "$f"; done
-	echo "run-macos: K_RO=1: /k read-only;$KROL" >&2
 fi
+# With or without K_RO: files with secrets that this boot does not use are hidden from the container
+[ "${OSK:-0}" = 1 ] && [ "$OSKF" = "$(realpath -e "$K/osk.txt" 2>/dev/null)" ] || kmask "$K/osk.txt"
+[ "${OSK:-0}" = 1 ] || [ -z "${XNU_UM_OSK_FILE:-}" ] || kmask "$XNU_UM_OSK_FILE"
+for f in "$K"/scratch/rootfs/slide-seed.*; do [ -f "$f" ] && kmask "$f"; done
+if [ -e "$K/osk.txt" ] && ! { [ "${OSK:-0}" = 1 ] && [ "$OSKF" = "$(realpath -e "$K/osk.txt")" ]; }; then
+	case "$KROL " in *" mask:osk.txt "*) ;; *) echo "run-macos: the key file $K/osk.txt could not be hidden from the container" >&2; exit 1 ;; esac
+fi
+if [ "${K_RO:-0}" = 1 ]; then echo "run-macos: K_RO=1: /k read-only;$KROL" >&2; else echo "run-macos: hidden in /k:$KROL" >&2; fi
 # The guest dies when the host refuses another mapping (peaks of ~76k at 1G with the GUI; the Linux default is 65530).
 # A GUI start is refused below 262144; XNU_UM_LOW_MAPS=1 starts it anyway.
 mmc=; read -r mmc 2>/dev/null < "${XNU_UM_MMC_FILE:-/proc/sys/vm/max_map_count}"
@@ -1151,7 +1143,7 @@ case $mmc in ''|*[!0-9]*) ;; *) if [ "$mmc" -lt 262144 ]; then
 	fi
 	echo "run-macos: WARNING: vm.max_map_count is $mmc; a busy guest can hit it and crash. Raise it: sudo sysctl -w vm.max_map_count=1048576" >&2
 fi ;; esac
-# RLIMIT_NICE 20 (nthreads shape D): processes may lower their nice back to 0, never below 0; no privilege beyond
+# RLIMIT_NICE 20 (shape D): processes may lower their nice back to 0, never below 0; no privilege beyond
 # the default, and it saves the shape-D stub re-creations
 run() {
 	# no container network unless the guest has one (NET=1)

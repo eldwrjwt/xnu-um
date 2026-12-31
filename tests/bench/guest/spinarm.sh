@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# spinarm.sh [SETTLE 60 [SECS 8 [WSECS 40]]]: spin arms (coordinator 12-27 13:5x, A): the short calls that may need the
+# spinarm.sh [SETTLE 60 [SECS 8 [WSECS 40]]]: spin arms: the short calls that may need the
 # stub spin (getppid, wakethr, wakeproc, msgrpc), forkexec, and fe4 = 4 forkexec loops at once (CPU contended), each
 # primed once and then measured in an untraced window that the host watches (scratch/perf/gc/tgwatch.py with
 # gc/thrcsw4.py: "@@PERF loopstart tgs-OP WSECS" opens it, "@@PERF tg mark OP-0" / "OP-1" bound it: container CPU,

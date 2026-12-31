@@ -1,5 +1,5 @@
 /*
- * sysloop: back-to-back guest syscalls for host-side profiling of the SKAS syscall path (runtime agent).
+ * sysloop: back-to-back guest syscalls for host-side profiling of the SKAS syscall path.
  *   sysloop OP SECS [DIR]
  *     getppid      getppid()
  *     stat         stat(DIR/.sysloop-f) (created first if missing)

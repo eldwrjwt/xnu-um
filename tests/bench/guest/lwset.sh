@@ -1,11 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # tests/bench/guest/lwset.sh [show|dockoff|dockon|langset|langrestore]...: set user defaults for the NEXT boot of this
-# root (perf agent, diagnostic A/Bs; run after lw.sh in the same BENCH_CMD), as the GUI user (uid 501), and print the
+# root (diagnostic A/Bs; run after lw.sh in the same BENCH_CMD), as the GUI user (uid 501), and print the
 # state ("@@PERF lwset ..."). dockoff / dockon: com.apple.dock launchanim false / true (Desktop & Dock > "Animate
 # opening applications"). langset: saves the global domain to /private/var/tmp/lwset-global-orig.plist (once), then
-# AppleLanguages (en-001) + AppleLocale en_001: what the image resolves to with neither set (Da 17:34: ui locale en_001,
-# languages en-001), so the shown language and formats stay the same (lwrule amendment 4; was en-US / en_US). langrestore: imports the saved global domain back (undoes langset).
+# AppleLanguages (en-001) + AppleLocale en_001: what the image resolves to with neither set, so the shown language and
+# formats stay the same. langrestore: imports the saved global domain back (undoes langset).
 U=$(/usr/bin/id -un 501)
 asu() { /bin/launchctl asuser 501 /usr/bin/sudo -u "$U" "$@"; }
 SAVE=/private/var/tmp/lwset-global-orig.plist

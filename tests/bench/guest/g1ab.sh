@@ -1,6 +1,6 @@
 #!/bin/sh
-# g1ab.sh [SETTLE 120 [WARMN 3 [APPS "Calculator TextEdit Safari" [POST 0]]]]: desktop check for G1 native anonymous memory
-# (boot-arg um_native_anon=1 against 0; coordinator 04:3x, P-PERF19 rank 1). Runs as root from mkcmd's runner in a
+# g1ab.sh [SETTLE 120 [WARMN 3 [APPS "Calculator TextEdit Safari" [POST 0]]]]: desktop check of native anonymous memory
+# (boot-arg um_native_anon=1 against 0). Runs as root from mkcmd's runner in a
 # GUI + AUTOLOGIN boot. Read-only apart from launching / quitting apps.
 #   1. dock_up ("@@PERF g1 dock_up S") and "@@PERF memmark dock" (memmon: cgroup CPU so far = login CPU, memory).
 #   2. Apps that login relaunched are quit first, so every timed launch is a real cold / warm start.
@@ -25,9 +25,9 @@ snap() {
 	for s in machdep.um.native machdep.um.fa machdep.um.fastfault machdep.um.kfaults machdep.um.spin_yield machdep.um.cpustate; do
 		echo "@@PERF g1 snap $1 sysctl $(/usr/sbin/sysctl $s 2>&1 | tr '\n' ' ')"
 	done
-	# u64[5]: as_batch calls, as_batch ops, ref/mod-emulation faults, vm_fault user faults, fault-around (machine)
+	# u64[5]: as_batch calls, as_batch ops, ref/mod-emulation faults, vm_fault user faults, fault-around
 	echo "@@PERF g1 snap $1 stats $(/usr/sbin/sysctl -x machdep.um.stats 2>&1 | tr '\n' ' ')"
-	# machine's fault census (s1 kernel on): one line per region x access x outcome, cumulative
+	# the fault census (kernels that have it): one line per region x access x outcome, cumulative
 	/usr/sbin/sysctl -n machdep.um.fcensus 2>&1 | sed "s/^/@@PERF g1 snap $1 fcensus /"
 	for s in pmlock uchunk; do /usr/sbin/sysctl -n machdep.um.$s 2>&1 | sed "s/^/@@PERF g1 snap $1 $s /"; done
 }

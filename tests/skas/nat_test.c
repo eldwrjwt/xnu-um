@@ -1,5 +1,5 @@
 /*
- * P-G1 native window, engine side: guest-physical native-window pages backed by their own memfd (not the RAM memfd).
+ * native window, engine side: guest-physical native-window pages backed by their own memfd (not the RAM memfd).
  *   - um_skas_set_native() (together with um_skas_set_gpu, so both stub fds coexist) before um_skas_install
  *   - shuffled per-page maps of a window run become ONE VMA of the native memfd at offset pa - win_pa
  *   - any prot: a task runs code from a native page (r-x) and stores into another (rw-); the host sees the store

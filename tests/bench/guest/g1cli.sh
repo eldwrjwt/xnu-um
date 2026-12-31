@@ -1,5 +1,5 @@
 #!/bin/sh
-# g1cli.sh [SETTLE 20]: CLI correctness / cost check for G1 native anonymous memory (boot-arg um_native_anon=1).
+# g1cli.sh [SETTLE 20]: CLI correctness / cost check of native anonymous memory (boot-arg um_native_anon=1).
 # Kernel snapshots (vm_stat faults and zero fills, machdep.um.native / fa) around: cliwork.sh's sh8 and mix,
 # an anonymous-memory loop (perfbench micro pagefault ops if present, else dd through /dev/zero into a shell pipe),
 # and a fork / exec churn. memmarks for memmon. "@@PERF g1cli done" at the end.
@@ -15,9 +15,9 @@ snap() {
 	for s in machdep.um.native machdep.um.fa machdep.um.fastfault machdep.um.kfaults machdep.um.spin_yield machdep.um.cpustate; do
 		echo "@@PERF g1 snap $1 sysctl $(/usr/sbin/sysctl $s 2>&1 | tr '\n' ' ')"
 	done
-	# u64[5]: as_batch calls, as_batch ops, ref/mod-emulation faults, vm_fault user faults, fault-around (machine)
+	# u64[5]: as_batch calls, as_batch ops, ref/mod-emulation faults, vm_fault user faults, fault-around
 	echo "@@PERF g1 snap $1 stats $(/usr/sbin/sysctl -x machdep.um.stats 2>&1 | tr '\n' ' ')"
-	# machine's fault census (s1 kernel on): one line per region x access x outcome, cumulative
+	# the fault census (kernels that have it): one line per region x access x outcome, cumulative
 	/usr/sbin/sysctl -n machdep.um.fcensus 2>&1 | sed "s/^/@@PERF g1 snap $1 fcensus /"
 	for s in pmlock uchunk; do /usr/sbin/sysctl -n machdep.um.$s 2>&1 | sed "s/^/@@PERF g1 snap $1 $s /"; done
 }

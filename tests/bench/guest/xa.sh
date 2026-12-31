@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # tests/bench/guest/xa.sh [LOGIN_S [SETTLE_S [SETTLED_S [LAUNCH_S [DT]]]]]: per-phase XNU attribution of a GUI boot
-# (perf agent, coordinator 2026-12-25: which syscalls, Mach traps and faults stay as XNU work once shape B removes the
+# (which syscalls, Mach traps and faults stay as XNU work once shape B removes the
 # crossing). Three fixed windows, each bracketed by counter snapshots ("@@PERF xa snap PHASE.0/.1": faultsamp stats
 # (machdep.um.stats), the machdep.um fault/DAX/slide/uchunk sysctls, vm_stat), each a perfrec.py window
 # ("@@PERF loopstart PHASE SECS"), and with DT=1 [default] a DTrace aggregation over the window:
@@ -56,9 +56,9 @@ dt_start() {
 	DTP=
 	[ "$DT" = 1 ] || return 0
 	# -xnolibs: no /usr/lib/dtrace/*.d (darwin.d needs kernel CTF types, which this kernel does not give dtrace:
-	# "syntax error near uthread_t", boot 20261225-115539); the script uses only built-in variables.
+	# "syntax error near uthread_t"); the script uses only built-in variables.
 	# The script ends itself after SECS+2 s (tick-1s, $1): a background job of a non-interactive sh has SIGINT
-	# ignored, and dtrace leaves an ignored SIGINT ignored (boot 20261225-120416 hung in dt_stop).
+	# ignored, and dtrace leaves an ignored SIGINT ignored (it then hangs in dt_stop).
 	for o in "-xnolibs" "-xnolibs -Z"; do
 		/usr/sbin/dtrace $o -o "$D/dt-$1.txt" -s "$D/xa.d" $(( $2 + 2 )) > "$D/dt-$1.out" 2> "$D/dt-$1.err" &
 		DTP=$!

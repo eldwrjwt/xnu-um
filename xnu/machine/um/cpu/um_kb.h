@@ -37,6 +37,11 @@ int      um_kb_snapshot(char *buf, int len);
    timer rescan of an entry exit, %gs = 0, host release) */
 uint32_t um_slot_kb_claim(void);
 void     um_slot_kb_release(uint32_t slot);
+/* x86_64/um_slot.c: keep = give the slot up for a user run, but anyone may take it only if no other slot is free; the
+   caller stays its active thread until then. checks: look for a dirty slot, as a release does. reclaim: true = still the
+   caller's (%gs on it again), false = taken: claim one. Every keep is followed by one reclaim */
+void     um_slot_kb_keep(uint32_t slot, bool checks);
+bool     um_slot_kb_reclaim(uint32_t slot, bool count);
 /* x86_64/um_slot.c: a timer this slot put on cpu 0's queue that is earlier than cpu 0's deadline -> rescan now
    (a half can run for long; the entry-exit check alone would leave it late). No-op on a vCPU. */
 void     um_slot_kb_tnote(void);
@@ -55,6 +60,13 @@ int      um_tc_snapshot(char *buf, int len);
 struct thread;
 void     um_recount_slot_on(void);
 void     um_recount_slot_off(struct thread *th);
+/* light bind: keep = copy the slot's last snapshot and take one now, nothing is charged; shift = the slot was not taken: the
+   time since at is moved out of the thread's kernel time; settle = it was taken: charge [last, at] to th here (the slot has a
+   new snapshot) */
+struct recount_snap;
+void     um_recount_light_keep(struct recount_snap *last, struct recount_snap *at);
+void     um_recount_light_shift(const struct recount_snap *at);
+void     um_recount_light_settle(struct thread *th, const struct recount_snap *last, const struct recount_snap *at);
 
 /* B2 user halves (DESIGN-B 12, PROTOTYPE): boot-arg um_kb_user=NAME[,NAME...] (or *) at um_shape_b >= 2 pairs the new
    threads of those processes at their first thread_setrun; each then runs its user code from its own host thread

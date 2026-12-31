@@ -9,7 +9,7 @@
  *     (the error path is the same per chunk);
  *  5. a buffer read as VNOP_STRATEGY reads it (strat_read: one hostfs_read per run, as umhfs_strategy_phys does per
  *     physically contiguous run; an error fails the buffer, a short count zero-fills the run's tail): a fault in the
- *     LAST run fails the buffer (the old code zero-filled it and reported success, as no later run failed), with one
+ *     LAST run fails the buffer (not zero-filled with success, though no later run fails), with one
  *     run (the mapped path), 16 KiB runs and page runs; a fault in a middle run fails it too; a real end of file in
  *     the last run still zero-fills the tail and succeeds, with the bytes before it right.
  * Unprivileged.

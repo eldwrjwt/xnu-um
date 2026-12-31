@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# wsarm.sh [SETTLE 60 [ROUNDS 4 [SECS 8 [WSECS 40]]]]: fault arm (coordinator 12-27 13:5x, B): shimstudy's start-up
-# working sets, existing run-time switch machdep.um.ws (0 off, 3 exec + fork; read at a task's first return to user
-# after exec / fork), existing kernel (shimstudy ws7), no condition changed. Warm-up with ws=3 (every program needs two
+# wsarm.sh [SETTLE 60 [ROUNDS 4 [SECS 8 [WSECS 40]]]]: fault arm: start-up working sets, by the run-time switch
+# machdep.um.ws (0 off, 3 exec + fork; read at a task's first return to user after exec / fork; kernels that have it).
+# Warm-up with ws=3 (every program needs two
 # sample runs; learning only while on), then ROUNDS rounds of forkexec windows, ws=0 then 3 in odd rounds, 3 then 0 in
 # even ones. Each window "fw<WS>r<R>" is untraced and watched by the host (scratch/perf/gc/tgwatch.py + thrcsw4.py:
 # container CPU, PSI, memory, new stubs' RSS / page tables; XNU_UM_SKAS_STATS=2 gives round trips by kind). Counters

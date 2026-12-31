@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/leakgui.sh [ROUNDS 10 [SETTLE_S 300 [APPS "Terminal Preview Safari"]]] (perf agent, 2026-12-25,
-# memory gate, GUI leak test): after the Dock and SETTLE_S, ROUNDS rounds; each round launches every app in APPS
+# tests/bench/guest/leakgui.sh [ROUNDS 10 [SETTLE_S 300 [APPS "Terminal Preview Safari"]]] (memory gate, GUI leak
+# test): after the Dock and SETTLE_S, ROUNDS rounds; each round launches every app in APPS
 # through appwin (window_ms, as the console user), quits it, waits 5 s; then guest counters + host memmon marker
 # (memctr.sh rN). Prints "@@PERF leakgui launch rN APP ..." (appwin's line). Read-only; deletes nothing.
 P=/Library/xnu-um/perf

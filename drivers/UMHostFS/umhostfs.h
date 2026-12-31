@@ -45,7 +45,7 @@ struct umhostfs_args {
  */
 #define UMHOSTFS_ARGS_F_FSTYPE_APFS 0x1u
 /*
- * UMHOSTFS_ARGS_F_DEVNAME (P-H5): f_mntfromname is "/dev/hostfsN" instead of "hostfsN", the shape of a real APFS
+ * UMHOSTFS_ARGS_F_DEVNAME: f_mntfromname is "/dev/hostfsN" instead of "hostfsN", the shape of a real APFS
  * volume's "/dev/disk3s5". For the dslocal mount (export 2 at /private/var/db/dslocal, tools/mount_hostfs, with
  * UMHOSTFS_ARGS_F_FSTYPE_APFS): opendirectoryd's SecureToken setup (PlistFile, _securetoken_helpers_initialize) does
  * IOBSDNameMatching(strrchr(f_mntfromname, '/') + 1) once statfs reports "apfs", so a from-name without a '/' hands
@@ -54,13 +54,13 @@ struct umhostfs_args {
  */
 #define UMHOSTFS_ARGS_F_DEVNAME 0x2u
 /*
- * UMHOSTFS_ARGS_F_ROOTEXPORT (P-PERF11): mount the export the root file system was mounted from (boot-arg
+ * UMHOSTFS_ARGS_F_ROOTEXPORT: mount the export the root file system was mounted from (boot-arg
  * rd=hostfsN); export_id is ignored. EINVAL when / is not a hostfs export.
  */
 #define UMHOSTFS_ARGS_F_ROOTEXPORT 0x4u
 
 /*
- * Version 2 (P-PERF11): struct umhostfs_args followed by a NUL-terminated subdir, a relative path of directories
+ * Version 2: struct umhostfs_args followed by a NUL-terminated subdir, a relative path of directories
  * inside the export that becomes the mount's root ("" = the export root). Each component is looked up from the
  * export root; ".", ".." and anything that is not a directory (a symlink included) fail with EINVAL / ENOTDIR.
  * For the Preboot mount (tools/mount_hostfs): CarbonCore's FSNode universe init (FSNodeStorageGetAndLockCurrentUniverse)
@@ -95,7 +95,7 @@ struct umhostfs_args3 {
 };
 
 /*
- * P-H6: an appended (optional) host op, or NULL when the host's table is too small to have it (include/um/hostops.h:
+ * an appended (optional) host op, or NULL when the host's table is too small to have it (include/um/hostops.h:
  * appended ops are read only after checking ops->size). hfs_setattr2 / hfs_write2 return the object's attributes
  * after the change, so the getattr that would follow is not needed.
  */
@@ -108,15 +108,15 @@ LIST_HEAD(umhfs_hashhead, umhfs_node);
 
 /*
  * One per export: the node hash, um_lock and the mutation generations, shared by every mount of that export. The
- * root and its /System/Volumes/Preboot mount (P-PERF11, export 0 rooted at a subdirectory) reach the same host files:
+ * root and its /System/Volumes/Preboot mount (export 0 rooted at a subdirectory) reach the same host files:
  * launchd and the first daemons map the dyld shared cache through the root mount (/System/Cryptexes/OS ->
- * System/Volumes/Preboot/..., before mount_hostfs mounts Preboot), everything later through the Preboot mount. With a
- * hash per mount that gave the cache file two vnodes, so two DAX pagers on one host extent, one without the code
- * signature (k118/k119 CODE SIGNING panic). Now a lookup finds a live regular file's node whichever mount created it
- * (umhfs_node_get): one vnode per host file while any vnode for it is alive. Directories, symlinks and other types
+ * System/Volumes/Preboot/..., before mount_hostfs mounts Preboot), everything later through the Preboot mount. A hash
+ * per mount would give the cache file two vnodes, so two DAX pagers on one host extent, one without the code signature
+ * (CODE SIGNING panic). So a lookup finds a live regular file's node whichever mount created it (umhfs_node_get): one
+ * vnode per host file while any vnode for it is alive. Directories, symlinks and other types
  * keep a node per mount (".." and mount crossing stay per mount), and so does a regular file looked up for DELETE or
  * RENAME (unlink/rename refuse a vnode of another mount: EBUSY/EXDEV).
- * P-H10: with a host that reports statfs tree_id, the tree is the host's tree id rather than the export, so
+ * with a host that reports statfs tree_id, the tree is the host's tree id rather than the export, so
  * exports with interchangeable handles (same host root and options: run-macos.sh's export 0 and the Data
  * export 1) share one too, and a firmlinked file open through / and through /System/Volumes/Data is one vnode.
  * A node is only shared between mounts whose MNT_RDONLY/NOSUID/NODEV/NOEXEC agree (the VFS checks the
@@ -125,18 +125,18 @@ LIST_HEAD(umhfs_hashhead, umhfs_node);
  */
 struct umhfs_tree {
 	LIST_ENTRY(umhfs_tree) t_link;     /* umhfs_trees (umhostfs_vfsops.c), under umhfs_tree_mtx */
-	uint64_t          t_key;            /* export id, or (1 << 32) | the host's statfs tree_id (P-H10) */
+	uint64_t          t_key;            /* export id, or (1 << 32) | the host's statfs tree_id */
 	uint32_t          t_refs;           /* mounts using it */
 	lck_mtx_t        *t_lock;           /* every sharing mount's um_lock */
 	struct umhfs_hashhead *t_hash;      /* every sharing mount's um_hash (UMHOSTFS_HASHSIZE buckets) */
-	uint64_t          t_mutgen;         /* P-PERF4/7: bumped (under t_lock) by every host mutation through these mounts.
+	uint64_t          t_mutgen;         /* bumped (under t_lock) by every host mutation through these mounts.
 	                                       A cache fill whose host call started before a bump is not kept. */
 	uint64_t          t_lostgen;        /* highest n_lastmut of a node reclaimed so far: a listing filled before it
 	                                       may hold attributes that changed through a vnode that is gone now */
 };
 
 /*
- * P-PERF11: file IDs as the guest sees them. Like APFS and HFS+, the root directory of every hostfs mount is file ID 2
+ * file IDs as the guest sees them. Like APFS and HFS+, the root directory of every hostfs mount is file ID 2
  * (kHFSRootFolderID) and its parent is 1 (kHFSRootParentID); CarbonCore's FileIDTree (CoreServices, when it builds
  * its volume table in-process) aborts on a volume whose root is not 2. The host inode of the root and host inode 2
  * swap places, so the mapping stays one to one. Inside UMHostFS (node hash, n_ino, um_root_ino) inodes stay host
@@ -158,7 +158,7 @@ struct umhfs_mount {
 	uint32_t          um_mount_time;    /* wall-clock seconds at mount (SPOTLIGHT_IOC_GET_MOUNT_TIME) */
 	uint32_t          um_has_fsev;      /* args version 3: um_fsev_dir holds the root's ".fseventsd" */
 	um_hfd_t          um_fsev_dir;      /* host handle of the fsevparent directory (closed at unmount) */
-	/* P-H7 listing cache (umhostfs_vnops.c, umhfs_rdc_*), under um_lock */
+	/* listing cache (umhostfs_vnops.c, umhfs_rdc_*), under um_lock */
 	uint32_t          um_rdc_bytes;     /* bytes of listing chunks cached on this mount */
 	TAILQ_HEAD(, umhfs_node) um_rdcq;   /* directories with a listing cache, least recently used first */
 };
@@ -168,7 +168,7 @@ struct umhfs_mount {
 	(((um)->um_has_fsev && vnode_isvroot(dvp) && strcmp((name), UMHFS_FSEVENTSD) == 0) ? \
 	(um)->um_fsev_dir : VTOUMN(dvp)->n_hfd)
 
-/* host inode -> guest file ID, and back (P-PERF11; a swap of the root's host inode and 2) */
+/* host inode -> guest file ID, and back (a swap of the root's host inode and 2) */
 static inline uint64_t
 umhfs_fileid_out(const struct umhfs_mount *um, uint64_t hino)
 {
@@ -201,7 +201,7 @@ struct umhfs_node {
 	uint32_t           n_zapped;    /* the DAX zap that n_mutated calls for has finished (umhfs_dax_settle) */
 	thread_t           n_writer;    /* the thread in write(2) on this file: it zaps after its whole push */
 	uint32_t           n_mutated;   /* the host file was changed through this node (umhfs_mutated: DAX zap) */
-	/* P-PERF4/7 caches, under um_lock. Every host mutation made through this VM invalidates them (umhfs_inval);
+	/* caches, under um_lock. Every host mutation made through this VM invalidates them (umhfs_inval);
 	   exports are per-VM overlay uppers over read-only shared lowers, so nothing else changes them. A TTL
 	   (boot-arg hostfs_attr_ms) still bounds the attribute cache for hosts that edit a run root by hand. */
 	uint32_t           n_cflags;    /* UMHFS_C_* */
@@ -209,9 +209,9 @@ struct umhfs_node {
 	uint64_t           n_attr_at;   /* mach_absolute_time() of the n_attr fill that set UMHFS_C_ATTR */
 	char              *n_xnames;    /* cached listxattr result when UMHFS_C_XATTR (NULL: no xattrs) */
 	uint64_t           n_lastmut;   /* t_mutgen of the last host mutation through this node (umhfs_inval_node) */
-	struct umhfs_rdc  *n_rdc;       /* P-H7: directories: cached hfs_readdirplus(x) chunks, or NULL */
+	struct umhfs_rdc  *n_rdc;       /* directories: cached hfs_readdirplus(x) chunks, or NULL */
 	TAILQ_ENTRY(umhfs_node) n_rdcq; /* on um_rdcq while n_rdc != NULL */
-	/* P-C1 (umhostfs_vnops.c "Coherence with UBC pages"), under um_lock: the page range [n_dio_beg, n_dio_end) a
+	/* see umhostfs_vnops.c "Coherence with UBC pages"; under um_lock: the page range [n_dio_beg, n_dio_end) a
 	   direct host write is writing right now (empty: none; writes hold n_rwlock exclusive, so one at a time).
 	   VNOP_STRATEGY reads of that range wait on &n_dio_wait until it is over. */
 	off_t              n_dio_beg, n_dio_end;
@@ -222,7 +222,7 @@ struct umhfs_node {
 #define UMHFS_C_ATTR   0x1u         /* n_attr is current (within the TTL) */
 #define UMHFS_C_XATTR  0x2u         /* n_xnames/n_xnlen list every xattr the host has for this node */
 #define UMHFS_C_DIRTY  0x4u         /* changed on the host since the last host fsync (data, metadata or entries) */
-#define UMHFS_C_UNSTABLE 0x8u       /* P-H9: changed since the last host FULL/BARRIER sync (DATA syncs keep it) */
+#define UMHFS_C_UNSTABLE 0x8u       /* changed since the last host FULL/BARRIER sync (DATA syncs keep it) */
 #define UMHFS_XNAMES_MAX 1024u      /* largest listxattr result kept per node */
 
 /*
@@ -277,15 +277,15 @@ void umhfs_cache_enter_gen(struct umhfs_mount *um, vnode_t dvp, vnode_t vp, stru
 int  cache_enter_if_gen(vnode_t dvp, vnode_t vp, struct componentname *cnp, const uint64_t *genp, uint64_t gen);
 void name_cache_lock(void);
 void name_cache_unlock(void);
-/* P-PERF4/7 node caches (umhostfs_vnops.c) */
+/* node caches (umhostfs_vnops.c) */
 uint64_t umhfs_cache_gen(struct umhfs_mount *um);          /* take before a host call whose reply fills a cache */
 void umhfs_attr_store_locked(struct umhfs_node *np, const struct um_hfs_attr *a, uint64_t gen);   /* um_lock held */
 void umhfs_cache_init(void);                               /* after the boot-args are parsed, once */
 void umhfs_node_cache_free(struct umhfs_node *np);         /* reclaim */
-int  umhfs_host_fsync(struct umhfs_node *np, uint32_t how);  /* host sync of a dirty node (P-PERF7 a); how:
-                                                              UM_HFS_FSYNC_DATA / FULL / BARRIER (P-H9) */
+int  umhfs_host_fsync(struct umhfs_node *np, uint32_t how);  /* host sync of a dirty node; how:
+                                                              UM_HFS_FSYNC_DATA / FULL / BARRIER */
 #ifndef UM_HFS_FSYNC_DATA
-#define UM_HFS_FSYNC_DATA    0u   /* hostops.h before P-H9: every level is a host fsync */
+#define UM_HFS_FSYNC_DATA    0u   /* a hostops.h without fsync levels: every level is a host fsync */
 #define UM_HFS_FSYNC_FULL    1u
 #define UM_HFS_FSYNC_BARRIER 2u
 #endif
@@ -299,7 +299,7 @@ extern int umhfs_dio;            /* boot-arg hostfs_dio [1]: read(2)/write(2) by
 extern int umhfs_ra;             /* boot-arg hostfs_ra [0]: 1 keeps guest read-ahead and fault clustering */
 extern int umhfs_attr_ms;        /* boot-arg hostfs_attr_ms [1000]: attribute cache TTL; 0 turns the cache off */
 extern int umhfs_xattr_cache;    /* boot-arg hostfs_xattr_cache [1]: cache each node's xattr name list */
-extern int umhfs_bulk;           /* boot-arg hostfs_bulk [1]: native getattrlistbulk from hfs_readdirplus (P-PERF7b) */
+extern int umhfs_bulk;           /* boot-arg hostfs_bulk [1]: native getattrlistbulk from hfs_readdirplus */
 extern int umhfs_rdc_kb;          /* boot-arg hostfs_rdc_kb [1024]: listing cache per mount, KiB (0: off) */
 struct umhfs_rdc;
 struct umhfs_rdc *umhfs_rdc_lost(struct umhfs_node *np); /* reclaim, under um_lock: np's mutations may be forgotten;
@@ -331,7 +331,7 @@ __BEGIN_DECLS
 int  umhostfs_boot_init(void);
 /* unregister (kext unload); fails with EBUSY while mounted */
 int  umhostfs_fini(void);
-/* umhostfs_vnops.c: free the cached dio bounce buffers (P-KM2); umhostfs_fini calls it after vfs_fsremove */
+/* umhostfs_vnops.c: free the cached dio bounce buffers; umhostfs_fini calls it after vfs_fsremove */
 void umhfs_dio_cache_drain(void);
 /* same as umhostfs_boot_init(), for a bsd pseudo-device "init" entry */
 int  umhostfs_pseudo_init(int count);
