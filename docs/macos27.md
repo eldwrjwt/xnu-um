@@ -37,9 +37,10 @@ OS27=1 GUI=1 RUN=t27 XNU_UM_JOB_MB=8192 tools/bootslot.sh tools/run-macos.sh    
 of services left out (`tools/macos-root/os27-disabled.plist`). The guest has no network, and the work folder is
 read-only for it. The header of the launcher names each default. The fast mode is chosen as for macOS 26.
 
-With `GUI=1` the launcher loads UMPCIBridge, UMDisplay, UMIOMFB and ReimsGraphics, and stops if one of the bundles is
-not there; `KEXT_BUNDLES` names other ones. It does not turn on the PCI slot or UMIOMFB. Give `um_pcislot=1 um_iomfb=1`
-as extra arguments, and name with `HOSTBIN` a small script that starts the host program with `--pci-slot dev=...` added.
+| setting | effect |
+|---|---|
+| `GUI=1` | loads UMPCIBridge, UMDisplay, UMIOMFB and ReimsGraphics; `KEXT_BUNDLES` names other ones. A missing bundle stops the start, except ReimsGraphics: one line, and the boot goes on without a graphics driver. Sets `um_dtdisp=1`, and `um_iomfb=1` when UMIOMFB is loaded |
+| `PCI_SLOT=PROGRAM[,...]` | starts the graphics driver's device program in the [PCI slot](pci-slot.md); off without it |
 
 Our own layer lies on top of the others and holds only files of ours. `tools/macos-root/mklayer27.py` makes it:
 

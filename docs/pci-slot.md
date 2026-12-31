@@ -11,6 +11,7 @@ line, no change of the boot layout.
 
 | switch | where | effect |
 |---|---|---|
+| `PCI_SLOT=PROGRAM[,key=value,...]` | launcher | sets the next three for you: the option with your keys, `um_pcislot=1`, and in fast mode (`um_inproc=1`) `XNU_UM_INPROC_PCIMEM=1`. No default program. Refuses a missing file, arm64, and settings that do not go with it, each with one line |
 | `--pci-slot dev=PATH[,...]` | host option | starts the device program `PATH` (absolute, no default) and offers its function in slot 0. Its other keys are listed at the head of `host/dev/pci/pcislot_module.c`; an unknown key is refused (slot stays empty). |
 | `um_pcislot=1` | kernel boot-arg | the kernel takes the slot's windows and decodes the guest's accesses to them (`xnu/machine/um/x86_64/devices/um_pcislot.c`) |
 | `XNU_UM_INPROC_PCIMEM=1` | host environment | fast mode only: offer the memory BAR (default 0: in fast mode the memory BAR is not offered, one line says so) |
@@ -22,8 +23,9 @@ The guest side is **UMPCIBridge.kext** (`drivers/UMPCIBridge`, `build.sh`): a ho
 publishes the slot's one function, its BARs at the kernel's fixed addresses and its MSI. Matching drivers then load
 as on a real Mac.
 
-The launcher has no setting for the slot. Give `um_pcislot=1` as an extra argument, and name with `HOSTBIN` a small
-script that starts `xnu-um "$@"` with `--pci-slot` added.
+With `PCI_SLOT` the launcher mounts the program's file alone, read-only, at `/pci-slot/NAME` in the container; the
+rest of its folder is not added. The container has no GPU node. The launcher does not load UMPCIBridge for you, except
+with `OS27=1 GUI=1`; name it in `KEXT_BUNDLES`, with `KEXTS_ADD=com.apple.iokit.IOPCIFamily` for macOS 26.
 
 ## The device program
 

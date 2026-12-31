@@ -144,6 +144,7 @@ Dock and Finder are up after about 60 to 70 seconds. Start an application from t
 | `LEAN=0` | on | keep the services that a guest cannot use, among them iMessage and FaceTime |
 | `GLASS=1` | off | macOS's glass effects; slower, because all drawing is done by the CPU |
 | `KERNEL`, `HOSTBIN` | the built files | other kernel or host program |
+| `PCI_SLOT=PROGRAM` | none | a device program of yours as one PCI device, see [docs/pci-slot.md](docs/pci-slot.md) |
 | `K_RO=1` | off | mount `$WORK` read-only in the container, except what this boot writes |
 | `DEBUG=1` | off | periodic process list and hang dump in the log |
 

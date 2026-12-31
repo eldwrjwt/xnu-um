@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""test_run_macos_os27.py [SCRATCH_DIR]: tests for OS27=1 in tools/run-macos.sh. Nothing is booted.
+"""test_run_macos_os27.py [SCRATCH_DIR]: tests for OS27=1 and PCI_SLOT in tools/run-macos.sh. Nothing is booted.
 
 A throwaway work folder (a new mktemp dir under SCRATCH_DIR [$K/scratch]; nothing is deleted) gets a copy of tools/ and
 small stand-in files for roots, layers, kexts, kernel and host. A program named docker, first in PATH, writes its
@@ -41,8 +41,8 @@ KCD = "System/Library/KernelCollections/"
 shutil.copytree(os.path.join(R, "tools"), os.path.join(T, "tools"))
 put("bin/docker", b'#!/bin/sh\nprintf "%s\\0" "$@" > "$FAKE_DOCKER_OUT"\n', 0o755)
 put("osk.txt", b"not a key\n", 0o600)
-put("xnu-um/xnu/out/xnu-um.kernel")
-put("xnu-um/host/build/x86_64/xnu-um", b"\x7fELF smc: Apple SMC present", 0o755)
+put("xnu-um/xnu/out/xnu-um.kernel", b"\xcf\xfa um_pcislot")
+put("xnu-um/host/build/x86_64/xnu-um", b"\x7fELF smc: Apple SMC present, pci-slot", 0o755)
 for k in ("UMPlatform", "UMDisplay", "UMHID", "UMSMC", "UMNet", "UMPCIBridge", "UMIOMFB", "ReimsGraphics"):
     put("xnu-um/build/kexts/%s.kext/Contents/Info.plist" % k)
     put("xnu-um/build/kexts/%s.kext/Contents/MacOS/%s" % (k, k))
@@ -125,7 +125,76 @@ else:
     check("desktop: our kexts", re.findall(r"--kext-bundle \S*/(\w+)\.kext", cmd) ==
           ["UMPCIBridge", "UMDisplay", "UMIOMFB", "ReimsGraphics"], cmd)
     check("desktop: kexts", re.findall(r"--kext (\S+)", cmd) == FAM, cmd)
-    check("desktop: rest", "um_dtdisp=1" in cmd and " dk=" not in cmd and "--mem 3G" in cmd, cmd)
+    check("desktop: rest", "um_dtdisp=1" in cmd and "um_iomfb=1" in cmd and " dk=" not in cmd and
+          "--mem 3G" in cmd, cmd)
+
+    kd = T + "/build/kexts/"
+    for k in ("UMPCIBridge", "UMDisplay", "UMIOMFB"):
+        put("no-reims/%s.kext/Contents/Info.plist" % k)
+        put("no-reims/%s.kext/Contents/MacOS/%s" % (k, k))
+    rc, msg, a = run(OS27="1", GUI="1", GUI_KEXT_DIR=K + "/no-reims")
+    cmd = a[-1] if a else ""
+    check("desktop without ReimsGraphics: goes on, one line", rc == 0 and
+          msg.count("going on without a graphics driver") == 1 and
+          re.findall(r"--kext-bundle \S*/(\w+)\.kext", cmd) == ["UMPCIBridge", "UMDisplay", "UMIOMFB"], msg[-600:])
+    rc, msg, a = run(OS27="1", GUI="1", KEXT_BUNDLES=kd + "UMDisplay.kext")
+    check("no um_iomfb without UMIOMFB", rc == 0 and "um_iomfb" not in a[-1] and "um_dtdisp=1" in a[-1], msg[-600:])
+    rc, msg, a = run(OS27="1", GUI="1", KEXT_BUNDLES=kd + "UMDisplay.kext " + kd + "UMIOMFB.kext/")
+    check("um_iomfb with a UMIOMFB of one's own choice", rc == 0 and a[-1].count("um_iomfb=1") == 1, msg[-600:])
+    rc, msg, a = run("um_iomfb=0", OS27="1", GUI="1")
+    check("explicit um_iomfb wins", rc == 0 and "um_iomfb=0" in a[-1] and "um_iomfb=1" not in a[-1], msg[-600:])
+    check("no um_iomfb without GUI", "um_iomfb" not in run(OS27="1", KEXT_BUNDLES=kd + "UMIOMFB.kext")[2][-1])
+
+    # PCI_SLOT, with macOS 26 and 27
+    dev = os.path.join(K, "dev/my-device")
+    put("dev/my-device", b"\x7fELF", 0o755)
+    put("dev/neighbour")
+    put("dev/plain")
+    put("dev/a b", b"\x7fELF", 0o755)
+    put("bin/wrapper", b"#!/bin/sh\nexec /k/xnu-um/host/build/x86_64/xnu-um \"$@\"\n", 0o755)
+    put("bin/slot-wrapper", b"#!/bin/sh\nexec /k/xnu-um/host/build/x86_64/xnu-um --pci-slot dev=/x \"$@\"\n", 0o755)
+    put("arm/uname", b"#!/bin/sh\necho aarch64\n", 0o755)
+    put("key/osk.txt", b"not a key\n", 0o700)
+    mount = "type=bind,src=%s,dst=/pci-slot/my-device,readonly" % dev
+    for os27 in ("0", "1"):
+        t = "slot, OS27=%s: " % os27
+        rc, msg, a = run(OS27=os27)
+        check(t + "off by default", rc == 0 and not re.search("pci-slot|um_pcislot|PCIMEM", " ".join(a)), a)
+        rc, msg, a = run(OS27=os27, PCI_SLOT=dev)
+        cmd = a[-1] if a else ""
+        check(t + "starts", rc == 0 and " --pci-slot dev=/pci-slot/my-device " in cmd and
+              cmd.count("um_pcislot=1") == 1, msg[-600:])
+        check(t + "only the file, read-only", [x for x in a if K + "/dev" in x] == [mount], a)
+        check(t + "no fast mode, no variable", "XNU_UM_INPROC_PCIMEM=1" not in a, a)
+        check(t + "still no network, no port", "--network=none" in a and
+              not [x for x in a if x in ("-p", "-P") or x.startswith("--publish")], a)
+        check(t + "bridge missing is told", "UMPCIBridge.kext is not loaded" in msg, msg[-600:])
+        rc, msg, a = run("um_inproc=1", OS27=os27, PCI_SLOT=dev + ",arg=1280x720,proto=vfio-user,start_ms=30000",
+                         HOSTBIN=K + "/bin/wrapper", KEXT_BUNDLES=kd + "UMPCIBridge.kext")
+        check(t + "fast mode and options", rc == 0 and "-e XNU_UM_INPROC_PCIMEM=1 " in " ".join(a) and
+              " --pci-slot dev=/pci-slot/my-device,arg=1280x720,proto=vfio-user,start_ms=30000 " in a[-1],
+              (rc, msg[-600:]))
+        check(t + "bridge there, nothing told", "is not loaded: no driver" not in msg and "id pci-slot " in msg,
+              msg[-600:])
+        a = run("um_inproc=0", OS27=os27, PCI_SLOT=dev)[2]
+        check(t + "um_inproc=0 is not the fast mode", a and "XNU_UM_INPROC_PCIMEM=1" not in a, a)
+        for word, extra, env in (
+                ("no file", (), {"PCI_SLOT": K + "/dev/none"}), ("no file", (), {"PCI_SLOT": K + "/dev"}),
+                ("not executable", (), {"PCI_SLOT": K + "/dev/plain"}),
+                ("only letters", (), {"PCI_SLOT": K + "/dev/a b"}),
+                ("not key=value", (), {"PCI_SLOT": dev + ",gpu"}), ("not key=value", (), {"PCI_SLOT": dev + ","}),
+                ("not key=value", (), {"PCI_SLOT": dev + ",arg=$(id)"}),
+                ("not key=value", (), {"PCI_SLOT": dev + ",arg=a;b"}),
+                ("not key=value", (), {"PCI_SLOT": dev + ",arg=a b"}),
+                ("without dev=", (), {"PCI_SLOT": dev + ",gpu=1,dev=/x"}),
+                ("um_pcislot=0", ("um_pcislot=0",), {"PCI_SLOT": dev}),
+                ("holds a secret", (), {"PCI_SLOT": K + "/key/osk.txt", "XNU_UM_OSK_FILE": K + "/key/osk.txt"}),
+                ("gives --pci-slot itself", (), {"PCI_SLOT": dev, "HOSTBIN": K + "/bin/slot-wrapper"}),
+                ("has no PCI slot", (), {"PCI_SLOT": dev, "KERNEL": K + "/dev/neighbour"}),
+                ("has no PCI slot", (), {"PCI_SLOT": dev, "HOSTBIN": dev}),
+                ("x86_64 only", (), {"PCI_SLOT": dev, "PATH": K + "/arm:" + K + "/bin:/usr/sbin:/usr/bin:/sbin:/bin"})):
+            rc, msg, a = run(*extra, **dict({"OS27": os27}, **env))
+            check(t + "refused: %s %s" % (extra, env), rc != 0 and not a and word in msg, (rc, msg[-400:], len(a)))
 
     check("explicit boot-arg wins", "um_a64_memadd=0" in run("um_a64_memadd=0", OS27="1")[2][-1] and
           "um_a64_memadd=64" not in run("um_a64_memadd=0", OS27="1")[2][-1])
