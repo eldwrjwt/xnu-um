@@ -15,7 +15,7 @@
 #
 # Environment (defaults in brackets):
 #   M        macOS work dir outside the repo        [macos26 beside this repo]
-#   RUN=NAME the per-agent root, the default way to boot: an overlay root named NAME (= OVL=NAME below) [default]
+#   RUN=NAME the run root, the default way to boot: an overlay root named NAME (= OVL=NAME below) [default]
 #            (no clone, one shared page cache)
 #   RUNROOT  a classic hostfs root directory instead (e.g. an existing clone $M/run/<task>); set it explicitly
 #   OVL=NAME same as RUN=NAME (docs/macos-root.md "Layers"): no clone. The container mounts a Linux overlayfs
@@ -145,7 +145,7 @@
 #            callservicesd, CommCenter, StatusKitAgent, IDSRemoteURLConnectionAgent and IMTransferAgent: with apsd off
 #            (system list) they only retry it. So with LEAN=1, iMessage, FaceTime and the phone (call relay, SMS)
 #            features are off; LEAN=0 brings them back.
-#            LEAN_USER_LIST= names another list for an A/B.
+#            LEAN_USER_LIST= names another list, to compare.
 #            The lean layer also adds the stock cookie files of tools/macos-root/lean-empty.txt
 #            (/var/db/.spindump_disable_symbolication: the shutdown-stall spindump skips symbolication).
 #            RUN/OVL runs also get the lean layer $OVL_LEAN_LAYER [$M/layer/lean -> lean-<stamp>] (from
@@ -479,8 +479,8 @@ if [ "${OSK:-0}" = 1 ]; then
 	# the host must have the smc module, or DSMOS just waits ("Waiting for DSMOS"); a wrapper script is trusted
 	HB=$HOSTBIN; case "$HB" in /*) ;; *) HB=$R/$HB ;; esac
 	if [ -f "$HB" ] && [ "$(head -c 2 "$HB")" != "#!" ] && ! grep -a -q 'smc: Apple SMC present' "$HB"; then
-		echo "run-macos: OSK=1: $HOSTBIN has no smc module (host/dev/smc); until the shared rebuild use" \
-		    "HOSTBIN=$K/scratch/smc/hbin/xnu-um2-osk"; exit 1
+		echo "run-macos: OSK=1: $HOSTBIN has no smc module (host/dev/smc); build the host again or" \
+		    "name another one with HOSTBIN"; exit 1
 	fi
 	OSKE=(-e "XNU_UM_OSK_FILE=/k${OSKF#"$K"}")
 	SMCO="--smc osk=/k${OSKF#"$K"}"

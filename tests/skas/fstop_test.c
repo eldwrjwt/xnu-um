@@ -119,7 +119,7 @@ int main(int argc, char **argv)
 	}
 #ifndef RS_KIND
 	if (m_kind) {
-		printf("kind: this tree has no RS_KIND (no B5 slot words): n/a\nRESULT OK (0 failures)\n");
+		printf("kind: this tree has no RS_KIND (no syscall-rewrite slot words): n/a\nRESULT OK (0 failures)\n");
 		return 0;
 	}
 #endif

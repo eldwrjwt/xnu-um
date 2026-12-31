@@ -1,5 +1,5 @@
 /*
- * xnu-um host runtime: P-S4 DAX window (hostops v6 hfs_dax_map / hfs_dax_unmap back end).
+ * xnu-um host runtime: DAX window (hostops v6 hfs_dax_map / hfs_dax_unmap back end).
  *
  * The window is a range of guest-physical addresses right above RAM, [phys_base + phys_size, + window size).
  * Its host VA follows the RAM physmap (mem.c reserves both together), so the kernel's linear phystokv covers it.
@@ -30,14 +30,14 @@
  * nested inside a holder of g_lk. Callers: hostfs and slideshare (map), hostops (unmap, kmem_map_phys), the skas engine
  * (lookups, from thread context).
  *
- * Fast mode (inproc, um_ip_on; joint tree): slots are 64 KiB (every guest process maps extents in its own page tables,
+ * Fast mode (um_ip_on): slots are 64 KiB (every guest process maps extents in its own page tables,
  * one table per 2 MiB touched: pack them); the slot table comes from calloc, which is the shared heap there, so every
  * process sees one table; the host maps nothing at map_fd time (each process, this one too, maps an extent when it
  * touches it, um_dax_fault); a released extent keeps its place (refs 0, out of the inode hash, slots still pointing at
  * it) until every other process has dropped it (um_ip_zap, waited for), and its fd stays open until then. Lock order:
- * klk, then g_lk (um_dax_fault runs with klk held); unmap lets go of g_lk before it takes klk. P-DX2 give-back is
+ * klk, then g_lk (um_dax_fault runs with klk held); unmap lets go of g_lk before it takes klk. give-back is
  * refused there (one message at window init).
- * Env: XNU_UM_DAX_GIVEBACK=1 (P-DX2, default off) gives a released slot's VMAs and page table back.
+ * Env: XNU_UM_DAX_GIVEBACK=1 (default off) gives a released slot's VMAs and page table back.
  * XNU_UM_DAX=0 disables the window; XNU_UM_DAX_GB=<n> window size (default 64, VA only).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -83,7 +83,7 @@ static uint64_t g_alloc_sum;            /* sum of alloc over the list (stats2) *
 static uint8_t *g_va;
 static uint64_t g_pa, g_size, g_hpage, g_next_id;
 static _Atomic uint64_t g_maps, g_unmaps, g_sigbus, g_bytes, g_refused;
-static int g_giveback;                  /* P-DX2 */
+static int g_giveback;                  /* XNU_UM_DAX_GIVEBACK */
 static uint64_t g_dead, g_back_fail;    /* slots whose put-back failed: now, ever (under g_lk) */
 static uint64_t g_ext_n, g_map_limit, g_vmas, g_vmas_at;   /* under g_lk */
 static uint64_t g_ip_kept;              /* inproc: released extents whose unmap failed, kept out of use for good (g_lk) */
@@ -141,7 +141,7 @@ uint64_t um_dax_window_request(void)
 
 static int dax_sigbus_hook(int sig, void *vsi, void *uc);
 
-/* P-DX2: mem.c leaves the window out of MADV_DONTDUMP then, so that released slots merge with it */
+/* mem.c leaves the window out of MADV_DONTDUMP then, so that released slots merge with it */
 int um_dax_giveback(void)
 {
 	const char *e = getenv("XNU_UM_DAX_GIVEBACK");
@@ -149,7 +149,7 @@ int um_dax_giveback(void)
 }
 
 /*
- * Put an extent's slot back to the reservation (g_lk held); 0 = done. P-DX2 replaces the whole slot, which belongs to this
+ * Put an extent's slot back to the reservation (g_lk held); 0 = done. replaces the whole slot, which belongs to this
  * extent alone: replacing only the file's pages leaves the page-table page and, with it, 2 VMAs per slot ever used.
  */
 static int slot_back(uint64_t pa, uint64_t size, uint64_t alloc)
@@ -230,7 +230,7 @@ void um_dax_window_init(void *va, uint64_t pa, uint64_t size)
 	g_hpage = (uint64_t)sysconf(_SC_PAGESIZE);
 	g_giveback = um_dax_giveback();
 	if (g_giveback && um_ip_on) {
-		um_log("dax: XNU_UM_DAX_GIVEBACK=1 (P-DX2) is refused in in-process mode: give-back off");
+		um_log("dax: XNU_UM_DAX_GIVEBACK=1 is refused in in-process mode: give-back off");
 		g_giveback = 0;
 	}
 	g_slot_shift = um_ip_on ? 16 : 21;
@@ -447,7 +447,7 @@ int um_dax_lookup(uint64_t pa, uint64_t len, struct um_dax_ref *r)
 /* inproc: this process drops every extent mapping of the window (klk held) */
 void um_dax_drop(void)
 {
-	/* lockcut: a failed drop would leave old files mapped at addresses that are given out again (wrong data) */
+	/* a failed drop would leave old files mapped at addresses that are given out again (wrong data) */
 	if (um_ip_on && g_size && mmap(g_va, g_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED)
 		um_host_abort("inproc: dropping the file window failed: stale file mappings would stay");
 }
@@ -473,7 +473,7 @@ int um_dax_fault(uint64_t addr)
 	return 1;
 }
 
-/* P-DX3: [pa, pa+len) -> the extents it runs through, in order, each one starting where the one before ends (the host
+/* [pa, pa+len) -> the extents it runs through, in order, each one starting where the one before ends (the host
    lays extents out first-fit at 2 MiB, so a file whose extent ends on a 2 MiB boundary and the next one are
    pa-adjacent). All parts come from one hold of g_lk, so they are one consistent picture. r[i].len = the bytes of
    that part. Returns the number of parts (1..max), -1 if a page of the range is in no live extent (refs 0: a slot

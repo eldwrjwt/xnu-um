@@ -15,7 +15,7 @@
  *    ran with interrupts enabled.
  *  - Every raise also calls the kick hook (SKAS: um_skas_kick_cpu, so a vCPU blocked in uthread_run
  *    returns UM_UEV_INTERRUPT), as host/user/skas/README.md requires.
- *  - Preemption (hostops v2, P-M2): if irq_entry returns 1 on the trampoline path, x86_64 leaves the
+ *  - Preemption (hostops v2): if irq_entry returns 1 on the trampoline path, x86_64 leaves the
  *    trampoline into the registered preempt trampoline exactly as if the interrupted instruction had
  *    been "call fn" ([rsp] = interrupted rip, rsp = interrupted rsp - 8, every other register as
  *    interrupted). arm64 cannot return to an arbitrary pc without a scratch register, so there the host
@@ -60,31 +60,31 @@ struct vcpu {
 	_Atomic int idle;
 	_Atomic uint64_t deadline;   /* timer_arm, UINT64_MAX = none */
 	_Atomic uint64_t retry_at;   /* deferred-IRQ retry, 0 = none */
-	_Atomic int kicked;          /* a UM_SIG_IRQ is on its way (P-IRQ1: at most one queued per vCPU) */
+	_Atomic int kicked;          /* a UM_SIG_IRQ is on its way (at most one queued per vCPU) */
 	pthread_t th;
 	void (*entry)(uint32_t, void *);
 	void *arg;
 	uint64_t irqs, deferred, preempts, kfaults; /* statistics */
 	_Atomic uint64_t kicks, coalesced;          /* signals sent / raises that found one on its way */
 	_Atomic uint64_t kick_t, taken_t;           /* fast mode: when the last kick signal was sent / taken (exit summary) */
-	uint64_t sigs, masked;     /* P-PVL M2: kick signals taken / taken with pending set but the soft mask on */
-	_Atomic uint32_t park;     /* P-PVL H2: 0 = running, 1 = wake not consumed yet, 2 = asleep in lock_park */
-	_Atomic int wake_tok;      /* P-PVL H1: a cpu_wake not consumed by cpu_idle yet */
+	uint64_t sigs, masked;     /* kick signals taken / taken with pending set but the soft mask on */
+	_Atomic uint32_t park;     /* 0 = running, 1 = wake not consumed yet, 2 = asleep in lock_park */
+	_Atomic int wake_tok;      /* a cpu_wake not consumed by cpu_idle yet */
 	_Atomic uint64_t wakes, wakes_idle;         /* cpu_wake calls / those that found the vCPU in cpu_idle */
-	uint64_t hp_ns;                             /* P-PERF24 R2: this vCPU's current halt-poll window */
-	uint64_t hp_idles, hp_hits, hp_grow, hp_shrink, hp_spin_ns;   /* P-PERF24 R2 statistics (owner thread only) */
+	uint64_t hp_ns;                             /* this vCPU's current halt-poll window */
+	uint64_t hp_idles, hp_hits, hp_grow, hp_shrink, hp_spin_ns;   /* halt-poll statistics (owner thread only) */
 	_Atomic int in_handler;                     /* dump: irq_signal running on this vCPU */
 };
 
 static struct vcpu g_vcpu[UM_MAX_CPUS];
 static struct um_cpu_shared *g_shared;
 static uint32_t g_ncpus;
-/* shape B B0 (P-SB0, XNU_UM_SHAPE_B=1; scratch nthreads PROTOTYPE): g_nslots XNU CPU slots, [0, g_ncpus) the vCPUs,
+/* shape B (XNU_UM_SHAPE_B=1): g_nslots XNU CPU slots, [0, g_ncpus) the vCPUs,
    [g_ncpus, g_nslots) borrowed by non-vCPU host threads (slot_claim). Off: g_nslots == g_ncpus, nothing else runs. */
 static uint32_t g_nslots;
 static uint32_t g_allow;
 static _Atomic uint64_t g_slot_free;   /* bit per free slot */
-/* B1 (DESIGN-B 4.2 rule 4): the last UM_SLOT_RESERVE slots are for UM_SLOT_LOCKED claims only; waiters in two
+/* The last UM_SLOT_RESERVE slots are for UM_SLOT_LOCKED claims only; waiters in two
    classes, [0] ordinary and [1] locked. gen[c] is bumped by every release of a slot class c may take, and a release
    wakes one waiter of each class that may take it. */
 static uint64_t g_slot_resmask;
@@ -94,18 +94,18 @@ static void (*_Atomic g_slot_entry)(uint32_t, uint32_t);
 static _Atomic uint64_t g_slot_claims, g_slot_none, g_slot_calls;
 static _Atomic uint64_t g_slot_waits[2], g_slot_sleeps[2], g_slot_maxwait[2], g_slot_sumwait[2];
 #define UM_WHIST 26
-static _Atomic uint64_t g_slot_whist[2][UM_WHIST]; /* nthreads: log2 us buckets */
+static _Atomic uint64_t g_slot_whist[2][UM_WHIST]; /* log2 us buckets */
 static uint32_t g_stress_threads, g_stress_iters;   /* XNU_UM_SLOT_STRESS=T, XNU_UM_SLOT_STRESS_N=N */
 static _Atomic uint32_t g_stress_started, g_stress_done;
 static _Atomic uint64_t g_stress_calls;
 static _Atomic uint64_t g_stress_cpu_ns, g_stress_t0_ns, g_stress_t1_ns;   /* stress threads: CPU sum, first start, last end */
-#define SLOT_PROBE_NS 10000000ull      /* B0: the timer thread's slot callout period */
+#define SLOT_PROBE_NS 10000000ull      /* the timer thread's slot callout period */
 static uint64_t g_vcpu_stack = 8u << 20;
 static int (*_Atomic g_irq_entry)(uint32_t, uint64_t);
 void (*_Atomic um_preempt_fn)(void); /* read by x86_64/irq.S */
 static void (*_Atomic g_kick_hook)(uint32_t);
 static _Atomic uint32_t g_tseq;
-/* P-IDLE1: the time the timer thread sleeps until; UINT64_MAX while it scans the deadlines (and before its first scan)
+/* the time the timer thread sleeps until; UINT64_MAX while it scans the deadlines (and before its first scan)
    and when it sleeps with none, so any deadline stored then wakes it. timer_poke wakes it only for an earlier time. */
 static _Atomic uint64_t g_tnext = UINT64_MAX;
 static _Atomic uint64_t g_tarms, g_tpokes;
@@ -119,13 +119,13 @@ static inline void timer_poke(uint64_t at)
 }
 static __thread uint32_t t_cpu = UINT32_MAX;
 static __thread uint32_t t_slot_prev = UINT32_MAX;
-/* native step 1: kept slots. g_slot_user[s] = the keeper's token while s is USER (0 otherwise; s is then not in
+/* Kept slots. g_slot_user[s] = the keeper's token while s is USER (0 otherwise; s is then not in
    g_slot_free). Tokens are never reused. */
 static _Atomic uint64_t g_slot_user[64];
 static _Atomic uint64_t g_slot_tok, g_slot_keeps, g_slot_reclaims, g_slot_steals;
 static __thread uint64_t t_slot_tok;
 static __thread uint32_t t_kept = UINT32_MAX;
-/* P-PERF24 R2: XNU_UM_CPU_HALTPOLL_NS = the most a vCPU spins in cpu_idle before its futex sleep (0 = off, default).
+/* XNU_UM_CPU_HALTPOLL_NS = the most a vCPU spins in cpu_idle before its futex sleep (0 = off, default).
    The window adapts per vCPU the KVM way: it grows (10 us, then x2, up to the cap) after a sleep that ended within the
    cap, and halves after a sleep longer than the cap; a wake seen while spinning keeps it. */
 static uint64_t g_hp_max;
@@ -187,7 +187,7 @@ static void futex_wait_until(_Atomic uint32_t *a, uint32_t v, uint64_t deadline)
 	futex(a, FUTEX_WAIT, v, tp);
 }
 
-/* the process id, cached (glibc has not cached getpid since 2.25: one syscall per kick, perf 26 Dec). Set in
+/* the process id, cached (glibc has not cached getpid since 2.25: one syscall per kick). Set in
    um_cpu_init and refreshed in a fork child (pthread_atfork). Raw clone() children (SKAS stubs, the zygote) skip
    atfork handlers, but they never run this code. */
 static _Atomic int g_pid;
@@ -200,7 +200,7 @@ static int tgkill_(int tid, int sig)
 	return (int)syscall(SYS_tgkill, p, tid, sig);
 }
 
-/* P-IRQ1: UM_SIG_IRQ is a realtime signal, so every tgkill queues one more instance. A vCPU thread that the host
+/* UM_SIG_IRQ is a realtime signal, so every tgkill queues one more instance. A vCPU thread that the host
    does not schedule for a while (busy host) then gets all of them at once, each frame (3.3 KiB with xsave) nested on
    the last; 39-40 of them filled the 128 KiB altstack and the kernel killed the process with a silent SIGSEGV
    (sa-p8 core: two vCPU threads at irq_signal entry, rsp 0x578 above the altstack base). So at most one signal is
@@ -210,12 +210,12 @@ static int tgkill_(int tid, int sig)
 static void wake_cpu(uint32_t cpu)
 {
 	struct vcpu *v = &g_vcpu[cpu];
-	/* P-IDLE1: the futex only for a vCPU in cpu_idle (a running one has no waiter: that was one wasted syscall per
+	/* the futex only for a vCPU in cpu_idle (a running one has no waiter: that was one wasted syscall per
 	   raise). pending was stored seq_cst before this load; cpu_idle stores idle before it reads pending, so a vCPU
 	   that sets idle after this load sees the bit and does not sleep. */
 	int idle = atomic_load(&v->idle);
 	if (idle == 2) {
-		/* P-PERF24 R2: spinning in cpu_idle: it sees the pending bit without a futex wake */
+		/* spinning in cpu_idle: it sees the pending bit without a futex wake */
 	} else if (idle) {
 		futex_wake_all(&v->wake_seq);
 	} else {
@@ -306,7 +306,7 @@ static void irq_signal(int sig, siginfo_t *si, void *uc)
 	if (cpu >= g_ncpus)
 		goto out;
 	atomic_store(&g_vcpu[cpu].in_handler, 1);
-	atomic_store(&g_vcpu[cpu].kicked, 0);  /* P-IRQ1: before pending is read (see wake_cpu) */
+	atomic_store(&g_vcpu[cpu].kicked, 0);  /* before pending is read (see wake_cpu) */
 	atomic_thread_fence(memory_order_seq_cst);
 	struct um_cpu_shared *c = &g_shared[cpu];
 	g_vcpu[cpu].sigs++;
@@ -314,7 +314,7 @@ static void irq_signal(int sig, siginfo_t *si, void *uc)
 		atomic_store_explicit(&g_vcpu[cpu].taken_t, um_now_ns(), memory_order_relaxed);
 	if (!c->pending || !c->irq_enabled) {
 		if (c->pending)
-			g_vcpu[cpu].masked++;  /* P-PVL M2: the kernel is at splsched (or in an IRQ): hold-time inflation */
+			g_vcpu[cpu].masked++;  /* the kernel is at splsched (or in an IRQ): hold-time inflation */
 		goto out;
 	}
 	if (um_addr_is_host_text(um_arch_uc_pc(uc))) {
@@ -335,7 +335,7 @@ out:
 	errno = saved;
 }
 
-/* ---------------- P-M6: kernel page-fault upcall ---------------- */
+/* ---------------- kernel page-fault upcall ---------------- */
 
 static int (*_Atomic g_kfault)(uint32_t, uint64_t, uint32_t, uint64_t);
 /* set when kfault returned nonzero: the retried instruction faults again and takes the crash dump */
@@ -347,7 +347,7 @@ static void op_set_kfault_entry(int (*fn)(uint32_t, uint64_t, uint32_t, uint64_t
 }
 
 /* the same upcall with the faulting registers. When it is registered it is the only one called; a kernel that
-   registers only set_kfault_entry (or a header without the op) gets exactly the old path. */
+   registers only set_kfault_entry (or a header without the op) gets exactly that one. */
 typedef int (*um_kfault_regs_fn)(uint32_t, uint64_t, uint32_t, struct um_uregs *);
 static um_kfault_regs_fn _Atomic g_kfault_regs;
 
@@ -370,14 +370,14 @@ _Static_assert(offsetof(struct um_uregs, xsave) == 192 && offsetof(struct um_ure
 _Static_assert(offsetof(struct um_uregs, v) == 288 && offsetof(struct um_uregs, cpsr) < 288, "kfault register part");
 #endif
 
-/* fault handler (signal context, sigaltstack). Conditions (hostops.h, P-M6): vCPU thread, kfault set,
+/* fault handler (signal context, sigaltstack). Conditions (hostops.h): vCPU thread, kfault set,
    interrupted pc is kernel code (a loaded image or kernel VA, never host text), fault address is kernel VA. */
 int um_kfault_try(int sig, void *vsi, void *uc)
 {
 	siginfo_t *si = vsi;
 	if (sig != SIGSEGV && sig != SIGBUS)
 		return 0;
-	if ((!atomic_load(&g_kfault) && !atomic_load(&g_kfault_regs)) || t_cpu >= g_nslots)   /* B0: slot-bound threads too (off: g_ncpus) */
+	if ((!atomic_load(&g_kfault) && !atomic_load(&g_kfault_regs)) || t_cpu >= g_nslots)   /* slot-bound threads too (off: g_ncpus) */
 		return 0;
 	uint64_t pc = um_arch_uc_pc(uc), addr = (uint64_t)(uintptr_t)si->si_addr;
 	if (um_addr_is_host_text(pc) || !um_kva_is_kernel(addr))
@@ -427,7 +427,7 @@ int um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *sa
 	return 0;
 }
 
-/* ---------------- P-M9: kernel-mode exception upcall (v5) ---------------- */
+/* ---------------- kernel-mode exception upcall (v5) ---------------- */
 
 static int (*_Atomic g_ktrap)(uint32_t, uint32_t, void *);
 static __thread uint64_t t_kt_fatal_pc; /* ktrap returned nonzero for this pc: next trap there takes the crash path */
@@ -446,7 +446,7 @@ int um_ktrap_try(int sig, void *vsi, void *uc)
 	else if (sig == SIGTRAP && (si->si_code == SI_KERNEL || si->si_code == TRAP_BRKPT)) trapno = 3; /* #BP: int3 */
 	else if (sig == SIGFPE) trapno = 0;                                       /* #DE */
 	else return 0;
-	if (!atomic_load(&g_ktrap) || t_cpu >= g_nslots)   /* B0: slot-bound threads too (off: g_ncpus) */
+	if (!atomic_load(&g_ktrap) || t_cpu >= g_nslots)   /* slot-bound threads too (off: g_ncpus) */
 		return 0;
 	uint64_t pc = um_arch_uc_pc(uc);
 	if (um_addr_is_host_text(pc) || (!um_image_for_addr(pc) && !um_kva_is_kernel(pc)))
@@ -500,7 +500,7 @@ static void iret_signal(int sig, siginfo_t *si, void *uc)
 
 /* ---------------- timer thread ---------------- */
 
-/* P-TS1 (prom24, off by default): Linux timer slack of the timer thread and the vCPU threads, in ns. Linux gives
+/* Off by default: Linux timer slack of the timer thread and the vCPU threads, in ns. Linux gives
    every thread 50 us, so each timed futex wait (the timer thread's sleep to the next guest deadline, a vCPU's
    timed idle) may end up to 50 us late. --skas tslack=<ns> (run-macos SKAS_OPTS tslack=1000) sets it with
    PR_SET_TIMERSLACK on these threads only: each thread's own setting, nothing host-wide, other threads (stubs,
@@ -527,7 +527,7 @@ static void op_slot_release(uint32_t slot);
 
 static void slot_stress_start(void);
 
-/* B0: the timer thread is a non-vCPU host thread that enters XNU on a free slot (P-SB0 slot entry) */
+/* The timer thread is a non-vCPU host thread that enters XNU on a free slot (slot entry) */
 static uint64_t slot_probe(uint64_t now, uint64_t at)
 {
 	/* a test: the kernel's callout arms a 1 ms timer and kicks cpu 0, 3 host wakes every 10 ms. Not in in-process mode */
@@ -575,7 +575,7 @@ static void *timer_thread(void *a)
 			ts_done = ts;
 		}
 		uint32_t seq = atomic_load(&g_tseq);
-		atomic_store(&g_tnext, UINT64_MAX);  /* P-IDLE1: before the deadlines are read */
+		atomic_store(&g_tnext, UINT64_MAX);  /* before the deadlines are read */
 		uint64_t now = um_now_ns(), next = UINT64_MAX;
 		if (g_nslots > g_ncpus) {
 			probe_at = slot_probe(now, probe_at);
@@ -642,7 +642,7 @@ static void op_timer_arm(uint32_t cpu, uint64_t deadline)
 	if (cpu >= g_ncpus)
 		return;
 	atomic_fetch_add_explicit(&g_tarms, 1, memory_order_relaxed);
-	/* P-IDLE1: a later or equal deadline needs no wake: the timer thread rescans at its planned time anyway */
+	/* a later or equal deadline needs no wake: the timer thread rescans at its planned time anyway */
 	if (atomic_exchange(&g_vcpu[cpu].deadline, deadline) != deadline)
 		timer_poke(deadline);
 }
@@ -725,7 +725,7 @@ static int start_thread(uint32_t cpu, void (*entry)(uint32_t, void *), void *arg
 static int64_t op_cpu_start(uint32_t cpu, void (*entry)(uint32_t, void *), void *arg)
 {
 	if (um_ip_on)
-		um_ip_guest_op(2);   /* P-DEVC: counts only */
+		um_ip_guest_op(2);   /* counts only */
 	if (cpu == 0 || cpu >= g_ncpus || !entry)
 		return -UM_DARWIN_EINVAL;
 	/* arm64e kernels pass IA-signed function pointers; host code is built without PAC */
@@ -747,14 +747,14 @@ static void op_cpu_kick(uint32_t cpu, uint32_t line) { um_irq_raise(cpu, line); 
 
 static void op_cpu_idle(uint32_t cpu, uint64_t deadline)
 {
-	/* shape B stage 1b: a borrowed slot [g_ncpus, g_nslots) parks here too (the PV ticket wait of its claimant);
+	/* shape B: a borrowed slot [g_ncpus, g_nslots) parks here too (the PV ticket wait of its claimant);
 	   g_vcpu[] / g_shared[] have g_nslots entries, pending stays 0 for a borrowed slot. Off: g_nslots == g_ncpus. */
 	if (cpu >= g_nslots || cpu != t_cpu)
 		return;
 	ttrace("cpu_idle", cpu, deadline);
 	struct vcpu *v = &g_vcpu[cpu];
 	if (g_hp_max) {
-		/* P-PERF24 R2: idle 2 = spinning. A raise or cpu_wake that loads 2 skips the futex wake: it stored its
+		/* idle 2 = spinning. A raise or cpu_wake that loads 2 skips the futex wake: it stored its
 		   pending bit or token (seq_cst) before that load, and the store of idle 1 below comes after it, so the
 		   checks after that store see the bit or token. */
 		atomic_store(&v->idle, 2);
@@ -801,7 +801,7 @@ static void op_cpu_idle(uint32_t cpu, uint64_t deadline)
 	atomic_store(&v->idle, 1);
 	for (;;) {
 		uint32_t seq = atomic_load(&v->wake_seq);
-		/* P-PVL H1: a cpu_wake since the last cpu_idle returned ends this one, even one sent just before it */
+		/* a cpu_wake since the last cpu_idle returned ends this one, even one sent just before it */
 		if (atomic_exchange(&v->wake_tok, 0) || g_shared[cpu].pending || um_now_ns() >= deadline)
 			break;
 		futex_wait_until(&v->wake_seq, seq, deadline);
@@ -809,7 +809,7 @@ static void op_cpu_idle(uint32_t cpu, uint64_t deadline)
 	atomic_store(&v->idle, 0);
 }
 
-/* P-PVL H1: end the target's cpu_idle (or its next one) without an IRQ: no pending bit, no signal. The kernel's PV
+/* End the target's cpu_idle (or its next one) without an IRQ: no pending bit, no signal. The kernel's PV
    lock kick uses it for a waiter that parked in cpu_idle with a deadline. */
 static void op_cpu_wake(uint32_t cpu)
 {
@@ -821,12 +821,12 @@ static void op_cpu_wake(uint32_t cpu)
 	int idle = atomic_load(&v->idle);
 	if (idle) {
 		atomic_fetch_add_explicit(&v->wakes_idle, 1, memory_order_relaxed);
-		if (idle == 1)   /* P-PERF24 R2: a spinning one (2) sees the token itself */
+		if (idle == 1)   /* a spinning one (2) sees the token itself */
 			futex_wake_all(&v->wake_seq);
 	}
 }
 
-/* P-PVL H2 (hostops.h). A signal (IRQ kick) only restarts the futex wait: the soft mask is off, the line stays pending. */
+/* lock_park (hostops.h). A signal (IRQ kick) only restarts the futex wait: the soft mask is off, the line stays pending. */
 static uint32_t op_lock_park(uint32_t cpu, uint64_t deadline)
 {
 	if (cpu >= g_ncpus)
@@ -873,7 +873,7 @@ static void op_set_preempt_trampoline(void (*fn)(void))
 
 /* ---------------- init ---------------- */
 
-/* B0: CPUs this process may use: |affinity| capped by ceil(cgroup v2 cpu.max); XNU_UM_ALLOW_CPUS=N overrides */
+/* CPUs this process may use: |affinity| capped by ceil(cgroup v2 cpu.max); XNU_UM_ALLOW_CPUS=N overrides */
 static uint32_t host_allow_cpus(void)
 {
 	const char *e = getenv("XNU_UM_ALLOW_CPUS");
@@ -911,7 +911,7 @@ static void slot_wait_done(int c, uint64_t t0)
 	}
 }
 
-/* Lowest free slot the class may take. A thread holds at most one (nested entries reuse theirs: DESIGN-B 4.2 rule 1).
+/* Lowest free slot the class may take. A thread holds at most one (nested entries reuse theirs).
    No lost wakeup: a waiter reads gen[c] before it scans and sleeps only while gen[c] is unchanged; every release
    of a slot class c may take bumps gen[c] after freeing it and then wakes one class-c sleeper. */
 /* One wake at a time (XNU_UM_SLOT_WAKE1=1, default off). A waiter that was woken counts as waiting until it runs, and on
@@ -1040,7 +1040,7 @@ static uint32_t op_slot_claim(uint32_t flags)
 	}
 }
 
-/* native step 1: see hostops_b.h slot_keep / slot_reclaim */
+/* see hostops_b.h slot_keep / slot_reclaim */
 static void op_slot_keep(uint32_t slot)
 {
 	if (slot < g_ncpus || slot >= g_nslots || slot >= 64 || t_cpu != slot || t_kept != UINT32_MAX)
@@ -1094,7 +1094,7 @@ static void op_slot_release(uint32_t slot)
 		slot_wake(0);
 }
 
-/* B1 entry test (DESIGN-B 4.2, coordinator 25 Dec): XNU_UM_SLOT_STRESS=T host threads, each XNU_UM_SLOT_STRESS_N
+/* Slot stress test: XNU_UM_SLOT_STRESS=T host threads, each XNU_UM_SLOT_STRESS_N
    times: claim (every 4th UM_SLOT_LOCKED), enter XNU with UM_SLOT_KIND_STRESS, every 2nd time yield while still
    holding the slot (a holder preempted in the kernel), release. Needs a kernel with um_slot_stress=1. */
 static void *slot_stress_thread(void *a)
@@ -1151,7 +1151,7 @@ static void op_host_yield(void)
 	(void)sched_yield();
 }
 
-/* B1 kernel halves (shape B, DESIGN-B 6.4) */
+/* kernel halves (shape B) */
 static _Atomic uint64_t g_kb_threads, g_kb_parks, g_kb_wakes, g_kb_timeouts, g_kb_exits;
 
 /* half memory (memory gate): regions 0 pthread stack, 1 own sigaltstack, 2 interposer's sigaltstack, 3 host stack */
@@ -1355,7 +1355,7 @@ static void op_kb_futex_wake(volatile uint32_t *word, uint32_t n)
 	(void)syscall(SYS_futex, (uint32_t *)(uintptr_t)word, op, (int)(n > INT32_MAX ? INT32_MAX : n), NULL, NULL, 0);
 }
 
-/* B2 user halves (DESIGN-B 12.3): the backend's no-spin uthread_run (skas: um_skas_uthread_run_nospin) */
+/* user halves: the backend's no-spin uthread_run (skas: um_skas_uthread_run_nospin) */
 static _Atomic(int64_t (*)(um_uthread_t, struct um_uregs *, struct um_uevent *)) g_urun_b;
 static _Atomic uint64_t g_urun_b_calls;
 void um_slots_set_urun_b(int64_t (*fn)(um_uthread_t, struct um_uregs *, struct um_uevent *)) { atomic_store(&g_urun_b, fn); }
@@ -1391,7 +1391,7 @@ static void op_set_slot_entry(void (*fn)(uint32_t, uint32_t))
 	atomic_store(&g_slot_entry, (void (*)(uint32_t, uint32_t))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn));
 }
 
-static struct um_slot_ops_b1 g_slot_ops = {   /* P-SB0 struct um_slot_ops, then the B1 fields (hostops_b.h) */
+static struct um_slot_ops_b1 g_slot_ops = {   /* struct um_slot_ops, then the shape B fields (hostops_b.h) */
 	.size = sizeof(struct um_slot_ops_b1),
 	.slot_claim = op_slot_claim,
 	.slot_release = op_slot_release,
@@ -1457,7 +1457,7 @@ void um_slots_stats(void)
 	       g_allow, (unsigned long long)atomic_load(&g_slot_claims), (unsigned long long)atomic_load(&g_slot_calls),
 	       (unsigned long long)atomic_load(&g_slot_none),
 	       (unsigned long long)(atomic_load(&g_slot_waits[0]) + atomic_load(&g_slot_waits[1])));
-	um_log("shape B: keep (native step 1): keeps %llu reclaims %llu steals %llu",
+	um_log("shape B: kept slots: keeps %llu reclaims %llu steals %llu",
 	       (unsigned long long)atomic_load(&g_slot_keeps), (unsigned long long)atomic_load(&g_slot_reclaims),
 	       (unsigned long long)atomic_load(&g_slot_steals));
 	for (int c = 0; c < 2; c++) {
@@ -1573,7 +1573,7 @@ int um_cpus_init(uint32_t ncpus, uint64_t stack)
 			fprintf(stderr, "xnu-um: XNU_UM_CPU_HALTPOLL_NS=%s ignored (0..1000000 ns)\n", hp);
 		else if (n) {
 			g_hp_max = n;
-			fprintf(stderr, "xnu-um: P-PERF24 R2 halt-polling in cpu_idle, adaptive window up to %llu ns\n", n);
+			fprintf(stderr, "xnu-um: halt-polling in cpu_idle, adaptive window up to %llu ns\n", n);
 		}
 	}
 	pid_refresh();
@@ -1591,7 +1591,7 @@ int um_cpus_init(uint32_t ncpus, uint64_t stack)
 	struct sigaction sa;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_sigaction = irq_signal;
-	/* SA_RESTART: host syscalls in backends are restarted. No SA_NODEFER (P-IRQ1): queued kicks must not nest on
+	/* SA_RESTART: host syscalls in backends are restarted. No SA_NODEFER: queued kicks must not nest on
 	   the altstack; a kick during the (short) handler stays pending and comes right after its sigreturn, and
 	   pending is re-checked by the trampoline anyway. */
 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
@@ -1618,12 +1618,12 @@ void um_cpu_fill_ops(struct um_hostops *ops)
 	ops->cpu_kick = op_cpu_kick;
 	ops->cpu_idle = op_cpu_idle;
 #ifdef UM_HOSTOPS_CPU_WAKE
-	ops->cpu_wake = op_cpu_wake;   /* P-PVL H1 */
+	ops->cpu_wake = op_cpu_wake;   /* see op_cpu_wake */
 #else
 	(void)op_cpu_wake;
 #endif
 #ifdef UM_HOSTOPS_LOCK_PARK
-	ops->lock_park = op_lock_park;   /* P-PVL H2 */
+	ops->lock_park = op_lock_park;   /* see op_lock_park */
 #else
 	(void)op_lock_park;
 #endif
@@ -1637,7 +1637,7 @@ void um_cpu_fill_ops(struct um_hostops *ops)
 	ops->set_preempt_trampoline = op_set_preempt_trampoline;
 }
 
-/* dump (SIGUSR2): the IRQ delivery state of every vCPU, and its thread's signal masks from /proc (P-IRQ1 hang triage) */
+/* dump (SIGUSR2): the IRQ delivery state of every vCPU, and its thread's signal masks from /proc (hang triage) */
 void um_cpu_irq_dump(void)
 {
 	char b[512];
@@ -1695,7 +1695,7 @@ void um_cpu_stats(void)
 	for (uint32_t i = 0; i < g_ncpus; i++)
 		if (atomic_load(&g_vcpu[i].started))
 			um_log("vCPU %u: %llu irq batches, %llu deferred kicks, %llu preemptions, %llu kfaults; "
-			       "kick signals %llu sent, %llu coalesced; P-PVL: %llu signals taken, %llu with the soft mask on; "
+			       "kick signals %llu sent, %llu coalesced; %llu signals taken, %llu with the soft mask on; "
 			       "cpu_wake %llu (%llu in cpu_idle)", i,
 			       (unsigned long long)g_vcpu[i].irqs, (unsigned long long)g_vcpu[i].deferred,
 			       (unsigned long long)g_vcpu[i].preempts, (unsigned long long)g_vcpu[i].kfaults,
@@ -1716,12 +1716,12 @@ void um_cpu_stats(void)
 	}
 	for (uint32_t i = 0; g_hp_max && i < g_ncpus; i++)
 		if (atomic_load(&g_vcpu[i].started))
-			um_log("vCPU %u: P-PERF24 R2 halt-poll: %llu idles, %llu woken while spinning, %llu ms spun, window %llu ns "
+			um_log("vCPU %u: halt-poll: %llu idles, %llu woken while spinning, %llu ms spun, window %llu ns "
 			       "(%llu grows, %llu shrinks)", i, (unsigned long long)g_vcpu[i].hp_idles,
 			       (unsigned long long)g_vcpu[i].hp_hits, (unsigned long long)(g_vcpu[i].hp_spin_ns / 1000000),
 			       (unsigned long long)g_vcpu[i].hp_ns, (unsigned long long)g_vcpu[i].hp_grow,
 			       (unsigned long long)g_vcpu[i].hp_shrink);
-	um_log("P-IDLE1: %llu timer_arm calls, %llu timer-thread wakes for an earlier time",
+	um_log("timers: %llu timer_arm calls, %llu timer-thread wakes for an earlier time",
 	       (unsigned long long)atomic_load(&g_tarms), (unsigned long long)atomic_load(&g_tpokes));
 	um_kmem_lazy_log();
 	um_gpu_window_log();

@@ -21,10 +21,10 @@
 #include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
-#include <linux/fs.h>              /* P-G7: PAGEMAP_SCAN */
+#include <linux/fs.h>              /* PAGEMAP_SCAN */
 #include <linux/futex.h>
 #include <linux/seccomp.h>
-#include <linux/userfaultfd.h>     /* P-G7 */
+#include <linux/userfaultfd.h>     /* write tracking of the display's VRAM */
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -88,7 +88,7 @@ extern const char um_skas_stub_start[], um_skas_stub_end[], um_skas_stub_entry[]
 #define STUB_VA(sym) ((uint64_t)STUB_BASE + (uint64_t)((sym) - um_skas_stub_start))
 
 /* ------------------------------------------------------------------ engine state */
-/* P-PERF17: as_batch callers of one task contend for as->lock while it is held across the mailbox trip. Then the
+/* as_batch callers of one task contend for as->lock while it is held across the mailbox trip. Then the
    mm thread spins for the next batch and the caller for the completion (mb_post, mb_collect), for CSPIN_HOT
    batches after each contended lock; uncontended tasks never spin. */
 #define CSPIN_NS_DEFAULT 20000u
@@ -101,17 +101,17 @@ static struct {
 	uint64_t phys_base, phys_size, page_size;
 	uint32_t fault_mode, mm_mode, spin_ns;
 	uint32_t run_mode;              /* UM_SKAS_RUN_* in effect */
-	int defer;                      /* P-PERF3: as ops of a stopped single-thread task go with its resume */
-	int defer_mt;                   /* P-AS1 (XNU_UM_AS_DEFER=1|check): also queue while no uthread of a multi-thread
+	int defer;                      /* as ops of a stopped single-thread task go with its resume */
+	int defer_mt;                   /* (XNU_UM_AS_DEFER=1|check): also queue while no uthread of a multi-thread
 	                                   task is in user mode (run_n == 0); the next resume of any of them drains */
 	int defer_check;                /* XNU_UM_AS_DEFER=check: assert at every user-mode entry that nothing is queued */
 	uint32_t stub_spin_iters;       /* ring mode: stub handler spin (pause loop iterations) before FUTEX_WAIT */
 	uint32_t nap_ns;                /* ring mode: tell the stub to sleep at once when XNU is expected to take longer */
-	uint32_t tspin_ns, tspin_iters; /* P-PERF24 R1 ring mode: stub spin-through budget (XNU_UM_SKAS_ASPIN_NS, 0 = off) */
+	uint32_t tspin_ns, tspin_iters; /* ring mode: stub spin-through budget (XNU_UM_SKAS_ASPIN_NS, 0 = off) */
 	uint32_t wspin_ns;              /* ring mode: extra vCPU spin after waking a sleeping stub thread */
 	uint32_t slice_ns;              /* custom EEVDF slice of the spawner (so of every stub thread); 0 = default */
 	int slice_rc;                   /* its sched_setattr result (0 or -errno), 1 = not tried */
-	int aspin;                      /* ring mode: skip the vCPU spin for uthreads whose user runs outlast it (P-PERF18) */
+	int aspin;                      /* ring mode: skip the vCPU spin for uthreads whose user runs outlast it */
 	int coloc;                      /* ring mode: run each stub thread on the CPU of the vCPU thread that runs it */
 	int nm;                         /* ring mode N:M: uthreads borrow a stub thread of their task for each run */
 	uint32_t nm_steal_ns;           /* N:M: take over another uthread's slot only after it was idle this long */
@@ -161,7 +161,7 @@ static void futex_wake_all(_Atomic uint32_t *w)
 }
 
 /* bytes of an snprintf'd stats line to write: snprintf returns the untruncated length, so a line longer than its
-   buffer wrote stack bytes after the NUL (machine saw them after "check: N" in a P-AS1b stats line) */
+   buffer would write stack bytes after the NUL */
 static size_t line_len(int n, size_t cap)
 {
 	return n <= 0 ? 0 : (size_t)n < cap ? (size_t)n : cap - 1;
@@ -196,7 +196,7 @@ static const char *const pf_name[PF_N] = { "handoff in", "apply regs+FP", "guest
 	"kern after EXCEPT", "kern after INTR", "kern after DEAD", "kern after k6", "kern after k7" };
 static int prof_on;
 static _Atomic uint64_t rg_resumes, rg_swake, rg_hsleep, rg_naps;  /* ring mode, profile mode only */
-static _Atomic uint64_t rg_tspin, rg_tnap, rg_tnew;   /* P-PERF24 R1: events spun through / napped / first of a class */
+static _Atomic uint64_t rg_tspin, rg_tnap, rg_tnew;   /* events spun through / napped / first of a class */
 static _Atomic uint64_t rg_spins, rg_spin_ns, rg_spin_miss, rg_spin_skip;   /* vCPU spins in ring_wait_ev */
 static _Atomic uint64_t pf_n[PF_N], pf_ns[PF_N];
 static inline void pf_add(int i, uint64_t ns)
@@ -277,7 +277,7 @@ int um_skas_check_op(const struct um_as_op *op, uint64_t phys_base, uint64_t phy
 #define SD_IP_HI   (offsetof(struct seccomp_data, instruction_pointer) + 4)
 #define SD_ARG0_LO offsetof(struct seccomp_data, args[0])
 #define SD_ARG0_HI (offsetof(struct seccomp_data, args[0]) + 4)
-/* P-G7: the one userfaultfd(2) the mm filter allows (see build_mm_filter, tk_open_locked) */
+/* the one userfaultfd(2) the mm filter allows (see build_mm_filter, tk_open_locked) */
 #define UFFD_STUB_FLAGS (O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY)
 
 /* mm thread (and, inherited, every Darwin thread): only a few syscalls, only from the stub code. */
@@ -285,8 +285,8 @@ static int build_mm_filter(struct sock_filter *f)
 {
 	static const uint32_t allowed[] = { SYS_write, SYS_mmap, SYS_mprotect, SYS_munmap, SYS_clone,
 		SYS_exit, SYS_exit_group, SYS_futex, SYS_seccomp, SYS_restart_syscall,
-		SYS_openat, SYS_close /* P-S4: DAX file fds */,
-		SYS_rt_sigreturn, SYS_sigaltstack /* P-S7 ring threads (further limited by the Darwin filter) */ };
+		SYS_openat, SYS_close /* DAX file fds */,
+		SYS_rt_sigreturn, SYS_sigaltstack /* ring threads (further limited by the Darwin filter) */ };
 	const uint64_t lo = STUB_BASE + STUB_CODE_OFF, hi = STUB_BASE + STUB_CODE_SIZE;
 	/* the mailbox syscall (UM_SKAS_MM_MAILBOX) and the injection gadget (UM_SKAS_MM_PTRACE) */
 	const uint64_t uffd_ip = STUB_VA(um_skas_stub_mm_syscall) + 2, uffd_ip2 = STUB_VA(um_skas_stub_inj) + 2;
@@ -303,7 +303,7 @@ static int build_mm_filter(struct sock_filter *f)
 	f[n++] = RET(SECCOMP_RET_TRAP);
 	f[n++] = JGE((uint32_t)hi, 0, 1);
 	f[n++] = RET(SECCOMP_RET_TRAP);
-	/* P-G7: userfaultfd only from the two mm-op syscall instructions (an op the host asked for) and only with exactly
+	/* userfaultfd only from the two mm-op syscall instructions (an op the host asked for) and only with exactly
 	   UFFD_STUB_FLAGS, so always UFFD_USER_MODE_ONLY: no kernel-mode fault handling. Anything else fails with EPERM
 	   (the host turns tracking off). Darwin threads never get here: their own filter traps it first. */
 	f[n++] = LD_ABS(SD_NR);
@@ -357,7 +357,7 @@ static int build_dw_filter(struct sock_filter *f)
 	return n;
 }
 
-/* Ring threads (P-S7): this filter is the syscall interception itself. Everything traps (SIGSYS -> the ring
+/* Ring threads: this filter is the syscall interception itself. Everything traps (SIGSYS -> the ring
    handler -> the host) except, from the exact instructions of the handler only:
      - futex(FUTEX_WAKE) and futex(FUTEX_WAIT) [+ restart_syscall], on an address inside this task's own ring
        area (its own mailbox memfd: the only waiters there are its own threads and the vCPUs serving it);
@@ -413,7 +413,7 @@ static int build_dwr_filter(struct sock_filter *f)
 	f[a.n++] = LD_ABS(SD_IP_LO);
 	ba_j(&a, JEQK, (uint32_t)(STUB_VA(um_skas_stub_ring_wake_syscall) + 2), RL_WAKE, -1);
 	ba_j(&a, JEQK, (uint32_t)(STUB_VA(um_skas_stub_ring_wait_syscall) + 2), RL_WAIT, -1);
-	ba_j(&a, JEQK, (uint32_t)(STUB_VA(um_skas_stub_ring_mwait_syscall) + 2), RL_WAIT, -1);  /* P-PERF3 */
+	ba_j(&a, JEQK, (uint32_t)(STUB_VA(um_skas_stub_ring_mwait_syscall) + 2), RL_WAIT, -1);  /* the wait for the mm thread */
 	ba_j(&a, JEQK, (uint32_t)(STUB_VA(um_skas_stub_ring_sigret_syscall) + 2), RL_SIGRET, RL_TRAP);
 	a.lab[RL_WAKE] = a.n;                              /* futex(uaddr, FUTEX_WAKE, ...) */
 	f[a.n++] = LD_ABS(SD_NR);
@@ -482,7 +482,7 @@ static int build_code_memfd(void)
 /* ------------------------------------------------------------------ stub process creation */
 struct kernel_sigaction_x { void *handler; unsigned long flags; void *restorer; uint64_t mask; };
 
-/* Ring mode (P-S7): one handler (um_skas_stub_sig) on the thread's sigaltstack for every event signal. While
+/* Ring mode: one handler (um_skas_stub_sig) on the thread's sigaltstack for every event signal. While
    it waits for the host, the other event signals are blocked; SIGSEGV keeps SA_NODEFER and is never in a mask,
    because the ptrace-mode precise-fault path (tracer-injected SIGSEGV that never returns) must not leave
    signals blocked. Raw syscalls only (runs in the stub child). */
@@ -505,7 +505,7 @@ static long ring_sigactions(void)
 	return 0;
 }
 
-/* P-G8 GPU window: [pa, pa + size) backed by the GPU memfd (host fd `fd`, STUB_FD_GPU in every stub) at offset
+/* GPU window: [pa, pa + size) backed by the GPU memfd (host fd `fd`, STUB_FD_GPU in every stub) at offset
    pa - GW.pa. Set by um_skas_set_gpu() before um_skas_install (the zygote inherits the fd at its start). */
 static struct {
 	uint64_t pa, size;
@@ -513,7 +513,7 @@ static struct {
 	_Atomic uint64_t maps;
 } GW = { 0, 0, -1, 0 };
 
-/* P-G1 native window: [pa, pa + size) backed by the native memfd (STUB_FD_NAT in every stub) at pa - NW.pa; any
+/* native window: [pa, pa + size) backed by the native memfd (STUB_FD_NAT in every stub) at pa - NW.pa; any
    prot. Set by um_skas_set_native() before um_skas_install, like the GPU window. */
 static struct {
 	uint64_t pa, size;
@@ -589,7 +589,7 @@ static void __attribute__((noreturn)) stub_child(int physmem_fd, int done_wr, in
 	uint64_t mask0 = G.run_mode == UM_SKAS_RUN_RING ? 1ull << (KICK_SIG - 1) : 0;
 	syscall(SYS_rt_sigprocmask, SIG_SETMASK, &mask0, NULL, 8);
 	/* 1, not 0: with a piped core_pattern (systemd-coredump) the kernel ignores RLIMIT_CORE 0 and starts the dump
-	   (reading, and so allocating, the stub's sparse memfd mappings: P-ML2); 1 is the "no piped dump" value */
+	   (reading, and so allocating, the stub's sparse memfd mappings); 1 is the "no piped dump" value */
 	struct rlimit rl = { 1, 1 };
 	syscall(SYS_setrlimit, RLIMIT_CORE, &rl);
 	CX(syscall(SYS_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
@@ -856,8 +856,8 @@ static long spawn_stub(int mb_fd, int done_wr, int *pidfd)
    and is logged. Slots are reused in FIFO order once HT_QUAR freed slots wait (the generation already makes a
    reused slot's old handles stale; the quarantine only keeps a just-freed slot idle for HT_QUAR more frees), else
    a fresh one is taken. So the touched part of the tables (16 B per slot each, and pt_main's v[]) follows the live
-   count + HT_QUAR, not every handle ever made (was: all 65536 fresh slots first, ~2.5 MiB grown 16-24 B per
-   address space / uthread over the first 65536). Lookup is lock-free.
+   count + HT_QUAR, not every handle ever made (up to 65536 slots, ~2.5 MiB, 16-24 B per
+   address space / uthread). Lookup is lock-free.
    Aliasing: a stale handle matches again only when its slot's 32-bit generation (which skips 0) has wrapped,
    i.e. after 2^32 - 1 reuses of that one slot while the caller still holds the handle. Each reuse needs at
    least HT_QUAR - 1 = 4095 later frees (FIFO), so at least ~1.8e13 frees in all: ~204 days at 1e6 frees/s,
@@ -868,7 +868,7 @@ static long spawn_stub(int mb_fd, int done_wr, int *pidfd)
 #define HT_QUAR 4096u
 /* The free FIFO is a list threaded through the slots (nxt[i] = the slot freed after i), not a ring over HT_N
    entries: a ring's write position walks all HT_N entries (256 KiB per table) whatever the live count, which
-   touched 4 B of new memory per free until it wrapped (sb1d: +6.4 KB per round in .bss). nxt[] is only touched
+   touched 4 B of new memory per free until it wrapped (.bss would grow with every round). nxt[] is only touched
    for slots that were ever taken, like slot[] and gen[]. */
 struct htab {
 	pthread_mutex_t lk;
@@ -886,7 +886,7 @@ static _Atomic uint32_t al_pt_vcap;           /* pt_main's v[] capacity (entries
 static _Atomic uint64_t al_sh_ents;           /* shadow-run capacity summed over live address spaces */
 static _Atomic uint64_t al_sh_used;           /* shadow runs in use (sh_n) summed over live address spaces */
 /* hostfs counters for the census; weak so libumskas links without hostfs (tests). hostfs_mem_stats is proposed to
-   the hostfs owner: handle-table capacity, fold (case-insensitive name) tables in use and their heap bytes. */
+   handle-table capacity, fold (case-insensitive name) tables in use and their heap bytes. */
 extern uint64_t hostfs_open_handles(void) __attribute__((weak));
 extern void hostfs_mem_stats(uint64_t *tab_cap, uint64_t *fold_tables, uint64_t *fold_bytes) __attribute__((weak));
 extern void hostfs_fold_stats(uint64_t *tables, uint64_t *bytes, uint64_t *max_bytes, uint64_t *evictions)
@@ -992,19 +992,19 @@ struct skas_as {
 	int64_t *mres;
 	int mrc, mquit;
 	struct user_regs_struct mgp;
-	/* P-S7 ring mode (under lock): slots with a stub thread, those of them parked without a uthread (reused by
+	/* ring mode (under lock): slots with a stub thread, those of them parked without a uthread (reused by
 	   the next uthread_create), the thread ids; liveness pidfd */
 	uint64_t ring_used[2], ring_idle[2];
 	int32_t ring_tid[RING_NSLOTS];
 	/* per slot: the frame offsets of its last event (ring_frame), and G.coloc's affinity (CPU + 1, 0 = none) */
 	uint32_t ring_uc[RING_NSLOTS], ring_fpo[RING_NSLOTS];
 	int32_t ring_pin1[RING_NSLOTS];
-	/* B5 stage 3 (rw_lk): patched library pages mapped now, trampolines mapped, original pages for good */
+	/* under rw_lk: patched library pages mapped now, trampolines mapped, original pages for good */
 	pthread_mutex_t rw_lk;
 	uint32_t rw_map;
 	uint8_t rw_tr, rw_off;
 	struct { uint64_t pa; uint8_t prot; } rw_pg[16];
-	uint8_t ring_rwk[RING_NSLOTS];   /* B5: how the slot's thread is parked (rw_kind) */
+	uint8_t ring_rwk[RING_NSLOTS];   /* how the slot's thread is parked (rw_kind) */
 	/* NAP hint per slot: when its stub thread last handed an event to XNU (mono ns, 0 = none) and that event's class
 	   in kt_ewma[]. Per slot, not per uthread: the stub spins for the next resume of its slot, which in N:M mode can
 	   be another uthread's. */
@@ -1017,10 +1017,10 @@ struct skas_as {
 	uint64_t ring_idle_t[RING_NSLOTS];  /* N:M: end of the slot's last run (mono ns); written by its lessee */
 	_Atomic int gone;            /* dead, and its exit has been seen (as_wait_gone) */
 	int wpidfd;                  /* = pidfd, or an own pidfd_open() of a fork-spawned stub; -1 = none */
-	/* P-S4 DAX: stub fds of host files, by extent id (under lock) */
+	/* DAX: stub fds of host files, by extent id (under lock) */
 	/* gen: the as_batch (dx_gen) that last encoded an op naming this fd. A batch's ops are sent only after all of
 	   them are encoded, so an eviction must not close an fd the current batch named: the open would get the same
-	   fd number, and the earlier op would map the new file (P-DX1) */
+	   fd number, and the earlier op would map the new file */
 	struct { uint64_t id; int fd; uint32_t gen; } dx[SKAS_DAX_FDS];
 	uint32_t dx_n, dx_hand, dx_gen;
 	uint32_t dx_opens;           /* stub file opens of this task (statistics) */
@@ -1028,26 +1028,26 @@ struct skas_as {
 	struct sh_run *sh;
 	uint32_t sh_n, sh_cap;
 	uint32_t ck_reports;
-	/* P-PERF3 (ring + mailbox mode, under lock). While the task's only uthread (sole) is stopped, nothing runs in
+	/* (ring + mailbox mode, under lock). While the task's only uthread (sole) is stopped, nothing runs in
 	   the stub that could see a mapping, so as_batch only encodes its ops into dq. The next resume of a uthread of
 	   the task sends dq with MB_CHAIN = its slot: the stub's mm thread applies the ops and then resumes the ring
 	   thread itself, so the host waits once per fault (for the next event) instead of twice. Any other mailbox use
 	   sends dq first. chain = ops of such a batch whose completion byte is not read yet (0 = none in flight). */
 	struct skas_ut *sole;            /* the task's only uthread (a ring one), else NULL */
 	_Atomic int *sole_running;       /* &sole->running */
-	_Atomic uint32_t nut;            /* live uthreads (changed under lock; P-AS1 reads it without) */
+	_Atomic uint32_t nut;            /* live uthreads (changed under lock; reads it without) */
 	_Atomic uint32_t dq_n;
 #ifdef UM_SKAS_TEST_HOOKS
 	uint32_t th_seq;                 /* TEST ONLY: sequence of the queue content */
 #endif
-	_Atomic uint32_t chain;          /* P-AS1: read without the lock by a resume that must wait for it */
-	_Atomic uint32_t dq_hard, chain_hard; /* P-AS1b: non-additive ops among dq / the batch in flight */
-	_Atomic uint64_t add_lo, add_hi; /* P-AS1b: VA span of additive ops not yet known applied (add_hi 0 = none) */
-	_Atomic uint32_t batch_in;       /* P-AS2: as_batch2 calls inside the host (entry barrier) */
-	_Atomic uint32_t batch_wq;       /* P-AS2: futex word, bumped when batch_in drops to 0 with waiters */
+	_Atomic uint32_t chain;          /* read without the lock by a resume that must wait for it */
+	_Atomic uint32_t dq_hard, chain_hard; /* non-additive ops among dq / the batch in flight */
+	_Atomic uint64_t add_lo, add_hi; /* VA span of additive ops not yet known applied (add_hi 0 = none) */
+	_Atomic uint32_t batch_in;       /* as_batch2 calls inside the host (entry barrier) */
+	_Atomic uint32_t batch_wq;       /* futex word, bumped when batch_in drops to 0 with waiters */
 	_Atomic uint32_t batch_waiters;
 	uint64_t dq[MB_MAXOPS][7];
-	/* P-PT1 page-table trim (XNU_UM_SKAS_PTTRIM, see pt_trim_locked). The shadow (sh) is kept then too. */
+	/* page-table trim (XNU_UM_SKAS_PTTRIM, see pt_trim_locked). The shadow (sh) is kept then too. */
 	_Atomic int run_n;               /* uthreads of the task in user mode right now (run_enter / run_leave) */
 	_Atomic int trimming;            /* a trim holds as->lock: a resume waits for it (run_enter) */
 	_Atomic int ran;                 /* a uthread ran since the trim thread last looked */
@@ -1055,7 +1055,7 @@ struct skas_as {
 	uint32_t trim_gen;               /* map_gen at the last trim */
 	uint32_t idle_passes, dirty;     /* trim thread only */
 	int sh_bad;                      /* the shadow missed an op (out of memory): never trim this task */
-	/* P-G7 write tracking of the TK window (see tk_note_locked): this task's mappings of it (under lock), the host's
+	/* write tracking of the TK window (see tk_note_locked): this task's mappings of it (under lock), the host's
 	   copy of its userfaultfd and its pagemap fd (tracker only, under TK.lk) */
 	struct tk_run *tk;
 	uint32_t tk_n;
@@ -1063,7 +1063,7 @@ struct skas_as {
 	int tk_uffd, tk_pm;
 	int tk_bad;                      /* no userfaultfd for this task (its stub failed or forged the op): not exact */
 	struct skas_as *tk_next;
-	/* P-PT2 eviction (XNU_UM_SKAS_PTEVICT): the stub has none of the task's trimmable runs mapped, only the shadow
+	/* eviction (XNU_UM_SKAS_PTEVICT): the stub has none of the task's trimmable runs mapped, only the shadow
 	   knows them; set and cleared under lock, read without it by run_enter */
 	_Atomic int evicted;
 	uint32_t ev_kept;                /* runs the eviction left mapped (GPU, DAX without a stub fd): under lock */
@@ -1189,7 +1189,7 @@ static uint32_t mb_post(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n
 
 #define MB_SEQ_LOG_MAX   1000   /* log lines for ignored bytes (each one is logged up to this many) */
 static _Atomic uint64_t mb_seq_skips, mb_seq_fails, mb_seq_slow, mb_extra_bytes;
-static _Atomic uint64_t mb_fbyte_only;   /* P-BF1: batches failed by the completion byte alone (results showed none) */
+static _Atomic uint64_t mb_fbyte_only;   /* batches failed by the completion byte alone (results showed none) */
 #ifdef UM_SKAS_TEST_HOOKS
 static _Atomic int th_forge_res;         /* TEST ONLY: pid of a stub whose next collect zeroes the result words first */
 static _Atomic int th_forge_arm;         /* TEST ONLY: pid whose next failed chain (th_fail_chain) sets th_forge_res */
@@ -1276,7 +1276,7 @@ static int mb_collect(struct skas_as *as, uint32_t n, int64_t *res)
 	   leftover byte is taken as this batch's (correctly: the batch is complete) and this batch's own byte is the
 	   next leftover, so they can pile up. Each stub's extra bytes are counted exactly at its teardown. */
 	uint32_t skips = 0, eintr = 0, waited_s = 0;
-	/* P-BF1: the mm thread writes byte 2 instead of 1 when an op of the batch failed. Unlike MR_RES, the byte cannot
+	/* the mm thread writes byte 2 instead of 1 when an op of the batch failed. Unlike MR_RES, the byte cannot
 	   be forged (only the mm thread writes the pipe), so a 2 fails the batch even when the results show no error.
 	   A leftover byte can shift the bytes by one batch: a 2 seen during this wait, matched or skipped, counts (at
 	   worst a failure is reported one batch late, still before that later batch is trusted) */
@@ -1363,7 +1363,7 @@ static int mb_collect(struct skas_as *as, uint32_t n, int64_t *res)
 		return rc;
 	if (nexec != n)
 		return -EIO;
-	if (fbyte) {                         /* P-BF1: an op failed, though the (task-writable) results say none did */
+	if (fbyte) {                         /* an op failed, though the (task-writable) results say none did */
 		atomic_fetch_add(&mb_fbyte_only, 1);
 		return -EBADMSG;
 	}
@@ -1435,8 +1435,8 @@ static int mm_call_mailbox(struct skas_as *as, const uint64_t (*ops)[7], uint32_
 
 static _Atomic uint64_t G_stub_op_kills;  /* tasks killed because their stub reported an op error */
 static _Atomic uint64_t dq_ops, dq_chains, dq_flushes;
-static _Atomic uint64_t dq_mt_ops, dq_waits, dq_ck_entries, dq_ck_bad;   /* P-AS1 */
-static _Atomic uint64_t dq_add_busy, dq_refaults, dq_rerefaults;                       /* P-AS1b */
+static _Atomic uint64_t dq_mt_ops, dq_waits, dq_ck_entries, dq_ck_bad;   /* deferred queue counters */
+static _Atomic uint64_t dq_add_busy, dq_refaults, dq_rerefaults;                       /* the same for additive batches */
 
 /* a stub-side error of an as op batch (as->lock held). The result page is writable by the task's Darwin threads,
    so the error can be forged, and the kernel treats an as_batch error as its own bug (panic): it never reaches
@@ -1461,12 +1461,12 @@ static void stub_op_error(struct skas_as *as, uint32_t n, int r, const char *how
 }
 
 /* as->lock held: read the completion of a chained batch still in flight (the mailbox is free afterwards).
-   INVARIANT (P-BF1): no thread of the task reaches user code before the host has read the result of a batch queued
+   INVARIANT: no thread of the task reaches user code before the host has read the result of a batch queued
    for it. as_batch returns 0 when it queues, so XNU may reuse a frame before the stub has run the op; that is safe
    only because of this invariant (a failed op kills the task here, and as_wait_gone waits until no stub thread can
    run, before any thread or op goes on). Who keeps it: the resumed thread's ring handler (waits for RS_MMD, and posts
    an interrupt event instead of returning when MR_FSEQ names its batch), every other resume and every later batch
-   (they collect the chain here first), and the queue rule (non-additive ops only while run_n == 0, P-AS1). */
+   (they collect the chain here first), and the queue rule (non-additive ops only while run_n == 0). */
 static void chain_collect_locked(struct skas_as *as)
 {
 	if (!as->chain)
@@ -1578,10 +1578,10 @@ static void dq_flush_locked(struct skas_as *as)
 	} else {
 		as_wait_gone(as, 1);               /* dropped */
 	}
-	/* P-DQ1 (26 Dec): the queue reads empty only now, once its ops are applied or no thread of the stub can run any
+	/* the queue reads empty only now, once its ops are applied or no thread of the stub can run any
 	   more (stub_op_error returns after as_wait_gone). A resume on another vCPU reads dq_n without as->lock
 	   (ring_run1, run_enter, the traced run); while it is nonzero, that resume waits for the lock, i.e. for this
-	   apply. Before, dq_n was cleared first, and such a resume could run user code on mappings XNU already counted
+	   apply. If dq_n were cleared first, such a resume could run user code on mappings XNU already counted
 	   as unmapped or write-protected, on pages it may already have reused. as->lock is held throughout, so no op
 	   can be queued meanwhile and then lost by these stores. */
 	atomic_store(&as->dq_hard, 0);
@@ -1683,7 +1683,7 @@ static void *mm_tracer_boot(void *arg)
 static int mm_call_locked(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int64_t *res)
 {
 	if (G.mm_mode != UM_SKAS_MM_PTRACE && (as->chain || atomic_load(&as->dq_n)))
-		dq_flush_locked(as);       /* P-PERF3: keep the stub's op order */
+		dq_flush_locked(as);       /* keep the stub's op order */
 	if (atomic_load(&as->dead)) {
 		as_wait_gone(as, 1);
 		return -ESRCH;
@@ -1933,7 +1933,7 @@ static void ring_wake_all(struct skas_as *as);
 struct skas_ut;
 static int64_t skas_uthread_destroy_ptr(struct skas_ut *t);
 static void ip_down_check(struct skas_as *as);
-static void batch_barrier_wait(struct skas_as *as);  /* P-AS2 */
+static void batch_barrier_wait(struct skas_as *as);  /* see as_batch2 */
 
 #ifdef UM_SKAS_TEST_HOOKS
 /* TEST ONLY (um_skas_test_dead_exit_hold): the next ring run whose wait ends without a stub event (as_destroy's
@@ -1972,7 +1972,7 @@ static int64_t skas_as_destroy(um_as_t h)
 		return -22;
 	}
 	if (atomic_load(&as->batch_in))
-		batch_barrier_wait(as);  /* P-AS2: no as_batch2 of this AS is still inside the host */
+		batch_barrier_wait(as);  /* no as_batch2 of this AS is still inside the host */
 	ht_del(&HA, h, as);  /* the handle is dead for the caller from here on */
 	atomic_fetch_add_explicit(&destroy_calls, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&al_as_gone, 1, memory_order_relaxed);
@@ -2254,22 +2254,22 @@ static void ck_exec(struct skas_as *as, uint64_t va, const char *why, pid_t tid)
 	pthread_mutex_unlock(&as->lock);
 }
 
-/* ------------------------------------------------------------------ P-S4 DAX */
+/* ------------------------------------------------------------------ DAX */
 static struct {
 	uint64_t pa, size;
 	um_skas_dax_lookup_t lookup;
 	_Atomic uint64_t maps, opens, evicts, errors;
-	/* P-DX1: evictions moved off a slot the current batch still names (each one the old code got wrong), early
+	/* evictions moved off a slot the current batch still names (each one would map the wrong file), early
 	   sends (the batch named every slot: its encoded ops went to the stub first), tasks whose table filled, the most
 	   file opens in one task */
 	_Atomic uint64_t dx1_skips, dx1_sends, full_stubs, max_opens;
-	/* P-DX3: map ops that ran over an extent's end into the next extent (split into one mmap per extent), and the
+	/* map ops that ran over an extent's end into the next extent (split into one mmap per extent), and the
 	   batches whose encoded ops filled the op buffer because of it (sent early) */
 	_Atomic uint64_t dx3_splits, dx3_sends, dx3_stale;
-	um_skas_dax_range_t range;      /* P-DX3: the runtime's range lookup (optional) */
+	um_skas_dax_range_t range;      /* the runtime's range lookup (optional) */
 } DX;
 
-/* as->lock held: a new batch for the P-DX1 guard (0 is never current: dx[] starts at gen 0) */
+/* as->lock held: a new batch for the guard (0 is never current: dx[] starts at gen 0) */
 static inline void dx_gen_next(struct skas_as *as)
 {
 	if (!++as->dx_gen)
@@ -2294,7 +2294,7 @@ static inline int dax_pa(uint64_t pa)
 	return (DX.size && pa - DX.pa < DX.size) || rwl_pa(pa);
 }
 
-/* the file behind a window pa: mem/dax.c, or the patched library pages (B5) */
+/* the file behind a window pa: mem/dax.c, or the patched library pages */
 static int dx_lookup(uint64_t pa, uint64_t len, int *fd, uint64_t *foff, uint64_t *id, uint64_t *left)
 {
 	if (!rwl_pa(pa))
@@ -2312,7 +2312,7 @@ void um_skas_test_dax_fail(uint32_t n) { atomic_store(&th_dax_fail, n); }
 #endif
 
 /* stub fd for host fd hfd of extent id (as->lock held); -errno on failure. The fd is marked as named by the current
-   batch (dx_gen). -EMFILE: the table is full and the current batch names every fd in it (P-DX1; the caller sends
+   batch (dx_gen). -EMFILE: the table is full and the current batch names every fd in it (the caller sends
    the ops it encoded so far, starts a new batch generation and asks again) */
 static int dax_stub_fd_locked(struct skas_as *as, uint64_t id, int hfd, int *fresh)
 {
@@ -2329,14 +2329,14 @@ static int dax_stub_fd_locked(struct skas_as *as, uint64_t id, int hfd, int *fre
 	if (as->dx_n == SKAS_DAX_FDS) {
 		slot = as->dx_hand % SKAS_DAX_FDS;
 		if (as->dx[slot].gen == as->dx_gen) {
-			/* P-DX1: an op of this batch, not sent yet, names that fd: take the next slot it does not name */
+			/* an op of this batch, not sent yet, names that fd: take the next slot it does not name */
 			uint32_t k = 0;
 			while (as->dx[slot].gen == as->dx_gen && ++k < SKAS_DAX_FDS)
 				slot = (slot + 1) % SKAS_DAX_FDS;
 			if (as->dx[slot].gen == as->dx_gen)
 				return -EMFILE;
 			if (!atomic_fetch_add(&DX.dx1_skips, 1))
-				fprintf(stderr, "skas: P-DX1: stub %d: a DAX fd eviction skipped an fd still named by an unsent op of the same "
+				fprintf(stderr, "skas: dax: stub %d: a DAX fd eviction skipped an fd still named by an unsent op of the same "
 					"batch (counted from now on; before this fix that op mapped the wrong file)\n", as->pid);
 		}
 		as->dx_hand = slot + 1;
@@ -2405,7 +2405,7 @@ static int dax_stub_fd_locked(struct skas_as *as, uint64_t id, int hfd, int *fre
 	return sfd;
 }
 
-/* ------------------------------------------------------------------ P-S9 slide window */
+/* ------------------------------------------------------------------ slide window */
 static struct {
 	uint64_t pa, size, off;
 	_Atomic uint64_t maps;
@@ -2501,7 +2501,7 @@ static int pci_encode(const struct um_as_op *op, uint64_t raw[7])
 	return 0;
 }
 
-/* ------------------------------------------------------------------ P-PT1 page-table trim (state; code below) */
+/* ------------------------------------------------------------------ page-table trim (state; code below) */
 void um_skas_set_native(uint64_t win_pa, uint64_t win_size, int memfd)
 {
 	if (G.inited) {
@@ -2540,7 +2540,7 @@ static inline int hosted_pa(uint64_t pa)
 	return pa >= UM_HOSTED_PA && !(pa & UM_FS_PA);
 }
 
-/* ------------------------------------------------------------------ shared unsigned files (prototype, shimstudy DESIGN 23) */
+/* ------------------------------------------------------------------ shared unsigned files (prototype) */
 static inline int fs_pa(uint64_t pa)
 {
 	return (pa & UM_FS_PA) != 0;
@@ -2594,14 +2594,14 @@ static struct {
 	int on;
 	uint64_t period_ns;
 	uint32_t idle_passes;           /* idle trim-thread passes before a task is trimmed */
-	uint32_t ev_passes;             /* P-PT2: idle passes before a task is evicted (0: eviction off) */
+	uint32_t ev_passes;             /* idle passes before a task is evicted (0: eviction off) */
 	pthread_t thr;
 	_Atomic uint64_t trims, busy, runs, skipped, bytes, ops, ns, errors, press_passes;
 	_Atomic uint64_t evicts, ev_runs, restores, restore_ns, restore_max_ns, restore_errors, sh_only_ops;
 	_Atomic int press_seen;
 } PT;
 
-static void pt_restore_locked(struct skas_as *as);   /* P-PT2 (below) */
+static void pt_restore_locked(struct skas_as *as);   /* (below) */
 
 /* as->lock held: record an op the stub is going to apply (trim mode; check mode has its own) */
 static void pt_note(struct skas_as *as, const struct um_as_op *op)
@@ -2612,12 +2612,12 @@ static void pt_note(struct skas_as *as, const struct um_as_op *op)
 }
 
 #define IP_HFD (1ull << 40)      /* inproc: a host fd number, not a stub fd */
-/* DAX map ops (op 1 on a window pa): one mmap of the host file in the stub per extent the range lies in. P-DX3: the
+/* DAX map ops (op 1 on a window pa): one mmap of the host file in the stub per extent the range lies in. the
    kernel's pmap queue merges map ops whose va and pa are both contiguous (umq_push), and the host lays extents out
    first-fit at 2 MiB, so the last page of one file and the first pages of another mapped right after it in the task can
-   come as one op (perf mlr1, 28 Dec: 64 pages from the last page of a 2 MiB chunk, both extents live). Every page of it
+   come as one op (64 pages from the last page of a 2 MiB chunk, both extents live). Every page of it
    is a valid window page. The whole range is resolved first, under the same as->lock hold that encodes it: a pa in no
-   extent anywhere in it is -EINVAL with nothing encoded, as before. Every part keeps the op's protection. A part's mmap
+   extent anywhere in it is -EINVAL with nothing encoded. Every part keeps the op's protection. A part's mmap
    that fails in the stub kills the task like any stub op error (stub_op_error), so no part stays mapped in a task XNU
    still runs while it believes the range unmapped. */
 #define DX3_MAXP 16     /* parts resolved in one go (a range over more extents is resolved again from where it got) */
@@ -2633,7 +2633,7 @@ static int dax_check_op(const struct um_as_op *op)
 	return 0;
 }
 
-/* P-DX3: the extents [pa, pa+size) runs through, in order: parts 1..max, -1 if a page is in no extent, -2 if it needs
+/* the extents [pa, pa+size) runs through, in order: parts 1..max, -1 if a page is in no extent, -2 if it needs
    more than max parts (p[] then holds the first max). With the runtime's range callback all parts come from one look
    at its extent table; the patched library window (one file) and a runtime without it take one lookup per part. */
 static int dx_parts(uint64_t pa, uint64_t size, struct um_skas_dax_part *p, uint32_t max)
@@ -2662,7 +2662,7 @@ static int dx_parts(uint64_t pa, uint64_t size, struct um_skas_dax_part *p, uint
 	return n;
 }
 
-/* P-DX3: the whole of [pa, pa+size) lies in extents (only asked for a range over more than DX3_MAXP of them) */
+/* the whole of [pa, pa+size) lies in extents (only asked for a range over more than DX3_MAXP of them) */
 static int dx_covered(uint64_t pa, uint64_t size)
 {
 	struct um_skas_dax_part p[DX3_MAXP];
@@ -2698,7 +2698,7 @@ static int dax_encode_part(struct skas_as *as, uint64_t va, uint64_t pa, int pro
 				if (as->dx[i].id == p->id)
 					as->dx[i].id = 0;       /* the stub fd stays open until its slot is evicted */
 			if (!atomic_fetch_add(&DX.dx3_stale, 1))
-				fprintf(stderr, "skas: P-DX3: stub %d: a DAX extent went away while its file was opened in the stub: "
+				fprintf(stderr, "skas: dax: stub %d: a DAX extent went away while its file was opened in the stub: "
 					"not mapped (counted from now on)\n", as->pid);
 			return -EINVAL;
 		}
@@ -2743,7 +2743,7 @@ static int coalesce(uint64_t (*raw)[7], uint32_t m)
 	return 1;
 }
 
-/* ------------------------------------------------------------------ P-G7 write tracking of a guest-RAM window
+/* ------------------------------------------------------------------ write tracking of a guest-RAM window
    The display registers its VRAM (um_phys_track) and asks each frame which of its pages were written since the last
    call (um_phys_dirty_pages): WindowServer draws into its own mapping of VRAM, so nothing in the kernel sees those
    writes. Per task, as_batch records here which VA runs map the window (tk_note_locked, as->lock held: the ops as
@@ -2913,7 +2913,7 @@ static int tk_open_locked(struct skas_as *as)
 	int r = mm_call_locked(as, mk, 1, res);
 	if (r && r != -ESRCH && !atomic_load(&as->dead) && !as->ip && stub_uffd_count(as->pid, -1) > 0) {
 		/* the stub has a userfaultfd but reported an error: forged, and the fd would stay behind */
-		fprintf(stderr, "skas: P-G7: stub %d: userfaultfd reported %d but the stub holds one: task killed\n",
+		fprintf(stderr, "skas: write tracking: stub %d: userfaultfd reported %d but the stub holds one: task killed\n",
 			(int)as->pid, r);
 		atomic_fetch_add(&G_stub_op_kills, 1);
 		atomic_store(&as->dead, 1);
@@ -2950,7 +2950,7 @@ static int tk_open_locked(struct skas_as *as)
 		return atomic_load(&as->dead) ? -ESRCH : -EACCES;
 	}
 	if (!ok || c2 != 0) {
-		fprintf(stderr, "skas: P-G7: stub %d: userfaultfd result %lld %s: task killed\n", (int)as->pid,
+		fprintf(stderr, "skas: write tracking: stub %d: userfaultfd result %lld %s: task killed\n", (int)as->pid,
 			(long long)res[0], ok ? "but the stub still holds a userfaultfd" : "is not a userfaultfd of the stub");
 		if (u >= 0)
 			close(u);
@@ -3078,13 +3078,13 @@ int um_phys_dirty_pages(uint64_t pa, uint64_t len, void (*cb)(void *arg, uint64_
 			   an error; all it gets is "not exact" (the display scans) while it maps the window, as with -E2BIG */
 			static _Atomic int logged;
 			if (atomic_fetch_add(&logged, 1) < 4)
-				fprintf(stderr, "skas: P-G7: no write tracking for stub %d (userfaultfd: %s): the display scans while "
+				fprintf(stderr, "skas: write tracking: no write tracking for stub %d (userfaultfd: %s): the display scans while "
 					"it maps the window\n", as->pid, strerror(-r));
 			as->tk_bad = 1;
 		}
 		int bad = as->tk_bad;
 		uint32_t n = as->tk_n;
-		/* a run to arm: apply the task's queued ops (P-PERF3) first, or the arm lands on VMAs they then replace and
+		/* a run to arm: apply the task's queued ops first, or the arm lands on VMAs they then replace and
 		   the next scan reports the whole run once more */
 		if (!dead && as->tk_uffd >= 0 && G.mm_mode != UM_SKAS_MM_PTRACE && (as->chain || atomic_load(&as->dq_n)))
 			for (uint32_t k = 0; k < n; k++)
@@ -3152,7 +3152,7 @@ void um_phys_track_stats(uint64_t out[8])
 	out[6] = atomic_load(&TK.errors); out[7] = atomic_load(&TK.overflows);
 }
 
-static int64_t skas_as_batch(um_as_t h, const struct um_as_op *ops, uint32_t n);   /* B5: sysrw_liblink.h */
+static int64_t skas_as_batch(um_as_t h, const struct um_as_op *ops, uint32_t n);   /* sysrw_liblink.h */
 static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 {
 	struct skas_as *as = as_get(h);
@@ -3160,7 +3160,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 		stale_log("as_batch", h);
 	if (!as || (n && !ops))
 		return -22;
-	/* P-AS1b: flag bits above UM_AS_OP_MASK; additive = every op is a map or protect marked UM_AS_OP_ADDITIVE */
+	/* flag bits above UM_AS_OP_MASK; additive = every op is a map or protect marked UM_AS_OP_ADDITIVE */
 	int flagged = 0, additive = n > 0;
 	for (uint32_t i = 0; i < n; i++) {
 		const uint32_t o = ops[i].op & UM_AS_OP_MASK;
@@ -3183,7 +3183,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 		res = (int64_t *)(buf + n);
 		mops = (struct um_as_op *)(res + n);
 	}
-	const uint32_t cap = n <= 16 ? 16 : n;   /* raw[] and res[] entries (P-DX3: a split may need more: sent early) */
+	const uint32_t cap = n <= 16 ? 16 : n;   /* raw[] and res[] entries (a split may need more: sent early) */
 	if (flagged) {                      /* the rest of the host sees plain op numbers */
 		for (uint32_t i = 0; i < n; i++) {
 			mops[i] = ops[i];
@@ -3197,8 +3197,8 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 	   unrelated op of the same batch was bad); the first error is returned */
 	int rc = 0;
 	uint32_t m = 0;
-	int split = 0;                      /* P-DX3: a DAX map of this batch became two or more mmaps */
-	const int pt = PT.on && !CK.mode && !as->ip;   /* P-PT1: keep the shadow; pt_try never works on an in-process task */
+	int split = 0;                      /* a DAX map of this batch became two or more mmaps */
+	const int pt = PT.on && !CK.mode && !as->ip;   /* keep the shadow; pt_try never works on an in-process task */
 	uint64_t ab_t0 = 0, ab_t1 = 0;
 	if (prof_on)
 		ab_t0 = mono_ns();
@@ -3215,7 +3215,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 		ab_add(AB_LOCKW, ab_t1 - ab_t0);
 		amax(&ab_lockw_max, ab_t1 - ab_t0);
 	}
-	/* P-PT2: an evicted stub gets its runs back before any op reaches it. Unmaps, protects and RAM/slide maps on a
+	/* an evicted stub gets its runs back before any op reaches it. Unmaps, protects and RAM/slide maps on a
 	   task whose eviction kept nothing only change the shadow (the restore maps the shadow as it is then): the
 	   kernel's pageout and compressor keep unmapping pages of idle tasks, and a restore for each would undo the
 	   eviction. DAX and GPU maps and protects that add write restore first (a DAX run needs its stub fd at restore
@@ -3230,14 +3230,14 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 		if (!sh_only)
 			pt_restore_locked(as);
 	}
-	dx_gen_next(as);                 /* P-DX1: the ops below are this batch (the restore above sent its own) */
+	dx_gen_next(as);                 /* the ops below are this batch (the restore above sent its own) */
 	for (uint32_t i = 0; i < n; i++) {
 		if (m == cap) {
-			/* P-DX3: only after a DAX split (every other op encodes at most one raw op): send what is encoded,
+			/* only after a DAX split (every other op encodes at most one raw op): send what is encoded,
 			   in order, before this op. sh_only is 0 here: a batch with a DAX map restores first. */
 			atomic_fetch_add(&DX.dx3_sends, 1);
 			const int er = mm_call_locked(as, (const uint64_t (*)[7])raw, m, res);
-			stub_op_error(as, m, er, " (P-DX3 early send)");
+			stub_op_error(as, m, er, " (split DAX map, early send)");
 			m = 0;
 			dx_gen_next(as);
 		}
@@ -3273,7 +3273,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 			continue;
 		}
 		if (ops[i].op == 1 && dax_pa(ops[i].pa)) {
-			/* P-DX3: one mmap per extent the range lies in (nearly always one), resolved before anything is encoded */
+			/* one mmap per extent the range lies in (nearly always one), resolved before anything is encoded */
 			struct um_skas_dax_part pp[DX3_MAXP];
 			int r = dax_check_op(&ops[i]), np = 0;
 			if (!r) {
@@ -3283,7 +3283,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 				else if (np != 1) {
 					split = 1;
 					if (!atomic_fetch_add(&DX.dx3_splits, 1))
-						fprintf(stderr, "skas: P-DX3: stub %d: a DAX map ran over an extent's end into the next "
+						fprintf(stderr, "skas: dax: stub %d: a DAX map ran over an extent's end into the next "
 							"extent (pmap-merged pages of two files): mapped per extent (counted from now on; "
 							"before this fix it was EINVAL and a kernel panic)\n", as->pid);
 				}
@@ -3302,10 +3302,10 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 					pi = 0;
 				}
 				if (m == cap) {
-					/* P-DX3: the extra mmaps of a split filled raw[]: send what is encoded, in order */
+					/* the extra mmaps of a split filled raw[]: send what is encoded, in order */
 					atomic_fetch_add(&DX.dx3_sends, 1);
 					const int er = mm_call_locked(as, (const uint64_t (*)[7])raw, m, res);
-					stub_op_error(as, m, er, " (P-DX3 early send)");
+					stub_op_error(as, m, er, " (split DAX map, early send)");
 					m = 0;
 					dx_gen_next(as);
 					if (atomic_load(&as->dead)) {
@@ -3316,14 +3316,14 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 				const uint64_t len = pp[pi].len;
 				r = dax_encode_part(as, pc.va, pc.pa, pc.prot, &pp[pi], raw[m]);
 				if (r == -EMFILE) {
-					/* P-DX1: the stub's fd table is full and the ops encoded so far name every fd in it (only a
+					/* the stub's fd table is full and the ops encoded so far name every fd in it (only a
 					   batch of more than 256 DAX files; XNU sends at most 64 ops). Send them first, in order
 					   (mm_call_locked applies the queue before them), then the fds are free to evict. Nothing is
 					   refused: XNU panics on any as_batch error. */
 					atomic_fetch_add(&DX.dx1_sends, 1);
 					if (m) {
 						const int er = mm_call_locked(as, (const uint64_t (*)[7])raw, m, res);
-						stub_op_error(as, m, er, " (P-DX1 early send)");
+						stub_op_error(as, m, er, " (full fd table, early send)");
 						m = 0;
 					}
 					dx_gen_next(as);
@@ -3376,16 +3376,16 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 			as_kill(as);
 		}
 	}
-	/* P-PERF3: the task's only uthread is stopped (in the kernel): queue the ops for its resume.
-	   P-AS1 (G.defer_mt): also when no uthread of the task is in user mode (run_n == 0, see run_enter). */
+	/* the task's only uthread is stopped (in the kernel): queue the ops for its resume.
+	   (G.defer_mt): also when no uthread of the task is in user mode (run_n == 0, see run_enter). */
 	const int sole_stopped = as->sole && !atomic_load(as->sole_running);
 	/* only for tasks with two or more uthreads: one is the sole path above, and with none nobody would drain the queue
 	   (an AS being built, or one the host inspects directly, must see its ops at once) */
 	const int mt = G.defer_mt && atomic_load(&as->nut) >= 2;
 	const int mt_stopped = mt && !atomic_load(&as->run_n);
 	additive = additive && mt;
-	/* P-AS1b: an additive batch tears nothing down, so it may wait for the next resume even while siblings run.
-	   P-DX3: a batch with a split DAX map is applied here and now: the stub resumes user code after a queued batch
+	/* an additive batch tears nothing down, so it may wait for the next resume even while siblings run.
+	   a batch with a split DAX map is applied here and now: the stub resumes user code after a queued batch
 	   even if one of its ops failed (the host kills the task only at its next event), and a failed second mmap of
 	   a split must kill the task before any of its threads runs user code again. Splits are rare. */
 	if (m && m <= MB_MAXOPS && G.defer && !as->ip && !CK.mode && (sole_stopped || mt_stopped || additive) && !split &&
@@ -3481,7 +3481,7 @@ static int64_t skas_as_protect(um_as_t as, uint64_t va, uint64_t size, uint32_t 
 	return skas_as_batch(as, &op, 1);
 }
 
-/* ------------------------------------------------------------------ P-PT1 page-table trim
+/* ------------------------------------------------------------------ page-table trim
    XNU_UM_SKAS_PTTRIM=<seconds>: the host page tables of a stub are mostly for the shared region's file mappings, the
    same in every task, and Linux 6.12 frees a page-table page only when no VMA is left in its 2 MiB (MADV_DONTNEED
    keeps it). So once a task has been idle that long (no uthread ran, nothing new mapped since its last trim), the
@@ -3492,7 +3492,7 @@ static int64_t skas_as_protect(um_as_t as, uint64_t va, uint64_t size, uint32_t 
    and so do DAX runs whose file has no stub fd while the fd table is full (an open would evict an fd that the
    batch may still name). */
 
-/* P-PT2 (XNU_UM_SKAS_PTEVICT=<seconds>): a task idle that long loses the VMAs too. The same pass as a trim, but
+/* (XNU_UM_SKAS_PTEVICT=<seconds>): a task idle that long loses the VMAs too. The same pass as a trim, but
    only the munmaps run (PTM_EVICT); the task is then "evicted" and the shadow is the only record of its runs. Before
    anything else touches the stub's mappings, the mmaps run (PTM_RESTORE): run_enter does that before a uthread
    resumes, skas_as_batch before a kernel op. So while a task is evicted no op reaches its stub, the shadow and the
@@ -3537,7 +3537,7 @@ static int pt_trim_locked(struct skas_as *as, int mode)
 			if (k == PK_DAX) {
 				int hfd, sfd = -1;
 				uint64_t foff, id, left;
-				/* P-DX3: a run may go on into the next extent (the shadow merges the parts of a split map, va and
+				/* a run may go on into the next extent (the shadow merges the parts of a split map, va and
 				   pa contiguous): look up its first page and map one extent's part at a time */
 				if (dx_lookup(pa, G.page_size, &hfd, &foff, &id, &left) || !left || (left & (G.page_size - 1))) {
 					ok = 0;
@@ -3795,7 +3795,7 @@ static void *pt_main(void *arg)
 		if (press)
 			atomic_fetch_add(&PT.press_passes, 1);
 		const uint32_t need = press ? 1 : PT.idle_passes;
-		/* P-PT2: under pressure a task idle as long as a trim needs is evicted at once */
+		/* under pressure a task idle as long as a trim needs is evicted at once */
 		const uint32_t ev_need = !PT.ev_passes ? 0 : press ? PT.idle_passes : PT.ev_passes;
 		uint32_t nev = 0;
 		/* under HA.lk a listed task is not destroyed yet (as_destroy removes it here first), so it holds the
@@ -3854,13 +3854,13 @@ struct skas_ut {
 	uint64_t h;                      /* our handle (see ht_add) */
 	_Atomic uint32_t inrun;          /* a uthread_run is in progress (two at once would mix regs/events) */
 	uint32_t ur_ewma;                /* ring mode: ns from resume to its event (user run + handoff), moving average */
-	uint16_t ts_tag[8];              /* P-PERF24 R1: event class + 1 of each entry (direct-mapped on class & 7) */
-	uint32_t ts_ew[8];               /* P-PERF24 R1: ns XNU takes to answer that class for this thread, moving
+	uint16_t ts_tag[8];              /* event class + 1 of each entry (direct-mapped on class & 7) */
+	uint32_t ts_ew[8];               /* ns XNU takes to answer that class for this thread, moving
 	                                    average (UINT32_MAX = no sample yet) */
 	uint64_t p_call, p_wake, p_resume, p_stop, p_done;  /* fine profile (XNU_UM_SKAS_STATS) */
 	struct skas_as *as;
 	pid_t tid;
-	_Atomic int cpu_fd1;             /* A2: /proc/PID/task/TID/schedstat fd + 1 (0 = not opened, -1 = open failed) */
+	_Atomic int cpu_fd1;             /* /proc/PID/task/TID/schedstat fd + 1 (0 = not opened, -1 = open failed) */
 	pthread_t thr;
 	_Atomic uint32_t req, done;      /* futex counters vCPU -> tracer, tracer -> vCPU */
 	int cmd;
@@ -3872,18 +3872,18 @@ struct skas_ut {
 	int fs_fault;                   /* fault spin: the event being answered is a page fault */
 	_Atomic int running;
 	_Atomic uint32_t kick;
-	uint64_t add_last_pg;            /* P-AS1b: page of this thread's last fault in a pending additive span (0 = none) */
+	uint64_t add_last_pg;            /* page of this thread's last fault in a pending additive span (0 = none) */
 	int dead;                        /* tracee exited / was killed (and reaped) */
 	int create_rc;
 	struct user_regs_struct gp;      /* last regs read (keeps Linux selectors) */
 	int xs_valid;                    /* xs[] == tracee's current XSAVE state */
-	/* P-S7 ring mode (rs != NULL): host view of the slot, and the frame of the last event (offsets in the
+	/* ring mode (rs != NULL): host view of the slot, and the frame of the last event (offsets in the
 	   slot, checked when the event was read) */
 	uint8_t *rs;
 	uint32_t slot, uc_off, fp_off;
-	uint32_t rw_kind;                /* B5: RS_KIND of the last event (sysrw.h) */
+	uint32_t rw_kind;                /* RS_KIND of the last event (sysrw.h) */
 	uint64_t rw_ret, rw_r11, rw_gs;
-	uint32_t rw_full;                /* B5: RS_FULL of a state the parked thread has not taken yet, else 0 */
+	uint32_t rw_full;                /* RS_FULL of a state the parked thread has not taken yet, else 0 */
 	uint8_t ring_nm;                 /* N:M ring uthread: rs/slot/tid/uc_off/fp_off are those of the leased slot */
 	uint8_t fp_state;                /* N:M: 0 = in the frame of the slot it owns, 1 = in fpsave, 2 = fresh */
 	uint8_t ip;                      /* inproc uthread: runs on its caller, a thread of the guest process */
@@ -3893,12 +3893,12 @@ struct skas_ut {
 	uint8_t xbuf[UM_XSAVE_MAX] __attribute__((aligned(64)));
 };
 
-/* P-PT1: a uthread enters / leaves user mode. Dekker with pt_try (all seq_cst): either the trim sees run_n > 0 and
+/* a uthread enters / leaves user mode. Dekker with pt_try (all seq_cst): either the trim sees run_n > 0 and
    backs off, or this sees trimming and waits for the trim (as->lock) before the thread can touch its mappings. */
-/* P-AS1: the same Dekker with skas_as_batch (seq_cst): as_batch stores dq_n and then reads run_n, a resume adds to
+/* the same Dekker with skas_as_batch (seq_cst): as_batch stores dq_n and then reads run_n, a resume adds to
    run_n and then reads dq_n / chain, so either as_batch applies the ops itself or the resume drains them first.
    drain = 1: apply them here (a traced resume; the ring path sends them with its own resume instead). */
-static int as2_nobarrier;  /* XNU_UM_AS2_TEST_NOBARRIER=1: tests only, the control run without the P-AS2 barrier */
+static int as2_nobarrier;  /* XNU_UM_AS2_TEST_NOBARRIER=1: tests only, the control run without the barrier */
 static inline void run_enter(struct skas_ut *t, int drain)
 {
 	atomic_store(&t->running, 1);
@@ -3909,14 +3909,14 @@ static inline void run_enter(struct skas_ut *t, int drain)
 		atomic_fetch_add(&as->run_n, 1);
 		return;
 	}
-	/* P-AS2: batches already inside as_batch2 finish (queue, chain or apply) first; they then see run_n without this
+	/* batches already inside as_batch2 finish (queue, chain or apply) first; they then see run_n without this
 	   thread and queue rather than apply, and the dq_n read below picks their ops up */
 	if (G.defer_mt && atomic_load(&as->batch_in) && !as2_nobarrier)
 		batch_barrier_wait(as);
 	atomic_fetch_add(&as->run_n, 1);
 	if (atomic_load(&as->trimming) || atomic_load(&as->evicted)) {
 		pthread_mutex_lock(&as->lock);
-		pt_restore_locked(as);  /* P-PT2: before the thread can touch its mappings */
+		pt_restore_locked(as);  /* before the thread can touch its mappings */
 		pthread_mutex_unlock(&as->lock);
 	}
 	if (drain && G.defer_mt && (atomic_load(&as->dq_n) || atomic_load(&as->chain))) {
@@ -3926,7 +3926,7 @@ static inline void run_enter(struct skas_ut *t, int drain)
 	}
 }
 
-/* P-AS2: wait until no as_batch2 of this AS is inside the host. Short spin (the call normally only copies its ops
+/* wait until no as_batch2 of this AS is inside the host. Short spin (the call normally only copies its ops
    into dq), then the futex. */
 static _Atomic uint64_t as2_waits, as2_sleeps, as2_calls;
 static void batch_barrier_wait(struct skas_as *as)
@@ -3960,7 +3960,7 @@ static void defer_check_entry(struct skas_as *as, uint32_t own)
 	const uint32_t nut = atomic_load(&as->nut);
 	pthread_mutex_unlock(&as->lock);
 	atomic_fetch_add(&dq_ck_entries, 1);
-	if (q || (c && ch && c != own && nut >= 2)) {   /* additive ops (P-AS1b) may legitimately wait while siblings run */
+	if (q || (c && ch && c != own && nut >= 2)) {   /* additive ops may legitimately wait while siblings run */
 		if (atomic_fetch_add(&dq_ck_bad, 1) < 20)
 			fprintf(stderr, "skas: AS_DEFER check: pid %d resumes with %u queued ops, %u in flight (own %u, %u uthreads)\n",
 				as->pid, q, c, own, nut);
@@ -4174,13 +4174,13 @@ static void classify_fault(struct skas_ut *t, const struct user_regs_struct *g, 
 /* Resume the tracee and turn the next stop into an event. */
 static void ck_event(struct skas_ut *t, const struct um_uregs *u, const struct um_uevent *ev)
 {
-	/* P-AS1b: a fault inside the span of additive ops not yet known applied is (an upper bound on) a redundant
+	/* a fault inside the span of additive ops not yet known applied is (an upper bound on) a redundant
 	   fault: a sibling touched a page whose map was still queued or in flight */
 	if (G.defer_mt && ev->kind == UM_UEV_FAULT) {
 		const uint64_t hi = atomic_load_explicit(&t->as->add_hi, memory_order_relaxed);
 		if (hi && ev->addr < hi && ev->addr >= atomic_load_explicit(&t->as->add_lo, memory_order_relaxed)) {
 			atomic_fetch_add_explicit(&dq_refaults, 1, memory_order_relaxed);
-			/* the same thread back on the same page right away (machine's add_resent, host side) */
+			/* the same thread back on the same page right away (the kernel counts it as add_resent) */
 			const uint64_t pg = ev->addr & ~0xfffull;
 			if (t->add_last_pg == pg)
 				atomic_fetch_add_explicit(&dq_rerefaults, 1, memory_order_relaxed);
@@ -4500,7 +4500,7 @@ static void *tracer_main(void *arg)
 	return NULL;
 }
 
-/* ------------------------------------------------------------------ ring mode (P-S7)
+/* ------------------------------------------------------------------ ring mode
    uthread_run without ptrace. The Darwin thread is not traced: its seccomp filter traps every syscall that
    is not one of the stub's own (SIGSYS), and faults, exceptions and the kick arrive as signals too. They all
    run um_skas_stub_sig on the thread's sigaltstack, which lives in the thread's ring slot: a part of the
@@ -4905,12 +4905,12 @@ static void ring_classify(struct skas_ut *t, uint32_t sig, const siginfo_t *si, 
    only blur the average. */
 enum { KT_FAULT, KT_EXC, KT_INTR, KT_N = 4096 };
 #define NM_STEAL_US_DEFAULT 1000u   /* N:M: see nm_lease */
-#define NM_DEFAULT       0        /* N:M ring uthreads (see nm_lease), opt-in XNU_UM_SKAS_NM=1: off by default after the
-                                     12-23 desktop A/B showed slower cold app launches */
+#define NM_DEFAULT       0        /* N:M ring uthreads (see nm_lease), opt-in XNU_UM_SKAS_NM=1: off by default:
+                                     it makes cold app launches slower */
 #define NAP_DEFAULT_NS   15000u   /* 15 us: at the run-macos sspin of 5 us it mostly saves stub CPU; it lets a longer sspin pay */
 #define WSPIN_DEFAULT_NS 0u
-#define ASPIN_DEFAULT    0        /* P-PERF18 adaptive vCPU spin: opt-in XNU_UM_SKAS_ASPIN=1 until the CPUS=2/4 boots;
-                                     not in prom5 */
+#define ASPIN_DEFAULT    0        /* adaptive vCPU spin: opt-in, XNU_UM_SKAS_ASPIN=1;
+                                     0 = off */
 static _Atomic uint32_t kt_ewma[KT_N];       /* ns, moving average (1/8 weight per sample, each sample capped at
                                                 twice G.nap_ns: a few slow answers of a fast class, from a timer
                                                 interrupt or a cache miss in hostfs, must not make it nap) */
@@ -4937,7 +4937,7 @@ static inline void kt_learn(struct skas_ut *t, uint64_t now)
 		atomic_store_explicit(e, (uint32_t)((int64_t)o + ((int64_t)c - (int64_t)o) / 8), memory_order_relaxed);
 	}
 	if (G.tspin_ns && t->ts_tag[k & 7] == (uint16_t)(k + 1)) {
-		/* P-PERF24 R1: samples capped at 4x the budget (one slow answer must not make a fast class nap for
+		/* samples capped at 4x the budget (one slow answer must not make a fast class nap for
 		   long); weight 1/4, the first sample is taken as is */
 		const uint64_t cap = 4ull * G.tspin_ns, c4 = d < cap ? d : cap;
 		uint32_t *e = &t->ts_ew[k & 7];
@@ -5020,11 +5020,11 @@ static int64_t ring_run1(struct skas_ut *t, struct um_uregs *u, struct um_uevent
 		}
 	}
 	if (__builtin_expect((u->rflags & 0x100) && RL.on, 0) && rwl_step(as))
-		goto dead;                      /* B5: single step runs on the original library pages */
+		goto dead;                      /* single step runs on the original library pages */
 	{
 		const int ar = ring_apply(t, u);
 		if (ar == -2)
-			goto dead;              /* B5: no frame from a parked trampoline: the task is gone or broken */
+			goto dead;              /* no frame from a parked trampoline: the task is gone or broken */
 		if (ar)
 			return -22;
 	}
@@ -5039,7 +5039,7 @@ resume:
 		run_leave(t);
 		ev->kind = UM_UEV_INTERRUPT;
 		if (t->rw_kind) {
-			u->xsave_size = 0;      /* B5: live in the parked trampoline's registers, or waiting in the slot */
+			u->xsave_size = 0;      /* live in the parked trampoline's registers, or waiting in the slot */
 			if (t->rw_full & 2) {
 				u->xsave_size = atomic_load(&G.xsave_size);
 				memcpy(u->xsave, rs + RS_ALT, u->xsave_size);
@@ -5053,9 +5053,9 @@ resume:
 	uint64_t t0 = prof_on ? mono_ns() : 0;
 	uint32_t seen = atomic_load(RS32(rs, RS_EV));
 	uint32_t own = 0;
-	/* P-PERF3: queued as ops go with this resume (see struct skas_as). P-AS1: another uthread's resume may have sent
+	/* queued as ops go with this resume (see struct skas_as). another uthread's resume may have sent
 	   them just now; its batch must be complete before this thread's user code runs, so wait for it. */
-	/* Row C: also for a sole uthread: the stub's wait is bounded, and this resume clears RS_CMD */
+	/* Also for a sole uthread: the stub's wait is bounded, and this resume clears RS_CMD */
 	if (atomic_load(&as->dq_n) || atomic_load(&as->chain)) {
 		pthread_mutex_lock(&as->lock);
 		uint32_t q = atomic_load(&as->dq_n);
@@ -5109,7 +5109,7 @@ resume:
 		}
 	}
 	atomic_fetch_add(RS32(rs, RS_RUN), 1);
-	/* P-PERF18: the spin only pays when this uthread's user code traps back within it. When its runs (moving
+	/* the spin only pays when this uthread's user code traps back within it. When its runs (moving
 	   average, samples capped at 4x the spin) are longer than twice the spin, sleep at once: the spin would burn a
 	   host CPU that the stub thread itself, or another vCPU's guest code, needs. A resume that wakes a sleeping stub
 	   thread keeps its spin and is not sampled: its wait is the stub's wakeup, not the user run. */
@@ -5190,7 +5190,7 @@ got:
 		const uint32_t k = as->ring_kt_idx[t->slot] = kt_class(ev, u->rax);
 		int nap;
 		if (G.tspin_ns) {
-			/* P-PERF24 R1 spin-through: the stub spins up to the budget (RS_SPIN, see ring_create) unless this
+			/* spin-through: the stub spins up to the budget (RS_SPIN, see ring_create) unless this
 			   thread's answers for this class take longer on average; a class not seen yet spins */
 			const uint32_t i = k & 7;
 			if (t->ts_tag[i] != (uint16_t)(k + 1)) {
@@ -5958,8 +5958,8 @@ static void prof_dump(void)
 	if (nb) {
 		static const char *const abn[AB_NAMES] = { "as_batch total", "  as->lock wait", "  under the lock",
 			"  mailbox trip", "  stub mm thread" };
-		n = snprintf(line, sizeof(line), "  as_batch: %lu batches, %lu waited for as->lock (max %.1f us), %lu queued "
-			     "(P-PERF3)\n", (unsigned long)nb, (unsigned long)atomic_load(&ab_contended),
+		n = snprintf(line, sizeof(line), "  as_batch: %lu batches, %lu waited for as->lock (max %.1f us), %lu queued"
+			     "\n", (unsigned long)nb, (unsigned long)atomic_load(&ab_contended),
 			     atomic_load(&ab_lockw_max) / 1e3, (unsigned long)atomic_load(&ab_deferred));
 		if (write(2, line, line_len(n, sizeof(line))) < 0)
 			return;
@@ -6010,7 +6010,7 @@ static void prof_dump(void)
 			return;
 		n = 0;
 		if (G.tspin_ns)
-			n = snprintf(line, sizeof(line), "  ring spin-through (P-PERF24 R1, %u ns): %lu events spun, %lu napped, "
+			n = snprintf(line, sizeof(line), "  ring spin-through (%u ns): %lu events spun, %lu napped, "
 				     "%lu first of their class\n", G.tspin_ns, (unsigned long)atomic_load(&rg_tspin),
 				     (unsigned long)atomic_load(&rg_tnap), (unsigned long)atomic_load(&rg_tnew));
 		if (write(2, line, line_len(n, sizeof(line))) < 0)
@@ -6077,7 +6077,7 @@ uint64_t um_skas_uthread_cpu_ns(um_uthread_t h)
 			atomic_fetch_add_explicit(&uc_fail, 1, memory_order_relaxed);
 			return UINT64_MAX;
 		}
-		/* publish from 0 only: a second caller racing here (none today, see below) closes its own fd */
+		/* publish from 0 only: a second caller racing here (none does, see below) closes its own fd */
 		int z = 0;
 		if (!atomic_compare_exchange_strong(&t->cpu_fd1, &z, f + 1)) {
 			close(f);
@@ -6186,7 +6186,7 @@ static int64_t skas_uthread_run(um_uthread_t h, struct um_uregs *regs, struct um
 	}
 	/* pending kicks are consumed by the tracer after it applied regs + FP state (see tracer_run):
 	   returning early here would leave the caller's input image unapplied */
-	if (t->rs || t->ring_nm) {         /* P-S7 ring mode: this thread does it all */
+	if (t->rs || t->ring_nm) {         /* ring mode: this thread does it all */
 		if (prof_on)
 			prof_vcpu_enter(t);
 		int64_t rc = ring_run(t, regs, ev);
@@ -6197,7 +6197,7 @@ static int64_t skas_uthread_run(um_uthread_t h, struct um_uregs *regs, struct um
 		atomic_store(&t->inrun, 0);
 		return rc;
 	}
-	if (atomic_load(&t->as->dq_n) || t->as->chain) {  /* P-PERF3: a traced run sends nothing with its resume */
+	if (atomic_load(&t->as->dq_n) || t->as->chain) {  /* a traced run sends nothing with its resume */
 		pthread_mutex_lock(&t->as->lock);
 		if (G.mm_mode != UM_SKAS_MM_PTRACE)
 			dq_flush_locked(t->as);
@@ -6334,7 +6334,7 @@ int32_t um_skas_uthread_tid(um_uthread_t h)
 	return t ? t->tid : -1;
 }
 
-/* ------------------------------------------------------------------ free-page reporting (P-S5)
+/* ------------------------------------------------------------------ free-page reporting
    phys_discard(pa, size): the kernel reports guest RAM it holds free; the host drops its copy by punching a hole
    in the guest RAM memfd (the host physmap and every stub mapping then read zeroes; the host kernel allocates a
    fresh zero page at the next touch). Installed when XNU_UM_PHYS_DISCARD is unset or nonzero. */
@@ -6543,9 +6543,9 @@ static int64_t st_as_map(um_as_t a, uint64_t va, uint64_t pa, uint64_t sz, uint3
 static int64_t st_as_unmap(um_as_t a, uint64_t va, uint64_t sz) { ST_BEGIN; int64_t r = skas_as_unmap(a, va, sz); ST_END(ST_AS_UNMAP); return r; }
 static int64_t st_as_protect(um_as_t a, uint64_t va, uint64_t sz, uint32_t p)
 { ST_BEGIN; int64_t r = skas_as_protect(a, va, sz, p); ST_END(ST_AS_PROTECT); return r; }
-/* P-AS2 (hostops as_batch2, filled only while P-AS1 is on): the entry barrier. batch_in++ comes first, then the kernel's
+/* (hostops as_batch2, filled only while is on): the entry barrier. batch_in++ comes first, then the kernel's
    entered word is cleared; from there on every resume of this AS (run_enter) waits for this call to finish, and the
-   call then queues (P-AS1) or applies its ops, so they are in place before any later resume's user code.
+   call then queues or applies its ops, so they are in place before any later resume's user code.
    XNU_UM_AS2_TEST_STALL_US: tests only, a stall between the barrier and the batch (the take-to-enter window). */
 static uint64_t as2_stall_ns;
 static int64_t skas_as_batch2(um_as_t h, const struct um_as_op *ops, uint32_t n, volatile uint32_t *entered)
@@ -6628,14 +6628,14 @@ void um_skas_stats_dump(void)
 			     (unsigned long)atomic_load(&g_coalesced));
 		if (write(2, line, line_len(n, sizeof(line))) < 0)
 			return;
-		n = snprintf(line, sizeof(line), "  dax P-DX1: %lu evictions moved off an fd the batch still names, %lu early sends; "
+		n = snprintf(line, sizeof(line), "  dax fds: %lu evictions moved off an fd the batch still names, %lu early sends; "
 			     "%lu stubs filled their %d fds, at most %lu file opens in one stub\n",
 			     (unsigned long)atomic_load(&DX.dx1_skips), (unsigned long)atomic_load(&DX.dx1_sends),
 			     (unsigned long)atomic_load(&DX.full_stubs), SKAS_DAX_FDS, (unsigned long)atomic_load(&DX.max_opens));
 		if (write(2, line, line_len(n, sizeof(line))) < 0)
 			return;
 		if (atomic_load(&DX.dx3_splits) || atomic_load(&DX.dx3_stale)) {
-			n = snprintf(line, sizeof(line), "  dax P-DX3: %lu maps split at an extent's end, %lu early sends, %lu stale fresh opens\n",
+			n = snprintf(line, sizeof(line), "  dax splits: %lu maps split at an extent's end, %lu early sends, %lu stale fresh opens\n",
 				     (unsigned long)atomic_load(&DX.dx3_splits), (unsigned long)atomic_load(&DX.dx3_sends),
 				     (unsigned long)atomic_load(&DX.dx3_stale));
 			if (write(2, line, line_len(n, sizeof(line))) < 0)
@@ -6650,10 +6650,10 @@ void um_skas_stats_dump(void)
 			return;
 	}
 	if (G.defer_mt) {
-		n = snprintf(line, sizeof(line), "  P-AS1: %lu ops queued for multi-thread tasks, %lu resumes waited for another's "
-			     "batch; P-AS1b: %lu additive batches queued with siblings running, %lu faults in a pending additive span "
+		n = snprintf(line, sizeof(line), "  deferred ops: %lu ops queued for multi-thread tasks, %lu resumes waited for another's "
+			     "batch; %lu additive batches queued with siblings running, %lu faults in a pending additive span "
 			     "(%lu back-to-back on the same thread and page); "
-			     "P-AS2: %lu as_batch2, %lu resumes waited at the barrier (%lu slept); "
+			     "%lu as_batch2, %lu resumes waited at the barrier (%lu slept); "
 			     "check: %lu resumes checked, %lu bad\n", (unsigned long)atomic_load(&dq_mt_ops),
 			     (unsigned long)atomic_load(&dq_waits), (unsigned long)atomic_load(&dq_add_busy),
 			     (unsigned long)atomic_load(&dq_refaults), (unsigned long)atomic_load(&dq_rerefaults),
@@ -6729,7 +6729,7 @@ static void *st_thread(void *arg)
 #define IP_NR_HFILL 0x7fff0006u          /* guest page [2] to page [1] of IP_HOA, unless it is all zero */
 #define IP_NR_HPUT  0x7fff0007u          /* [2] bytes at IP_HOA: to [1], with rights [3] */
 #define IP_HOA_MAX  (IP_KTMP - IP_HOA)
-/* stage 7, hand_give: pages on their way in, at IP_HOA too. A refusal is not an error: it is noted for the rest of the batch */
+/* hand_give: pages on their way in, at IP_HOA too. A refusal is not an error: it is noted for the rest of the batch */
 #define IP_NR_GMAP  0x7fff0008u          /* fresh private read/write memory, [1] bytes, at IP_HOA: 1, 0 refused */
 #define IP_NR_GCOPY 0x7fff0009u          /* guest page [2] to page [1] of IP_HOA: 1, 0 refused */
 #define IP_NR_GMOVE 0x7fff000au          /* [2] bytes at IP_HOA to [1]: 1 moved, 0 refused; IP_HOA is unmapped afterwards */
@@ -6940,7 +6940,7 @@ void um_skas_ip_stats(uint64_t o[9])
 		       (unsigned long long)atomic_load(&ho_take_empty), (unsigned long long)atomic_load(&ho_takes), (unsigned long long)atomic_load(&ho_take_far),
 		       (unsigned long long)(atomic_load(&ho_take_cy) / (atomic_load(&ho_takes) ? atomic_load(&ho_takes) : 1)));
 	if (atomic_load(&ho_gives))
-		um_log("inproc: stage 7: %llu gives, %llu pages, %llu refused", (unsigned long long)atomic_load(&ho_gives),
+		um_log("inproc: hand_give: %llu gives, %llu pages, %llu refused", (unsigned long long)atomic_load(&ho_gives),
 		       (unsigned long long)atomic_load(&ho_give_pg), (unsigned long long)atomic_load(&ho_give_no));
 	o[0] = atomic_load(&ip_direct); o[1] = atomic_load(&ip_dns); o[2] = atomic_load(&ip_posted); o[3] = atomic_load(&ip_pns);
 	o[4] = atomic_load(&ip_nops); o[8] = atomic_load(&ip_tr); o[5] = atomic_load(&ip_flt); o[6] = atomic_load(&ip_sys); o[7] = atomic_load(&ip_oth);
@@ -7106,7 +7106,7 @@ int um_skas_ip_self(um_as_t h)
 	return as && as->ip && um_ip_self == as->ip;
 }
 
-/* hostops_b.h hand_give (stage 7): fresh memory at IP_HOA, the copies, then one move over va. A refusal leaves va as it was */
+/* hostops_b.h hand_give: fresh memory at IP_HOA, the copies, then one move over va. A refusal leaves va as it was */
 int64_t um_skas_hand_give(um_as_t h, uint64_t va, uint64_t size, const uint64_t *pa)
 {
 	struct skas_as *as = as_get(h);
@@ -7639,7 +7639,7 @@ void um_skas_ip_tstat(void)
    (2), which makes any later uthread_run of it fail with EBUSY; one inside is waited for, and the VM stops at the limit,
    because the kernel is about to reuse the memory it can still write.
    UM_BOOTEXT_STUB_GONE: set by this host (bootext.c). It has this check for in-process tasks and the complete stub exit wait
-   of ring mode (prom21, p21c) for the others; the death of a guest process stops the VM, so no death is reported while a
+   of ring mode for the others; the death of a guest process stops the VM, so no death is reported while a
    thread of it runs. A process that is used again had its user mappings dropped and checked before (inproc.c ru_try). */
 #define IP_DOWN_MAX_NS 10000000000ull
 static _Atomic uint64_t ip_dn_n, ip_dn_walk, ip_dn_claim, ip_dn_busy, ip_dn_max;
@@ -7741,7 +7741,7 @@ static int64_t ip_run(struct skas_ut *t, struct um_uregs *u, struct um_uevent *e
 	if (!um_ip_rfbm)
 		um_ip_rfbm = G.xfeatures & ~0x200ull;
 	if (__builtin_expect((u->rflags & 0x100) && RL.on, 0) && rwl_step(t->as))
-		return -22;                       /* B5: single step runs on the original library pages */
+		return -22;                       /* single step runs on the original library pages */
 	h->u = u;
 	h->fpimg = t->fpsave;
 	h->kickp = &t->kick;
@@ -7860,16 +7860,16 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 		uint64_t nap = nv ? strtoull(nv, NULL, 0) : NAP_DEFAULT_NS, ws = wv ? strtoull(wv, NULL, 0) : WSPIN_DEFAULT_NS;
 		G.nap_ns = (uint32_t)(nap > 100000000ull ? 100000000ull : nap);
 		G.wspin_ns = (uint32_t)(ws > 1000000ull ? 1000000ull : ws);
-		const char *av = getenv("XNU_UM_SKAS_ASPIN");   /* P-PERF18 adaptive vCPU spin (ring_run1) */
-		const char *tv = getenv("XNU_UM_SKAS_ASPIN_NS"); /* P-PERF24 R1 stub spin-through budget, ns (0 = off) */
+		const char *av = getenv("XNU_UM_SKAS_ASPIN");   /* adaptive vCPU spin (ring_run1) */
+		const char *tv = getenv("XNU_UM_SKAS_ASPIN_NS"); /* stub spin-through budget, ns (0 = off) */
 		const uint64_t ts = tv ? strtoull(tv, NULL, 0) : 0;
 		G.tspin_ns = (uint32_t)(ts > 1000000ull ? 1000000ull : ts);
 		if (G.tspin_ns)
-			fprintf(stderr, "skas: P-PERF24 R1 ring spin-through: the stub spins up to %.3g us for events this "
+			fprintf(stderr, "skas: ring spin-through: the stub spins up to %.3g us for events this "
 				"thread's XNU answers within that on average, and sleeps at once for the others "
 				"(XNU_UM_SKAS_ASPIN_NS; replaces the NAP hint's class average)\n", G.tspin_ns / 1e3);
 		G.aspin = av ? atoi(av) > 0 : ASPIN_DEFAULT;
-		const char *rwv = getenv("XNU_UM_SYSRW");   /* B5 (sysrw.h) */
+		const char *rwv = getenv("XNU_UM_SYSRW");   /* sysrw.h */
 		RW.on = rwv && *rwv == '1';
 		if (RW.on && getenv("XNU_UM_SYSRW_TEST"))
 			rw_guest_table();
@@ -7966,7 +7966,7 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 	ops->uthread_destroy = skas_uthread_destroy;
 	ops->uthread_run = skas_uthread_run;
 	ops->uthread_kick = skas_uthread_kick;
-	/* P-S5 (hostops v6): free-page reporting; XNU_UM_PHYS_DISCARD=0 leaves the op absent (kernel: off) */
+	/* (hostops v6): free-page reporting; XNU_UM_PHYS_DISCARD=0 leaves the op absent (kernel: off) */
 #if UM_HOSTOPS_VERSION >= 6
 	const char *pdv = getenv("XNU_UM_PHYS_DISCARD");
 	if ((!pdv || !*pdv || *pdv != '0') && ops->phys_discard == NULL)
@@ -7989,10 +7989,10 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 		fprintf(stderr, "skas: CHECK mode %#x: shadowing every as_* op, comparing with /proc/<stub>/maps\n", CK.mode);
 	}
 	const char *dfv = getenv("XNU_UM_SKAS_DEFER");
-	/* on by default in ring + mailbox mode since the whole-boot A/B (BOOTLOG B30); XNU_UM_SKAS_DEFER=0 turns it off */
+	/* on by default in ring + mailbox mode; XNU_UM_SKAS_DEFER=0 turns it off */
 	G.defer = G.run_mode == UM_SKAS_RUN_RING && G.mm_mode == UM_SKAS_MM_MAILBOX && !(dfv && !strcmp(dfv, "0"));
-	/* P-AS1 + P-AS2 (as_batch2 barrier): on by default since the P-AS2 promotion (machine's proposal, 25 Dec: k122l
-	   4.94M / k122q 4.51M resumes checked, 0 bad; xwait -8.5 %). XNU_UM_AS_DEFER=0 turns it off (the kernel then
+	/* with the as_batch2 barrier: on by default. XNU_UM_AS_DEFER=0 turns it off (the kernel
+	   then
 	   falls back to full send waits by itself), =check also asserts at every resume. Needs ring + mailbox mode with
 	   XNU_UM_SKAS_DEFER on and no skas check mode; otherwise off (said only when it was asked for explicitly). */
 	const char *adv = getenv("XNU_UM_AS_DEFER");
@@ -8004,22 +8004,22 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 		} else {
 			G.defer_mt = 1;
 			G.defer_check = adv && !strcmp(adv, "check");
-			ops->as_batch2 = skas_as_batch2;  /* P-AS2: only with the barrier (run_enter) active */
+			ops->as_batch2 = skas_as_batch2;  /* only with the barrier (run_enter) active */
 			const char *sv = getenv("XNU_UM_AS2_TEST_STALL_US");
 			as2_stall_ns = sv && *sv ? strtoull(sv, NULL, 0) * 1000ull : 0;
 			const char *nb = getenv("XNU_UM_AS2_TEST_NOBARRIER");
 			as2_nobarrier = nb && !strcmp(nb, "1");
 			if (as2_stall_ns || as2_nobarrier)
-				fprintf(stderr, "skas: P-AS2 test knobs: stall %llu us, barrier %s\n",
+				fprintf(stderr, "skas: as_batch2 test knobs: stall %llu us, barrier %s\n",
 					(unsigned long long)(as2_stall_ns / 1000ull), as2_nobarrier ? "OFF" : "on");
-			fprintf(stderr, "skas: P-AS1 deferred as ops for multi-thread tasks on%s\n",
+			fprintf(stderr, "skas: deferred as ops for multi-thread tasks on%s\n",
 				G.defer_check ? " (check: asserting at every resume)"
 				: adexpl ? "" : " (default; XNU_UM_AS_DEFER=0 turns it off)");
 		}
 	} else {
-		fprintf(stderr, "skas: P-AS1/P-AS2 deferred as ops off (XNU_UM_AS_DEFER=0)\n");
+		fprintf(stderr, "skas: deferred as ops off (XNU_UM_AS_DEFER=0)\n");
 	}
-	/* on by default (10 s) since an A/B in December 2026; XNU_UM_SKAS_PTTRIM=0 turns it off */
+	/* on by default (10 s); XNU_UM_SKAS_PTTRIM=0 turns it off */
 	const char *ptv = getenv("XNU_UM_SKAS_PTTRIM");
 	double pts = ptv && *ptv ? strtod(ptv, NULL) : 10;
 	if (pts > 0 && (G.mm_mode != UM_SKAS_MM_MAILBOX || CK.mode)) {
@@ -8033,7 +8033,7 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 		if (PT.period_ns > 2000000000ull)
 			PT.period_ns = 2000000000ull;
 		PT.idle_passes = (uint32_t)((idle + PT.period_ns - 1) / PT.period_ns);
-		/* P-PT2: XNU_UM_SKAS_PTEVICT=<seconds> (default 60, 0 = off): tasks idle that long lose their VMAs too */
+		/* XNU_UM_SKAS_PTEVICT=<seconds> (default 60, 0 = off): tasks idle that long lose their VMAs too */
 		const char *evv = getenv("XNU_UM_SKAS_PTEVICT");
 		double evs = evv && *evv ? strtod(evv, NULL) : 60;
 		if (evs > 0) {
@@ -8047,10 +8047,10 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 		if (pthread_create(&PT.thr, &at, pt_main, NULL))
 			PT.on = 0;
 		pthread_attr_destroy(&at);
-		fprintf(stderr, "skas: page-table trim (P-PT1) %s: tasks idle %.3g s get their page tables freed (checked every %.3g s)\n",
+		fprintf(stderr, "skas: page-table trim %s: tasks idle %.3g s get their page tables freed (checked every %.3g s)\n",
 			PT.on ? "on" : "failed to start", idle / 1e9, PT.period_ns / 1e9);
 		if (PT.on && PT.ev_passes)
-			fprintf(stderr, "skas: VMA eviction (P-PT2) on: tasks idle %.3g s lose their VMAs until they run again\n",
+			fprintf(stderr, "skas: VMA eviction on: tasks idle %.3g s lose their VMAs until they run again\n",
 				PT.ev_passes * (PT.period_ns / 1e9));
 	}
 	const char *alv = getenv("XNU_UM_SKAS_ALLOC");

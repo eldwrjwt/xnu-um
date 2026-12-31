@@ -4,7 +4,7 @@
 The validity rule for timed boots. The irq-batch ratio of host/tests/vcpuexit.py voids a boot whose third vCPU simply
 sleeps more (a 1-2 thread workload), so it is printed as a hint only. Ring mode (user code on the vCPUs): a boot is
 valid ("vcpucheck OK") when all of these hold:
-  1. kicks: on every vCPU, kick signals taken = sent (exit summary "xnu-um: vCPU K: ... kick signals S sent ... P-PVL:
+  1. kicks: on every vCPU, kick signals taken = sent (exit summary "xnu-um: vCPU K: ... kick signals S sent ...
      T signals taken"): no wake-up was lost.
   2. coverage: every scorecard window ("@@PERF sc ITEM ... secs=S ... cpu_user=U cpu_sys=Y cpu_idle=I ncpu=N") has
      (U+Y+I)/(S*N) >= 0.9. The guest counts each CPU's time from that CPU's own clock interrupt, so a vCPU that stops
@@ -29,7 +29,7 @@ import sys
 
 SC = re.compile(r"@@PERF sc (\S+) .*?secs=([\d.]+) .*?load=(\d+).*?cpu_user=([\d.]+) cpu_sys=([\d.]+) cpu_idle=([\d.]+) "
                 r"ncpu=(\d+)")
-VX = re.compile(r"xnu-um: vCPU (\d+): (\d+) irq batches.*?kick signals (\d+) sent.*?P-PVL: (\d+) signals taken")
+VX = re.compile(r"xnu-um: vCPU (\d+): (\d+) irq batches.*?kick signals (\d+) sent.*? (\d+) signals taken")
 STAMP = re.compile(r"^\+\s*(-?[\d.]+) (.*)$")
 MARK = re.compile(r"@@PERF memmark (\S+)")
 ALLOW = re.compile(r"shape B: \d+ slots, \d+ vCPUs, host allowance (\d+) CPUs")
