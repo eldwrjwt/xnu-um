@@ -75,6 +75,7 @@
 #include "um_private.h"
 #include "um_pmap_core.h"
 #include "um_pmap_x86.h"
+#include "um_native_kind.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -177,6 +178,9 @@ struct um_pmap_ext {
 	/* P-AS1b: the last fast fault resumed as spurious (um_add_spurious); racy by design, either outcome is safe */
 	uint64_t              spur_va;
 	void                 *spur_thr;
+	/* um_nreg_lock */
+	uint32_t              nr_pins;             /* uses that keep the pmap and its host address space from going away */
+	bool                  nr_nopin;            /* being destroyed, no new ones */
 };
 
 static struct um_pmap_ext um_kernel_ext;
@@ -2546,6 +2550,47 @@ um_pmap_native_ranges(pmap_t pmap, uint64_t *bytes)
 	return n;
 }
 
+/*
+ * A pin keeps a pmap and its host address space while um_nreg_lock is let go. No pmap lock: that one can be held for long. A pmap
+ * found through a record or an account under um_nreg_lock is not freed yet (um_native_pmap_gone takes that lock first), but
+ * its last reference can be gone, so pmap_reference would not do. All three: um_nreg_lock held, except um_pmap_pins_end, which takes it.
+ */
+bool
+um_pmap_pin(pmap_t pmap)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+
+	if (x->nr_nopin) {
+		return false;
+	}
+	x->nr_pins++;
+	return true;
+}
+
+void
+um_pmap_unpin(pmap_t pmap)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+
+	if (--x->nr_pins == 0 && x->nr_nopin) {
+		thread_wakeup((event_t)&x->nr_pins);
+	}
+}
+
+/* pmap_destroy, no reference left and its ranges removed. A pin's user needs nothing the caller may hold but the object of a range */
+void
+um_pmap_pins_end(pmap_t pmap)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+
+	um_nreg_take();
+	x->nr_nopin = true;
+	while (x->nr_pins != 0) {
+		um_nreg_sleep((event_t)&x->nr_pins);
+	}
+	um_nreg_drop();
+}
+
 static void
 um_remove_range_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e)
 {
@@ -2892,6 +2937,7 @@ pmap_destroy(pmap_t p)
 	}
 	if (x->nr_ever) {
 		extern void um_native_pmap_gone(pmap_t pmap);
+		um_pmap_pins_end(p);            /* before the host address space goes; may sleep */
 		um_native_pmap_gone(p);         /* um_native.c forgets p before it is freed */
 	}
 

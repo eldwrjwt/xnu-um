@@ -28,6 +28,8 @@
 #include <kern/sched_prim.h>
 #include <um/hostops.h>
 #include "um_private.h"
+#include "um_native_kind.h"
+#include "um_shm.h"
 
 static TUNABLE(uint32_t, um_native_anon, "um_native_anon", 0);
 
@@ -202,17 +204,71 @@ um_native_resident(uint64_t pa, uint64_t size, uint8_t *vec)
  * at object offset 0. The vm_fault hooks (xnu/patches/um, next step) call um_native_fault_fill() with the object
  * locked when the object carries the um_native bit; until then nothing registers and every lookup misses.
  */
-struct um_nobj {
-	struct um_nobj *next;
-	const void     *object;
-	uint64_t        pa, size;
-	pmap_t          pmap;           /* the pmap whose ranges may map [pa, pa + size) (NULL: none any more) */
-};
+extern int proc_selfpid(void);
+extern pmap_t get_task_pmap(task_t task);
 #define UM_NREG_BUCKETS 1024u
 static struct um_nobj *um_nreg[UM_NREG_BUCKETS];
 static LCK_GRP_DECLARE(um_native_lck_grp, "um_native");
-static LCK_MTX_DECLARE(um_nreg_lock, &um_native_lck_grp);
-static uint32_t um_nreg_n;
+LCK_MTX_DECLARE(um_nreg_lock, &um_native_lck_grp);
+uint64_t um_nreg_st[8];
+uint64_t um_nreg_at[8][3];
+#if XNU_UM_TESTS
+static uint64_t um_nreg_t0;             /* both by the holder */
+static uint32_t um_nreg_sw;
+#endif
+
+static inline void
+um_nreg_held(void)
+{
+#if XNU_UM_TESTS
+	um_nreg_sw = current_thread()->c_switch;
+	um_nreg_t0 = mach_absolute_time();
+#endif
+}
+
+void
+um_nreg_take(void)
+{
+	lck_mtx_lock(&um_nreg_lock);
+	um_nreg_held();
+}
+
+void
+um_nreg_sleep(event_t ev)
+{
+	(void)lck_mtx_sleep(&um_nreg_lock, LCK_SLEEP_DEFAULT, ev, THREAD_UNINT);
+	um_nreg_held();
+}
+
+void
+um_nreg_drop_at(__unused uint32_t at)
+{
+#if XNU_UM_TESTS
+	const bool off = current_thread()->c_switch != um_nreg_sw;
+	uint64_t ns = 0;
+
+	absolutetime_to_nanoseconds(mach_absolute_time() - um_nreg_t0, &ns);
+	um_nreg_st[0]++;
+	um_nreg_st[1] += ns;
+	um_nreg_st[off ? 2 : 4] += ns > NSEC_PER_MSEC;
+	for (int i = 0; ns > NSEC_PER_MSEC && i < 8; i++) {
+		if (um_nreg_at[i][0] == at || um_nreg_at[i][0] == 0) {
+			um_nreg_at[i][0] = at;
+			um_nreg_at[i][1]++;
+			um_nreg_at[i][2] = MAX(um_nreg_at[i][2], ns);
+			break;
+		}
+	}
+	if (ns > um_nreg_st[off ? 3 : 5]) {
+		um_nreg_st[off ? 3 : 5] = ns;
+		um_nreg_st[off ? 7 : 6] = at;
+	}
+#endif
+	lck_mtx_unlock(&um_nreg_lock);
+}
+static uint32_t um_nreg_n;             /* window ranges */
+#define UM_NREG_PBUCKETS 256u
+static struct um_nobj *um_nreg_p[UM_NREG_PBUCKETS];
 
 static inline uint32_t
 um_nreg_bucket(const void *object)
@@ -220,24 +276,123 @@ um_nreg_bucket(const void *object)
 	return (uint32_t)(((uintptr_t)object >> 6) * 0x9E3779B1u) & (UM_NREG_BUCKETS - 1);
 }
 
-bool um_native_register(const void *object, uint64_t pa, uint64_t size, pmap_t pmap);
+static inline struct um_nobj **
+um_nreg_phead(pmap_t pmap)
+{
+	return &um_nreg_p[((uint32_t)(((uintptr_t)pmap >> 6) * 0x9E3779B1u) >> 16) % UM_NREG_PBUCKETS];
+}
+
+struct um_nobj *
+um_nreg_of_pmap(pmap_t pmap)
+{
+	return *um_nreg_phead(pmap);
+}
+
+void
+um_nreg_add_locked(struct um_nobj *e, int alias)
+{
+	struct um_nobj **b = &um_nreg[um_nreg_bucket(e->object)], **p = e->pmap != PMAP_NULL ? um_nreg_phead(e->pmap) : NULL;
+
+	e->pid = proc_selfpid();
+	e->tag = ((uint32_t)alias & 0xffu) | (e->pmap != get_task_pmap(current_task()) ? 0x100u : 0u);
+	e->next = *b;
+	*b = e;
+	if (p != NULL) {                /* kind shm keeps its own list of page maps */
+		e->pnext = *p;
+		*p = e;
+	}
+	um_nreg_n += e->kind == &um_kind_window;
+}
+
+void
+um_nreg_unpmap_locked(struct um_nobj *e)
+{
+	if (e->pmap == PMAP_NULL) {
+		return;
+	}
+	struct um_nobj **pp = um_nreg_phead(e->pmap);
+	while (*pp != NULL && *pp != e) {
+		pp = &(*pp)->pnext;
+	}
+	if (*pp == NULL) {
+		panic("xnu-um native: record on no page map chain");        /* a parked one never comes here */
+	}
+	*pp = e->pnext;
+	e->pnext = NULL;
+	e->pmap = PMAP_NULL;
+}
+
+void
+um_nreg_del_locked(struct um_nobj *e)
+{
+	struct um_nobj **pp = &um_nreg[um_nreg_bucket(e->object)];
+
+	while (*pp != NULL && *pp != e) {
+		pp = &(*pp)->next;
+	}
+	if (*pp == NULL) {
+		panic("xnu-um native: record on no object chain");
+	}
+	*pp = e->next;
+	e->next = NULL;
+	um_nreg_unpmap_locked(e);
+	um_nreg_n -= e->kind == &um_kind_window;
+}
+
+struct um_nobj *
+um_nreg_find(const void *object)
+{
+	um_nreg_take();
+	struct um_nobj *e = um_nreg[um_nreg_bucket(object)];
+	while (e != NULL && e->object != object) {
+		e = e->next;
+	}
+	um_nreg_drop();
+	return e;
+}
+
 bool
-um_native_register(const void *object, uint64_t pa, uint64_t size, pmap_t pmap)
+um_nreg_is_plain(const void *object, const struct um_nkind *kind)
+{
+	um_nreg_take();
+	const struct um_nobj *e = um_nreg[um_nreg_bucket(object)];
+	while (e != NULL && e->object != object) {
+		e = e->next;
+	}
+	const bool r = e != NULL && e->kind == kind && e->fvp == NULL;
+	um_nreg_drop();
+	return r;
+}
+
+const struct um_nkind *
+um_nreg_kind(const void *object)
+{
+	um_nreg_take();
+	const struct um_nobj *e = um_nreg[um_nreg_bucket(object)];
+	while (e != NULL && e->object != object) {
+		e = e->next;
+	}
+	const struct um_nkind *const k = e != NULL ? e->kind : NULL;
+	um_nreg_drop();
+	return k;
+}
+
+static bool
+um_native_register(const void *object, uint64_t pa, uint64_t size, pmap_t pmap, int alias)
 {
 	struct um_nobj *e = kalloc_type(struct um_nobj, Z_WAITOK | Z_ZERO);
 
 	if (e == NULL) {
 		return false;
 	}
+	e->kind = &um_kind_window;
 	e->object = object;
 	e->pa = pa;
 	e->size = size;
 	e->pmap = pmap;
-	lck_mtx_lock(&um_nreg_lock);
-	e->next = um_nreg[um_nreg_bucket(object)];
-	um_nreg[um_nreg_bucket(object)] = e;
-	um_nreg_n++;
-	lck_mtx_unlock(&um_nreg_lock);
+	um_nreg_take();
+	um_nreg_add_locked(e, alias);
+	um_nreg_drop();
 	return true;
 }
 
@@ -264,52 +419,6 @@ um_native_report(char *buf, size_t len, bool addrs)
 	           um_nr_st[0], um_nr_st[1], um_nr_st[2], um_nr_st[3], hw, um_nb_st[0], um_nb_st[1], um_nb_st[2],
 	           um_nb_st[3], um_nb_st[4], um_nb_st[5], um_nb_st[9], um_nb_st[6], um_nb_st[7], um_nb_st[8], um_nb_st[10],
 	           um_native_st[6], um_native_tst[0], um_native_tst[1], um_native_tst[2]);
-}
-
-/* the native range of object, or false */
-bool um_native_lookup(const void *object, uint64_t *pa, uint64_t *size);
-bool
-um_native_lookup(const void *object, uint64_t *pa, uint64_t *size)
-{
-	bool found = false;
-
-	lck_mtx_lock(&um_nreg_lock);
-	for (struct um_nobj *e = um_nreg[um_nreg_bucket(object)]; e != NULL; e = e->next) {
-		if (e->object == object) {
-			*pa = e->pa;
-			*size = e->size;
-			found = true;
-			break;
-		}
-	}
-	lck_mtx_unlock(&um_nreg_lock);
-	return found;
-}
-
-/* forget object; returns its range (the caller frees what is left of it) */
-bool um_native_unregister(const void *object, uint64_t *pa, uint64_t *size);
-bool
-um_native_unregister(const void *object, uint64_t *pa, uint64_t *size)
-{
-	struct um_nobj *e = NULL;
-
-	lck_mtx_lock(&um_nreg_lock);
-	for (struct um_nobj **pp = &um_nreg[um_nreg_bucket(object)]; *pp != NULL; pp = &(*pp)->next) {
-		if ((*pp)->object == object) {
-			e = *pp;
-			*pp = e->next;
-			um_nreg_n--;
-			break;
-		}
-	}
-	lck_mtx_unlock(&um_nreg_lock);
-	if (e == NULL) {
-		return false;
-	}
-	*pa = e->pa;
-	*size = e->size;
-	kfree_type(struct um_nobj, e);
-	return true;
 }
 
 /*
@@ -432,7 +541,7 @@ um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size,
 		return VM_OBJECT_NULL;
 	}
 	object = vm_object_allocate(size, serial);
-	if (!um_native_register(object, pa, size, pmap)) {
+	if (!um_native_register(object, pa, size, pmap, alias)) {
 		um_native_free(pa, size);
 		vm_object_deallocate(object);
 		return VM_OBJECT_NULL;
@@ -464,31 +573,26 @@ int um_native_fault_fill(vm_object_t object, vm_object_offset_t offset);
 int
 um_native_fault_fill(vm_object_t object, vm_object_offset_t offset)
 {
-	uint64_t pa = 0, size = 0;
-	bool found = false;
+	if (vm_page_lookup(object, offset) != VM_PAGE_NULL) {
+		return 0;
+	}
+	struct um_nobj *e = um_nreg_find(object);
+	return e != NULL && offset < e->size ? e->kind->take(e, object, offset) : 0;
+}
+
+static int
+um_nw_take(struct um_nobj *e, vm_object_t object, vm_object_offset_t offset)
+{
+	const uint64_t pa = e->pa;
 	uint8_t res = 0;
 	vm_page_t m;
 
-	if (!um_native_on || vm_page_lookup(object, offset) != VM_PAGE_NULL) {
-		return 0;
+	um_nreg_take();            /* keeps the page map from going away */
+	if (e->pmap != PMAP_NULL) {
+		/* first: no user thread of the grant pmap can touch the window page any more */
+		um_pmap_native_unmap_pa(e->pmap, pa + offset, PAGE_SIZE);
 	}
-	lck_mtx_lock(&um_nreg_lock);
-	for (struct um_nobj *e = um_nreg[um_nreg_bucket(object)]; e != NULL; e = e->next) {
-		if (e->object == object) {
-			pa = e->pa;
-			size = e->size;
-			found = true;
-			if (offset < size && e->pmap != PMAP_NULL) {
-				/* first: no user thread of the grant pmap can touch the window page any more */
-				um_pmap_native_unmap_pa(e->pmap, pa + offset, PAGE_SIZE);
-			}
-			break;
-		}
-	}
-	lck_mtx_unlock(&um_nreg_lock);
-	if (!found || offset >= size) {
-		return 0;
-	}
+	um_nreg_drop();
 	if (um_native_resident(pa + offset, PAGE_SIZE, &res) < 0 || (res & 1) == 0) {
 		os_atomic_inc(&um_native_st[11], relaxed);
 		return 0;
@@ -515,25 +619,25 @@ void um_native_terminate(vm_object_t object);
 void
 um_native_terminate(vm_object_t object)
 {
-	struct um_nobj *e = NULL;
+	struct um_nobj *e = um_nreg_find(object);
 
-	lck_mtx_lock(&um_nreg_lock);
-	for (struct um_nobj **pp = &um_nreg[um_nreg_bucket(object)]; *pp != NULL; pp = &(*pp)->next) {
-		if ((*pp)->object == object) {
-			e = *pp;
-			*pp = e->next;
-			um_nreg_n--;
-			break;
-		}
+	if (e != NULL) {
+		e->kind->drop(e, object);
 	}
-	if (e != NULL && e->pmap != PMAP_NULL) {
-		um_pmap_native_unmap_pa(e->pmap, e->pa, e->size);       /* normally none left: the entry was removed */
-	}
-	lck_mtx_unlock(&um_nreg_lock);
 	object->um_native = FALSE;
-	if (e == NULL) {
-		return;
+}
+
+static void
+um_nw_drop(struct um_nobj *e, vm_object_t object)
+{
+	um_nreg_take();
+	const pmap_t pmap = e->pmap;
+	um_nreg_del_locked(e);
+	if (pmap != PMAP_NULL) {
+		um_pmap_native_unmap_pa(pmap, e->pa, e->size);          /* normally none left: the entry was removed */
 	}
+	um_nreg_drop();
+	object->um_native = FALSE;
 	um_native_free(e->pa, e->size);
 	os_atomic_sub(&um_native_live, e->size, relaxed);
 	os_atomic_inc(&um_native_st[13], relaxed);
@@ -545,18 +649,23 @@ void um_native_zero(vm_object_t object, vm_object_offset_t start, vm_object_offs
 void
 um_native_zero(vm_object_t object, vm_object_offset_t start, vm_object_offset_t end)
 {
-	uint64_t pa, size;
+	struct um_nobj *e = um_nreg_find(object);
 
-	if (!um_native_lookup(object, &pa, &size) || start >= size) {
-		return;
+	if (e != NULL && start < e->size) {
+		e->kind->discard(e, object, start, end, true);
 	}
-	end = MIN(end, size);
+}
+
+static void
+um_nw_discard(struct um_nobj *e, __unused vm_object_t object, vm_object_offset_t start, vm_object_offset_t end, bool zero)
+{
+	end = round_page_64(MIN(end, e->size));
 	start = trunc_page_64(start);
-	end = round_page_64(end);
-	if (start < end) {
-		um_native_discard(pa + start, end - start);
-		os_atomic_inc(&um_native_st[14], relaxed);
+	if (!zero || start >= end) {
+		return;                         /* free advice: the window keeps its pages */
 	}
+	um_native_discard(e->pa + start, end - start);
+	os_atomic_inc(&um_native_st[14], relaxed);
 }
 
 /*
@@ -570,41 +679,60 @@ void um_native_demote(vm_object_t object);
 void
 um_native_demote(vm_object_t object)
 {
+	struct um_nobj *e = um_nreg_find(object);
+
+	if (e != NULL) {
+		e->kind->demote(e, object);
+	}
+}
+
+static void
+um_nw_demote(struct um_nobj *e, __unused vm_object_t object)
+{
 	bool done = false;
 
-	lck_mtx_lock(&um_nreg_lock);
-	for (struct um_nobj *e = um_nreg[um_nreg_bucket(object)]; e != NULL; e = e->next) {
-		if (e->object == object) {
-			if (e->pmap != PMAP_NULL) {
-				if (um_native_demote_on) {
-					um_pmap_native_unmap_pa(e->pmap, e->pa, e->size);
-					e->pmap = PMAP_NULL;
-				}
-				done = true;            /* um_native_demote=0: counted only, the next share counts again */
-			}
-			break;
+	um_nreg_take();
+	if (e->pmap != PMAP_NULL) {
+		if (um_native_demote_on) {
+			um_pmap_native_unmap_pa(e->pmap, e->pa, e->size);
+			um_nreg_unpmap_locked(e);
 		}
+		done = true;            /* um_native_demote=0: counted only, the next share counts again */
 	}
-	lck_mtx_unlock(&um_nreg_lock);
+	um_nreg_drop();
 	if (done) {
 		os_atomic_inc(&um_native_st[6], relaxed);
 	}
 }
+
+static int64_t
+um_nw_present(struct um_nobj *e, uint64_t offset, uint64_t size)
+{
+	const int64_t n = um_native_resident(e->pa + offset, size, NULL);
+
+	return n < 0 ? -1 : n << PAGE_SHIFT;
+}
+
+const struct um_nkind um_kind_window = {
+	.name = "window", .take = um_nw_take, .discard = um_nw_discard, .demote = um_nw_demote, .drop = um_nw_drop, .present = um_nw_present,
+};
 
 /* pmap_destroy (um_pmap.c) of a pmap that had native ranges: forget it before it is freed */
 void um_native_pmap_gone(pmap_t pmap);
 void
 um_native_pmap_gone(pmap_t pmap)
 {
-	lck_mtx_lock(&um_nreg_lock);
-	for (uint32_t b = 0; b < UM_NREG_BUCKETS; b++) {
-		for (struct um_nobj *e = um_nreg[b]; e != NULL; e = e->next) {
-			if (e->pmap == pmap) {
-				e->pmap = PMAP_NULL;
+	um_nreg_take();
+	for (struct um_nobj *e = um_nreg_of_pmap(pmap), *n; e != NULL; e = n) {
+		n = e->pnext;
+		if (e->pmap == pmap) {
+			if (e->kind->pmap_gone != NULL) {
+				e->kind->pmap_gone(e);
 			}
+			um_nreg_unpmap_locked(e);
 		}
 	}
-	lck_mtx_unlock(&um_nreg_lock);
+	um_nreg_drop();
 }
 
 /*
