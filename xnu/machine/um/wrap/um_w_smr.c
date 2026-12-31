@@ -15,11 +15,17 @@
  *   - um_smr_slot_release_check(): what a slot release must leave behind for SMR (no sleepable section on the slot's
  *     queue: the block hook moved it to the stall queue, as thread_dispatch does) and the "ack" of a section waiter
  *     (smr_ack_ipi: the maintenance IPI that __smr_wait_for_oncore sends to a slot is dropped).
+ *   - a slot's worker never sleeps without a deadline while a barrier job is queued. Stock can (the waker finds the
+ *     worker still draining, the worker takes its deadline before it finds the job) and relies on the next smr_cpu_tick /
+ *     smr_cpu_leave of a running CPU, which a slot does not have: the job was never called and smr_barrier hung.
+ *   - the dropped maintenance IPI also gave an order between "waiter posted" and "section left": a full fence stands in
+ *     on the waiter's side (um_smr_maintenance_ipi) and at the slot release.
  *   - the targeted test (boot-arg um_kb_smrt=SECONDS, default 0, needs um_kb): SMR readers in thread_call callouts
  *     (kernel halves) against a vCPU writer that swaps, waits (smr_synchronize) and poisons, and against smr_call
  *     from the halves themselves; sleepable readers block inside their section (so they park and may resume on
  *     another slot). Must report bad 0 and calls == cbs after the final smr_barrier.
- * Off (no slots: every cpu_number() < um_ncpus): smr_call and the lazy-up are the stock functions plus one compare;
+ * Off (no slots: every cpu_number() < um_ncpus): smr_call, the lazy-up, the worker's wait and the maintenance IPI are the
+ * stock functions plus compares;
  * __smr_enter is stock plus one compare on debug kernels only.
  * Replaces smr.o (auto-exclusion: same symbols).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -50,7 +56,18 @@ void um_smr_call_stock(smr_t smr, smr_node_t node, vm_size_t size, smr_cb_t cb);
 #define um_smr_barrier_0                um_smr_barrier_ext
 void um_smr_barrier_stock(smr_t smr);
 static void um_smr_barrier_ext(smr_t smr);
+#include <kern/waitq.h>
+#include <kern/machine.h>
+#include <kern/mpsc_queue.h>
+static wait_result_t um_smr_worker_assert_wait(waitq_t wq, event64_t event, wait_interrupt_t intr,
+    wait_timeout_urgency_t urgency, uint64_t deadline, uint64_t leeway, thread_t thread);
+static void um_smr_maintenance_ipi(int cpu);
+/* one call each in smr.c: __smr_worker_continue, __smr_wait_for_oncore */
+#define waitq_assert_wait64_locked      um_smr_worker_assert_wait
+#define cause_maintenance_ipi           um_smr_maintenance_ipi
 #include <kern/smr.c>
+#undef waitq_assert_wait64_locked
+#undef cause_maintenance_ipi
 #undef smr_call
 #undef smr_barrier
 #undef __smr_enter
@@ -101,7 +118,38 @@ um_smr_lazy_up_hook(struct smr_worker *smrw)
 	um_smr_lazy_up_stock(smrw);
 }
 
-static uint64_t um_smr_slot_calls, um_smr_slot_wakes;
+static uint64_t um_smr_slot_calls, um_smr_slot_wakes, um_smr_late_jobs;
+
+/*
+ * The worker holds its lock from before the deadline was chosen until it waits. A job appended before the lock was taken
+ * is visible here; the waker of a later one is blocked on that lock and then finds the worker waiting.
+ */
+static wait_result_t
+um_smr_worker_assert_wait(waitq_t wq, event64_t event, wait_interrupt_t intr, wait_timeout_urgency_t urgency,
+    uint64_t deadline, uint64_t leeway, thread_t thread)
+{
+	struct smr_worker *smrw = __container_of(wq.wq_q, struct smr_worker, waitq);
+
+	/* slots only: a stopped vCPU's worker keeps the stock wait */
+	if (deadline == TIMEOUT_WAIT_FOREVER && smrw->processor != PROCESSOR_NULL &&
+	    (uint32_t)smrw->processor->cpu_id >= um_ncpus && smrw->detach_reason &&
+	    os_atomic_load(&smrw->barrier_queue.mpqh_tail, relaxed) != &smrw->barrier_queue.mpqh_head) {    /* not empty */
+		os_atomic_inc(&um_smr_late_jobs, relaxed);
+		deadline = mach_absolute_time() + cpu_checkin_min_interval;
+	}
+	return waitq_assert_wait64_locked(wq, event, intr, urgency, deadline, leeway, thread);
+}
+
+/* the waiter has posted itself (sect_waiter) and reads the section's sequence next; pairs with um_smr_slot_release_check */
+static void
+um_smr_maintenance_ipi(int cpu)
+{
+	if (__improbable((uint32_t)cpu >= um_ncpus)) {
+		os_atomic_thread_fence(seq_cst);
+		return;
+	}
+	cause_maintenance_ipi(cpu);
+}
 
 /* smr_call's body for a slot, serialized with the detached worker's drain (which runs under __smrw_lock) */
 static void
@@ -229,6 +277,7 @@ um_smr_slot_release_check(void)
 	struct smr_worker *smrw = PERCPU_GET(smr_worker);
 	bool dirty = !smrq_empty(&smrw->sect_queue);
 
+	os_atomic_thread_fence(seq_cst);        /* section left, then look for a waiter: pairs with um_smr_maintenance_ipi */
 	smr_ack_ipi();          /* the maintenance IPI __smr_wait_for_oncore sent here was dropped: wake a waiter now */
 	return dirty;
 }
@@ -466,7 +515,8 @@ um_smrt_start(uint32_t secs)
 int
 um_smr_snapshot(char *buf, int len)
 {
-	int n = snprintf(buf, len, "smr_slot_calls %llu smr_slot_wakes %llu ", um_smr_slot_calls, um_smr_slot_wakes);
+	int n = snprintf(buf, len, "smr_slot_calls %llu smr_slot_wakes %llu smr_late_jobs %llu ", um_smr_slot_calls,
+	    um_smr_slot_wakes, um_smr_late_jobs);
 
 	if (um_smrt_secs != 0 && n < len) {
 		n += snprintf(buf + n, len - n, "smrt %s reads %llu on_halves %llu sreads %llu sblock %llu smoved %llu "
