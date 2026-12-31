@@ -3479,25 +3479,36 @@ um_ho_direct(struct um_pmap_ext *x)
 #define UM_HO_OUT 16
 struct um_ho_op { uint64_t va, end; uint32_t how; };    /* how: UM_HA_UNMAP, or UM_HA_PROT and the rights */
 
-/* without a lock: tell Linux what the records say already (or will say, for more rights). x->ho_out was raised under the lock */
-static void
+/*
+ * Without a lock: tell Linux what the records say already (or will say, for more rights). x->ho_out was raised under the lock. false: Linux did
+ * not do all of it. It stops at a hole, and a page can be taken out of the range meanwhile (um_pmap_hosted_take: under the object lock, without
+ * the entry). Then each piece gets the rights in its record, under the lock.
+ */
+static bool
 um_ho_apply(struct um_pmap_ext *x, um_as_t as, const struct um_ho_op *v, uint32_t n)
 {
+	bool ok = true;
+
 	for (uint32_t i = 0; i < n; i++) {
-		const uint64_t size = v[i].end - v[i].va;
-		if (__probable(um_hosted_advise_op(as, v[i].va, size, v[i].how) >= 0)) {
+		if (__probable(um_hosted_advise_op(as, v[i].va, v[i].end - v[i].va, v[i].how) >= 0)) {
 			continue;
 		}
-		disable_preemption();           /* the host's lock of the process is one that others want with the pmap lock held */
-		const int64_t r = v[i].how == UM_HA_UNMAP ? um_ops->as_unmap(as, v[i].va, size) :
-		    um_ops->as_protect(as, v[i].va, size, v[i].how & ~UM_HA_PROT);
-		enable_preemption();
-		if (r < 0) {
-			panic("xnu-um pmap: the host refused change %u of 0x%llx+0x%llx: %lld", v[i].how, (unsigned long long)v[i].va,
-			    (unsigned long long)size, (long long)r);
+		const bool own = um_nr_lock(x);
+		if (v[i].how == UM_HA_UNMAP) {
+			um_nr_op(x, UMQ_OP_UNMAP, v[i].va, 0, v[i].end - v[i].va, 0);
 		}
+		for (uint32_t k = umnr_first(&x->nr, v[i].va); v[i].how != UM_HA_UNMAP && k < x->nr.n && x->nr.r[k].va < v[i].end; k++) {
+			const struct umnr *const r = &x->nr.r[k];
+			if (r->flags & UMNR_HOSTED) {
+				um_nr_op(x, UMQ_OP_PROTECT, r->va, 0, r->end - r->va, r->hw);
+			}
+		}
+		um_q_flush_locked(x);
+		um_nr_unlock(x, own);
+		ok = false;
 	}
 	__atomic_fetch_sub(&x->ho_out, 1, __ATOMIC_RELEASE);
+	return ok;
 }
 
 #include "um_fs_pmap.h"         /* file mappings that belong to Linux: records with UMNR_FILE */
@@ -3822,7 +3833,7 @@ um_pmap_hosted_fold(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t pa, uint64
 	*at = va + len;
 	const uint32_t np = (uint32_t)(len >> PAGE_SHIFT);
 	if (um_hosted_fold_op == NULL || um_hosted_pages_op == NULL || x->nr.n > UM_HO_PIECES || x->nr.n + UM_HOSTED_FOLD + 1 > x->nr.cap || um_ip_self == NULL ||
-	    um_ip_self(x->as) != 1) {
+	    um_ip_self(x->as) != 1 || __atomic_load_n(&x->ho_out, __ATOMIC_ACQUIRE) != 0) {      /* or rights are on their way to Linux */
 		*left += len;
 	} else if ((hw & UMP_W) == 0) {
 		/* once the host has these rights nothing can be written to it: a look is enough, and what is not there stays so */
@@ -3945,7 +3956,7 @@ um_pmap_hosted_cut(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint6
 		um_ho_out_locked(x, &v, 1);
 		const um_as_t as = x->as;
 		um_nr_unlock(x, own);
-		um_ho_apply(x, as, &v, 1);
+		(void)um_ho_apply(x, as, &v, 1);
 	} else {
 		if (e != 0) {
 			um_nr_remove_locked(x, s, e, true);     /* no leaf lies inside a host-owned piece */
@@ -4154,6 +4165,58 @@ um_pmap_hosted_give(pmap_t pmap, uint64_t va, uint64_t size, uint64_t cookie, vm
 	return KERN_SUCCESS;
 }
 
+/* host-owned piece i gets the rights hw, Linux first. The lock is given up meanwhile; the caller holds the entry and the object */
+static bool
+um_ho_raise_locked(struct um_pmap_ext *x, bool *own, uint32_t i, uint32_t hw)
+{
+	const struct umnr r = x->nr.r[i];
+	const struct um_ho_op v = { r.va, r.end, UM_HA_PROT | hw };
+	const um_as_t as = x->as;
+
+	if (!*own || !um_ho_direct(x)) {
+		x->nr.r[i].hw = hw;
+		um_nr_op(x, UMQ_OP_PROTECT, r.va, 0, r.end - r.va, hw);
+		um_flush_tree_locked(x);
+		return true;
+	}
+	um_q_flush_locked(x);
+	__atomic_fetch_add(&x->ho_out, 1, __ATOMIC_RELAXED);
+	um_nr_unlock(x, *own);
+	const bool ok = um_ho_apply(x, as, &v, 1);
+	*own = um_nr_lock(x);
+	const uint32_t k = umnr_first(&x->nr, r.va);
+	if (!ok || k >= x->nr.n || x->nr.r[k].va != r.va || x->nr.r[k].end != r.end || x->nr.r[k].pa != r.pa || x->nr.r[k].flags != r.flags) {
+		return false;
+	}
+	x->nr.r[k].hw = hw;
+	return true;
+}
+
+/*
+ * vm_map_protect: the host-owned pieces of [start, end) with a cookie in [pa, pa + size) get the rights prot now, so no fault asks for them. A zero
+ * piece does not: a write to it needs memory. Nor does one that goes on outside the entry. The caller holds the entry and the object.
+ */
+void
+um_pmap_hosted_up(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, vm_prot_t prot)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	const uint32_t hw = um_vmprot_to_ump(prot) & (UMP_R | UMP_W);
+	bool own = um_nr_lock(x);
+
+	for (uint64_t at = start; at < end && x->as_valid && !x->destroying;) {
+		const uint32_t i = umnr_first(&x->nr, at);
+		if (i >= x->nr.n || x->nr.r[i].va >= end) {
+			break;
+		}
+		const struct umnr r = x->nr.r[i];
+		at = r.end;
+		if ((r.flags & (UMNR_HOSTED | UMNR_ZERO)) == UMNR_HOSTED && r.pa - pa < size && r.va >= start && r.end <= end && (r.hw & hw) != hw) {
+			(void)um_ho_raise_locked(x, &own, i, hw);
+		}
+	}
+	um_nr_unlock(x, own);
+}
+
 /* the host-owned piece at va, which lies inside [start, end), gets the rights prot it had lost. The caller holds the entry, whose rights these
  * are. false: no such piece, or it has them. A zero piece never gets the write right: its part in [start, end) goes, and the caller finds a hole */
 bool
@@ -4173,26 +4236,8 @@ um_pmap_hosted_raise(pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, vm_
 			um_flush_tree_locked(x);
 		}
 	} else if (x->as_valid && !x->destroying && i < x->nr.n && x->nr.r[i].va <= va && (x->nr.r[i].flags & UMNR_HOSTED) && x->nr.r[i].va >= start &&
-	    x->nr.r[i].end <= end && (x->nr.r[i].hw & hw) != hw && own && um_ho_direct(x)) {
-		const struct umnr r = x->nr.r[i];
-		const struct um_ho_op v = { r.va, r.end, UM_HA_PROT | hw };
-		const um_as_t as = x->as;
-		um_q_flush_locked(x);
-		__atomic_fetch_add(&x->ho_out, 1, __ATOMIC_RELAXED);
-		um_nr_unlock(x, own);
-		um_ho_apply(x, as, &v, 1);
-		own = um_nr_lock(x);
-		const uint32_t k = umnr_first(&x->nr, va);
-		if (k < x->nr.n && x->nr.r[k].va == r.va && x->nr.r[k].end == r.end && x->nr.r[k].pa == r.pa && x->nr.r[k].flags == r.flags) {
-			x->nr.r[k].hw = hw;
-			done = true;
-		}
-	} else if (x->as_valid && !x->destroying && i < x->nr.n && x->nr.r[i].va <= va && (x->nr.r[i].flags & UMNR_HOSTED) && x->nr.r[i].va >= start &&
 	    x->nr.r[i].end <= end && (x->nr.r[i].hw & hw) != hw) {
-		x->nr.r[i].hw = hw;
-		um_nr_op(x, UMQ_OP_PROTECT, x->nr.r[i].va, 0, x->nr.r[i].end - x->nr.r[i].va, hw);
-		um_flush_tree_locked(x);
-		done = true;
+		done = um_ho_raise_locked(x, &own, i, hw);
 	} else if (x->as_valid && !x->destroying && i < x->nr.n && x->nr.r[i].va <= va && (x->nr.r[i].flags & UMNR_HOSTED) && (x->nr.r[i].hw & hw) == hw) {
 		/* another thread opened or raised it first: go back, once. The same thread at the same address again: the host is really behind */
 		void *const t = (void *)current_thread();
@@ -6212,7 +6257,7 @@ um_pmap_remove_own(struct um_pmap_ext *x, uint64_t s, uint64_t e, bool del, bool
 		um_q_sync_locked(x);
 		UM_UNLOCK_SH(x);
 		if (n != 0) {
-			um_ho_apply(x, as, v, n);
+			(void)um_ho_apply(x, as, v, n);
 		}
 		s = to;
 	}
@@ -6377,7 +6422,7 @@ pmap_protect_options(
 		um_flush_tree_locked(x);
 		um_nr_unlock(x, own);
 		if (n != 0) {
-			um_ho_apply(x, as, v, n);
+			(void)um_ho_apply(x, as, v, n);
 		}
 	}
 }

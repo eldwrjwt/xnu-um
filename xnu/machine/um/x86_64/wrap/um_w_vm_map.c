@@ -63,9 +63,16 @@
 	} \
 	pmap_remove_options(p, s, e, PMAP_OPTIONS_REMOVE | (um_del ? PMAP_OPTIONS_UM_DELETE | PMAP_OPTIONS_UM_HELD : 0)); \
 } while (0)
-/* vm_map_protect keeps its range locked until the page map has the new rights */
-#define pmap_protect_options(p, s, e, pr, o, a) \
-	(pmap_protect_options)(p, s, e, pr, (o) | (__builtin_strcmp(__func__, "vm_map_protect") == 0 ? PMAP_OPTIONS_UM_HELD : 0), a)
+/* vm_map_protect keeps its range locked until the page map has the new rights. Stock takes rights away here and leaves it to a fault to give
+   some; Linux gets those of its own memory at once. (Its name is another one here: see above) */
+#define pmap_protect_options(p, s, e, pr, o, a) do { \
+	const bool um_vmp = __builtin_strcmp(__func__, "um_real_vm_map_protect") == 0; \
+	(pmap_protect_options)(p, s, e, pr, (o) | (um_vmp ? PMAP_OPTIONS_UM_HELD : 0), a); \
+	if (um_vmp && __improbable(um_hosted_on) && !entry->is_sub_map && !entry->needs_copy && VME_OBJECT(entry) != VM_OBJECT_NULL && \
+	    VME_OBJECT(entry)->um_native && (entry->protection & VM_PROT_READ) != 0 && (entry->protection & VM_PROT_EXECUTE) == 0) { \
+		um_ho_rights(VME_OBJECT(entry), p, s, e, VME_OFFSET(entry), entry->protection); \
+	} \
+} while (0)
 /*
  * Fork by clone: vm_map_fork passes over the host-owned entries. Its preflight must not prepare them (needs_copy, read-only), and its
  * loop does not see them. Both places run in the forking thread; the entry is locked by it in the loop, not yet in the preflight.

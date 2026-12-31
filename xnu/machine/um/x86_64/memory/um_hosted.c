@@ -3435,6 +3435,30 @@ um_ho_opening_ok(uint64_t bytes)
 	return um_ho_quantum(bytes, &n, &near) == bytes && !near && um_ho_vm_room(bytes);
 }
 
+/*
+ * vm_map_protect gave the entry [start, end) of object, at offset off, the rights prot, with more than before: Linux gets them at once. It is only a
+ * step ahead of the fault, on the same conditions, so whatever is left out here is given there: a clone fork is under way, or a delayed copy
+ * wants the old page before a write; or another task's map is changed. The entry is held.
+ */
+void
+um_ho_rights(vm_object_t object, pmap_t pmap, uint64_t start, uint64_t end, uint64_t off, vm_prot_t prot)
+{
+	if (vm_map_pmap(current_map()) != pmap) {
+		return;
+	}
+	vm_object_lock(object);
+	struct um_nobj *const h = object->um_native ? um_nreg_find(object) : NULL;
+	if (h != NULL && h->kind == &um_kind_hosted && h->pmap == pmap && !h->lost && h->va + off == start && object->vo_copy == VM_OBJECT_NULL) {
+		um_nreg_take();
+		const bool busy = um_ho_gate[um_ho_gate_of(current_task()->map)] != 0;
+		um_nreg_drop();
+		if (!busy) {
+			um_pmap_hosted_up(pmap, start, end, h->pa, h->size, prot);
+		}
+	}
+	vm_object_unlock(object);
+}
+
 bool
 um_ho_open(vm_object_t object, pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, uint64_t off, vm_prot_t prot, struct um_ho_need *need)
 {
