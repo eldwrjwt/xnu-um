@@ -1,0 +1,70 @@
+xnu-um: in-process mode leaves the signature check of a page to the process that touches it first.
+
+A fault maps present neighbours too, and a fault in the shared library cache fills 16 pages at once. Both can run or use
+the signature check of a page that nobody has touched. With um_ip_on (machine/um, 0 unless the in-process mode runs)
+vm_fault_um_around leaves out every neighbour that a check could object to, and the cache's pager fills only the pages
+asked for. The check of a page, its result and its order in the page's own fault stay as they are.
+With um_ip_on 0: one compare more per neighbour and one per request of the pager.
+XNU_UM only. Needs machine/um.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -4681,6 +4681,8 @@
+  * code-signature validation [4] already in the pmap [5] vm_fault_enter failed / retry / sleep */
+ uint64_t vm_um_fa_skip[6];
+ 
++extern uint32_t um_ip_on;       /* machine/um: in-process mode, 0 or 1 */
++
+ uint32_t
+ vm_fault_um_around(vm_map_t original_map, vm_map_offset_t vaddr, vm_map_offset_t start, vm_map_offset_t end,
+     vm_map_offset_t *lo, vm_map_offset_t *hi)
+@@ -4780,7 +4782,16 @@
+ 		} else if (m->vmp_cs_tainted != 0) {
+ 			os_atomic_inc(&vm_um_fa_skip[2], relaxed);
+ 			m = VM_PAGE_NULL;
+-		} else if (vm_fault_cs_need_validation(pmap, m, cur, PAGE_SIZE, 0)) {
++		} else if (vm_fault_cs_need_validation(pmap, m, cur, PAGE_SIZE, 0) ||
++		    (__improbable(um_ip_on != 0) && (m->vmp_cs_nx != 0 ||
++		    ((prot & VM_PROT_ALLEXEC) && (m->vmp_cs_validated != VMP_CS_ALL_TRUE || m->vmp_wpmapped)) ||
++		    (m->vmp_cs_validated != 0 && m->vmp_wpmapped)))) {
++			/*
++			 * In-process mode leaves out every page that vm_fault_cs_check_violation() could object to, also in an
++			 * object that is not code_signed (file window, private copy): what follows from a check belongs to the
++			 * process's own touch. The object lock keeps these bits as they are until vm_fault_enter() has
++			 * returned. The page's own fault checks it as before.
++			 */
+ 			os_atomic_inc(&vm_um_fa_skip[3], relaxed);
+ 			m = VM_PAGE_NULL;
+ 		}
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -499,6 +499,8 @@
+  * offset off is slid into the window page srp_um_pa + off and entered as a private page, so that every task's
+  * mapping of this slid mapping shows the window pages in order (one host VMA in each SKAS stub). A cluster of
+  * UM_SRP_CLUSTER pages around the fault is populated at once; neighbours that fail are left for their own fault.
++ * In-process mode populates only the pages asked for, as the stock path does: a page that is populated is also checked,
++ * and a page's first check belongs to its own touch.
+  * The source page handling and the slide loop are those of the stock path below.
+  * P-PERF5 (b) hit (srp_um_shared: srp_um_pa is a read-only DAX run the host already slid): the source page is
+  * still faulted in and validated exactly as above, a failure is handled the same way, and the private page gets
+@@ -513,6 +515,7 @@
+ extern uint64_t um_srp_fill_raced, um_srp_fill_pages;     /* machine/um um_dax.c (k122s) */
+ extern void *um_phystokv(uint64_t pa);
+ #define UM_SRP_CLUSTER 16u
++extern uint32_t um_ip_on;       /* machine/um: in-process mode, 0 or 1 */
+ /* um_srp_window_page mode, for a hit pager (srp_um_shared); a no-sharing pager always slides into srp_um_pa */
+ #define UM_SRP_AUTO  0   /* the host's page, unless the stock check came back tainted / nx */
+ #define UM_SRP_GUEST 1   /* the no-sharing path: slide into the fallback run srp_um_fb_pa */
+@@ -715,8 +718,9 @@
+ 	memory_object_offset_t lo, hi, o;
+ 	kern_return_t kr = KERN_SUCCESS;
+ 
+-	lo = offset & ~((memory_object_offset_t)UM_SRP_CLUSTER * PAGE_SIZE - 1);
+-	hi = lo + (memory_object_offset_t)UM_SRP_CLUSTER * PAGE_SIZE;
++	const uint32_t cl = __improbable(um_ip_on != 0) ? 1 : UM_SRP_CLUSTER;
++	lo = offset & ~((memory_object_offset_t)cl * PAGE_SIZE - 1);
++	hi = lo + (memory_object_offset_t)cl * PAGE_SIZE;
+ 	if (hi < offset + length) {
+ 		hi = round_page_64(offset + length);
+ 	}

@@ -6,6 +6,9 @@
 #include <sys/cdefs.h>
 #include "um_private.h"
 #include "um_slot.h"
+#if defined(__x86_64__)
+#include "um_heapf.h"
+#endif
 
 const struct um_hostops *um_ops;
 /* strong definitions of the names xnu/stubs/common/um_stub_runtime.c declares weak (UM-STUB console) */
@@ -13,6 +16,7 @@ const struct um_hostops *um_host;
 const struct um_boot_info *um_boot;
 struct um_boot_info      um_bi;
 uint32_t                 um_ncpus;
+uint32_t                 um_ip_on;      /* 1: in-process mode, guest processes have this kernel mapped (set once at start) */
 struct um_vcpu           um_vcpus[UM_MAX_CPUS];
 
 static size_t
@@ -193,5 +197,10 @@ um_hostops_attach(const struct um_hostops *ops, const struct um_boot_info *bi)
 void *
 um_phystokv(uint64_t pa)
 {
+#if defined(__x86_64__)
+	if (__improbable(um_hf_is_pa(pa))) {
+		return (void *)(uintptr_t)um_hf_kv(pa);
+	}
+#endif
 	return (void *)((uintptr_t)um_bi.physmap + (uintptr_t)(pa - um_bi.phys_base));
 }

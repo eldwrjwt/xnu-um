@@ -58,5 +58,6 @@ um/vm-upl-err-free.patch
 um/vm-fault-wired-dax.patch
 um/vm-fault-unwire-dax.patch
 um/vm-user-chunks-zero-guard.patch
+um/vm-fault-inproc-own-touch.patch
 um/vm-um-native-nocow.patch
 um/vm-um-native-upl.patch

@@ -825,6 +825,32 @@ um_user_loop(void)
 			continue;
 		}
 
+		if (__improbable(um_kb_ip_create != NULL)) {
+			if (kbi >= 0) {
+				if (um_kb_ip_leave(kbi)) {
+					continue;       /* exec: now on a vCPU, start over there */
+				}
+			} else if (um_pmap_ip(e->pmap) != 0) {
+				e->kb_tried = NULL;     /* an adoption missed: only a half can run this thread */
+			} else if (e->kb_tried != e->pmap && um_kb_user_want(th)) {
+				/* a program on the ring that should be a guest process, and can be while it has one thread */
+				pmap = e->pmap;
+				(void)um_irq_set_enabled(true);
+				if (um_pmap_ip_no(pmap, get_threadtask(th)->thread_count > 1) || !um_kb_ip_room()) {
+					(void)um_pmap_ip_no(pmap, true);
+					e->kb_tried = pmap;
+					continue;
+				}
+				um_uthr_release_host(e);
+				if (!um_pmap_inproc(pmap)) {
+					printf("xnu-um: inproc: no guest process for thread %llu: it stays on the ring\n",
+					    thread_tid(th));
+					(void)um_pmap_ip_no(pmap, true);
+					e->kb_tried = pmap;
+				}
+				continue;
+			}
+		}
 		if (__improbable(um_kb_user_on) && kbi < 0 && e->kb_tried != e->pmap) {
 			/* B2: first return to user in this address space (exec) on a vCPU: move to a half if named */
 			e->kb_tried = e->pmap;

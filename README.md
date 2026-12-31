@@ -36,7 +36,8 @@ In progress:
 
 - A translator for arm64 programs ([translator/](translator/README.md)). It is in the tree, for test VMs only so far;
   the kernel side is not merged.
-- macOS 27 and the kernel half of the fast mode. They are not in this tree yet.
+- The fast mode. Its base is in the tree, off by default; other parts are still to be merged.
+- macOS 27. It is not in this tree yet.
 
 ## What you need
 

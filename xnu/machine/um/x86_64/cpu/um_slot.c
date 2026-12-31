@@ -47,7 +47,7 @@ uint32_t um_nslots;
 uint32_t um_allow_cpus;
 int      um_shape_b;
 
-static const struct um_slot_ops_b1 *um_slot_ops;   /* B0 prefix = struct um_slot_ops */
+const struct um_slot_ops_b1 *um_slot_ops;   /* B0 prefix = struct um_slot_ops */
 static thread_t um_slot_thread;           /* current_thread() of host-originated callouts */
 static bool     um_slot_live;             /* entry registered */
 /* B1 entry test (boot-arg um_slot_stress=1, host XNU_UM_SLOT_STRESS=T): many host threads enter at once, so each

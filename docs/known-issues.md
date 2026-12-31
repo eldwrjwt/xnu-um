@@ -39,6 +39,20 @@ Isolation is weak by design. Guest programs, the kernel and the host program sha
 can read their memory. Protection keys stop accidental writes, but a program made for it can get around them. On a CPU
 without them it can write as well. See [architecture.md](architecture.md#isolation).
 
+The points below are open. The first three have to be closed before fast mode is the default.
+
+- **A thread that never blocks keeps its priority.** XNU lowers the priority of a thread that uses much CPU. For a thread
+  that runs on its own Linux thread this accounting is missing.
+- **A thread created from outside while a program changes over (by reading).** A program that starts in the normal way is
+  moved into fast mode while it has one thread. If another program creates and starts a thread in it in the few
+  milliseconds between that check and the change, that thread can lose its host thread and the program ends.
+- **A user thread bound to a processor (by reading).** Such a thread is not given a Linux thread of its own, but in fast mode
+  it can run nowhere else.
+- **A wrong kernel access after an unmap can go unnoticed.** Kernel memory that was removed is unmapped at once in the
+  process that did it, and in the others before its address is used again. The physical page may have a new owner earlier. A
+  kernel bug that uses the old address then reads or writes that page instead of stopping with a fault. `um_ip_lazy=0`
+  unmaps at once everywhere, to look for such a bug.
+
 ### Policy inside the guest
 
 - With `KC=0` Apple's AMFI and Sandbox kexts are not loaded. Our stand-ins for them allow nearly everything.

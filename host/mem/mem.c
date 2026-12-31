@@ -976,6 +976,8 @@ static void lazy_init(void)
 		close(g_uffd);
 		g_uffd = -1;
 	}
+	/* never in fast mode: a fault there maps a whole chunk, also addresses for which nobody waited until the other processes had
+	   dropped their old mapping (um_ip_premap) */
 	const char *e = um_ip_on ? "0" : getenv("XNU_UM_KMEM_LAZY");
 	if (e && !strcmp(e, "0")) {
 		snprintf(g_uffd_why, sizeof g_uffd_why, "XNU_UM_KMEM_LAZY=0");
