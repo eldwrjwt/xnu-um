@@ -41,9 +41,9 @@
 #include "um_native_kind.h"
 #include "um_ho_adopt.h"
 
-/* the mode and fork by clone: 0 until the boot arguments are read */
-const uint32_t um_hosted_arg = 0;
-static const uint32_t um_hosted_fork_arg = 0;
+/* the mode and fork by clone (boot-args um_hosted=1, um_hosted_fork=1; both need um_inproc=1) */
+TUNABLE(uint32_t, um_hosted_arg, "um_hosted", 0);
+static TUNABLE(uint32_t, um_hosted_fork_arg, "um_hosted_fork", 0);
 #if XNU_UM_TESTS
 static TUNABLE_STR(um_hosted_name, 64, "um_hosted_name", "*");          /* programs, comma separated; "*": all */
 static TUNABLE_STR(um_p1_name, 64, "um_native_name", "");               /* the same for P1 memory; empty: any program */

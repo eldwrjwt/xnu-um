@@ -9,7 +9,7 @@ extern uint64_t um_hosted_bytes_n[3];      /* calls that went without: copyin, o
 enum { UM_HO_FORK, UM_HO_COPYIN, UM_HO_REMAP, UM_HO_EXTRACT, UM_HO_WIRE, UM_HO_PROTECT, UM_HO_INHERIT, UM_HO_PURGE, UM_HO_ADVICE,
        UM_HO_OVERWRITE, UM_HO_MOVE, UM_HO_UPL, UM_HO_FAULT, UM_HO_SHARED, UM_HO_LIMIT, UM_HO_NWHY };
 extern bool um_hosted_on;
-extern const uint32_t um_hosted_arg;    /* asked for at boot (um_hosted=1); um_hosted_on says whether it is on */
+extern uint32_t um_hosted_arg;          /* asked for at boot (um_hosted=1); um_hosted_on says whether it is on */
 /* the host calls of this mode (um_pmap.c), set by um_hosted_enable; NULL: not there. take and self: both or none */
 extern int64_t (*um_hosted_take_op)(uint64_t as, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present);
 extern int64_t (*um_hosted_present_op)(uint64_t as, const uint64_t (*r)[2], uint32_t n);
