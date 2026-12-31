@@ -744,6 +744,15 @@ extern uint32_t um_ip_on, um_ip_ring, um_kb_places(void);
 SYSCTL_UINT(_machdep_um, OID_AUTO, ip_on, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ip_on, 0, "in-process mode is on");
 SYSCTL_UINT(_machdep_um, OID_AUTO, ip_ring, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ip_ring, 0,
     "address spaces of the ring engine made while the in-process mode was on");
+#if XNU_UM_TESTS
+extern uint32_t um_ip_reuse;
+extern uint64_t um_ip_fresh_n[2], um_ip_pre_st[2];
+SYSCTL_UINT(_machdep_um, OID_AUTO, ipreuse, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ip_reuse, 0, "in-process mode: finished host processes are cleaned and used again");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, ipreuse_same, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ip_fresh_n[0], "execs with their parent's credentials");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, ipreuse_fresh, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ip_fresh_n[1], "execs with other credentials: a host process of their own");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, ippre_kept, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ip_pre_st[0], "set-id execs whose prepared host process was new");
+SYSCTL_QUAD(_machdep_um, OID_AUTO, ippre_replaced, CTLFLAG_RD | CTLFLAG_LOCKED, &um_ip_pre_st[1], "set-id execs whose prepared host process was replaced");
+#endif
 static int
 um_sysctl_kb_places SYSCTL_HANDLER_ARGS
 {
