@@ -1164,7 +1164,7 @@ test_readonly(void)
 	CHECKEQ(hostfs_export_remove(2), 0);
 }
 
-/* sealed=1: only subtrees under a user.xnu-um.rw mark are writable (host/backends/hostfs.md "Sealed exports") */
+/* sealed=1: only subtrees under a user.xnu-um.rw mark are writable (docs/hostfs.md "Safety") */
 static um_hfd_t
 lkp(um_hfd_t root, const char *path)
 {

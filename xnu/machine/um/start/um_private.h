@@ -19,7 +19,7 @@ __BEGIN_DECLS
 /*
  * ---------- stable in-kernel driver KPI (P-G2, accepted round 7) ----------
  * Drivers (drivers/UM*, linked into the image or built as kexts) may use exactly these, with these names
- * and signatures; they do not change without a PROPOSALS.md entry:
+ * and signatures; they are the driver interface of docs/drivers.md:
  *   um_ops               the host-ops table (include/um/hostops.h), valid from entry
  *   um_irq_register()    install handler for interrupt line `line` (the irq line ops->dev_open returned,
  *                        >= UM_IRQ_DEVICE, < 64); 0 = ok, -1 = bad line / NULL handler. The handler runs in

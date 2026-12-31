@@ -1,5 +1,5 @@
 /*
- * xnu-um: machdep.um.slot, the shape B B0 slot census (um_slot.c; scratch nthreads PROTOTYPE, DESIGN-B.md §11).
+ * xnu-um: machdep.um.slot, the shape B B0 slot census (um_slot.c; prototype, off by default).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
  */

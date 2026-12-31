@@ -53,7 +53,7 @@
 #        J    parallel jobs (default 16)
 # Apple data only ever lands under $M; nothing here executes an Apple binary: every step parses files
 # with the scripts next to this one (or 7z / cctools otool), inside docker as the calling user.
-# Memory (AGENTS.md): every container is capped at XNU_UM_JOB_MB [2500] MiB; run heavy steps (system, apfs, verify,
+# Memory (AGENTS.md "Host resources"): every container is capped at XNU_UM_JOB_MB [2500] MiB; run heavy steps (system, apfs, verify,
 # import) through tools/bootslot.sh with XNU_UM_JOB_MB set, e.g. XNU_UM_JOB_MB=4000 tools/bootslot.sh mkroot.sh import.
 # Network: plain HTTPS GETs to $CATALOG and $URL only (catalog + download steps).
 set -euo pipefail
@@ -79,7 +79,7 @@ BUILT_WARM= BUILT_LEAN=
 # slots), which replaced an OVL set before it and named the overlay "1 0"
 mkdir -p "$M" "$M/.stamps"
 
-CAP="--memory=${XNU_UM_JOB_MB:-2500}m --memory-swap=${XNU_UM_JOB_MB:-2500}m"   # AGENTS.md "Memory"
+CAP="--memory=${XNU_UM_JOB_MB:-2500}m --memory-swap=${XNU_UM_JOB_MB:-2500}m"   # AGENTS.md "Host resources"
 NDK=0
 dk() {  # run a shell command in the rootfs image; /k = parent of $R and $M (both live under it)
 	# tools/drun.sh (28 Dec): masks /k/osk.txt, adds --network none and a cpuset (bootslot's, or the general cpus)

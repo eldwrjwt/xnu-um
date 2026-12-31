@@ -920,7 +920,7 @@ umhostfs_boot_init(void)
 	umhfs_cache_init();
 #ifdef XNU_KERNEL_PRIVATE
 	/*
-	 * One file cache, the host's (DESIGN.md): no guest read-ahead. hostfs is the only file-backed filesystem, so
+	 * One file cache, the host's (docs/hostfs.md): no guest read-ahead. hostfs is the only file-backed filesystem, so
 	 * this global switch (kern.speculative_reads_disabled; vm_object_cluster_size and cluster_read check it) is
 	 * the hostfs setting: page faults bring in only the faulting page, and nothing lands on the speculative queue.
 	 */

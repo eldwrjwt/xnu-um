@@ -1,7 +1,7 @@
 /*
  * UMHostFS: vnode operations.
  *
- * Data path ("one file cache, the host's", DESIGN.md): read(2) and write(2) on regular files go straight to
+ * Data path ("one file cache, the host's", docs/hostfs.md): read(2) and write(2) on regular files go straight to
  * the host (hfs_read/hfs_write through a kernel bounce buffer, umhfs_dio_read/umhfs_dio_write) and leave no
  * pages in the guest's UBC; the host page cache is the only cache. mmap, exec and the dyld shared cache still
  * page through UBC (cluster_pagein/cluster_pageout; VNOP_BLOCKMAP maps a file offset to a "block number" that
@@ -2644,7 +2644,7 @@ umhfs_vnop_ioctl(struct vnop_ioctl_args *ap)
 	 * volume's event logs and makes a new FSEvents UUID. Every CacheDelete/Spotlight client then replays from event 0
 	 * (WallpaperAerials: 32.7 s at login). Mount time: this mount's. Last unmount time: hostfs keeps no record of
 	 * it, so 0 ("unknown"). fseventsd then trusts its logs, as it does after a clean unmount. Changes the host
-	 * makes to an export between boots are not in the event history (see STATUS.md "Known limitations").
+	 * makes to an export between boots are not in the event history.
 	 */
 	if (ap->a_command == SPOTLIGHT_IOC_GET_MOUNT_TIME || ap->a_command == SPOTLIGHT_IOC_GET_LAST_MTIME) {
 		struct umhfs_mount *um = VTOUMN(ap->a_vp)->n_um;

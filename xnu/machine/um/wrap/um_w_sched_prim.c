@@ -4,9 +4,9 @@
  * (um_urel.c um_urel_recall: interrupt its stub and wait until its user state is in its saved state), so
  * thread_suspend / task_suspend + thread_get_state see the current user state within microseconds instead of the
  * 10 ms wait tick. Without um_user_release they are the stock functions plus one test.
- * Replaces sched_prim.o (auto-exclusion: same symbols). xnu/src patch alternative: DESIGN-D.md §2.2.
+ * Replaces sched_prim.o (auto-exclusion: same symbols).
  *
- * Shape B stage B1 kernel halves (scratch nthreads PROTOTYPE, DESIGN-B.md 6.4; um_kb.h): thread_setrun,
+ * Shape B stage B1 kernel halves (prototype, off by default; um_kb.h): thread_setrun,
  * thread_block_reason, thread_run and thread_allowed_for_handoff calls (inside this file too) go through hooks that,
  * for a thread paired with a host thread, wake that host thread / park it instead of using a run queue and a vCPU.
  * Without the boot-arg um_kb: one load and a branch per call, then the stock function.

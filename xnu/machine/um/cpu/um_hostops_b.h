@@ -1,5 +1,5 @@
 /*
- * xnu-um: shape B stage B1 host interface additions (PROPOSAL P-SB1, scratch nthreads; DESIGN-B.md 4.2, 5.1, 6.4).
+ * xnu-um: shape B stage B1 host interface additions (prototype, off by default).
  *
  * The B0 part (P-SB0) is in include/um/hostops.h since k122y7: struct um_slot_ops (size .. set_slot_entry), the
  * um_boot_ext fields nslots / allow_cpus / slot_ops, UM_SLOT_NOWAIT / NONE / KIND_TIMER, UM_HOSTOPS_SLOTS. This file

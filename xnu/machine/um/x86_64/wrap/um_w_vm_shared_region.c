@@ -2,7 +2,7 @@
  * xnu-um x86_64 wrapper TU: unmodified osfmk/vm/vm_shared_region.c with the x86_64 PFZ text
  * commpage slide pinned to 0 (coordinator decision P-R1): the text commpage is always at
  * _COMM_PAGE64_TEXT_START = 0x7fffffe01000, which keeps [0x7fffffe02000, 0x7ffffffff000) free for
- * the SKAS stub (DESIGN.md). vm_commpage_text_init() computes (random() % _PFZ64_SLIDE_RANGE) pages;
+ * the SKAS stub (docs/architecture.md). vm_commpage_text_init() computes (random() % _PFZ64_SLIDE_RANGE) pages;
  * with the range set to 1 that is always 0. The 32-bit text page keeps its slide (no 32-bit tasks).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk

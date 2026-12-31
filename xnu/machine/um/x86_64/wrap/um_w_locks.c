@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64 wrapper TU (scratch nthreads, shape B B1 stage 1a PROTOTYPE; DESIGN-B.md 5.1, regression test LHP1):
+ * xnu-um x86_64 wrapper TU (part of the um_shape_b prototype):
  * unmodified osfmk/kern/locks.c whose hw_spin_should_keep_spinning() reads the timebase through
  * um_lock_spin_timebase() (um_slot.c): after 5 us of spinning on one CPU the host thread yields its host CPU, so a
  * lock holder that Linux preempted runs sooner. Every XNU spin loop calls hw_spin_should_keep_spinning (hw_lock /

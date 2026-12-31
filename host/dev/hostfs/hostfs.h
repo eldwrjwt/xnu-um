@@ -2,7 +2,7 @@
  * xnu-um hostfs: host-directory filesystem backend (Linux host side).
  *
  * Implements the hfs_* members of struct um_hostops (include/um/hostops.h) over one or more
- * "export" directories on the host. See host/backends/hostfs.md for the on-disk scheme.
+ * "export" directories on the host. See docs/hostfs.md for the on-disk scheme.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -15,7 +15,7 @@
 #define HOSTFS_MAX_EXPORTS 16u
 
 /*
- * Extensions to the hostops contract used by the kernel side (proposed in include/um/PROPOSALS.md).
+ * Extensions to the hostops contract used by the kernel side.
  * Until they are merged into hostops.h, both sides use these local definitions.
  */
 #ifndef UM_HFS_SET_RDEV
@@ -31,7 +31,7 @@ struct hostfs_export_opts {
 	uint32_t xattr_inline_max;   /* Darwin xattr values larger than this go to the sidecar store
 	                                (0 = default 1024; host xattr space on ext4 is ~one block per inode) */
 	uint32_t sealed;             /* 1: read-only except below objects carrying the host xattr
-	                                user.xnu-um.rw (inherited at lookup); see hostfs.md */
+	                                user.xnu-um.rw (inherited at lookup); see docs/hostfs.md */
 };
 
 /* Register export 'id' rooted at host directory 'path'. Returns 0 or -(Darwin errno). */

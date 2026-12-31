@@ -161,7 +161,7 @@ if [ "$UM_CORECRYPTO" != 0 ]; then
 		say "WARNING: corecrypto source absent: linking without corecrypto (machine layer's interim um_crypto.c provider)"
 	fi
 fi
-# in-kernel drivers (drivers/<Name>/INTEGRATION.md). The kext-only entry points are left out of the static image.
+# in-kernel drivers (docs/drivers.md). The kext-only entry points are left out of the static image.
 python3 "$X/build/kexts/gen-builtin-kexts.py" --check >> "$LOG" 2>&1 || { say "builtin-kexts table is stale (run xnu/build/kexts/gen-builtin-kexts.py)"; exit 1; }
 for drv in ${UM_DRIVERS:-UMHostFS UMPthread UMStorageFamily UMBuiltinKexts} $CC_DRV; do
 	[ -d "$R/drivers/$drv" ] || { say "ERROR: no folder drivers/$drv"; exit 1; }

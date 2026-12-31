@@ -73,7 +73,7 @@ Tests must run without network and must not read the user's key.
   take facts only, no text.
 - Changes to Apple's source are patches in `xnu/patches/um/`, listed in `xnu/patches/series`, one subject each. Prefer a
   file in `xnu/machine/um` over a patch.
-- Generated files (`xnu/machine/um/*/generated`, `x86_64/trap/um_w_trap.c`) come from `xnu/machine/um/tools/gen-*.py`. Change
+- Generated files (`xnu/machine/um/*/generated`) come from `xnu/machine/um/tools/gen-*.py`. Change
   the generator and the file together.
 - Comments say what the code does and why, in simple English. No diary, no names of people, no build numbers.
 - Names: `um_` for functions, boot arguments and sysctls (`machdep.um.*`), `XNU_UM_` for environment variables of the host.

@@ -1,6 +1,6 @@
 /*
  * xnu-um wrapper TU (scratch nthreads, shape D PROTOTYPE): unmodified osfmk/kern/recount.c plus
- * recount_add_user_time(), the CPU-time feed for released user threads (um_urel.c, DESIGN-D.md §2.3).
+ * recount_add_user_time(), the CPU-time feed for released user threads (um_urel.c).
  * Replaces recount.o (auto-exclusion: same symbols).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk

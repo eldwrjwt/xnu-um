@@ -1,7 +1,7 @@
 /*
  * The binary interface of Apple's com.apple.driver.AppleSMC classes that UMSMC derives from (macOS 26 x86_64, boot KC
  * entry, AppleSMC 3.1.9). A declaration only, written from the entry's exported symbol names, vtables and metaclass
- * constructors (read-only static inspection, include/um/PROPOSALS.md P-SMC1..3); no Apple code or header is copied.
+ * constructors (read-only static inspection); no Apple code or header is copied.
  *
  *   AppleSMCFamily : IOService  abstract, 0xc0 bytes. Its own virtuals start at vtable slot 268 (vptr + 0x850):
  *                               smcReadKey ... _RESERVEDAppleSMCFamily9, 32 slots, 7 of them pure.

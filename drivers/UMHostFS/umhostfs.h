@@ -23,7 +23,7 @@ extern const struct um_hostops *um_ops;
 #define UMHOSTFS_HASHSIZE    4096u             /* node hash buckets per mount (power of two; 32 KiB): ~17k vnodes at
                                                   MEM=1G make chains of ~4 on the root mount, not ~16 */
 
-/* Pending hostops contract extension (include/um/PROPOSALS.md); the host side already implements it. */
+/* Extension of the hostops contract; the host side already implements it. */
 #ifndef UM_HFS_SET_RDEV
 #define UM_HFS_SET_RDEV 256u
 #endif
@@ -79,7 +79,7 @@ struct umhostfs_args2 {
  * Version 3: version 2 followed by fsevparent, a NUL-terminated directory path inside the export (walked like subdir,
  * from the export root; "" = none). If set, the mount root's entry ".fseventsd" (lookup, create, remove, rename)
  * lives in that directory instead of the mount root. For the Data mount (tools/mount_hostfs): its root is the run
- * root, the same host directory as "/", and is sealed (host/backends/hostfs.md). So fseventsd cannot create
+ * root, the same host directory as "/", and is sealed (docs/hostfs.md). So fseventsd cannot create
  * /System/Volumes/Data/.fseventsd (EROFS). It runs the Data volume without an event store, makes a new FSEvents UUID
  * every boot, and every CacheDelete/Spotlight client replays from event 0 at login. A writable /.fseventsd in the
  * root would be shared by "/" and Data. "/" keeps fseventsd's own read-only-root fallback, /private/var/db/fseventsd.
@@ -226,7 +226,7 @@ struct umhfs_node {
 #define UMHFS_XNAMES_MAX 1024u      /* largest listxattr result kept per node */
 
 /*
- * P-S4 DAX boundary (include/um/PROPOSALS.md "DAX boundary"). The DAX pager (skas agent's patch) sets umhfs_dax;
+ * DAX boundary (the file window). The DAX pager (xnu/machine/um um_dax.c) sets umhfs_dax;
  * NULL means no DAX, and every hook below is then a no-op. UMHostFS calls:
  *   zap(vp, start, end)  remove every mapping of the vnode's DAX pages in [start, end) (end INT64_MAX: to EOF and
  *                        beyond) and drop those pages from its DAX object; the next fault maps the range again with
@@ -340,7 +340,7 @@ int  umhostfs_boot_init(void);
 int  umhostfs_fini(void);
 /* umhostfs_vnops.c: free the cached dio bounce buffers (P-KM2); umhostfs_fini calls it after vfs_fsremove */
 void umhfs_dio_cache_drain(void);
-/* same as umhostfs_boot_init(), for a bsd pseudo-device "init" entry (see INTEGRATION.md) */
+/* same as umhostfs_boot_init(), for a bsd pseudo-device "init" entry */
 int  umhostfs_pseudo_init(int count);
 /* boot-arg check: returns 1 and the export id if rd= / rootdev= is "hostfs" or "hostfs<N>" */
 int  umhostfs_root_requested(uint32_t *export_id);

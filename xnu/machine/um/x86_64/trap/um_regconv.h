@@ -174,7 +174,7 @@ um_x86_signal_to_trapno(int signo, int code)
 }
 
 /*
- * UM_UEV_SYSCALL entry kinds (coordinator decision, PROPOSALS.md P-R2): `syscall` arrives with
+ * UM_UEV_SYSCALL entry kinds (hostops.h): `syscall` arrives with
  * imm16 = 0; `int $0x80/0x81/0x82` arrive as SYSEMU stops with imm16 = the vector.
  * XNU x86_64 (idt64.s): `syscall` dispatches by rax class (hndl_syscall); the int gates go to
  * hndl_unix_scall / hndl_mach_scall / hndl_mdep_scall, which are the 32-bit ABI entries (they call

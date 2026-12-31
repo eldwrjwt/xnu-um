@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64 wrapper TU (scratch nthreads, shape B B0 PROTOTYPE; DESIGN-B.md §4): unmodified osfmk/kern/host.c
+ * xnu-um x86_64 wrapper TU (part of the um_shape_b prototype): unmodified osfmk/kern/host.c
  * with host_info renamed to the stock helper, and a host_info that, with um_shape_b on (um_slot.c), reports the host
  * allowance in HOST_BASIC_INFO (max_cpus, avail_cpus, logical/physical_cpu[_max]): what sysctl hw.ncpu /
  * hw.activecpu / hw.logicalcpu / hw.physicalcpu (bsd/kern/kern_mib.c) and Mach host_info callers see. The scheduler's

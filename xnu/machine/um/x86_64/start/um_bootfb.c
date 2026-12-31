@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64: boot framebuffer from host device "display0" (P-G1, include/um/PROPOSALS.md).
+ * xnu-um x86_64: boot framebuffer from host device "display0".
  * um_build_boot_args() calls um_bootfb_fill(): it opens display0 (include/um/dev_display.h) and describes its
  * framebuffer 0 at the preferred mode as boot_args->Video, which is what boot.efi passes on a Mac (GOP linear
  * framebuffer; v_display = FB_TEXT_MODE for a verbose boot, GRAPHICS_MODE otherwise). pexpert copies it to PE_state.video and osfmk/console/video_console.c draws the verbose-boot

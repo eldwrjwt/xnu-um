@@ -1,5 +1,5 @@
 /*
- * xnu-um: shape D host ops (P-D1 PROPOSAL, scratch nthreads; see scratch/nthreads/DESIGN-D.md).
+ * xnu-um: shape D host ops (prototype, off by default).
  *
  * The shared include/um/hostops.h does not have them yet: this header appends them after the last slot of
  * struct um_hostops exactly as the proposal does (after the last shared op, cpu_wake today; all slots are 8 bytes, so

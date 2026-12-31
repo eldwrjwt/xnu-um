@@ -6,7 +6,7 @@
  *   um_kext_request()   ask for a kext: a .kext bundle path, a Mach-O path, or a bundle id from the index
  *   um_kext_link_all()  link every requested kext plus its dependency closure, dependencies first
  *   um_kext_report()    per-kext unresolved imports, grouped by owning subsystem
- *   um_kext_build_info() the struct um_kext_info table for the kernel side (PROPOSALS.md P-K1)
+ *   um_kext_build_info() the struct um_kext_info table for the kernel side (xnu/machine/um um_kext.cpp)
  *
  * Symbol resolution for a kext (kxld semantics, host-side):
  *   1. the kext's own definitions (relocations already encode those),

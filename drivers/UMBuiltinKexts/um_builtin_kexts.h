@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * xnu-um builtin kexts: bundle IDs this kernel image provides itself (proposal P-B2, include/um/PROPOSALS.md).
+ * xnu-um builtin kexts: bundle IDs this kernel image provides itself.
  *
  * - code kexts linked into the image: com.apple.kec.corecrypto, com.apple.kec.pthread,
  *   com.apple.iokit.IOStorageFamily;

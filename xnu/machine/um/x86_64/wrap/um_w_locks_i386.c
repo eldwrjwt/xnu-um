@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64 wrapper TU (scratch nthreads, shape B B0 PROTOTYPE; DESIGN-B.md §4): unmodified osfmk/i386/locks_i386.c
+ * xnu-um x86_64 wrapper TU (part of the um_shape_b prototype): unmodified osfmk/i386/locks_i386.c
  * whose adaptive mutex spin (lck_mtx_lock_spinwait_x86: deadline low_MutexSpin x real_ncpus, owner search and bias
  * modulo real_ncpus) uses the started vCPU count when um_shape_b is on. With B0's 64 registered slots real_ncpus is
  * 64, which would stretch the spin deadline 64/CPUS times although at most CPUS - 1 owners can be running. Off

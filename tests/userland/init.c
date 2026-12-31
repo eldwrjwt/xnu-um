@@ -31,7 +31,7 @@ static void expect(int ok, const char *what)
 }
 
 /* Skip list: /xnu-um/skip holds one test name per line ('#' comments). It lets the suite get past a
- * test that currently takes the whole kernel down (see host/BOOTLOG.md) while it is being fixed. */
+ * test that currently takes the whole kernel down while it is being fixed. */
 static char g_skiplist[4096];
 static long g_skiplen;
 

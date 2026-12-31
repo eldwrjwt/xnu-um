@@ -1,7 +1,7 @@
 /*
  * xnu-um loader: arm64e pointer authentication for auth fixups.
  *
- * Policy (see host/README.md "PAC"):
+ * Policy:
  *  - main() first tries prctl(PR_PAC_SET_ENABLED_KEYS, IA|IB|DA|DB, 0). On a real arm64 Linux kernel this
  *    works (host-verified in the VM) and every PAC/AUT instruction in this process becomes an identity
  *    operation, so auth fixups are written as raw pointers.
