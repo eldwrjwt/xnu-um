@@ -172,6 +172,7 @@ struct um_pmap_ext {
 	bool                  ip;                  /* in-process mode: as is a guest process with the kernel mapped */
 	bool                  pre_ip;              /* as_pre is one (written before as_pre) */
 	bool                  ip_no;               /* the program began on the ring and stays there */
+	bool                  ip_fresh;            /* its program changed credentials: a host process of its own, not used again */
 	struct umq            q;
 	uint32_t              nnest, nestcap;      /* nestcap 0: nest == nest_inline, capacity UM_NEST_INLINE */
 	struct umnest_range  *nest;                /* as grand: subord = struct um_pmap_ext * */
@@ -4276,6 +4277,38 @@ um_pmap_as_failed(struct pmap *pmap, int64_t r, const char *when)
 }
 
 /*
+ * In-process mode: a finished host process may be cleaned and used again (boot-arg um_ip_reuse=1, off by default). The host
+ * decides, when it is asked to make one with UM_IP_AS_REUSE: only a process whose address space is destroyed and that it has
+ * cleaned and checked from outside is used again (host/user/fast/inproc.c, reuse). A program whose credentials changed gets a
+ * process that no other program had, and nobody gets it later (UM_IP_AS_FRESH, um_pmap_ip_fresh).
+ */
+TUNABLE(uint32_t, um_ip_reuse, "um_ip_reuse", 0);
+static int64_t (*um_ip_create2)(um_as_t *as, uint32_t flags);
+static int (*um_ip_own_op)(um_as_t as);
+uint64_t um_ip_pre_st[2];               /* set-id execs whose prepared process was kept, replaced */
+
+void um_ip_reuse_enable(const struct um_slot_ops_b1 *ops);
+void
+um_ip_reuse_enable(const struct um_slot_ops_b1 *ops)
+{
+	um_ip_create2 = UM_SLOT_OPS_HAS(ops, ip_as_create2) ? ops->ip_as_create2 : NULL;
+	um_ip_own_op = UM_SLOT_OPS_HAS(ops, ip_as_own) ? ops->ip_as_own : NULL;
+	if (um_ip_reuse != 0) {
+		printf("xnu-um: inproc reuse %s\n", um_ip_create2 != NULL ? "on: finished host processes are cleaned and used again" :
+		    "off: the host has no ip_as_create2");
+	}
+}
+
+static int64_t
+um_ip_make(const struct um_pmap_ext *x, um_as_t *as)
+{
+	if (um_ip_create2 == NULL) {
+		return um_kb_ip_create(as);
+	}
+	return um_ip_create2(as, (um_ip_reuse != 0 ? UM_IP_AS_REUSE : 0) | (x->ip_fresh ? UM_IP_AS_FRESH : 0));
+}
+
+/*
  * fork (vm_map_fork) and exec (load_machfile) call this right after pmap_create_options. The host address space is
  * made here, where a failure (host out of fds or memory) is an ordinary resource shortage for the caller: fork fails
  * with EAGAIN, exec and posix_spawn fail. um_pmap_as installs it on first activation as before (replay from the radix
@@ -4298,7 +4331,7 @@ um_pmap_prepare(struct pmap *pmap)
 		return KERN_SUCCESS;
 	}
 	bool ip = __improbable(um_kb_ip_create != NULL) && um_kb_user_all() && um_kb_ip_spare() &&
-	    um_kb_ip_create(&as) >= 0 && as != 0;
+	    um_ip_make(x, &as) >= 0 && as != 0;
 	r = ip ? 0 : um_ops->as_create(&as);
 	if (r < 0 || as == 0) {
 		um_pmap_as_failed(pmap, r, "fork/exec");
@@ -4327,6 +4360,27 @@ um_pmap_pre_drop(struct um_pmap_ext *x)
 	UM_UNLOCK();
 	if (p != 0 && __improbable(um_ops->as_destroy(p) == -UM_EINVAL)) {
 		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)p);
+	}
+}
+
+/*
+ * exec, credentials final and changed: a host process no other program had, and none gets it later. One prepared before that
+ * was known stays if it was never used (the host marks it); else it goes, and the first run makes one of its own.
+ */
+void um_pmap_ip_fresh(struct pmap *pmap);
+void
+um_pmap_ip_fresh(struct pmap *pmap)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	const um_as_t p = __atomic_load_n(&x->as_pre, __ATOMIC_ACQUIRE);
+
+	x->ip_fresh = true;
+	if (p != 0 && x->pre_ip) {
+		const bool own = um_ip_own_op != NULL && um_ip_own_op(p) == 1;
+		os_atomic_inc(&um_ip_pre_st[own ? 0 : 1], relaxed);
+		if (!own) {
+			um_pmap_pre_drop(x);
+		}
 	}
 }
 
@@ -4360,7 +4414,7 @@ again:
 				pre = false;    /* and no um_kb_ip_create: it was just refused */
 			}
 		} else if (!pre && self && um_kb_user_want(current_thread()) && um_kb_ip_room()) {
-			ip = um_kb_ip_create(&as) >= 0 && as != 0;
+			ip = um_ip_make(x, &as) >= 0 && as != 0;
 		}
 	}
 	if (!pre && !ip) {
@@ -4478,7 +4532,7 @@ um_pmap_inproc(struct pmap *pmap)
 	um_as_t as = 0, old, pre;
 	bool had;
 
-	if (um_kb_ip_create(&as) < 0 || as == 0) {
+	if (um_ip_make(x, &as) < 0 || as == 0) {
 		return false;
 	}
 	UM_LOCK();

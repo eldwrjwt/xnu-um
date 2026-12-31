@@ -40,3 +40,30 @@ um_hosted_fatal_limit(void *proc)
 	       (p->p_memstat_memlimit_active > 0 && (s & P_MEMSTAT_MEMLIMIT_ACTIVE_FATAL) != 0) ||
 	       (p->p_memstat_memlimit_inactive > 0 && (s & P_MEMSTAT_MEMLIMIT_INACTIVE_FATAL) != 0);
 }
+
+bool um_ip_cred_changed(void *proc);
+uint64_t um_ip_fresh_n[2];              /* execs with credentials as their parent has them, and with others */
+
+/* true: this exec changed credentials (set-id file, persona, spawn attributes), or its process has others than its parent */
+bool
+um_ip_cred_changed(void *proc)
+{
+	struct proc *p = proc;
+	bool diff = (os_atomic_load(&p->p_flag, relaxed) & P_SUGID) != 0;
+	proc_t pp;
+
+	if (diff || (pp = proc_parent(p)) == PROC_NULL) {
+		return true;
+	}
+	const kauth_cred_t a = kauth_cred_proc_ref(p), b = kauth_cred_proc_ref(pp);
+	const posix_cred_t x = posix_cred_get(a), y = posix_cred_get(b);
+	diff = x->cr_uid != y->cr_uid || x->cr_ruid != y->cr_ruid || x->cr_svuid != y->cr_svuid || x->cr_rgid != y->cr_rgid ||
+	    x->cr_svgid != y->cr_svgid || x->cr_ngroups != y->cr_ngroups;
+	for (int i = 0; i < x->cr_ngroups && !diff; i++) {
+		diff = x->cr_groups[i] != y->cr_groups[i];
+	}
+	kauth_cred_unref(&(kauth_cred_t){ a });
+	kauth_cred_unref(&(kauth_cred_t){ b });
+	proc_rele(pp);
+	return diff;
+}

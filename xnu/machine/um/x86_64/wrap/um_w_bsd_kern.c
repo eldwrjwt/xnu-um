@@ -6,4 +6,30 @@
  * UM-COMPONENT: osfmk
  */
 #include "um_pv.h"
+#define swap_task_map um_real_swap_task_map
 #include "src/osfmk/kern/bsd_kern.c"
+#undef swap_task_map
+/*
+ * exec, the credentials are final and the new map has no host process yet: in-process mode with reuse (um_ip_reuse)
+ * gives a program whose credentials changed a host process that no other program had (um_pmap.c um_pmap_ip_fresh)
+ */
+bool um_ip_cred_changed(void *proc);            /* um_hosted_bsd.c */
+void um_pmap_ip_fresh(struct pmap *pmap);       /* um_pmap.c */
+extern uint32_t um_ip_reuse;
+extern uint32_t um_ip_on;
+extern uint64_t um_ip_fresh_n[2];
+vm_map_t swap_task_map(task_t task, thread_t thread, vm_map_t map);
+vm_map_t
+swap_task_map(task_t task, thread_t thread, vm_map_t map)
+{
+	void *const p = __improbable(um_ip_on != 0) && um_ip_reuse != 0 ? get_bsdtask_info(task) : NULL;
+
+	if (p != NULL) {
+		const bool f = um_ip_cred_changed(p);
+		os_atomic_inc(&um_ip_fresh_n[f], relaxed);
+		if (f) {
+			um_pmap_ip_fresh(vm_map_pmap(map));
+		}
+	}
+	return um_real_swap_task_map(task, thread, map);
+}
