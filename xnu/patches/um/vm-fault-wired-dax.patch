@@ -1,0 +1,42 @@
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -5505,6 +5505,7 @@
+ 	vm_map_t                original_map = map;
+ 	vm_prot_t               fault_type;
+ 	vm_prot_t               original_fault_type;
++	vm_prot_t               wired_write = VM_PROT_WRITE;    /* what a wired entry adds to fault_type */
+ 	bool                    need_collapse = FALSE;
+ 	bool                    need_retry = false;
+ 	uint8_t                 object_lock_type = 0;
+@@ -5850,6 +5851,22 @@
+ 		vm_object_lock_shared(object);
+ 	}
+ 
++#if XNU_UM
++	/*
++	 * Stock asks for write on a wired entry, also on a read-only one; the lookup after vm_fault_page() would refuse that,
++	 * but a wired page is always resident and does not come here. A page of a file mapped from the host does: a change of
++	 * the file takes it out of the object, wired or not (um_dax.c). Such an object is never written through a mapping, so
++	 * its entry asks for the access it has and no more.
++	 */
++	wired_write = VM_PROT_WRITE;
++	if (object->pager != MEMORY_OBJECT_NULL && object->pager->mo_pager_ops == &um_dax_pager_ops) {
++		wired_write = original_fault_type & VM_PROT_WRITE;
++		if (wired) {
++			fault_type = prot | wired_write;
++		}
++	}
++#endif /* XNU_UM */
++
+ #if     VM_FAULT_CLASSIFY
+ 	/*
+ 	 *	Temporary data gathering code
+@@ -7686,7 +7703,7 @@
+ 	 * adequate permissions, we must start all over.
+ 	 * If we decided to copy-on-read, we must also start all over.
+ 	 */
+-	if ((wired && (fault_type != (prot | VM_PROT_WRITE))) ||
++	if ((wired && (fault_type != (prot | wired_write))) ||
+ 	    need_copy_on_read) {
+ 		if (m != VM_PAGE_NULL) {
+ 			assert(VM_PAGE_OBJECT(m) == m_object);

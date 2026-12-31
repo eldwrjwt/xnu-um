@@ -1,0 +1,37 @@
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -1778,6 +1778,21 @@
+ 
+ 				return VM_FAULT_MEMORY_ERROR;
+ 			}
++#if XNU_UM
++			if (fault_type == VM_PROT_NONE && object->pager != MEMORY_OBJECT_NULL &&
++			    object->pager->mo_pager_ops == &um_dax_pager_ops) {
++				/*
++				 * xnu-um: vm_fault_unwire() on a page of a file mapped from the host. Stock leaves wired pages in
++				 * the object when the file shrinks. um_dax_zap() cannot: behind them there is no file any more. It
++				 * frees them, which ends their wiring (vm_page_free_prepare_queues, pmap_disconnect). Nothing is
++				 * left to unwire here, and nothing may be put in their place.
++				 */
++				vm_fault_cleanup(object, first_m);
++				thread_interrupt_level(interruptible_state);
++
++				return VM_FAULT_SUCCESS_NO_VM_PAGE;
++			}
++#endif /* XNU_UM */
+ 
+ 			goto dont_look_for_page;
+ 		}
+@@ -8411,6 +8426,12 @@
+ 		return NULL;
+ 	}
+ 
++#if XNU_UM
++	if (result == VM_FAULT_SUCCESS_NO_VM_PAGE) {
++		return NULL;    /* xnu-um: um_dax_zap() has freed it (vm_fault_page) */
++	}
++#endif /* XNU_UM */
++
+ 	if (result != VM_FAULT_SUCCESS) {
+ 		panic("vm_fault_unwire_find_page: failure");
+ 	}

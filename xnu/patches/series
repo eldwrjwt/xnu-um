@@ -55,3 +55,5 @@ um/vm-fault-um-cow-private.patch
 um/vm-fault-um-cow-private-2.patch
 um/um-pmap-prepare.patch
 um/vm-upl-err-free.patch
+um/vm-fault-wired-dax.patch
+um/vm-fault-unwire-dax.patch
