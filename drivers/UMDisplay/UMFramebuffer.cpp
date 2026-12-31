@@ -699,10 +699,37 @@ UMFramebuffer::callPlatformFunction(const OSSymbol *fn, bool wait, void *p1, voi
 		uint32_t gen = (uint32_t)(uintptr_t)p1;
 		return (int32_t)(fShm->planes[UMDISP_PLANE_PRIMARY].done_gen - gen) >= 0 ? kIOReturnSuccess : kIOReturnBusy;
 	}
+	if (fn && fn->isEqualTo(UMFB_FN_GET_MODE)) {
+		struct umfb_mode *out = (struct umfb_mode *)p1;
+		if (!out) {
+			return kIOReturnBadArgument;
+		}
+		if (!fShm || !fOpen) {
+			return kIOReturnNotReady;
+		}
+		const uint32_t i = fMode < fShm->nmodes ? fMode : 0;
+		out->width = fShm->modes[i].width;
+		out->height = fShm->modes[i].height;
+		out->refresh_mhz = fShm->modes[i].refresh_mhz;
+		out->width_mm = fShm->width_mm;
+		out->height_mm = fShm->height_mm;
+		out->preferred = (fShm->modes[i].flags & UMDISP_MODE_PREFERRED) ? 1u : 0u;
+		out->max_width = fShm->max_width;
+		out->max_height = fShm->max_height;
+		return kIOReturnSuccess;
+	}
 	if (!fn || !fn->isEqualTo(UMFB_FN_SET_SCANOUT)) {
 		return super::callPlatformFunction(fn, wait, p1, p2, p3, p4);
 	}
-	if (!fShm || !fEnabled) {
+	/*
+	 * display0 attached is enough: this path only writes the primary plane and the sg table in the shm and calls
+	 * dev_notify; the host latches req_gen on its next tick whether or not anyone enabled the controller. Without
+	 * enableController no handler is on our irq line: the host raises one only for irq_mask bits (set only by
+	 * registerForInterruptType), and um_intr.c ignores a device line without a handler.
+	 * macOS 27's WindowServer uses UMIOMFB only and never opens the IOFramebuffer (its SwapEnd: 0xe00002d8).
+	 * A later enableController calls programPrimary and puts plane 0 back on the fb once (accepted).
+	 */
+	if (!fShm || !fOpen) {
 		return kIOReturnNotReady;
 	}
 	const struct umfb_scanout *so = (const struct umfb_scanout *)p1;

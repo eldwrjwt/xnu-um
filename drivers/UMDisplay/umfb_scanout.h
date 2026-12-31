@@ -7,6 +7,8 @@
  *                          p2 = uint32_t * (out: plane req_gen of this flip)
  *   "UMDisplayScanoutDone" p1 = (uintptr_t) req_gen; kIOReturnSuccess once the host latched it (done_gen), else
  *                          kIOReturnBusy
+ *   "UMDisplayGetMode"     p1 = struct umfb_mode * (out): the current mode and the panel's physical size; read only.
+ *                          kIOReturnNotReady before display0 is attached
  *
  * The caller keeps the pages wired until a later flip is latched. Mode changes return the plane to VRAM.
  *
@@ -17,6 +19,7 @@
 
 #define UMFB_FN_SET_SCANOUT   "UMDisplaySetScanout"
 #define UMFB_FN_SCANOUT_DONE  "UMDisplayScanoutDone"
+#define UMFB_FN_GET_MODE      "UMDisplayGetMode"
 
 struct umfb_scanout_seg { uint64_t pa, len; };
 
@@ -26,4 +29,12 @@ struct umfb_scanout {
 	uint32_t nsegs;                   /* page-aligned guest-physical runs, in surface byte order */
 	uint32_t _pad;
 	const struct umfb_scanout_seg *segs;
+};
+
+struct umfb_mode {
+	uint32_t width, height;        /* pixels, the current mode */
+	uint32_t refresh_mhz;          /* 60000 = 60 Hz */
+	uint32_t width_mm, height_mm;  /* physical size; 0 = unknown */
+	uint32_t preferred;            /* 1 if the current mode is the host's preferred one */
+	uint32_t max_width, max_height;   /* the largest scanout UMDisplaySetScanout takes */
 };
