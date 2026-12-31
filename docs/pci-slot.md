@@ -11,7 +11,7 @@ line, no change of the boot layout.
 
 | switch | where | effect |
 |---|---|---|
-| `--pci-slot dev=PATH[,...]` | host option | starts the device program `PATH` (absolute, no default) and offers its function in slot 0. Its other keys are listed at the head of `host/dev/pci/pcislot_module.c`. |
+| `--pci-slot dev=PATH[,...]` | host option | starts the device program `PATH` (absolute, no default) and offers its function in slot 0. Its other keys are listed at the head of `host/dev/pci/pcislot_module.c`; an unknown key is refused (slot stays empty). |
 | `um_pcislot=1` | kernel boot-arg | the kernel takes the slot's windows and decodes the guest's accesses to them (`xnu/machine/um/x86_64/devices/um_pcislot.c`) |
 | `XNU_UM_INPROC_PCIMEM=1` | host environment | fast mode only: offer the memory BAR (default 0: in fast mode the memory BAR is not offered, one line says so) |
 | `um_pcitest=1` | kernel boot-arg, test builds only | allows `machdep.um.pcitest`, the helpers that map memory-BAR pages for a test program (`um_pcislot_sysctl.c`, `um_pcitest.cpp`; built only with `XNU_UM_TESTS=1`) |
