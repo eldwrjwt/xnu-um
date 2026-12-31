@@ -92,6 +92,19 @@ int      um_gpu_pa_in_window(uint64_t pa, uint64_t len);
 uint64_t um_gpu_host_alloc(uint64_t size, uint64_t align);
 int64_t  um_gpu_discard(uint64_t pa, uint64_t size);
 
+/* PCI slot memory window (x86_64, normal mode, only with --pci-slot): 1 GiB of guest-physical space at 0x80000000,
+   below RAM, VA reserved at physmap + (pa - phys_base) (linear phystokv). um_pcimem_reserved: where (before the slot
+   opens). um_pcimem_attach: maps the slot device's memfd there, RW, once, before skas installs; the caller keeps the
+   fd. um_pcimem_window: the attached part (memfd offset = pa - *pa), 1 if attached. Never executable, never the RAM
+   memfd. */
+#define UM_HAVE_PCIMEM_WINDOW 1
+void     um_pcimem_request(int on);     /* before um_physmem_init; runtime.c sets it from --pci-slot */
+int      um_pcimem_reserved(uint64_t *pa, uint64_t *size);
+int      um_pcimem_attach(int memfd, uint64_t len);
+int      um_pcimem_window(uint64_t *pa, uint64_t *size, int *memfd);
+int      um_pcimem_pa_in_window(uint64_t pa, uint64_t len);
+int      um_pcimem_ip_ok(void);         /* may the memory BAR be offered: 1 in normal mode, 0 in fast mode */
+
 /* P-G1 native window (PROPOSALS "P-G1 native window"): guest-physical, its own memfd ("xnu-um-nat"), linear in the
    physmap after the GPU window, sparse (XNU_UM_NAT_MB, default 4x RAM, 0 = none). um_nat_window: 1 if present, memfd
    offset = pa - *pa. um_nat_alloc / um_nat_free / um_nat_mincore back the hostops nat_* calls; um_nat_discard is

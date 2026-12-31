@@ -138,5 +138,6 @@
 #define ZY_CTL_FD       5   /* zygote only: control socket */
 #define STUB_FD_GPU     6   /* P-G8: the GPU-window memfd (only when um_skas_set_gpu gave one) */
 #define STUB_FD_NAT     7   /* P-G1: the native-window memfd (only when um_skas_set_native gave one) */
+#define STUB_FD_PCI     8   /* the PCI slot device's memfd (only when um_skas_set_pcimem gave one) */
 
 #endif

@@ -40,7 +40,19 @@
  * the kernel. The slot's irq line is reserved from the device registry (um_dev_reserve_line), so dev_open never
  * hands it to another device.
  *
- * The memory BAR (a device's own memfd) is not offered by this host: the slot shows its register BARs only.
+ * The memory BAR (BAR2: the device's own memfd, at most 1 GiB; never guest RAM, and the device still gets no guest
+ * memory): the memfd must be sealed F_SEAL_SHRINK and F_SEAL_SEAL, not F_SEAL_WRITE or F_SEAL_FUTURE_WRITE, on tmpfs,
+ * at least the BAR's size (umpci_host.c). It is mapped RW, never executable, at the base of the runtime's PCI memory
+ * window (mem/mem.c um_pcimem_attach: guest pa 0x80000000 + 1 GiB, below 4 GiB and below RAM, at the VA the kernel's
+ * linear phystokv gives: macOS's PCI configurator places no BAR above 4 GiB when CPUID reports a VMM), and every stub
+ * holds it (skas STUB_FD_PCI; so this module runs at priority 90, before skas at 100). The info gives it as memfd_pa =
+ * the window base, and the pref window = that 1 GiB; pref= is then not used, and mem32 must be clear of it. Cache
+ * type: write-back, coherent, everywhere (one MAP_SHARED tmpfs file; the kernel's cache attributes are not applied),
+ * so a WC or UC request gets WB. When the device ends (exits, dies, is killed or closed), the slot empties the whole
+ * memfd once the device is reaped: every mapping reads zeros, nothing is unmapped, nothing gets SIGBUS. The exit
+ * report gives its KiB now, at death and after the emptying. In fast mode the memory BAR is not offered (one log
+ * line). UM_PCI_SLOT_GONE is set once the slot is dead, before the emptying, and every info call reports it: the
+ * kernel makes no new BAR2 mapping after that.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -250,11 +262,35 @@ static void pcislot_install(struct um_hostops *ops)
 		umpci_slot_close(&g_slot);
 		return;
 	}
-	/* the memory BAR: not offered by this host (the register BARs only), with one log line */
-	if (g_slot.memfd_map != NULL)
-		um_log("pci-slot: memory BAR%u (%llu MiB) not offered: this host has no PCI memory window",
-		    g_slot.hello.memfd_bar, (unsigned long long)(g_slot.memfd_len >> 20));
-	{
+	/* the memory BAR, at the PCI memory window's base, or left out with one log line */
+	const char *no_mem = NULL;
+	uint64_t wpa = 0, wsz = 0;
+	if (g_slot.memfd_map != NULL) {
+		int arc = 0;
+		if (!um_pcimem_ip_ok())
+			no_mem = "fast mode (no in-process mapping of it)";
+		else if (!um_pcimem_reserved(&wpa, &wsz))
+			no_mem = "no PCI memory window was reserved";
+		else if (g_slot.memfd_len > wsz)
+			no_mem = "larger than the PCI memory window";
+		else if (mem32 < wpa + wsz && wpa < mem32 + PCISLOT_MEM32_LEN)
+			no_mem = "mem32= overlaps the PCI memory window";
+		else if ((arc = um_pcimem_attach(g_slot.memfd, g_slot.memfd_len)) != 0)
+			no_mem = "mapping it at the window failed";
+		if (no_mem)
+			um_log("pci-slot: memory BAR%u (%llu MiB) not offered: %s (%d)", g_slot.hello.memfd_bar,
+			    (unsigned long long)(g_slot.memfd_len >> 20), no_mem, arc);
+		if (arc != 0) {
+			/* a failed later map (e.g. FUTURE_WRITE added after our checks) ends the slot */
+			um_log("pci-slot: the memory BAR's map failed: slot closed, stays empty");
+			umpci_slot_close(&g_slot);
+			return;
+		}
+	}
+	if (g_slot.memfd_map != NULL && !no_mem) {
+		umpci_info_build(&g_slot, mem32, PCISLOT_MEM32_LEN, wpa, wsz, wpa, g_line, &g_info);
+		__atomic_store_n(&g_slot.bar2_offered, 1, __ATOMIC_RELEASE);
+	} else {
 		umpci_info_build(&g_slot, mem32, PCISLOT_MEM32_LEN, pref, PCISLOT_PREF_LEN, 0, g_line, &g_info);
 		g_info.memfd_pa = 0;
 		g_info.memfd_len = 0;

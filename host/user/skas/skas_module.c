@@ -129,6 +129,15 @@ static void skas_install(struct um_hostops *ops)
 			um_skas_set_native(npa, nsz, nfd);
 	}
 #endif
+#if defined(UM_HAVE_PCIMEM_WINDOW) && defined(UM_SKAS_HAVE_PCIMEM) && defined(__x86_64__)
+	/* the PCI slot's memory window: before install too; the slot (prio 90) attached the device's memfd before this module runs */
+	{
+		uint64_t ppa, psz;
+		int pfd;
+		if (um_pcimem_window(&ppa, &psz, &pfd))
+			um_skas_set_pcimem(ppa, psz, pfd);
+	}
+#endif
 	int rc = um_skas_install(ops, um_physmem_fd(), &cfg);
 #ifdef UM_HAVE_DAX
 	uint64_t dpa, dsz;
