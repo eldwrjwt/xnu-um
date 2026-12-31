@@ -30,6 +30,8 @@ extern int      um_shape_b;     /* boot-arg level (0 = off) */
 struct um_boot_info;
 /* um_hostops.c, right after um_ncpus is set; may raise um_nslots (initializes um_vcpus[] for the slots) */
 void     um_slot_attach(const struct um_boot_info *bi);
+struct um_slot_ops_b1;
+extern const struct um_slot_ops_b1 *um_slot_ops;        /* the host's slot table (um/hostops_b.h), NULL: none */
 /* um_ml_cpus_registered (all cpu_data exist): creates the callout thread, registers the host entry */
 void     um_slot_cpus_registered(void);
 /* the user-visible CPU count: um_allow_cpus when on, else dflt */

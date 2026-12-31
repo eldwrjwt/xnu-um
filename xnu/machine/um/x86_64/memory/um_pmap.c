@@ -76,6 +76,7 @@
 #include "um_pmap_core.h"
 #include "um_pmap_x86.h"
 #include "um_kb.h"
+#include "um_heapf.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -711,7 +712,7 @@ um_pa_is_mirrorable(uint64_t pa)
 {
 	return um_pa_is_ram(pa) || (pa - um_dax_base < um_dax_size) || (pa - um_slide_base < um_slide_size) ||
 	       (um_gpumem_size != 0 && pa - um_gpumem_base < um_gpumem_size + UM_GPU_HOST_MAX) ||
-	       (pa - um_nat_base < um_nat_size);
+	       (pa - um_nat_base < um_nat_size) || um_hf_is_pa(pa);
 }
 
 static inline uint32_t
@@ -1957,6 +1958,27 @@ um_pmap_kslot_peek(uint64_t va)
 	return s != NULL ? (uint64_t)*s : 0;
 }
 
+/* heap file: the host mapping of va was replaced by the file; the table follows */
+uint64_t
+um_pmap_hf_switch(uint64_t va, uint64_t pa)
+{
+	uint64_t old = 0;
+
+	UM_LOCK();
+	umpt_entry_t *s = umpt_slot(&um_kernel_ext.pt, va, false);
+	if (s != NULL && (*s & UMPT_VALID)) {
+		old = umpt_pa(*s);
+		struct umpv_head *h = um_pvhead((ppnum_t)atop_64(old));
+		struct umpv_entry *pv = h != NULL ? umpv_remove(h, &um_kernel_ext, va) : NULL;
+		if (pv != NULL) {
+			um_pv_free(pv);
+		}
+		*s = (*s & ~(umpt_entry_t)UMPT_PA_MASK & ~(umpt_entry_t)UMPT_LAZY) | pa;
+	}
+	UM_UNLOCK();
+	return old;
+}
+
 struct um_kunmap_run;
 static void um_krun_flush(struct um_kunmap_run *r);
 
@@ -2052,7 +2074,8 @@ static inline bool
 um_in_physmap(uint64_t va)
 {
 	uint64_t pm = (uint64_t)(uintptr_t)um_bi.physmap;
-	return va >= pm && um_pa_is_mirrorable(um_bi.phys_base + (va - pm));
+	uint64_t pa = um_bi.phys_base + (va - pm);
+	return va >= pm && um_pa_is_mirrorable(pa) && !um_hf_is_pa(pa);        /* the heap file's window has no alias there */
 }
 
 /* lock-free translation (tables are never freed while the pmap lives) */
@@ -3815,6 +3838,11 @@ um_enter_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, 
 			um_klazy_install_flush(&lrun);
 			return false;
 		}
+		if (__improbable(um_hf_size != 0) &&
+		    (x->is_kernel && um_hf_va(va) && um_hf_is_pa(pa) ? va - um_hf_base != pa - um_hf_pa :
+		    (x->is_kernel && um_hf_va(va)) || um_hf_is_pa(pa))) {
+			um_hf_bad(x->is_kernel ? "kernel enter" : "user enter", va, pa);
+		}
 		umpt_entry_t old = *slot;
 		bool same = (old & UMPT_VALID) && umpt_pa(old) == pa;
 		struct umpv_head *h = um_pvhead((ppnum_t)atop_64(pa));
@@ -3901,6 +3929,9 @@ static int
 um_enter_user_sh(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, uint32_t fault, bool wired,
     unsigned int options, uint32_t cache)
 {
+	if (__improbable(um_hf_is_pa(pa))) {
+		um_hf_bad("user enter", va, pa);
+	}
 	/*
 	 * The caller's look at x->grands before the lock is only a hint: pmap_nest links a grand under UM_LOCK. With a grand, a change of x
 	 * also goes into the grand's queue, which x's lock does not cover, and the grand has to be flushed: exclusive.
