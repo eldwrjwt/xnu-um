@@ -14,8 +14,8 @@
 #include <sys/mman.h>
 #include <sys/uio.h>
 #include <unistd.h>
-#include "../../host/skas/um_skas.h"
-#include "../../host/skas/x86_64/sysrw_lib.h"
+#include "um_skas.h"
+#include "sysrw_lib.h"
 #define PB 0x800000000ull
 #define PS (16ull << 20)
 #define DAX 0x840000000ull

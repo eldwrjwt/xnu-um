@@ -9,11 +9,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 set -u
 R=$1 B=$2 T=${3:-/tmp}
-H=$R/host/backends
+H=$R/host/dev/hostfs
 D=$B/x86_64/sealed
 mkdir -p "$D"
 cd "$D" || exit 1
-CF="-std=c11 -O0 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -pthread -I$R/include -I$H --coverage"
+CF="-std=c11 -O0 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -pthread -I$R/include -I$R/host/user/fast -I$H --coverage"   # inproc.h
 gcc $CF -o test_sealed "$R/tests/hostfs/test_sealed.c" "$H/hostfs.c" "$H/hostfs_util.c" || exit 1
 fast() {
 	gcov -o . test_sealed-hostfs.gcda > /dev/null 2>&1

@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "um_slide_key.h"
-#include "../../../../host/slidegen/sha256.h"
+#include "sha256.h"
 
 static int fails;
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); fails++; } } while (0)

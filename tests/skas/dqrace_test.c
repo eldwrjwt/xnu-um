@@ -38,7 +38,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../../host/skas/um_skas.h"
+#include "um_skas.h"
 extern void um_skas_test_flush_hold(uint32_t us) __attribute__((weak));
 extern uint32_t um_skas_test_flush_entered(void) __attribute__((weak));
 /* Row C trees only: the next as_batch of the AS gets one op that fails in the stub */

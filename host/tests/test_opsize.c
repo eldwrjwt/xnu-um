@@ -101,6 +101,16 @@ int main(void)
 	CHECK(offsetof(struct um_hostops, nat_swap_state) == o_last + 8, "nat_swap_state (P-G1S) appended after nat_resident");
 	o_last = offsetof(struct um_hostops, nat_swap_state);
 #endif
+#ifdef UM_HOSTOPS_PCI_SLOT
+	CHECK(offsetof(struct um_hostops, pci_slot_info) == o_last + 8 && offsetof(struct um_hostops, pci_mmio) == o_last + 16 &&
+	      offsetof(struct um_hostops, pci_msi_take) == o_last + 24, "P-PCI1 ops appended after nat_swap_state");
+	o_last = offsetof(struct um_hostops, pci_msi_take);
+#endif
+#ifdef UM_HOSTOPS_KFAULT_REGS
+	/* P-M12: in the last reserved slot, right before the first appended op; the table does not grow for it */
+	CHECK(offsetof(struct um_hostops, set_kfault_entry_regs) == offsetof(struct um_hostops, hfs_readdirplus) + 8,
+	      "set_kfault_entry_regs (P-M12) in the former reserved slot after hfs_readdirplus");
+#endif
 	CHECK(sizeof(struct um_hostops) == o_last + 8, "the table ends with the newest op");
 	CHECK(offsetof(struct um_boot_ext, nat_base) == offsetof(struct um_boot_ext, gpu_size) + 8 &&
 	      offsetof(struct um_boot_ext, reserved) == offsetof(struct um_boot_ext, nat_size) + 8 &&

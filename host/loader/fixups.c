@@ -6,6 +6,7 @@
  */
 #include "fixups.h"
 #include "macho_defs.h"
+#include <stdlib.h>
 #include <string.h>
 
 static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
@@ -573,11 +574,15 @@ static int trie_walk_node(struct twalk *w, const uint8_t *p, size_t nlen)
 
 int um_trie_walk(const uint8_t *trie, size_t len, um_trie_cb cb, void *ctx)
 {
-	static __thread struct twalk w; /* 4 KiB name buffer; not on the (small) caller stack */
 	if (!len)
 		return 0;
-	w.trie = trie; w.end = trie + len; w.cb = cb; w.ctx = ctx; w.depth = 0;
-	return trie_walk_node(&w, trie, 0);
+	struct twalk *w = malloc(sizeof(*w)); /* 4 KiB name buffer; not on the (small) caller stack, nor in every thread's TLS */
+	if (!w)
+		return -1;
+	w->trie = trie; w->end = trie + len; w->cb = cb; w->ctx = ctx; w->depth = 0;
+	const int r = trie_walk_node(w, trie, 0);
+	free(w);
+	return r;
 }
 
 /* ---------------- classic relocation math ---------------- */

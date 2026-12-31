@@ -22,7 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../../host/skas/um_skas.h"
+#include "um_skas.h"
 
 #define PHYS_BASE 0x800000000ull
 #define PHYS_SIZE (16ull << 20)

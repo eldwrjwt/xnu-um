@@ -6,7 +6,7 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
-#include "../runtime/runtime_int.h"
+#include "runtime_int.h"
 #include <stdio.h>
 #include <string.h>
 

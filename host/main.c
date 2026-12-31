@@ -15,10 +15,11 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
-#include "loader/kc.h"
-#include "loader/kext.h"
-#include "loader/loader.h"
-#include "runtime/runtime_int.h"
+#include "inproc.h"
+#include "kc.h"
+#include "kext.h"
+#include "loader.h"
+#include "runtime_int.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
@@ -38,9 +39,14 @@ static struct um_hostops_x g_kx;
 #define g_kops (g_kx.u.b)
 /* prom24: with shape D off the kernel gets the same table as before P-D1: the base table at offset 0 of g_kx, its
    own size, every slot at its old offset (hostops.h is the live 1402d7cc, 648 bytes). A header change that moves
-   this must update UM_HOSTOPS_P24_SIZE on purpose. */
+   this must update UM_HOSTOPS_P24_SIZE on purpose. The staged header (P-M12 in the last reserved slot, no size change;
+   P-PCI1's three ops appended) makes it 672; the host fills no PCI op yet, so they reach the kernel as NULL. */
+#ifdef UM_HOSTOPS_PCI_SLOT
+#define UM_HOSTOPS_P24_SIZE 672u
+#else
 #define UM_HOSTOPS_P24_SIZE 648u
-_Static_assert(sizeof(struct um_hostops) == UM_HOSTOPS_P24_SIZE, "struct um_hostops size changed against hostops.h 1402d7cc");
+#endif
+_Static_assert(sizeof(struct um_hostops) == UM_HOSTOPS_P24_SIZE, "struct um_hostops size changed against hostops.h 1402d7cc / staged 3b114fe0");
 _Static_assert(offsetof(struct um_hostops_x, u) == 0 && offsetof(struct um_hostops_x, u.b) == 0 &&
                sizeof(g_kx.u.b) == sizeof(struct um_hostops) && sizeof(g_kx.u) == UM_HOSTOPS_D_OFF,
                "P-D1: the kernel table must start with the unchanged base table");
@@ -229,6 +235,9 @@ static enum um_pac_mode setup_pac(const char *want)
 
 int main(int argc, char **argv)
 {
+#ifdef UM_FAST
+	um_ip_share_self(argc, &argv);   /* fast mode: data and bss become shared memory (ipsync.c) */
+#endif
 	const char *kernel = NULL, *bootargs = "", *pac = NULL;
 	const char *kexts[256], *kdirs[16], *kreport = NULL, *kcpath[2] = { NULL, NULL }, *kbuiltins = NULL;
 	unsigned nkext = 0, nkdir = 0;
@@ -285,6 +294,8 @@ int main(int argc, char **argv)
 	enum um_pac_mode pacmode = setup_pac(pac);
 	if (um_runtime_init(&cfg))
 		exit(1);
+	if (um_ip_on)   /* fast mode only; arm64 links no inproc.c */
+		um_ip_init();
 	um_runtime_fill_ops(&g_ops);
 	um_loader_add_hostsyms(g_hostsyms, sizeof(g_hostsyms) / sizeof(g_hostsyms[0]));
 	um_hostops_d_area = &g_ops_d;   /* P-D1: a shape D backend may fill the D ops */
