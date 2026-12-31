@@ -1,5 +1,5 @@
 /*
- * msgstress: mach_msg regression stress for xnu-um (P1 2026-12-23: fatal kernel write fault in copyio from
+ * msgstress: mach_msg regression stress for xnu-um (regression: a fatal kernel write fault in copyio from
  * ipc_kmsg_copyin_body into a kalloc_data kmsg buffer whose kernel pmap slot had been dropped).
  *
  * Usage (in the guest, macOS 26 userland):  msgstress [seconds=60] [procs=3] [pairs=2]

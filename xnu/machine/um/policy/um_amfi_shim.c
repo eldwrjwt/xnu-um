@@ -6,7 +6,7 @@
  *
  * On a Mac both kexts are in the boot kernelcache and register img4if / amfi before
  * kernel_bootstrap_thread reaches trust_cache_runtime_init(), which panics without them
- * ("image4 interface not available"). Until the real kexts load (DESIGN phase 6), these stand-ins
+ * ("image4 interface not available"). Until the real kexts load, these stand-ins
  * describe a system with no trust caches and no entitlements:
  *   - img4if: version only. No trust caches are loaded on x86_64 (load_static_trust_cache() finds
  *     no "TrustCache" range), so no img4 entry point is reached.

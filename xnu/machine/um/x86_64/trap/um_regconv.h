@@ -203,7 +203,7 @@ um_x86_sysentry_from_imm16(uint32_t imm16)
 }
 
 /*
- * um_uevent.esr on x86_64 (coordinator decision P-R2): trapno << 32 | x86 error code, filled by the
+ * um_uevent.esr on x86_64: trapno << 32 | x86 error code, filled by the
  * stub-side SIGSEGV handler from the Linux sigframe (REG_TRAPNO, REG_ERR). 0 = not recovered.
  * PF error code bits (Intel SDM): P=1 (protection violation, else not-present), W=2, U=4, RSVD=8, I=16.
  */

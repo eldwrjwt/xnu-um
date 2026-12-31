@@ -168,7 +168,7 @@ um_vm_segments(void)
 	vm_slinkedit = segLINKB;
 	vm_elinkedit = segLINKB + segSizeLINK;
 
-	/* xnu-um: the image is never slid (pointer packing assumes its link address, P-B1) */
+	/* xnu-um: the image is never slid (pointer packing assumes its link address) */
 	vm_kernel_slide = 0;
 	vm_kernel_base_page = (ppnum_t)i386_btop(um_bi.kernel_pa);
 	vm_kernel_slid_base = vm_kext_base + vm_kernel_slide;
@@ -216,19 +216,19 @@ i386_vm_init(uint64_t   maxmem,
 	physmap_base = (uint64_t)(uintptr_t)um_bi.physmap - um_bi.phys_base;
 	physmap_max = (uint64_t)(uintptr_t)um_bi.physmap + um_bi.phys_size;
 	{
-		/* P-S4: the host's DAX window follows RAM in the physmap (um_dax.c) */
+		/* the host's DAX window follows RAM in the physmap (um_dax.c) */
 		extern uint64_t um_dax_early_window(uint64_t ram_end);
 		extern uint64_t um_slide_early_window(uint64_t prev_end);
 		uint64_t dax = um_dax_early_window(um_bi.phys_base + um_bi.phys_size);
 		physmap_max += dax;
-		/* P-S9: then the slide window (um_slide.c) */
+		/* then the slide window (um_slide.c) */
 		uint64_t slide = um_slide_early_window(um_bi.phys_base + um_bi.phys_size + dax);
 		physmap_max += slide;
-		/* P-G8: then the GPU window (um_gpumem.c; from boot_ext only) */
+		/* then the GPU window (um_gpumem.c; from boot_ext only) */
 		extern uint64_t um_gpumem_early_window(uint64_t prev_end);
 		uint64_t gpu = um_gpumem_early_window(um_bi.phys_base + um_bi.phys_size + dax + slide);
 		physmap_max += gpu;
-		/* P-G1: then the native anonymous window (um_native.c; from boot_ext only) */
+		/* then the native anonymous window (um_native.c; from boot_ext only) */
 		extern uint64_t um_native_early_window(uint64_t prev_end);
 		uint64_t nat = um_native_early_window(um_bi.phys_base + um_bi.phys_size + dax + slide + gpu);
 		physmap_max += nat;
@@ -364,7 +364,7 @@ pmap_next_page_large(
 /*
  * xnu-um: pmap_steal_memory() maps its pages at ascending VA, one pmap_next_page_hi() call per page. Taking each from
  * the top downwards gave every page a pa one below the previous one, so no two neighbours could share a host
- * mapping (P-M10/P-M11). Hand them out ascending from 16-page blocks taken off the top instead. The pages of the
+ * mapping. Hand them out ascending from 16-page blocks taken off the top instead. The pages of the
  * last block that are never handed out stay counted in avail_remaining and go to the free list through
  * pmap_next_page() once the region proper is used up, so nothing is lost.
  */

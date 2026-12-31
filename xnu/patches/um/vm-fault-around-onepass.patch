@@ -1,8 +1,7 @@
-xnu-um P-PERF14 (2b): one-pass fault-around. vm_fault_um_around() enters the resident neighbours of a user read fault
+xnu-um: one-pass fault-around. vm_fault_um_around() enters the resident neighbours of a user read fault
 inside the faulting page's map entry with one map lookup and one object lock, vm_fault_enter() per page (read-only,
 resident pages only; skips pages that need code-signature validation). Called from machine/um/x86_64/um_faultaround.c
 (boot-arg um_fa_onepass=0 restores the per-page vm_fault() loop).
-Machine agent, round 13.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/vm_fault.c
@@ -13,7 +12,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
 +#if XNU_UM
 +/*
-+ * xnu-um P-PERF14 (2b), vm-fault-around-onepass.patch: one-pass fault-around. The machine layer's fault-around
++ * xnu-um, vm-fault-around-onepass.patch: one-pass fault-around. The machine layer's fault-around
 + * (machine/um/x86_64/um_faultaround.c) used to run a range query and then one vm_fault() per resident neighbour, each
 + * with its own map lookup, entry lock, object lock and page walk. This enters the neighbours of vaddr's map entry in
 + * one pass: one lookup and one object lock for the block, then vm_fault_enter() per page, exactly as the soft-fault

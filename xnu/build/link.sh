@@ -24,13 +24,13 @@ if [ "$UM_ARCH" = x86_64 ] && { [ ! -x /opt/xnu-um-llvm/bin/clang ] || [ "$CROSS
 	echo "[link] WARNING: UM_DISCOVERY_CLANG=1: linking with $CROSS_CLANG (discovery image, not the product)" >&2
 fi
 B=$OBJROOT/$XNU_OBJDIR
-# scratch links (testing a change to another agent's files without touching them or the shared product):
+# scratch links (testing a change to other people's files without touching them or the shared product):
 # UM_LINK_WORK (work dir), UM_LINK_IMAGE (output image), UM_MACHINE_DIR (a copy of xnu/machine/um; its ../../src must
 # resolve to xnu/src, e.g. via a symlink, because machine TUs include XNU sources as "src/...")
 W=${UM_LINK_WORK:-$OUT/link}
 MD=${UM_MACHINE_DIR:-$X/machine/um}
 mkdir -p "$W/um" "$LOGS"
-# several agents relink concurrently: serialize on the shared work dir (waits, never fails)
+# several links may run at once: serialize on the shared work dir (waits, never fails)
 [ -e "$W/.lock" ] && [ ! -w "$W/.lock" ] && rm -f "$W/.lock"
 exec 9> "$W/.lock"
 flock 9
@@ -42,7 +42,7 @@ T0=$(date +%s%N)
 say() { local t=$(( ($(date +%s%N) - T0) / 100000000 )); printf '[link %4d.%ds] %s\n' $((t / 10)) $((t % 10)) "$*" | tee -a "$LOG"; }
 # files left by a run under another uid (e.g. `docker run` without `-u $(id -u):$(id -g)`, which writes them as
 # root) cannot be overwritten; they are all regenerated below, and their directories are ours, so unlink them.
-[ "$(id -u)" = 0 ] && say "WARNING: linking as root leaves root-owned files that other agents cannot overwrite; run docker with -u \$(id -u):\$(id -g)"
+[ "$(id -u)" = 0 ] && say "WARNING: linking as root leaves root-owned files that other users cannot overwrite; run docker with -u \$(id -u):\$(id -g)"
 foreign=$(find "$W" -type f ! -user "$(id -u)" 2>/dev/null | wc -l)
 if [ "$foreign" -gt 0 ] && [ "$(id -u)" != 0 ]; then
 	say "WARNING: removing $foreign files under $W owned by another uid (run docker with -u \$(id -u):\$(id -g))"
@@ -343,7 +343,7 @@ esac
 say "ld: $CLT/bin/clang ${LDARGS[*]} -o $IMG"
 # link to a temp file in the same directory and rename it over the target (AGENTS.md: replace shared images
 # atomically). The host maps image pages straight from the file (host/mem/mem.c um_phys_alias_file, MAP_PRIVATE): an
-# in-place rewrite truncates the inode under a running VM and its kernel text faults with SIGBUS (gpu boot17). The
+# in-place rewrite truncates the inode under a running VM and its kernel text faults with SIGBUS. The
 # rename leaves running VMs on the old inode. The temp name is unique, so concurrent links of one target do not clash.
 IMG_TMP="$IMG.tmp.$$"
 if "$CLT/bin/clang" "${LDARGS[@]}" -o "$IMG_TMP" >> "$LOG" 2>&1; then

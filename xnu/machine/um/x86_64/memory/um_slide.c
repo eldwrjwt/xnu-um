@@ -1,13 +1,13 @@
 /*
- * xnu-um P-S9 step 1 (P-S8 option A): the slide window, kernel side.
+ * xnu-um x86_64: the slide window, kernel side.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk
  *
  * The host gives the guest a range of guest-physical addresses right after the DAX window (after RAM when DAX is
- * off), backed by the RAM memfd, sparse, RW in the physmap: slide_base / slide_size in the boot table (runtime,
- * PROPOSALS "P-S9 step 1 runtime part"). The SKAS engine maps a window pa into a stub as the memfd at the same
- * offset, so pages that are contiguous in the window become one stub VMA.
+ * off), backed by the RAM memfd, sparse, RW in the physmap: slide_base / slide_size in the boot table. The SKAS
+ * engine maps a window pa into a stub as the memfd at the same offset, so pages that are contiguous in the window
+ * become one stub VMA.
  *
  * Each shared_region_pager (osfmk/vm/vm_shared_region_pager.c, xnu/patches/um/vm-shared-region-slide-window.patch)
  * gets a contiguous run [pa0, pa0 + size) of the window when it is created, for the slid mapping it serves. Its VM
@@ -16,8 +16,8 @@
  * mapping sees the same window pages in the same order. COW writes to __DATA go to anonymous RAM through the shadow
  * chain as before. The run is freed when the pager is freed (after its object, and so every mapping, is gone).
  *
- * v1 limits: no reclaim of window pages while their run is live (bounded by the slid pages touched; the same pages
- * the RAM copies held). A freed run's host pages are dropped with phys_discard (P-PERF5 (a)) when the host supports
+ * Limits: no reclaim of window pages while their run is live (bounded by the slid pages touched; the same pages
+ * the RAM copies held). A freed run's host pages are dropped with phys_discard when the host supports
  * it for window pa, else kept until reuse. A pager that gets no run (window full or absent) uses the stock path.
  * Window pages are pv-tracked like DAX pages (um_pmap.c um_pvhead), so pmap_disconnect works at object teardown.
  */
@@ -48,7 +48,7 @@ static bool um_slide_ready;
 /* statistics (machdep.um.slide_*): runs given to pagers, pagers left on the stock path, pages slid into the window,
    pages in use now */
 uint64_t um_slide_st_runs, um_slide_st_fallback, um_slide_st_pages, um_slide_st_inuse;
-/* P-PERF5 (a): pages of freed runs whose host copies were dropped (phys_discard) / kept (host refused) */
+/* pages of freed runs whose host copies were dropped (phys_discard) / kept (host refused) */
 uint64_t um_slide_st_discarded, um_slide_st_kept;
 
 /* called from um_vm_init (early, before kalloc) with the end of the DAX window (or RAM): returns the size for
@@ -62,7 +62,7 @@ um_slide_early_window(uint64_t prev_end)
 	if (!UM_BEXT_HAS(slide_size)) {
 		return 0;
 	}
-	b = um_bext->slide_base;        /* P-BI1 */
+	b = um_bext->slide_base;        /* boot_ext */
 	s = um_bext->slide_size;
 	if (b != prev_end || (b | s) & ((2ull << 20) - 1) || s == 0 || atop_64(b + s) > (uint64_t)PPNUM_MAX) {
 		return 0;
@@ -186,7 +186,7 @@ um_slide_free(uint64_t pa, uint64_t size)
 		return;
 	}
 	/*
-	 * P-PERF5 (a): give the run's host pages back (host: fallocate(PUNCH_HOLE) on the RAM memfd at the window
+	 * Give the run's host pages back (host: fallocate(PUNCH_HOLE) on the RAM memfd at the window
 	 * offset; they read zero afterwards). Nothing maps the run any more, and the next pager slides every page it
 	 * serves before entering it, so stale contents are never needed. A host that refuses (older host: -EINVAL /
 	 * ENOTSUP for a pa outside RAM) keeps them until reuse, as before.
@@ -211,7 +211,7 @@ um_slide_count_page(void)
 }
 
 /*
- * P-PERF5 (b) strict variant: shared slid pages across VMs (opt-in, boot-arg um_slide_fixed=<seed>, which also
+ * Strict variant of shared slid pages across VMs (opt-in, boot-arg um_slide_fixed=<seed>, which also
  * fixes the slide in bsd/vm/vm_unix.c; hostop slide_share). Trade-off: every VM booted with the same seed and the
  * same dyld cache has the same shared-region slide, so ASLR of the shared cache is the same across those VMs.
  * The host computes the slid runs itself from the cache files, read-only (host/tools/slidegen); the guest only looks

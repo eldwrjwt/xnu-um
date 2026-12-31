@@ -1,5 +1,5 @@
 /*
- * xnu-um: host-loaded kexts enter XNU's stock "prelinked kext" path (P-M7).
+ * xnu-um: host-loaded kexts enter XNU's stock "prelinked kext" path.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: libkern
@@ -14,10 +14,10 @@
  * loadSecurityExtensions (AppleSecurityExtension), loadKernelExternalComponents (com.apple.kec.*),
  * sendAllKextPersonalitiesToCatalog, and OSKext::load/start (C++ constructors, kmod start) on IOKit match.
  *
- * Interim sources until the P-M7 boot_info descriptors exist: the kext's own __TEXT,__info_plist section and its
+ * Interim sources until boot_info carries kext descriptors: the kext's own __TEXT,__info_plist section and its
  * LC_SYMTAB `_kmod_info`. A kext whose header still carries link-time vmaddrs is refused (OSKext needs live headers).
  * The IDs this image provides itself (System.kext/PlugIns KPIs, com.apple.kernel, the kec.* and families linked
- * in) come first, from drivers/UMBuiltinKexts (P-B2); a host copy of one of them is not loaded.
+ * in) come first, from drivers/UMBuiltinKexts; a host copy of one of them is not loaded.
  */
 #include <libkern/c++/OSContainers.h>
 #include <libkern/c++/OSUnserialize.h>
@@ -165,7 +165,7 @@ um_kext_fix_header(const char *what, kernel_mach_header_t *mh, uint64_t run)
 	uint64_t tva = text ? text->vmaddr : 0;
 	if (tva < VM_MIN_KERNEL_AND_KEXT_ADDRESS || tva >= VM_MIN_KERNEL_ADDRESS || (run != 0 && tva != run)) {
 		printf("xnu-um kext: %s: __TEXT vmaddr 0x%llx is not a run address in the kext basement [0x%llx, 0x%llx)"
-		    "%s; the host must link kexts there and slide their load commands (P-M7)\n", what, (unsigned long long)tva,
+		    "%s; the host must link kexts there and slide their load commands\n", what, (unsigned long long)tva,
 		    (unsigned long long)VM_MIN_KERNEL_AND_KEXT_ADDRESS, (unsigned long long)VM_MIN_KERNEL_ADDRESS,
 		    (run != 0 && tva != run) ? " or differs from _PrelinkExecutableLoadAddr" : "");
 		return false;
@@ -217,7 +217,7 @@ um_kext_dict(uint32_t idx, uint64_t src)
 
 	kernel_section_t *ip = getsectbynamefromheader((kernel_mach_header_t *)mh, SEG_TEXT, "__info_plist");
 	if (ip == NULL || ip->size == 0) {
-		printf("xnu-um kext: %s: no Info.plist (no P-M7 descriptor and no __TEXT,__info_plist section)\n", what);
+		printf("xnu-um kext: %s: no Info.plist (no __TEXT,__info_plist section)\n", what);
 		return NULL;
 	}
 	OSDictionary *d = um_dict_with_plist((const char *)(ip->addr - run + src), ip->size, what);
@@ -261,7 +261,7 @@ um_dict_u64(OSDictionary *d, const char *key, uint64_t dflt)
 }
 
 /*
- * P-M10: copy a kext image to its run address here, as OSKext::initWithPrelinkedInfoDict() would (kext_alloc at the
+ * Copy a kext image to its run address here, as OSKext::initWithPrelinkedInfoDict() would (kext_alloc at the
  * load address + memcpy; OSKext's executable is kext_free()d the same way either way), then wire and unwire it once
  * while one map entry still covers its whole VM object. That makes the object COPY_DELAY in place. Without it, the
  * per-segment wires of OSKext::load (setVMAttributes, after the segments were protected and so clipped) force a
@@ -352,7 +352,7 @@ um_kext_map_region(const char *what, uint64_t run, uint64_t src, uint64_t size, 
 }
 
 /*
- * P-K3: per-segment protections for host-linked kexts. OSKext::load calls setVMAttributes(protect = !isPrelinked()),
+ * Per-segment protections for host-linked kexts. OSKext::load calls setVMAttributes(protect = !isPrelinked()),
  * so a prelinked kext keeps the protection of its whole range (kext_alloc's, or its region's). The host cannot set
  * them itself: OSKext::slidePrelinkedExecutable() writes the header (seg->vmaddr) during initWithPrelinkedInfoDict.
  * So the run range of every host entry is recorded here and, once readStartupExtensions() has initialized (and slid)
@@ -387,7 +387,7 @@ um_kext_protect_host_segments(void)
 		uint64_t run = um_hkexts[i].run, end = run + round_page(um_hkexts[i].size);
 		const kernel_mach_header_t *mh = (const kernel_mach_header_t *)run;
 		if (mh->magic != MH_MAGIC_64) {
-			printf("xnu-um kext: P-K3: no Mach-O header at 0x%llx; left as is\n", (unsigned long long)run);
+			printf("xnu-um kext: segment protection: no Mach-O header at 0x%llx; left as is\n", (unsigned long long)run);
 			nbad++;
 			continue;
 		}
@@ -406,7 +406,7 @@ um_kext_protect_host_segments(void)
 			}
 			uint64_t a = trunc_page(sg->vmaddr), e = round_page(sg->vmaddr + sg->vmsize);
 			if (a < run || e > end) {
-				printf("xnu-um kext: P-K3: 0x%llx %.16s 0x%llx+0x%llx is outside the kext's range; skipped\n",
+				printf("xnu-um kext: segment protection: 0x%llx %.16s 0x%llx+0x%llx is outside the kext's range; skipped\n",
 				    (unsigned long long)run, sg->segname, (unsigned long long)sg->vmaddr,
 				    (unsigned long long)sg->vmsize);
 				nbad++;
@@ -424,7 +424,7 @@ um_kext_protect_host_segments(void)
 			if (a < e) {
 				kern_return_t kr = mach_vm_protect(g_kext_map, a, e - a, FALSE, p);
 				if (kr != KERN_SUCCESS) {
-					printf("xnu-um kext: P-K3: protect 0x%llx+0x%llx (%.16s) failed (%d)\n",
+					printf("xnu-um kext: segment protection: protect 0x%llx+0x%llx (%.16s) failed (%d)\n",
 					    (unsigned long long)a, (unsigned long long)(e - a), sg->segname, kr);
 					nbad++;
 					continue;
@@ -436,10 +436,10 @@ um_kext_protect_host_segments(void)
 		}
 		nkext++;
 	}
-	printf("xnu-um kext: P-K3: %u segment(s) of %u host kext(s) protected per segment, %u problem(s)\n",
+	printf("xnu-um kext: segment protection: %u segment(s) of %u host kext(s) protected per segment, %u problem(s)\n",
 	    nseg, nkext, nbad);
 	/*
-	 * P-K4 part 2: every boot kext source byte has been copied by now. um_kext_build() (first prelink-section
+	 * Boot milestone: every boot kext source byte has been copied by now. um_kext_build() (first prelink-section
 	 * lookup, inside readPrelinkedExtensions) parsed the um_kext_info table and its XML into OSObjects and fixed
 	 * the source headers; um_kext_precopy() (or, if that failed, OSKext::initWithPrelinkedInfoDict()) copied each
 	 * kext image to its load address; um_kext_map_region() copied each _UMRegionSourceAddr region. Nothing reads them later,
@@ -448,7 +448,7 @@ um_kext_protect_host_segments(void)
 	void (*bp)(uint32_t) = um_hostop_v6(boot_phase);
 	if (bp != NULL) {
 		bp(UM_BOOT_KEXTS_COPIED);
-		printf("xnu-um kext: P-K4: boot kexts copied; host told (boot_phase %u)\n", UM_BOOT_KEXTS_COPIED);
+		printf("xnu-um kext: boot kexts copied; host told (boot_phase %u)\n", UM_BOOT_KEXTS_COPIED);
 	}
 }
 
@@ -512,7 +512,7 @@ um_kext_doc_entry(const char *what, OSDictionary *d, OSArray *arr)
 	return 1;
 }
 
-/* The P-K1 table's prelink XML -> its regions mapped and its entries appended; returns the entries added. */
+/* The um_kext_info table's prelink XML -> its regions mapped and its entries appended; returns the entries added. */
 static uint32_t
 um_kext_doc(const char *what, const char *xml, uint64_t xml_len, OSArray *arr)
 {
@@ -579,21 +579,21 @@ um_kext_build(void)
 		return;
 	}
 	/*
-	 * The IDs this image provides itself (drivers/UMBuiltinKexts, P-B2: com.apple.kpi.*, com.apple.kernel,
+	 * The IDs this image provides itself (drivers/UMBuiltinKexts: com.apple.kpi.*, com.apple.kernel,
 	 * the kec.* and families linked in) go first: OSKext::registerIdentifier() then refuses any later copy.
 	 */
 	um_builtin_kexts_append(arr);
 	uint32_t n = um_bi.nkexts < 16 ? um_bi.nkexts : 16;
 	uint64_t kinfo = 0;
 	if (UM_BEXT_HAS(kext_info)) {
-		kinfo = um_bext->kext_info;     /* P-BI1 */
+		kinfo = um_bext->kext_info;     /* hostops.boot_ext */
 	}
 	if (kinfo != 0) {
 		const struct um_kext_info_hdr *h = (const struct um_kext_info_hdr *)kinfo;
 		char what[48];
 		snprintf(what, sizeof(what), "um_kext_info 0x%llx", (unsigned long long)kinfo);
 		if (h->magic != UM_KEXT_INFO_MAGIC || h->version != 1) {
-			printf("xnu-um kext: %s: magic 0x%x version %u: not a P-K1 table\n", what, h->magic, h->version);
+			printf("xnu-um kext: %s: magic 0x%x version %u: not a kext info table\n", what, h->magic, h->version);
 		} else {
 			um_nkexts_accepted += um_kext_doc(what, (const char *)h->prelink_xml, h->prelink_len, arr);
 		}

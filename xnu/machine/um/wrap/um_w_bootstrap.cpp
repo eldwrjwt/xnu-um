@@ -1,6 +1,6 @@
 /*
  * xnu-um wrapper TU over libsa/bootstrap.cpp (KLDBootstrap): its prelink-info section lookups go through
- * um_kext_prelink_section() (um_kext.cpp), which answers for host-loaded kexts (P-M7). P-K3: right before
+ * um_kext_prelink_section() (um_kext.cpp), which answers for host-loaded kexts. Right before
  * readStartupExtensions() sends the personalities to the catalog (both readPrelinkedExtensions() passes and the
  * kernel component kexts are done, nothing has started), um_kext_protect_host_segments() gives each host-linked
  * kext's segments their own protections. Nothing else changes.

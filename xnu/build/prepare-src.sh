@@ -19,9 +19,9 @@ rm -f "$SRC/README.overlay"
 
 # $SRC/.um-applied: "patch sha256" of every series patch in $SRC. The reverse dry-run alone is not idempotent:
 # a patch that a later one overlaps (zalloc-pva-low-kernel-va / vm-kernel-pa-contig in zalloc.c) neither reverse-
-# nor forward-applies, and the old forward fallback then re-applied its other hunks (12-24 13:15: a duplicated
-# ZONE_PVA_UM_PAGE block). Now nothing is applied unless the forward dry-run is clean, a changed patch is an error,
-# and nothing in $SRC changes on an error.
+# nor forward-applies, and a forward fallback would re-apply its other hunks (a duplicated ZONE_PVA_UM_PAGE block).
+# So nothing is applied unless the forward dry-run is clean, a changed patch is an error, and nothing in $SRC
+# changes on an error.
 STAMP=$SRC/.um-applied
 touch "$STAMP"
 applied=()

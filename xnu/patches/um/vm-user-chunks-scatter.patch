@@ -1,4 +1,4 @@
-xnu-um P-S9 step 3 follow-up: scatter fill for user anonymous windows without a free chunk (XNU_UM).
+xnu-um: scatter fill for user anonymous windows without a free chunk, a follow-up to vm-user-chunks.patch (XNU_UM).
 
 vm_um_uchunk_fill() (vm-user-chunks.patch) gave up when vm_um_uchunk_take() found no free aligned chunk, and the
 single page the fault then took made the whole 64 KiB window ineligible for later faults: one missed chunk cost the
@@ -6,14 +6,13 @@ window 16 single-page faults, each two host round trips. Now the window is fille
 the free pa-next page of the previous one when there is one (vm_um_grab_near; the first follows the window below), so
 runs still merge into host VMAs where free memory allows, else any free page (vm_page_grab_options). Only while free
 memory is above 2 x vm_page_free_target plus the window, and only for a window that continues a populated neighbour
-(seq, vm-user-chunks-zero-fallback.patch). Host-verified: without that condition the guest's free pages fell from 107k
-to 14k and the RAM memfd grew by 380 MB within 60 s of a KC boot. A failed grab releases the pages taken so far. Boot-arg
+(seq, vm-user-chunks-zero-fallback.patch). Without that condition the guest's free memory fell far below the target
+and the RAM memfd grew fast during a KC boot. A failed grab releases the pages taken so far. Boot-arg
 um_uchunk_scatter=0 turns it off. Counter: scatter in sysctl machdep.um.uchunk.
-Machine agent, under the coordinator grant for XNU_UM VM patches.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
---- a/osfmk/vm/vm_fault.c	2026-12-23 06:20:01.819712495 +0000
-+++ b/osfmk/vm/vm_fault.c	2026-12-23 06:20:01.829712624 +0000
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
 @@ -4905,6 +4905,46 @@
  	return n;
  }
@@ -24,8 +23,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 + * follows the window below), else any free page. Without this one missed chunk cost the window 16 single-page
 + * faults (the first page made the window ineligible), two host round trips each. Only while free memory is well above
 + * vm_page_free_target, as for chunks, and only for a window that continues a populated neighbour (seq in
-+ * vm_um_uchunk_fill(); host-verified: without that condition the guest's free pages fell from 107k to 14k and the
-+ * RAM memfd grew by 380 MB within 60 s of boot). Boot-arg um_uchunk_scatter=0 turns it off. true = run[0..n) are
++ * vm_um_uchunk_fill(); without that condition the guest's free memory fell far below the target and the
++ * RAM memfd grew fast during boot). Boot-arg um_uchunk_scatter=0 turns it off. true = run[0..n) are
 + * grabbed pages.
 + */
 +static TUNABLE(bool, vm_um_uchunk_scatter_on, "um_uchunk_scatter", true);

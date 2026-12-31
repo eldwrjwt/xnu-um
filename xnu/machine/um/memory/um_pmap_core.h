@@ -44,10 +44,10 @@ typedef uint64_t umpt_entry_t;
 #define UMPT_COMPRESSED (1ull << 10)  /* !VALID: page is in the compressor (accounting only) */
 #define UMPT_ALTACCT    (1ull << 11)  /* VALID: "alternate accounting" (IOKit) / !VALID+COMPRESSED: alt-acct compressed */
 #define UMPT_FLAGS_MASK 0xfffull
-/* kernel pmap only (P-M11): the host VA is inside a lazy (userfaultfd) range whose page is pa. VALID: present;
+/* kernel pmap only (lazy kernel mappings): the host VA is inside a lazy (userfaultfd) range whose page is pa. VALID: present;
    !VALID: absent (faults), the entry keeps pa and the host range's protection in the HW bits. */
 #define UMPT_LAZY       (1ull << 63)
-/* user pmaps, VALID (P-PERF20 2c): the task-ledger category this leaf was credited as (0 none, 1 external,
+/* user pmaps, VALID: the task-ledger category this leaf was credited as (0 none, 1 external,
    2 internal, 3 reusable), so that its debit is exactly that credit whatever the page's attributes do later */
 #define UMPT_ACCT_SHIFT 61
 #define UMPT_ACCT_MASK  (3ull << UMPT_ACCT_SHIFT)
@@ -147,11 +147,11 @@ struct umpv_head {
 	uint32_t           attrs;
 	uint32_t           nmap;      /* length of the pv list */
 };
-/* P-PERF20 2b: 16 bytes (was 24 with an arm64 shadow_pa nothing used); every RAM, DAX and slide page has one */
+/* 16 bytes; every RAM, DAX and slide page has one */
 _Static_assert(sizeof(struct umpv_head) == 16, "umpv_head layout");
 
 /*
- * P-PERF20 2b: DAX window pv heads, two levels. One umpv_dchunk per 2 MiB of window (made when an extent first needs
+ * DAX window pv heads, two levels. One umpv_dchunk per 2 MiB of window (made when an extent first needs
  * it); its sub-chunks of UMPV_DSUB heads (64 pages, 1 KiB) are made only when a page of theirs is filled, and all
  * go together when the chunk retires. A NULL sub means no page in it was ever entered.
  */

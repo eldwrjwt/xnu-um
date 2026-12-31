@@ -3,7 +3,7 @@
  * um_lq_trim_cpu(): returns a never-booted slot's extra oslog queue memory (all but the LQ_MIN_ALLOCATED_LM_SLOTS
  * buffers that log_queue_init_memory gave every per-CPU queue at boot: 7 x 32 KiB by default). The queue keeps its
  * lq_cnt_mem_max, so it grows again on demand (log_queue_needs_memory -> thread call) if a slot ever logs into it
- * (B1+). Only um_slot.c calls it, with um_shape_b on, for slots >= um_ncpus. Replaces log_queue.o (auto-exclusion).
+ * (with kernel halves). Only um_slot.c calls it, with um_shape_b on, for slots >= um_ncpus. Replaces log_queue.o (auto-exclusion).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * build/um-cc.py has no C record for libkern (its libkern C entry is a C++ object): osfmk flags + libkern's define
  * UM-COMPONENT: osfmk

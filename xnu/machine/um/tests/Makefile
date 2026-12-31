@@ -33,7 +33,7 @@ test_mmio_dec_x86: test_mmio_dec_x86.c um_mmio_dec.h um_mmio_op.h
 TESTS += test_pmap_x86
 test_pmap_x86: test_pmap_x86.c um_pmap_x86.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_pmap_x86.c
-# P-PERF5 (b) strict run key input (x86_64/um_slide_key.h) vs the host's golden value (SHA-256 from host/tools/slidegen)
+# slide share: strict run key input (x86_64/um_slide_key.h) vs the host's golden value (SHA-256 from host/tools/slidegen)
 TESTS += test_slide_key
 test_slide_key: test_slide_key.c um_slide_key.h ../../../../host/tools/slidegen/sha256.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I../../../../host/tools/slidegen -o $@ test_slide_key.c ../../../../host/tools/slidegen/sha256.c

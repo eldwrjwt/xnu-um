@@ -1,17 +1,17 @@
-xnu-um P-PERF10: VM_PAGE_INFO_UM_RESIDENT, a vm_map_page_range_info_internal flavor that is VM_PAGE_INFO_BASIC minus the
+xnu-um: VM_PAGE_INFO_UM_RESIDENT, a vm_map_page_range_info_internal flavor that is VM_PAGE_INFO_BASIC minus the
 DIRTY / REF dispositions, so a residency query (machine/um fault-around) costs no pmap_is_modified /
-pmap_is_referenced per page (8.5% of busy vCPU time on a warm osascript launch, perf agent). XNU_UM only.
+pmap_is_referenced per page (each takes the pmap lock). XNU_UM only.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
---- a/osfmk/vm/vm_map_xnu.h	2026-12-23 09:03:13.844993090 +0000
-+++ b/osfmk/vm/vm_map_xnu.h	2026-12-23 09:03:13.874993475 +0000
+--- a/osfmk/vm/vm_map_xnu.h
++++ b/osfmk/vm/vm_map_xnu.h
 @@ -1279,6 +1279,13 @@
  	vm_page_info_flavor_t   flavor,
  	vm_page_info_t          info,
  	mach_msg_type_number_t  *count);
 +#if XNU_UM
 +/*
-+ * xnu-um P-PERF10: VM_PAGE_INFO_BASIC without the DIRTY / REF dispositions (no pmap_is_modified /
++ * xnu-um: VM_PAGE_INFO_BASIC without the DIRTY / REF dispositions (no pmap_is_modified /
 + * pmap_is_referenced per page: they take the pmap lock). For residency queries such as machine/um fault-around.
 + */
 +#define VM_PAGE_INFO_UM_RESIDENT        0x7e50
@@ -19,8 +19,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
  #ifdef MACH_KERNEL_PRIVATE
  
---- a/osfmk/vm/vm_map.c	2026-12-23 09:03:13.834992964 +0000
-+++ b/osfmk/vm/vm_map.c	2026-12-23 09:03:13.884993603 +0000
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
 @@ -18508,9 +18508,18 @@
  	vm_map_t                map = original_map;
  	vm_size_t               stride;
@@ -33,7 +33,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
 +#if XNU_UM
 +	if (flavor == VM_PAGE_INFO_UM_RESIDENT) {
-+		um_no_refmod = true;    /* P-PERF10: same as BASIC, minus DIRTY / REF */
++		um_no_refmod = true;    /* xnu-um: same as BASIC, minus DIRTY / REF */
 +		flavor = VM_PAGE_INFO_BASIC;
 +	}
 +#endif /* XNU_UM */
@@ -46,7 +46,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  			} else {
 +#if XNU_UM
 +				if (um_no_refmod) {
-+					/* P-PERF10: the caller only needs residency and the code-signing state */
++					/* xnu-um: the caller only needs residency and the code-signing state */
 +				} else
 +#endif /* XNU_UM */
 +				{

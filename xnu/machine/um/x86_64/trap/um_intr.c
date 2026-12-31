@@ -67,11 +67,11 @@ um_irq_set_enabled(bool enable)
 }
 
 /*
- * k122u: mixed interrupt-state check for spin locks. On xnu-um the debugger "NMI" (mp_kdp_enter) is an ordinary
+ * Mixed interrupt-state check for spin locks. On xnu-um the debugger "NMI" (mp_kdp_enter) is an ordinary
  * interrupt. If a spin lock is taken with interrupts enabled on one path and masked on another, a holder can take
  * the debugger interrupt and park in its handler with the lock held, while a vCPU spinning on it with interrupts
- * masked never acks: "mp_kdp_enter() timed-out ... expected 3 acks but received 2" plus a spin lock timeout (ap4,
- * um_uthr_lock; P-PERF17 um_pmap_lock). um_lk_mix_note() records which states each lock was taken in (a table hashed
+ * masked never acks: "mp_kdp_enter() timed-out ... expected 3 acks but received 2" plus a spin lock timeout (seen
+ * on um_uthr_lock and um_pmap_lock). um_lk_mix_note() records which states each lock was taken in (a table hashed
  * by lock address: best effort, a collision only forgets) and prints the first locks it sees in both, with the call
  * sites. The um-owned spin locks call it at every acquisition; in test builds (XNU_UM_TESTS=1) boot-arg
  * um_lkmix=1 also checks every usimple_lock (locks_i386.c, patch um-lkmix.patch). Counter: machdep.um.lkmix_mixed.
@@ -149,14 +149,14 @@ um_pal_cli(void)
 /*
  * "sti; hlt": enable and wait for the next interrupt (machine_idle).
  *
- * P-PERF26 (perf: a vCPU idle for 1.7-11.5 s with ~35 threads runnable). Real `sti; hlt` ends on any interrupt taken
+ * A vCPU could stay idle for seconds with many threads runnable. Real `sti; hlt` ends on any interrupt taken
  * after the sti, including one taken in the sti shadow. Here the enable delivers pending lines synchronously
  * (irq_poll), and a line can also arrive by signal between the enable and cpu_idle; either way the line is consumed
- * (no pending bit), so the host's cpu_idle used to sleep until the next line or the deadline. If that interrupt made
+ * (no pending bit), so the host's cpu_idle would sleep until the next line or the deadline. If that interrupt made
  * this processor runnable (a timer wakeup: processor_setrun on the current CPU moves IDLE -> DISPATCHING with no IPI;
  * or a remote thread_setrun whose IPI was taken on the enable), the work waits, and later thread_setrun calls see
  * DISPATCHING, choose this CPU, set pending_AST_URGENT and send no IPI either.
- * Fix (boot-arg um_hltwake, default 1; needs the host's cpu_wake, P-PVL H1): um_in_hlt[cpu] is set before the enable;
+ * With boot-arg um_hltwake (default 1; needs the host's cpu_wake): um_in_hlt[cpu] is set before the enable;
  * an irq_entry that finds it set clears it and sends cpu_wake(cpu) (a token: the next cpu_idle returns at once), so
  * delivery on the enable and delivery before cpu_idle both end the halt. If the processor is already not idle (or
  * has an urgent AST) after the enable, cpu_idle is skipped. A token left by a line taken between cpu_idle's return and
@@ -174,7 +174,7 @@ static int um_hlt_mode = -1;            /* -1 not resolved yet, 0 off, 1 on */
  * [0] idle entries (pal_hlt), [1] of them an interrupt was taken on the enable, [2] one was taken after the enable and
  * before cpu_idle, [3] processor not IDLE or urgent AST pending after the enable ("runnable at halt"),
  * [4] [3] entries whose halt lasted >= 1 ms, [5] >= 100 ms, [6] >= 1 s, [7] their halt ns total, [8] their max,
- * [9] cpu_wake sent from irq_entry (fix), [10] halts skipped (fix), [11] all halt ns, [12] halts < 20 us that came
+ * [9] cpu_wake sent from irq_entry (um_hltwake), [10] halts skipped (um_hltwake), [11] all halt ns, [12] halts < 20 us that came
  * back with nothing to do (state IDLE, no line: spurious returns)
  */
 uint64_t um_hlt_st[13];
@@ -395,7 +395,7 @@ um_irq_entry(uint32_t cpu, uint64_t lines)
 
 	um_vcpus[cpu].sh->irq_enabled = 0;
 	um_irq_count[cpu]++;
-	um_hlt_note_irq(cpu);   /* P-PERF26: an interrupt in um_pal_hlt's window ends the halt */
+	um_hlt_note_irq(cpu);   /* an interrupt in um_pal_hlt's window ends the halt */
 
 	/*
 	 * Kernel-mode interrupt frame: interrupt()/rtclock_intr() only look at cs (user vs kernel),
@@ -433,7 +433,7 @@ um_irq_entry(uint32_t cpu, uint64_t lines)
 	/*
 	 * idt64.s return-to-kernel path: preempt if AST_URGENT is pending, preemption is enabled, and
 	 * the interrupted code had interrupts on. The host only honours the request when it interrupted
-	 * kernel code from a signal (P-M2); for irq_poll the caller's um_preempt_point() covers it.
+	 * kernel code from a signal; for irq_poll the caller's um_preempt_point() covers it.
 	 */
 	if (saved_enabled && cdp->cpu_preemption_level == 0 && cdp->cpu_interrupt_level == 0 &&
 	    (cdp->cpu_pending_ast & AST_URGENT)) {

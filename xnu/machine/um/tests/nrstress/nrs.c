@@ -1,5 +1,5 @@
 /*
- * nrstress [ROUNDS] [THREADS]: native-range (G1.8) concurrency stress for the shared-lock clip (P-NRSH). One 512 KiB
+ * nrstress [ROUNDS] [THREADS]: native-range concurrency stress for the shared-lock clip. One 512 KiB
  * private anonymous region (untagged below 1 MiB: granted native under um_native_anon=1). THREADS toucher threads
  * (default 3) each own one word (its own cache line) in every page: read it, check it, store a new marker; every 8th
  * page also through copyin (write() to a pipe) and copyout (read() from it). Meanwhile the main thread replaces the

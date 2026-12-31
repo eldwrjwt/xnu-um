@@ -80,7 +80,7 @@ um_host_errno(int64_t r)
 	do { if (ops->field == NULL) { um_fatal("xnu-um: host-ops entry missing: " #field); } } while (0)
 
 /*
- * P-BI1: hostops.boot_ext (v6 extension). um_bext is the host's read-only struct (NULL: no op, an older host: the
+ * hostops.boot_ext (v6 extension). um_bext is the host's read-only struct (NULL: no op, an older host: the
  * um_* boot-args are used as before). Its tunables block (NUL-separated "key=value" strings, double-NUL terminated)
  * is turned into one space-separated string here, which PE_parse_boot_argn() / PE_parse_boot_arg_str() search
  * before the boot-args (xnu/patches/um/pexpert-boot-ext-tunables.patch), so TUNABLE()s and boot-arg lookups find
@@ -137,7 +137,7 @@ um_hostops_attach(const struct um_hostops *ops, const struct um_boot_info *bi)
 		um_fatal("xnu-um: host-ops version mismatch");
 	}
 	/*
-	 * Fields appended after reserved[1] (P-PERF5 b slide_share, slide_share_commit) are optional: a host built
+	 * Fields appended after reserved[1] (slide_share, slide_share_commit and later) are optional: a host built
 	 * before them has a smaller table, and the kernel reads them only through um_hostop_sz() (NULL when absent).
 	 */
 	if (ops->size < __builtin_offsetof(struct um_hostops, slide_share)) {
@@ -190,7 +190,7 @@ um_hostops_attach(const struct um_hostops *ops, const struct um_boot_info *bi)
 		bi->cpus[i].irq_enabled = 0;
 	}
 #if defined(__x86_64__)
-	um_slot_attach(bi);   /* shape B B0 (um_slot.c): off unless um_shape_b + XNU_UM_SHAPE_B=1 */
+	um_slot_attach(bi);   /* shape B slots (um_slot.c): off unless um_shape_b + XNU_UM_SHAPE_B=1 */
 #endif
 }
 

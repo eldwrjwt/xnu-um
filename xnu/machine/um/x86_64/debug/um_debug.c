@@ -119,7 +119,7 @@ um_debug_idle_hook(void)
 }
 
 /*
- * machdep.um.taskdump (um_sysctl.c; runtime's rc8c `sample` hang): one task's suspend state and every thread's
+ * machdep.um.taskdump (um_sysctl.c; written to debug a hang of `sample`): one task's suspend state and every thread's
  * state, suspend / stop counts, wait event, block hint, wait result, continuation and an rbp-chain backtrace of the
  * blocked kernel stack. Task locked while the threads are walked; values of a running thread may be stale.
  */

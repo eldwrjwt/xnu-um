@@ -60,6 +60,7 @@ with no time limit, and the guest hangs. There is no way around it: run only dev
 | **"Library missing".** A program that needs its own copy of the shared library region, for example after `chroot`, cannot get it. | The program stops. | None. See [hostfs.md](hostfs.md#limits). |
 | **Very many mappings of one page.** The kernel holds its page table lock while it visits all of them. | Around a million mappings can bring the watchdog's report of a hold over 20 seconds (estimate). | None. |
 | **A host timer during a stackshot.** With native threads (`um_shape_b`, fast mode) a stackshot or the debugger waits for threads in kernel code, but not for a host timer that enters the kernel on such a thread's slot. Found by reading. | The stackshot can show a moving thread. | None. |
+| **`um_native_anon=1` with `um_native_demote=0` in the fast mode.** Both are test switches. Memory that becomes shared then keeps its window pages mapped. Found by reading. | A page can come back with old data. | Leave `um_native_demote` at 1 (default). |
 
 ## Files
 
@@ -71,6 +72,10 @@ The full list is in [hostfs.md](hostfs.md#limits). The most important:
   two.
 - When a file changes or shrinks, pages of it that a program locked with `mlock` are no longer locked when they come
   back. If another program has locked the same page meanwhile, a later `munlock` can take away its lock.
+- With `um_fs_priv` (off by default): after the first change to a file of the overlay's lower layer, a private mapping made
+  before it still shows the old file. The same happens to a private mapping made while another program writes to the file
+  through a shared mapping (`um_fs`), when XNU takes the file back later. A truncate that would cut changed pages of a
+  private mapping fails with `EAGAIN` when these pages cannot be saved first.
 
 ## Memory growth
 
@@ -85,6 +90,8 @@ These rise during use, and it is not known whether they level off. Restart the g
 - Under load the host locks in `mem.c` and `dax.c` make virtual CPUs wait, because the kernel calls into them while it
   holds its page table lock.
 - The first login of a new root is slow; on a loaded host the Dock takes minutes to appear. A `warm` layer avoids it.
+- With `um_fs` (off by default): a file that programs read, write and map at the same time changes between XNU and Linux
+  again and again, and a copy between the kernel and such a mapping takes the page map's lock once for each page.
 
 See [performance.md](performance.md).
 

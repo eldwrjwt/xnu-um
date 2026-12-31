@@ -1,7 +1,7 @@
 /*
  * xnu-um: shape D, released user threads (prototype, off by default).
  *
- * Boot-arg um_user_release=1 (default 0 = off, today's behaviour) with a host that has the P-D1 ops
+ * Boot-arg um_user_release=1 (default 0 = off, the stock behaviour) with a host that has the shape D ops
  * (XNU_UM_SKAS_ASYNC=1): when a thread returns to user mode the vCPU calls uthread_run2 with a short linger; if the
  * user run outlasts it, the host releases the stub thread (it keeps running on a Linux CPU) and this module blocks the
  * kernel thread on its slot, so the vCPU runs other threads (or idles). The stub's next trap posts to the host queue;
@@ -13,7 +13,7 @@
  * other wait observers must not see it as blocked). A periodic timeout (um_user_rel_tick_ms, 10) catches ASTs that do
  * not abort a wait (thread_suspend's AST_APC, task suspension).
  *
- * Limit of this first version: the kernel thread keeps its kernel stack while released (no continuation yet).
+ * Limit: the kernel thread keeps its kernel stack while released (no continuation yet).
  * The user time while released (host-measured, collect's user_ns) is credited by um_urel_credit.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -187,10 +187,10 @@ um_urel_linger(thread_t th)
 
 /*
  * The host nice for th's user code under D. XNU picks threads by priority only for vCPUs; a released thread's user
- * code is scheduled by Linux, so its QoS goes with it as a nice (coordinator 2026-12-24: a background spinner must not
+ * code is scheduled by Linux, so its QoS goes with it as a nice (a background spinner must not
  * starve a user-interactive one). Buckets on max(base_pri, sched_pri) (sched_pri: turnstile and kernel promotions):
  * default (31) and above 0, utility / suppressed (20..30) 5, 5..19 10, background / maintenance / throttled (<= 4) 19
- * (um_user_bg_idle=1: 20 = SCHED_IDLE; coordinator: SCHED_IDLE starves, Darwin only throttles). A throttled thread that holds a user lock someone pushes on
+ * (um_user_bg_idle=1: 20 = SCHED_IDLE; SCHED_IDLE can starve a thread, Darwin only throttles). A throttled thread that holds a user lock someone pushes on
  * is promoted (sched_pri): its next kernel entry or the tick (um_urel_block, nice_tick) moves it out of SCHED_IDLE.
  * Boot-arg um_user_nice=0: every stub stays at nice 0; um_user_nice_base=N adds N to the nice buckets (cap 19).
  */
@@ -316,7 +316,7 @@ um_urel_block(thread_t th, struct um_urel_slot *s)
 }
 
 /*
- * Recall (coordinator 2026-12-24: thread_suspend + thread_get_state must not wait for the tick). `released` is 1
+ * Recall (thread_suspend + thread_get_state must not wait for the tick). `released` is 1
  * from just before uthread_run2 until the event is collected (um_urel_set_released). thread_wait / thread_stop
  * (um_w_sched_prim.c) call um_urel_recall for their target first: if it may be running user code with no vCPU, mark
  * it stopped, wake it if it is blocked (it then interrupts its stub: collect UM_COLLECT_WAIT), and wait until its user

@@ -1,5 +1,5 @@
 /*
- * xnu-um TEMPORARY kernel entry (x86_64). The xnu-machine agent replaces it with the real one in
+ * xnu-um TEMPORARY kernel entry (x86_64). The machine layer replaces it with the real one in
  * xnu/machine/um/x86_64/ (link.sh drops this file as soon as another object defines _um_kernel_entry).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

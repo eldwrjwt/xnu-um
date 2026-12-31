@@ -1,8 +1,8 @@
 /*
  * xnu-um: shape D host ops at a fixed table offset (prototype, off by default).
  *
- * Shared by host and kernel. The P-D1 ops no longer follow the last slot of struct um_hostops: that slot moves every
- * time an op is appended to the shared table (nat_swap_state, 1402d7cc, took uevq_open's old slot). They start at
+ * Shared by host and kernel. The shape D ops no longer follow the last slot of struct um_hostops: that slot moves every
+ * time an op is appended to the shared table (nat_swap_state took uevq_open's old slot). They start at
  * UM_HOSTOPS_D_OFF bytes from the table start instead. The bytes between the end of struct um_hostops and
  * UM_HOSTOPS_D_OFF are zero, so a kernel built on a later, longer header reads its own new appended ops there as NULL
  * (absent), never as a shape D op. A host without shape D keeps ops->size = sizeof(struct um_hostops) and has no D area.

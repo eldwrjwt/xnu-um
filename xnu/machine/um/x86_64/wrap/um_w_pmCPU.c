@@ -15,7 +15,7 @@
 extern void um_lapic_timer_swi(void);
 #define lapic_timer_swi() um_lapic_timer_swi()
 /*
- * xnu-um (k121, NATIVE-VM T4 / shape D): run-queue latency at dispatch. thread_dispatch passes
+ * xnu-um: run-queue latency at dispatch. thread_dispatch passes
  * machine_thread_going_on_core the time from thread_setrun (last_made_runnable_time) to this dispatch; the stock
  * i386 hook is empty. Histogram by user / kernel task, read as sysctl machdep.um.schedlat (um_sysctl.c).
  */
@@ -47,7 +47,7 @@ machine_thread_going_on_core(thread_t new_thread, thread_urgency_t urgency, uint
 	}
 	absolutetime_to_nanoseconds(sched_latency, &ns);
 	if (ns >= 10ull * NSEC_PER_SEC) {
-		/* k121a: a few dispatches report most of the uptime (runnable time never set, e.g. a first run);
+		/* a few dispatches report most of the uptime (runnable time never set, e.g. a first run);
 		   keep them out of the histogram and the sum */
 		os_atomic_inc(&um_schedlat_bogus, relaxed);
 		return;

@@ -3,7 +3,7 @@
 """Generate x86_64/um_fpu.c from xnu-12377.121.6 osfmk/i386/fpu.c (hardware-free FPU layer).
 
 xnu-um user FP state lives in the host stub thread; thread->machine.ifps is an opaque copy in the
-host's standard XSAVE format, exchanged with ops->uthread_run (hostops P-M3) by x86_64/um_trap.c.
+host's standard XSAVE format, exchanged with ops->uthread_run (hostops.h) by x86_64/um_trap.c.
 The kernel never executes xsave/xrstor/fxrstor/xsetbv/fninit/ldmxcsr/vzeroall on the vCPU and never
 toggles CR0.TS meaningfully. All threads use the widest xstate the host enabled (no #UD-driven
 AVX-512 promotion). Every function whose body touches FP hardware is replaced; the thread_get/set_state
@@ -239,7 +239,7 @@ body('fpu_savearea_promote_avx512(thread_t thread)', 'ce00f0099c526fed', '''
 
 body('fpUDflt(user_addr_t rip)', '198c5af6a087371e', '''
 {
-	/* xnu-um: no on-demand AVX-512 (coordinator decision): every #UD is a real #UD */
+	/* xnu-um: no on-demand AVX-512: every #UD is a real #UD */
 	(void)rip;
 	return 1;
 }''')

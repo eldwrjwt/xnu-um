@@ -1,7 +1,7 @@
 /*
- * xnu-um: um_ufault_log's VM description of a faulting user address (25 Dec, Safari cold-launch SIGSEGV hunt;
- * coordinator: which mapping is behind the fault address and rip: file or anonymous, DAX or RAM, slid shared-cache
- * page, shared / named-entry memory, a page whose protection went writable -> executable). Called from
+ * xnu-um: um_ufault_log's VM description of a faulting user address (which mapping is behind the fault address
+ * and rip: file or anonymous, DAX or RAM, slid shared-cache page, shared / named-entry memory, a page whose
+ * protection went writable -> executable). Called from
  * um_w_trap.c's um_ufault_report (only with boot-arg um_ufault_log=N, for the first N user traps that become
  * exceptions), in the faulting thread's context. Read-only. Per address it prints:
  *   - the map entry (shared lock on that one entry, descending into submaps such as the shared region): range,
@@ -44,7 +44,7 @@ void um_ufault_vmdesc(const char *what, uint64_t va);
 void um_ufault_vmstate(thread_t th);
 
 /*
- * Was the faulting task already exiting? (coordinator 25 Dec: shutdown ufaults are "teardown noise" only if the task
+ * Was the faulting task already exiting? (Shutdown ufaults are "teardown noise" only if the task
  * was terminating.) task_terminate_internal marks each thread for termination (asynchronously) and then runs
  * vm_map_terminate, so a thread still in user mode can fault on an emptied map: then task active 0 and map terminated
  * 1. A fault with task active 1 and map terminated 0 is a live task. Unlocked reads of flags, diagnostics only.
@@ -183,7 +183,7 @@ um_ufault_vmdesc(const char *what, uint64_t va)
 			bool dax = um_pa_is_dax(mpa);
 
 			/*
-			 * fr: UMPV_DISCARDED (P-S5 free-page reporting) is set when the page's host copy was punched while it
+			 * fr: UMPV_DISCARDED (free-page reporting) is set when the page's host copy was punched while it
 			 * sat on the free queue and is cleared only when the page is freed again, so on an in-use page it
 			 * means "punched before its current use" (normal: it was zero-filled or overwritten after the grab)
 			 * or "punched while in use" (a bug); the 32 bytes tell zeroes apart. mismatch: the thread's pmap

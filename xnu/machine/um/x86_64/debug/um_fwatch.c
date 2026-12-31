@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64: fault breakdown for one watched process (P-PERF16, app-launch faults; DEVELOPMENT kernels only).
+ * xnu-um x86_64: fault breakdown for one watched process (app-launch faults; DEVELOPMENT kernels only).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
  *
@@ -18,16 +18,16 @@
  *   them, fa_pages = pages it entered in one pass. zfwin = top-object zero fills by why the 64 KiB window fill
  *   (vm-user-chunks.patch vm_um_uchunk_fill) did or did not apply. A user cell is "COUNT/US": US = the time from the trap to the end
  *   of vm_fault for the faults that ended on the vCPU they started on.
- *   cow(...) = the COW copies of those faults (both vm_fault paths; P-PERF18): n, time in vm_page_copy, how many
+ *   cow(...) = the COW copies of those faults (both vm_fault paths): n, time in vm_page_copy, how many
  *   disconnected the source page from every pmap and the time in that pmap_disconnect, and how many copied a DAX
  *   window page.
  *
- *   NAME "*" (k120, P1 G1 attribution): every process. The global counts above cover all of them, and vm_fault also
+ *   NAME "*": every process. The global counts above cover all of them, and vm_fault also
  *   fills a per-task table (task unique id + p_comm; exited tasks stay). Boot-args: um_fwatch=NAME turns it on at
  *   boot, um_fwdump=SECS prints the top tasks to the console every SECS s ("xnu-um fw: ..." lines).
  *   machdep.um.fwtasks     (read) the top tasks of the table, one line each (cumulative since the last fwatch write):
  *                          "pid NAME tot:N k:hit/zf/cow/pagein/cmp/other/fail nat:(same types) u:LOC.TYPE:N ...
- *                          tag:T:all/zf ..."; nat = user faults on entries NATIVE-VM G1.1 would make native
+ *                          tag:T:all/zf ..."; nat = user faults on entries the native window would take
  *                          (vm_fault_um_loc bit 16: private anon, not shared/JIT/exec/wired/purgeable, sole owner)
  *                          tag = the VM_MEMORY_* tag (mach/vm_statistics.h) of the map entry, for user faults on
  *                          anonymous memory (loc anon / sr_anon), up to 6 tags per task, then "t?" for the rest.
@@ -64,7 +64,7 @@ static uint64_t um_fw_st[5];            /* fast, utrap, utrap ns, fa pages, fa n
 static uint64_t um_fw_ns[UM_FW_LOC][UM_FW_TYPE];   /* user faults: trap -> end of vm_fault */
 static uint64_t um_fw_fast[4];
 static uint64_t um_fw_cow[5];          /* n, copy abs-time, disconnects, disconnect abs-time, DAX sources */
-/* user faults on anonymous memory (loc anon / sr_anon) by the G1.1 dry run: [0] native, [w] the first failing
+/* user faults on anonymous memory (loc anon / sr_anon) by the native-window dry run: [0] native, [w] the first failing
    rule w (um_fw_whyname); [.][0] all, [.][1] zero fill */
 static uint64_t um_fw_why[16][2];
 static size_t um_fw_why_fmt(char *buf, size_t sz);
@@ -92,7 +92,7 @@ struct um_fwt {
 	char name[MAXCOMLEN + 1];
 	uint32_t u[UM_FW_LOC][UM_FW_TYPE];      /* user-mode faults by backing and type */
 	uint32_t k[UM_FW_TYPE];                 /* kernel-mode faults by type */
-	uint32_t nat[UM_FW_TYPE];               /* user faults on entries G1.1 would make native (dry run) */
+	uint32_t nat[UM_FW_TYPE];               /* user faults on entries the native window would take (dry run) */
 	uint32_t tag[UM_FWT_TAGS];              /* VM tag + 1 of the slot, 0 = free */
 	uint32_t tn[UM_FWT_TAGS + 1][2];        /* user faults on anonymous memory by tag: all, zero fill */
 };
@@ -225,7 +225,7 @@ void
 um_fwatch_note(int loc, __unused vm_prot_t prot, int type_of_fault, kern_return_t kr, bool user)
 {
 	int t, tag = (loc >> 8) & 0xff;
-	bool nat = (loc >> 16) & 1;  /* vm_fault_um_loc: G1.1 eligible entry */
+	bool nat = (loc >> 16) & 1;  /* vm_fault_um_loc: entry eligible for the native window */
 	int why = nat ? 0 : (loc >> 17) & 15;
 
 	loc &= 0xff;
@@ -573,7 +573,7 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, fwtasks, CTLTYPE_STRING | CTLFLAG_RD | CTLFLA
 SYSCTL_PROC(_machdep_um, OID_AUTO, fwatch, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, um_sysctl_fwatch, "A", "count the faults of processes named this (write clears; empty: off)");
 
-/* " g1(native:all/zf RULE:all/zf ...)" for the non-zero rules of the G1.1 dry run */
+/* " g1(native:all/zf RULE:all/zf ...)" for the non-zero rules of the native-window dry run */
 static size_t
 um_fw_why_fmt(char *buf, size_t sz)
 {
@@ -634,7 +634,7 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, fwstat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG
     0, 0, um_sysctl_fwstat, "A", "faults of the machdep.um.fwatch process by source, backing and type");
 
 /*
- * machdep.um.pacensus (P-PERF18): write a pid, read the host-mergeable runs of that task's pmap (um_pmap_census):
+ * machdep.um.pacensus: write a pid, read the host-mergeable runs of that task's pmap (um_pmap_census):
  * "pid N ram runs/pages b1:R/P b2-3:R/P b4-15:R/P b16-63:R/P b64-511:R/P b512+:R/P dax ...". A run is a range whose
  * va and guest pa both continue with one host protection, which one host VMA can cover.
  */

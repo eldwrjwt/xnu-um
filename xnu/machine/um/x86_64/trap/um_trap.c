@@ -63,6 +63,8 @@ typedef x86_saved_state64_t um_x86_ss64_t;
 #include "um_hosted.h"
 #include "um_ho_adopt.h"
 #include "um_pcislot.h"
+#include "um_fs.h"
+#include "um_hand.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -134,7 +136,7 @@ struct um_uthr {
 	um_as_t         as;             /* address space ut was created in */
 	struct pmap    *pmap;           /* pmap whose AS that is */
 	uint32_t        fp_dirty;       /* ifps changed by the kernel: send it with the next run */
-	_Atomic uint32_t fp_live;       /* B5: 1 = the last event left FP in the host thread, ifps is stale; 2 = being fetched */
+	_Atomic uint32_t fp_live;       /* um_sysrw: 1 = the last event left FP in the host thread, ifps is stale; 2 = being fetched */
 	uint32_t        dead;           /* stub died / uthread_create failed */
 	uint32_t        kill_sent;
 	uint32_t        sc_kind;        /* um_sctrace: 1 unix, 2 mach call awaiting its result, 0 none */
@@ -142,8 +144,8 @@ struct um_uthr {
 	uint64_t        sc_arg[5];
 	uint32_t        sc_msg[6];      /* mach_msg2: header words sent (bits, size, remote, local, voucher, id) */
 	struct um_urel_slot urel;       /* shape D (um_urel.c): cookie and wait event while its stub runs released */
-	struct pmap    *kb_tried;       /* B2: adoption checked for this address space */
-	uint32_t        kb_idle_n;      /* B2 um_kb_idle: idle detaches within 120 s of each other (backoff shift) */
+	struct pmap    *kb_tried;       /* user halves: adoption checked for this address space */
+	uint32_t        kb_idle_n;      /* um_kb_idle: idle detaches within 120 s of each other (backoff shift) */
 	uint64_t        kb_idle_at;     /* mach_absolute_time of the last idle detach */
 };
 
@@ -276,16 +278,16 @@ static struct um_uthr *um_uthr_hash[UM_UTHR_BUCKETS];
 SIMPLE_LOCK_DECLARE(um_uthr_lock, 0);
 
 /*
- * k122u: return_from_trap (um_user_loop) looks threads up with interrupts masked, and every other path took this lock
+ * return_from_trap (um_user_loop) looks threads up with interrupts masked, and every other path took this lock
  * with them enabled. On xnu-um the debugger "NMI" is an ordinary interrupt: a holder that took the mp_kdp_enter
  * interrupt parked in its handler with the lock held, a vCPU spinning on it with interrupts masked never acked, and the
- * debugger entry timed out (ap4, k122s: "Spinlock[um_uthr_lock] timeout" and "expected 3 acks but received 2"). As for
- * um_pmap_lock (P-PERF17): every acquisition masks interrupts first and restores the caller's state after the release.
+ * debugger entry timed out ("Spinlock[um_uthr_lock] timeout" and "expected 3 acks but received 2"). As for
+ * um_pmap_lock: every acquisition masks interrupts first and restores the caller's state after the release.
  * Nothing under the lock blocks or allocates.
  * Repro knob, test builds only (XNU_UM_TESTS=1): um_uthr_hold_us=N holds the lock N us on every acquisition made with
  * interrupts enabled by the caller, which widens the window from a few ns to N us.
  */
-/* B5 rewrite support (kernel side), boot-arg um_sysrw [0]: 0 = k126b run path (no UM_UREGS_FPOK, no fp_live) */
+/* syscall rewrite support (kernel side), boot-arg um_sysrw [0]: 0 = the plain run path (no UM_UREGS_FPOK, no fp_live) */
 extern bool um_sysrw_on;
 TUNABLE(bool, um_sysrw_on, "um_sysrw", false);
 #if XNU_UM_TESTS
@@ -321,7 +323,7 @@ um_uthr_lock_drop(boolean_t ie)
 /* transport buffers: used only between conversion and uthread_run with the soft mask set */
 static struct um_uregs um_cpu_uregs[UM_MAX_CPUS];
 static struct um_uevent um_cpu_uev[UM_MAX_CPUS];
-/* shape B B2 user halves (um_kb_user): per pair, the slot can change across the host call */
+/* shape B user halves (um_kb_user): per pair, the slot can change across the host call */
 struct um_kb_xfer { struct um_uregs regs; struct um_uevent ev; };
 static struct um_kb_xfer *um_kb_xfer[UM_KB_NCHUNK];
 
@@ -388,7 +390,7 @@ static void
 um_uthr_release_host(struct um_uthr *e)
 {
 	if (e->ut != 0) {
-		/* a dead stub is not an error here; a stale handle (EINVAL, hostops P-S3) is a kernel bug */
+		/* a dead stub is not an error here; a stale handle (EINVAL from hostops) is a kernel bug */
 		if (__improbable(um_ops->uthread_destroy(e->ut) == -UM_EINVAL)) {
 			panic("xnu-um: uthread_destroy(%llu): stale handle", (unsigned long long)e->ut);
 		}
@@ -417,7 +419,7 @@ um_trap_fp_changed(thread_t thread)
 }
 
 /*
- * B5: before anyone reads (or changes a part of) thread's ifps. A rewritten syscall leaves the vector state live in the
+ * Syscall rewrite: before anyone reads (or changes a part of) thread's ifps. A rewritten syscall leaves the vector state live in the
  * host thread (xsave_size 0 at the event). thread is the current one or is stopped in the kernel, as XNU's callers of
  * fpu_get_fxstate / fpu_set_fxstate guarantee.
  */
@@ -458,7 +460,7 @@ um_trap_fp_sync(thread_t thread)
 }
 
 /* thread is being destroyed (never runs again): free its host uthread */
-/* B2 um_kb_idle: th (locked, waiting at a continuation) left its half: re-adopt at its next return to user; a detach
+/* um_kb_idle: th (locked, waiting at a continuation) left its half: re-adopt at its next return to user; a detach
    within 120 s of the previous one raises its idle limit (backoff), a later one starts over */
 void um_trap_kb_idle_detached(thread_t th);
 void
@@ -784,7 +786,7 @@ um_user_loop(void)
 		struct um_uthr *e;
 		uint64_t linger;
 		bool rel_armed = false;
-		int kbi;                    /* B2: this thread's pair on its own half, -1 = vCPU (the default) */
+		int kbi;                    /* user halves: this thread's pair on its own half, -1 = vCPU (the default) */
 		uint32_t cpu;
 		struct um_uregs *regs;
 		struct um_uevent *ev;
@@ -797,7 +799,7 @@ um_user_loop(void)
 		th->iotier_override = THROTTLE_LEVEL_NONE;
 		kbi = __improbable(um_kb_user_on) ? um_kb_user_cur() : -1;
 		if (kbi >= 0) {
-			ast_propagate(th);      /* B2: ASTs posted while th held no slot (or to its slot: IPIs dropped) */
+			ast_propagate(th);      /* user halves: ASTs posted while th held no slot (or to its slot: IPIs dropped) */
 		}
 		if (!skip_ast && (*ast_pending() & AST_ALL) != 0) {
 			if (check_pfz && commpage_is_in_pfz64(ss->isf.rip)) {
@@ -856,7 +858,7 @@ um_user_loop(void)
 			}
 		}
 		if (__improbable(um_kb_user_on) && kbi < 0 && e->kb_tried != e->pmap) {
-			/* B2: first return to user in this address space (exec) on a vCPU: move to a half if named */
+			/* user halves: first return to user in this address space (exec) on a vCPU: move to a half if named */
 			e->kb_tried = e->pmap;
 			if (um_kb_user_want(th)) {
 				uint32_t shift = 0;
@@ -892,7 +894,7 @@ um_user_loop(void)
 		um_x86_ss_to_uregs(ss, e->fp_dirty ? ifps : NULL, e->fp_dirty ? um_fpu_xfer_size() : 0,
 		    th->machine.cthread_self, regs);
 		if (um_sysrw_on) {
-			regs->flags = 2u;       /* UM_UREGS_FPOK (B5): on every way to run below */
+			regs->flags = 2u;       /* UM_UREGS_FPOK (syscall rewrite): on every way to run below */
 		}
 		if (regs->xsave_size != 0) {
 			um_fpu_prepare_send(regs->xsave, regs->xsave_size);
@@ -903,7 +905,7 @@ um_user_loop(void)
 
 		recount_enter_user();                       /* TIME_TRAP_UEXIT */
 		if (kbi >= 0) {
-			/* B2: give the slot back around the user run on this half's own host thread (no vCPU) */
+			/* user halves: give the slot back around the user run on this half's own host thread (no vCPU) */
 			uint64_t uns = 0;
 
 			r = um_kb_user_run(kbi, e->ut, regs, ev, &uns);
@@ -920,7 +922,7 @@ um_user_loop(void)
 		}
 		um_x86_vregs[cpu].um_in_user = 1;
 		um_vcpus[cpu].running_uthread = e->ut;
-		/* D off (the default): one load of um_urel_on and today's uthread_run, no call */
+		/* shape D off (the default): one load of um_urel_on and the plain uthread_run, no call */
 		linger = __improbable(um_urel_on) ? um_urel_linger(th) : UINT64_MAX;
 		if (linger == UINT64_MAX) {
 			r = um_ops->uthread_run(e->ut, regs, ev);
@@ -950,7 +952,7 @@ um_user_loop(void)
 kb_ran:
 
 		if (__improbable(r == -UM_EINVAL || r == -UM_EBUSY)) {
-			/* hostops P-S3: a stale handle (EINVAL) or a second uthread_run on one uthread (EBUSY) */
+			/* hostops: a stale handle (EINVAL) or a second uthread_run on one uthread (EBUSY) */
 			panic("xnu-um: uthread_run(thread %p, uthread %llu, cpu %d) failed: %lld (%s): kernel bug",
 			    th, (unsigned long long)e->ut, cpu, r, r == -UM_EINVAL ? "stale handle" : "concurrent run");
 		}
@@ -962,7 +964,7 @@ kb_ran:
 			(void)um_x86_uregs_to_ss(regs, ss, NULL, 0);
 			if (__improbable(um_sysrw_on)) {
 				if (regs->xsave_size == 0) {
-					__c11_atomic_store(&e->fp_live, 1, __ATOMIC_RELEASE);   /* B5: fetched on demand (um_trap_fp_sync) */
+					__c11_atomic_store(&e->fp_live, 1, __ATOMIC_RELEASE);   /* um_sysrw: fetched on demand (um_trap_fp_sync) */
 				} else if (__c11_atomic_load(&e->fp_live, __ATOMIC_RELAXED) != 0) {
 					__c11_atomic_store(&e->fp_live, 0, __ATOMIC_RELEASE);
 				}
@@ -1070,6 +1072,14 @@ kb_ran:
 					}
 					(void)um_irq_set_enabled(false);
 				}
+				if (__improbable(um_fs_on)) {
+					/* a mapping of an unsigned file: Linux may take the range over. May sleep; what user_trap needs is in ss */
+					(void)um_irq_set_enabled(true);
+					if (um_fs_fault(th->map, fva, facc)) {
+						continue;
+					}
+					(void)um_irq_set_enabled(false);
+				}
 				if (__improbable(um_hosted_on)) {
 					/* private memory that Linux comes to own on the first touch (um_ho_adopt_map.h). May sleep */
 					(void)um_irq_set_enabled(true);
@@ -1090,6 +1100,9 @@ kb_ran:
 					um_pmap_nested_fault_done(pmap, fva, facc);
 					fan = um_fault_around(th->map, pmap, fva, fwrite);
 				}
+				if (__improbable(um_hand_on) && fwrite) {
+					um_hand_after_fault(th->map, fva);      /* um_hand.c */
+				}
 				if (__improbable(ft0 != 0)) {
 					uint64_t ns, fns;
 
@@ -1100,7 +1113,7 @@ kb_ran:
 			}
 			continue;
 		case UM_ACT_EXCEPTION: {
-			/* P-S4: SIGBUS (BUS_ADRERR) on a DAX page = the host file shrank under the mapping: Darwin's
+			/* DAX: SIGBUS (BUS_ADRERR) on a DAX page = the host file shrank under the mapping: Darwin's
 			   answer to an access past EOF is EXC_BAD_ACCESS / KERN_MEMORY_ERROR (SIGBUS), this task only */
 			extern bool um_dax_user_sigbus(pmap_t pmap, uint64_t va);
 			if (ev->host_signo == 7 && ev->host_code == 2) {
@@ -1112,6 +1125,19 @@ kb_ran:
 				panic("xnu-um: i386_exception returned");
 			}
 			struct um_trap_exc_frame f = um_trap_exception_frame(ev->esr, ev->host_signo, ev->host_code);
+			if (__improbable(um_fs_on) && ev->host_signo == 7 && ev->host_code == 2) {
+				const uint64_t bva = ev->esr;   /* ev is per-vCPU: not after a sleep */
+				(void)um_irq_set_enabled(true);
+				const int k = um_fs_sigbus(th->map, bva);
+				if (k == 1) {
+					i386_exception(EXC_BAD_ACCESS, KERN_MEMORY_ERROR, (mach_exception_subcode_t)bva);
+					panic("xnu-um: i386_exception returned");
+				}
+				if (k == 2) {
+					continue;
+				}
+				(void)um_irq_set_enabled(false);
+			}
 			ss->isf.trapno = (uint16_t)f.trapno;
 			ss->isf.err = f.err;
 			user_trap(state);

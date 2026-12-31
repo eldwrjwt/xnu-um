@@ -1,11 +1,11 @@
 /*
- * xnu-um wrapper TU (scratch nthreads, shape B stage B1 kernel halves PROTOTYPE): unmodified osfmk/kern/thread_call.c
+ * xnu-um wrapper TU (shape B kernel halves PROTOTYPE): unmodified osfmk/kern/thread_call.c
  * plus
  *   - um_kb_tc_fn: the address of the static worker continuation thread_call_thread, so that um_w_sched_prim.c can
  *     recognize a thread_call worker at the top of its loop (thread->continuation == um_kb_tc_fn);
  *   - thread_call_invoke calls go through a hook that, after each callout run on a kernel half (a slot, not a vCPU),
  *     makes cpu 0 rescan its timer queue when the callout armed a timer earlier than cpu 0's deadline (um_slot.c
- *     B1 criterion 3; a half runs callouts back to back, so the slot-release check alone could be late).
+ *     um_slot_trescan; a half runs callouts back to back, so the slot-release check alone could be late).
  * Without um_kb (default): the stock functions plus one load and a branch per callout.
  * Replaces thread_call.o (auto-exclusion: same symbols).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

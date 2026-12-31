@@ -112,7 +112,7 @@ um_x86_firmware_init(boot_args *args, void *efi_st_va, uint32_t efi_st_pa)
 
 	/* --- ACPI tables: one RAM page taken off the free range --- */
 	uint64_t pa = round_page_64(um_bi.phys_free);
-	uint32_t ncpu = um_nslots;     /* shape B B0: every slot is a processor entry (um_slot.c); off: um_ncpus */
+	uint32_t ncpu = um_nslots;     /* shape B: every slot is a processor entry (um_slot.c); off: um_ncpus */
 	uint32_t madt_len = (uint32_t)(sizeof(struct um_acpi_hdr) + 8 + ncpu * sizeof(struct um_madt_lapic));
 
 	if (ncpu == 0 || ncpu > 255 || UM_FW_MADT_OFF + madt_len > PAGE_SIZE ||
@@ -240,7 +240,7 @@ um_dt_str(struct um_dt_w *w, const char *name, const char *val)
  *                      IOMobileFramebuffer library counts these nodes to know how many built-in displays to wait for,
  *                      and looks for none without them. One node, for UMIOMFB's one display.
  * No /options node: um_platform.cpp adds it (then the IODTNVRAM on it) after the security extensions
- * are loaded (P-K2). AppleImage4's phase 0 reads /options when it exists and crashes on x86 (a
+ * are loaded. AppleImage4's phase 0 reads /options when it exists and crashes on x86 (a
  * getProperty with a NULL key), as it never sees one on an Intel Mac at that point.
  */
 uint32_t
@@ -318,7 +318,7 @@ uint32_t um_platform_ncpus(void);
 uint32_t
 um_platform_ncpus(void)
 {
-	uint32_t n = um_nslots;       /* shape B B0: all slots are registered (um_slot.c); off: um_bi.ncpus */
+	uint32_t n = um_nslots;       /* shape B: all slots are registered (um_slot.c); off: um_bi.ncpus */
 
 	if (n == 0) {
 		n = 1;

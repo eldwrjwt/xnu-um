@@ -1,5 +1,5 @@
 /*
- * xnu-um machine-layer private tests (scratch, /tmp/xnu-um-machine/mt), installed as /sbin/launchd.
+ * xnu-um machine-layer private tests (built by mt/build.sh), installed as /sbin/launchd.
  * Same output convention as tests/userland. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include "lib/sys.h"
@@ -653,7 +653,7 @@ static int t_thread_state(void)
 }
 
 /*
- * ---- 3a. P-AS1b race: a sibling in user mode reads each page while the main thread's first-touch fault on it is
+ * ---- 3a. additive map race: a sibling in user mode reads each page while the main thread's first-touch fault on it is
  * being mapped (with additive as ops the host may still be applying that map). The sibling must see 0 or the value,
  * never anything else, every page must hold its value afterwards, and the kernel counters (machdep.um.fastfault
  * add_ops / add_spurious / add_resent) are printed before and after.
@@ -994,7 +994,7 @@ static int t_identity(void)
 	return PASS;
 }
 
-/* ---- P-G1 surfaces: a native (granted) anon region that gets shared is demoted and stays coherent ---- */
+/* ---- native anon: a native (granted) anon region that gets shared is demoted and stays coherent ---- */
 /* a counter from machdep.um.native ("key:value"), or ~0 when absent */
 static u64 nat_ctr(const char *key)
 {
@@ -1087,7 +1087,7 @@ static void ns_fill(volatile u32 *p, u32 tag)
 {
 	for (u64 i = 0; i < NS_PAGES; i++) { p[i * 1024] = tag ^ (u32)i; p[i * 1024 + 1023] = ~(tag ^ (u32)i); }
 }
-/* um_native_demote=0 (lazy: counted only, the per-page pull keeps one home) or 1 (eager, the default before k122s) */
+/* um_native_demote=0 (lazy: counted only, the per-page pull keeps one home) or 1 (eager) */
 static int ns_lazy(void)
 {
 	static char ba[1024];

@@ -1,9 +1,9 @@
 /*
  * xnu-um x86_64 wrapper TU (part of the um_shape_b prototype): unmodified osfmk/i386/locks_i386.c
  * whose adaptive mutex spin (lck_mtx_lock_spinwait_x86: deadline low_MutexSpin x real_ncpus, owner search and bias
- * modulo real_ncpus) uses the started vCPU count when um_shape_b is on. With B0's 64 registered slots real_ncpus is
+ * modulo real_ncpus) uses the started vCPU count when um_shape_b is on. With 64 registered slots real_ncpus is
  * 64, which would stretch the spin deadline 64/CPUS times although at most CPUS - 1 owners can be running. Off
- * (um_shape_b == 0): real_ncpus itself, as today. Replaces locks_i386.o (auto-exclusion: same symbols).
+ * (um_shape_b == 0): real_ncpus itself, as in stock. Replaces locks_i386.o (auto-exclusion: same symbols).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk
  */

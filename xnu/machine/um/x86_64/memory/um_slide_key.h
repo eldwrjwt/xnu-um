@@ -1,12 +1,12 @@
 /*
- * xnu-um x86_64: P-PERF5 (b) strict run key input (shared with the host's um-slidegen, host/tools/slidegen/slidegen.h).
+ * xnu-um x86_64: key input of a shared slid run, strict variant (shared with the host's um-slidegen, host/tools/slidegen/slidegen.h).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *
  * The key of a slid run is SHA-256 over these 63 bytes:
  *   "xnu-um slide v2" (15 ASCII bytes, no NUL) || uuid[16] (dyld_cache_header.uuid, bytes 0x58..0x67 of the cache
  *   file that backs the mapping: the subcache's own header) || le64 mapping file offset || le64 mapping size ||
  *   le64 slide (zero-extended) || le64 page size (4096).
- * Golden value (host/tests/test_slidegen.c, scratch/runtime/tools/sgkey.py): uuid 00 01 .. 0f, offset 0x26bf4000,
+ * Golden value (host/tests/test_slidegen.c): uuid 00 01 .. 0f, offset 0x26bf4000,
  * size 0x3520000, slide 0x1234000 -> 6744c6018869863d6b0feb2fa46916a2f3bee6d71e4fd4eebfddb840caa22fed.
  * Pure logic (no kernel headers): unit-tested by machine/um/tests/test_slide_key.c.
  */

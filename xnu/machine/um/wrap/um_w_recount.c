@@ -1,5 +1,5 @@
 /*
- * xnu-um wrapper TU (scratch nthreads, shape D PROTOTYPE): unmodified osfmk/kern/recount.c plus
+ * xnu-um wrapper TU (shape D PROTOTYPE): unmodified osfmk/kern/recount.c plus
  * recount_add_user_time(), the CPU-time feed for released user threads (um_urel.c).
  * Replaces recount.o (auto-exclusion: same symbols).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -48,7 +48,7 @@ recount_add_user_time(thread_t thread, uint64_t time_mach)
 }
 
 /*
- * Shape B stage B1 kernel halves (scratch nthreads PROTOTYPE, um_kb.h): a half runs on a slot without
+ * Shape B kernel halves (PROTOTYPE, um_kb.h): a half runs on a slot without
  * thread_invoke, so it does the two recount steps of a switch itself. On: the slot's last snapshot becomes now (the
  * slot ran nobody's code before; the time is nobody's). Off: the time since goes to the thread and its task at the
  * thread's current level and to the slot's processor track, as recount_switch_thread does in thread_invoke.

@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64: kernel-mode synchronous exceptions other than #PF (PROPOSALS P-M9, kernel side, hostops v5).
+ * xnu-um x86_64: kernel-mode synchronous exceptions other than #PF (kernel side, hostops v5).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk

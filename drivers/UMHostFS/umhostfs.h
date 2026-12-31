@@ -217,6 +217,9 @@ struct umhfs_node {
 	off_t              n_dio_beg, n_dio_end;
 	uint32_t           n_dio_wait;
 	uint32_t           n_wmaps;     /* atomic: +1 when a mapping that may write is made, and when the last of them goes (umhfs_dax_wmaps) */
+	/* file mappings that belong to Linux (below). Only changed by atomic operations of um_fs.c */
+	void * _Atomic     n_fs;
+	_Atomic uint32_t   n_fsfl;      /* UMHFS_FS_* */
 };
 
 #define UMHFS_C_ATTR   0x1u         /* n_attr is current (within the TTL) */
@@ -253,6 +256,42 @@ int umhfs_dax_push(vnode_t vp);
 int umhfs_dax_size(vnode_t vp, uint64_t known, um_hfd_t *hfd, uint64_t *size, uint32_t *mutated);
 /* changes when a mapping that may write to vp is made or has gone. Read it after ubc_is_mapped_writable() */
 uint32_t umhfs_dax_wmaps(vnode_t vp);
+
+/*
+ * File mappings that belong to Linux (xnu/machine/um um_fs.h): while a file is on, programs map the host file itself and the vnode's UBC
+ * object has no page. um_fs.c sets umhfs_fs when one of its boot-args is given; NULL: every hook is a no-op.
+ *   gate(vp, n_fs, strategy)  VNOP_PAGEIN and the read half of VNOP_STRATEGY, before the page is filled: turns the file off and waits until no
+ *                             program and no kernel copy reaches the host file through a mapping. The pages are busy; takes no n_rwlock.
+ *   unmapped(vp)              VNOP_MNOMAP.
+ *   reclaim(vp)               VNOP_RECLAIM, before the host handle is closed.
+ *   moved(vp)                 the first change through the node (copy-up), after the DAX zap; n_rwlock may be held.
+ *   shrink(vp)                before the file gets shorter; n_rwlock held exclusive. An errno: it must not.
+ * read() and write() go straight to the host file while the object has no pages; they need nothing.
+ */
+struct umhfs_fs_hooks {
+	void (*gate)(vnode_t vp, void *fs, int strategy);
+	void (*unmapped)(vnode_t vp);
+	void (*reclaim)(vnode_t vp);
+	void (*moved)(vnode_t vp);
+	int (*shrink)(vnode_t vp);
+};
+#define UMHFS_FS_ON     0x1u        /* mapped, or may be, by programs directly: the host changes the file's times on its own */
+#define UMHFS_FS_NEVER  0x2u        /* has or gets a signature, or is executed */
+#define UMHFS_FS_HOLD   0x4u        /* stays off until nobody maps it */
+#define UMHFS_FS_MOVED  0x8u        /* moved() came */
+extern const struct umhfs_fs_hooks *umhfs_fs;
+struct umhfs_fs_ref {
+	void * _Atomic   *fs;
+	_Atomic uint32_t *fl;
+	lck_rw_t         *rw;           /* n_rwlock */
+	um_hfd_t          hfd;
+	uint64_t          size;
+	uint32_t          can;          /* not empty, read and written without pages in its object */
+	uint32_t          ro;           /* on a read-only mount */
+};
+int  umhfs_fs_info(vnode_t vp, struct umhfs_fs_ref *r);     /* 0, or ENOTSUP: no regular UMHostFS file */
+void umhfs_fs_began(vnode_t vp);    /* the host opened the file for writing: as after the first write (copy-up, DAX zap) */
+void umhfs_fs_ended(vnode_t vp);    /* no program can write to it any more: attributes from the host again, dirty for fsync */
 
 #define VTOUMN(vp) ((struct umhfs_node *)vnode_fsnode(vp))
 #define VFSTOUM(mp) ((struct umhfs_mount *)vfs_fsprivate(mp))

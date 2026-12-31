@@ -1,17 +1,18 @@
 /*
- * xnu-um: shape B stage B1 host interface additions.
+ * xnu-um: shape B host interface additions (struct um_slot_ops_b1).
  *
- * The B0 part (P-SB0) is in include/um/hostops.h since k122y7: struct um_slot_ops (size .. set_slot_entry), the
- * um_boot_ext fields nslots / allow_cpus / slot_ops, UM_SLOT_NOWAIT / NONE / KIND_TIMER, UM_HOSTOPS_SLOTS. This file
- * only carries what B1 appends. struct um_slot_ops is append-only with a size field, so the B1 fields are described
- * here as struct um_slot_ops_b1: the landed struct's fields at the same offsets, then the B1 ones. A host fills a
+ * The base part is in include/um/hostops.h: struct um_slot_ops (size .. set_slot_entry), the um_boot_ext fields
+ * nslots / allow_cpus / slot_ops, UM_SLOT_NOWAIT / NONE / KIND_TIMER, UM_HOSTOPS_SLOTS. This file only carries what is
+ * appended to it. struct um_slot_ops is append-only with a size field, so the added fields are described here as
+ * struct um_slot_ops_b1: the base struct's fields at the same offsets, then the added ones. A host fills a
  * struct um_slot_ops_b1 and hands it over as const struct um_slot_ops *; the kernel casts it back and checks size
- * before it touches a B1 field.
- * struct um_slot_ops itself stays the 32-byte B0 part: kernels test size < sizeof(struct um_slot_ops) for B0, so
- * growing it would make them refuse B0-only hosts. Later stages append to struct um_slot_ops_b1 only.
+ * before it touches an added field.
+ * struct um_slot_ops itself stays the 32-byte base part: kernels test size < sizeof(struct um_slot_ops) for the base,
+ * so growing it would make them refuse hosts that have only the base. New fields go to struct um_slot_ops_b1 only.
  *
  * Both halves stay opt-in: the host fills the fields only with XNU_UM_SHAPE_B=1, the kernel uses them only with the
- * boot-arg um_shape_b=N (N >= 1); B1 needs N >= 2. With one of the two missing, the kernel behaves exactly as today.
+ * boot-arg um_shape_b=N (N >= 1); the added fields need N >= 2. With one of the two missing, the kernel behaves
+ * exactly as without them.
  *
  * Host and kernel both include this file; there is no other copy. The tag beside each entry is its context, see
  * hostops.h.
@@ -24,14 +25,14 @@
 #include <um/hostops.h>
 
 #ifndef UM_HOSTOPS_SLOTS
-#error "hostops_b.h: include/um/hostops.h has no P-SB0 slot interface (k122y7 and later have it)"
+#error "hostops_b.h: include/um/hostops.h has no slot interface (UM_HOSTOPS_SLOTS)"
 #endif
 
-#define UM_SLOT_LOCKED  2u           /* B1: the caller holds a kernel mutex / rw lock /
+#define UM_SLOT_LOCKED  2u           /* the caller holds a kernel mutex / rw lock /
                                         turnstile inheritance or is a kernel_task thread: it may take one of the
                                         last UM_SLOT_RESERVE slots, and waits in the reserved class */
 #define UM_SLOT_RESERVE 2u           /* reserved slots when nslots - ncpus > UM_SLOT_RESERVE, else none */
-#define UM_SLOT_KIND_STRESS 1u       /* B1 entry test: XNU_UM_SLOT_STRESS host threads (boot-arg um_slot_stress=1) */
+#define UM_SLOT_KIND_STRESS 1u       /* entry test: XNU_UM_SLOT_STRESS host threads (boot-arg um_slot_stress=1) */
 
 /* In-process mode: a guest process has the kernel window and the host's own mappings in [UM_KWIN_BASE, UM_IP_END). No
    user map of such a process may use an address there. */
@@ -50,17 +51,16 @@ struct um_fs_map {
 	uint64_t va, end, pa, prot;
 };
 struct um_slot_ops_b1 {
-	/* = struct um_slot_ops (P-SB0, include/um/hostops.h) */
+	/* = struct um_slot_ops (include/um/hostops.h) */
 	uint32_t size;                   /* sizeof(struct um_slot_ops_b1) as built by the host */
 	uint32_t reserved;
 	uint32_t (*slot_claim)(uint32_t flags); /* [SLEEP; IRQ with UM_SLOT_NOWAIT] */
 	void     (*slot_release)(uint32_t slot); /* [SPIN] */
 	void     (*set_slot_entry)(void (*entry)(uint32_t slot, uint32_t kind)); /* [BOOT] */
-	/* B1 (present when size covers it): give the host CPU away once (sched_yield). XNU's spin loops call it after
-	   spinning 5 us so that a lock holder Linux preempted gets to run (stage 1a of the adaptive locks;
-	   the futex parking table is stage 1b). */
+	/* Present when size covers it: give the host CPU away once (sched_yield). XNU's spin loops call it after
+	   spinning 5 us so that a lock holder Linux preempted gets to run. */
 	void     (*host_yield)(void); /* [SPIN] */
-	/* B1 kernel halves (present when size covers kb_futex_wake). kb_thread_create starts a host thread
+	/* Kernel halves (present when size covers kb_futex_wake). kb_thread_create starts a host thread
 	   that is not a vCPU and holds no slot, with an alternate signal stack and a hostops host stack, named "um-kb",
 	   and calls fn(arg) on it; the thread ends when fn returns. 0 = started, else an errno. The kernel half claims a
 	   slot itself (slot_claim) before it runs kernel code, and releases it before it parks. */
@@ -70,12 +70,12 @@ struct um_slot_ops_b1 {
 	int      (*kb_futex_wait)(volatile uint32_t *word, uint32_t val, uint64_t deadline_ns); /* [SLEEP, no slot] */
 	/* Wake up to n threads parked on word (the caller changes *word first). Callable from any thread. */
 	void     (*kb_futex_wake)(volatile uint32_t *word, uint32_t n); /* [SPIN] */
-	/* B2 user halves (present when size covers uthread_run_b): uthread_run for a caller that is a
+	/* User halves (present when size covers uthread_run_b): uthread_run for a caller that is a
 	   kernel half holding no slot (not a vCPU): no vCPU spin while the stub runs (futex wait at once: the half has
 	   nothing else to run and a spin would burn the CPU its stub needs), no per-vCPU kick / cur (only the per-thread
 	   uthread_kick reaches it). flags: 0 (reserved). Same return values and events as uthread_run. */
 	int64_t  (*uthread_run_b)(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev, uint32_t flags); /* [SLEEP] */
-	/* native step 1 (prototype; present when size covers slot_reclaim): keep = the caller's
+	/* Slot keep (prototype; present when size covers slot_reclaim): keep = the caller's
 	   slot goes USER(caller) instead of FREE (any claimer that finds no FREE slot may take it); reclaim = take it
 	   back: 1 = still the caller's (no claim), 0 = taken (claim normally). Every keep is followed by one reclaim
 	   before the caller's next slot op. */
@@ -89,9 +89,9 @@ struct um_slot_ops_b1 {
 	/* inproc: kmem_unmap of an address range that kernel code will not use again before it is mapped anew (its owner freed
 	   it): other processes drop it later. Not for page-out or protection changes */
 	int64_t (*ip_kmem_unmap_lazy)(void *va, uint64_t size); /* [SPIN] */
-	/* A2 (prototype; present when size covers uthread_cpu_ns): the on-CPU ns the host thread
+	/* Prototype; present when size covers uthread_cpu_ns: the on-CPU ns the host thread
 	   that runs t (its stub thread) has used so far, monotonic; UINT64_MAX = not available (N:M ring uthread, /proc
-	   not readable). About 1.5 us (pread of /proc/PID/task/TID/schedstat on an fd the host opens at the first call
+	   not readable). Each call is a pread of /proc/PID/task/TID/schedstat (on an fd the host opens at the first call
 	   and closes at uthread_destroy: one fd per uthread asked): call it at most every ms per thread. Only from the
 	   thread that runs t (the call must not race uthread_destroy of t). */
 	uint64_t (*uthread_cpu_ns)(um_uthread_t t); /* [SLEEP] */
@@ -159,7 +159,7 @@ struct um_slot_ops_b1 {
 	/* bytes of n ranges { start, end } of as that its own page table has present, whatever memory they map, or a negative errno. For
 	   window memory that several processes map: what this one has touched (a read can bring up to 15 neighbours). Any caller. May sleep */
 	int64_t (*mapped_present)(um_as_t as, const uint64_t (*r)[2], uint32_t n); /* [SLEEP] */
-	/* stage 7 (machine): the n = size / 4096 <= UM_HOSTED_TAKE guest pages pa[i] become fresh private read/write memory of as's process at
+	/* the n = size / 4096 <= UM_HOSTED_TAKE guest pages pa[i] become fresh private read/write memory of as's process at
 	   [va, va + size), in one step: a copy is made at a spare place first and then moved over va, so no thread of the process ever sees the
 	   range half made. What was mapped at va before is gone. 1: done, 0: refused (no memory or no map left: nothing at va changed),
 	   a negative errno: bad arguments, or as is gone. The caller has taken every other mapping of the pages away. Any caller; may sleep */
@@ -198,9 +198,9 @@ _Static_assert(__builtin_offsetof(struct um_slot_ops_b1, slot_claim) == __builti
     __builtin_offsetof(struct um_slot_ops_b1, slot_release) == __builtin_offsetof(struct um_slot_ops, slot_release) &&
     __builtin_offsetof(struct um_slot_ops_b1, set_slot_entry) == __builtin_offsetof(struct um_slot_ops, set_slot_entry) &&
     __builtin_offsetof(struct um_slot_ops_b1, host_yield) == sizeof(struct um_slot_ops),
-    "um_slot_ops_b1: the P-SB0 struct um_slot_ops prefix, then the B1 fields");
+    "um_slot_ops_b1: the struct um_slot_ops prefix, then the added fields");
 #endif
-/* the B1 field f is present in o (built by a host that knows it) */
+/* the um_slot_ops_b1 field f is present in o (built by a host that knows it) */
 #define UM_SLOT_OPS_HAS(o, f) ((o)->size >= __builtin_offsetof(struct um_slot_ops_b1, f) + sizeof(void *) && (o)->f != 0)
 
 #endif

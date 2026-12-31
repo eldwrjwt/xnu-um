@@ -1,5 +1,5 @@
 /*
- * ciostress [REPS]: copyio fault-retry stress (P-CIOEF). A 64 KiB private anonymous buffer A (untagged below 1 MiB:
+ * ciostress [REPS]: copyio fault-retry stress. A 64 KiB private anonymous buffer A (untagged below 1 MiB:
  * native under um_native_anon=1) is copied in (write() from A to a pipe) and out (read() from a pipe into A) by two
  * threads while the main thread changes exactly those pages REPS times (default 100000) in a tight loop. Every copy
  * then faults, and the page can change again between the fault and the retry: the retry window.

@@ -4,7 +4,7 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk
  *
- * Device tree (pexpert/device_tree.h format), reduced to what the K1 boot path reads:
+ * Device tree (pexpert/device_tree.h format), reduced to what the arm64 boot path reads:
  *   /              name "device-tree", compatible "xnu-um", model, target-type
  *   /chosen        random-seed (early_random), dram-base / dram-size (arm_init: gDramBase / gDramSize)
  *   /arm-io        name, device_type, ranges: a SoC base (UM_A64_SOC_PHYS) with no devices under it, as

@@ -1,12 +1,12 @@
---- a/osfmk/vm/vm_fault.c	2026-12-26 10:32:02.855791523 +0000
-+++ b/osfmk/vm/vm_fault.c	2026-12-26 10:33:41.617055089 +0000
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
 @@ -180,6 +180,86 @@
  }
  #endif /* XNU_UM */
  
 +#if XNU_UM
 +/*
-+ * xnu-um (P-COWPRIV, vm-fault-um-cow-private.patch): a COW copy up the shadow chain disconnects the source page
++ * xnu-um (vm-fault-um-cow-private.patch): a COW copy up the shadow chain disconnects the source page
 + * from every pmap; on xnu-um each foreign pmap running at that moment costs a host round trip. With boot-arg
 + * um_cow_priv=1 the slow path skips that disconnect when the top object is provably private to the faulting
 + * entry (vm_um_cow_keep). Counters (machdep.um.cowpriv): 0 skipped, 1 private but off, 2 no own-map record,

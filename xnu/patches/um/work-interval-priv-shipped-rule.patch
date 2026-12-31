@@ -2,7 +2,7 @@ xnu-um: work_interval_ctl CREATE2 takes the privilege rule of Apple's shipped ma
 intervals need no PRIV_WORK_INTERVAL, and WORK_INTERVAL_FLAG_UNRESTRICTED is accepted for GROUP intervals of type
 DEFAULT, COREAUDIO or CA_CLIENT (read from BootKernelExtensions.kc _work_interval_ctl; the published source checks
 the privilege always). Without it every AppKit app aborts at its first scroll-wheel event ("Failed to create
-performance regulator work interval (error 1)"). GPU agent, round 15.
+performance regulator work interval (error 1)").
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/bsd/kern/sys_work_interval.c

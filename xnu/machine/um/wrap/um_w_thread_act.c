@@ -1,6 +1,6 @@
 /*
- * xnu-um wrapper TU (scratch nthreads, shape D PROTOTYPE): unmodified osfmk/kern/thread_act.c with thread_ast_set
- * extended by a kick (coordinator 2026-12-24: an AST posted to a released thread must reach it in microseconds,
+ * xnu-um wrapper TU (shape D PROTOTYPE): unmodified osfmk/kern/thread_act.c with thread_ast_set
+ * extended by a kick (an AST posted to a released thread must reach it in microseconds,
  * the 10 ms tick is only the backstop). Every per-thread AST that thread_act.c posts to another thread (act_set_ast:
  * signals, guards, kperf, ...; thread_set_apc_ast_locked: thread_hold / task_hold, act_abort; reset_pcs) is posted
  * with that thread locked at splsched; if the thread is blocked released in um_urel_block, um_urel_ast_kick clears
@@ -16,7 +16,7 @@
 
 extern bool um_urel_on;
 extern void um_urel_ast_kick(thread_t t);      /* x86_64/um_trap.c; t locked at splsched, t != current_thread() */
-/* shape B B2 user halves (um_w_sched_prim.c, nthreads PROTOTYPE): kick t's stub if t's user code runs on its half */
+/* shape B user halves (um_w_sched_prim.c, PROTOTYPE): kick t's stub if t's user code runs on its half */
 extern bool um_kb_user_on;
 extern void um_kb_user_kick(thread_t t);
 

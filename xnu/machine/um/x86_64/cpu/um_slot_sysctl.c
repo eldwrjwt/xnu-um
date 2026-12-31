@@ -1,5 +1,5 @@
 /*
- * xnu-um: machdep.um.slot, the shape B B0 slot census (um_slot.c; prototype, off by default).
+ * xnu-um: machdep.um.slot, the shape B slot census (um_slot.c; prototype, off by default).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
  */
@@ -28,9 +28,9 @@ um_sysctl_slot SYSCTL_HANDLER_ARGS
 	return e;
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, slot, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY,
-    0, 0, um_sysctl_slot, "A", "shape B B0: claim-on-entry slot census");
+    0, 0, um_sysctl_slot, "A", "shape B: claim-on-entry slot census");
 
-/* P-SYSRO: a read of machdep.um.slot used to run this on every "sysctl -a", for any user */
+/* only a root write runs the test, not a read: "sysctl -a" reads every node, for any user */
 static int
 um_sysctl_slot_test SYSCTL_HANDLER_ARGS
 {

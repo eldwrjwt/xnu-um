@@ -73,7 +73,7 @@ enum umdisp_src_kind {
 	UMDISP_SRC_NONE  = 0,
 	UMDISP_SRC_FB    = 1,        /* src = fb buffer index inside this shm */
 	UMDISP_SRC_PAGES = 2,        /* src = first entry in the sg table, sg_count entries (guest pages) */
-	UMDISP_SRC_GPU   = 3,        /* reserved, do not reuse: was a UMGPU export token (UMGPU removed 31 Dec 2026);
+	UMDISP_SRC_GPU   = 3,        /* reserved, do not reuse: was a UMGPU export token (UMGPU is gone);
 	                                no driver sets it and the host shows no picture for it */
 };
 

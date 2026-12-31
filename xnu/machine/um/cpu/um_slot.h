@@ -1,8 +1,8 @@
 /*
- * xnu-um: shape B stage B0, claim-on-entry CPU slots (prototype, off by default).
+ * xnu-um: shape B, claim-on-entry CPU slots (prototype, off by default).
  *
  * Off unless the boot-arg um_shape_b=N (N >= 1) AND a host that fills the um_boot_ext slot fields (XNU_UM_SHAPE_B=1).
- * Off: um_nslots == um_ncpus, um_allow_cpus == 0, every hook below returns today's value.
+ * Off: um_nslots == um_ncpus, um_allow_cpus == 0, every hook below returns the stock value.
  *
  * On:
  *   - nslots XNU CPUs are registered (MADT, cpu_data, interrupt stacks, per-CPU allocations sized by
@@ -47,9 +47,9 @@ um_slot_topo_cpus(void)
 {
 	return um_nslots;
 }
-/* B1 (um_shape_b >= UM_SHAPE_B1): never-started slots get processor_init + smr_cpu_init right after
-   cpu_topology_sort (B1 entry criterion 1); machine_info.max_cpus becomes um_nslots once every vCPU is started, so
-   per-CPU tables sized by ml_wait_max_cpus() cover every slot (criterion 2) */
+/* um_shape_b >= UM_SHAPE_B1: never-started slots get processor_init + smr_cpu_init right after
+   cpu_topology_sort; machine_info.max_cpus becomes um_nslots once every vCPU is started, so
+   per-CPU tables sized by ml_wait_max_cpus() cover every slot */
 #define UM_SHAPE_B1 2
 void     um_slot_topology_init(void);
 /* ml_wait_max_cpus() for user-visible consumers (hw.cacheconfig[0], the workqueue constrained limit): the allowance */
@@ -63,7 +63,7 @@ uint32_t um_slot_host_processor_count(void);
 /* locks.c wrapper (lock_get_timebase in hw_spin_should_keep_spinning): the timebase, and after 5 us of spinning on
    this CPU a host yield (level >= 2, host_yield present, boot-arg um_lock_yield != 0) */
 uint64_t um_lock_spin_timebase(void);
-int      um_lock_pv_snapshot(char *buf, int len);   /* x86_64/um_lock_pv.c (stage 1b) */
+int      um_lock_pv_snapshot(char *buf, int len);   /* x86_64/um_lock_pv.c */
 extern uint32_t um_lock_snoop_spins;   /* pauses between spin progress checks (stock LOCK_SNOOP_SPINS 1000) */
 /* sysctl machdep.um.slot text */
 int      um_slot_snapshot(char *buf, int len);

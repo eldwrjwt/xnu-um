@@ -1,5 +1,5 @@
 /*
- * xnu-um: machdep.um.urel, shape D counters (um_urel.c; scratch nthreads PROTOTYPE).
+ * xnu-um: machdep.um.urel, shape D counters (um_urel.c; PROTOTYPE).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
  */

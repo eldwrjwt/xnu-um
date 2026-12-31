@@ -98,7 +98,7 @@ extern uint64_t panic_restart_timeout;
 boolean_t virtualized = FALSE;
 
 static SIMPLE_LOCK_DECLARE(ml_timer_evaluation_slock, 0);
-extern void um_lk_mix_note(const void *l, uintptr_t pc);   /* um_intr.c (k122u): mixed interrupt-state check */
+extern void um_lk_mix_note(const void *l, uintptr_t pc);   /* um_intr.c: mixed interrupt-state check */
 uint32_t ml_timer_eager_evaluations;
 uint64_t ml_timer_eager_evaluation_max;
 static boolean_t ml_timer_evaluation_in_progress = FALSE;
@@ -636,7 +636,7 @@ ml_processor_register(
 		DBG( "about to start CPUs. %d registered\n", num_registered );
 
 		cpu_topology_sort( num_registered );
-		um_slot_topology_init();   /* shape B B1: processor_init + smr_cpu_init for never-started slots */
+		um_slot_topology_init();   /* shape B: processor_init + smr_cpu_init for never-started slots */
 		done_topo_sort = TRUE;
 	}
 
@@ -784,7 +784,7 @@ ml_get_cpu_number_type(cluster_type_t cluster_type __unused, bool logical, bool 
 	 * of this, the cluster_type parameter is ignored.
 	 */
 	if (um_allow_cpus != 0) {
-		return um_allow_cpus;   /* shape B B0 (um_slot.c): hw.perflevel0.* report the allowance */
+		return um_allow_cpus;   /* shape B slots (um_slot.c): hw.perflevel0.* report the allowance */
 	}
 	if (logical && available) {
 		return machine_info.logical_cpu;
@@ -887,7 +887,7 @@ void um_ml_cpus_registered(void);
 void
 um_ml_cpus_registered(void)
 {
-	um_slot_cpus_registered();   /* shape B B0: no-op when off */
+	um_slot_cpus_registered();   /* shape B slots: no-op when off */
 	lck_mtx_lock(&max_cpus_lock);
 	um_cpus_registered = true;
 	thread_wakeup((event_t) &max_cpus_initialized);

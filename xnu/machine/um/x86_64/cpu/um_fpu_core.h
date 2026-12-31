@@ -106,7 +106,7 @@ um_fpu_import(uint8_t *dst, uint32_t cap, const uint8_t *src, uint32_t n)
 {
 	uint32_t m = n < cap ? n : cap;
 
-	/* two block copies around the software bytes (P-PERF1: the per-byte loop was ~1 us per trap) */
+	/* two block copies around the software bytes: a per-byte loop is too slow on every trap */
 	__builtin_memcpy(dst, src, m < UM_FX_SW_START ? m : UM_FX_SW_START);
 	if (m > UM_FX_SW_END) {
 		__builtin_memcpy(dst + UM_FX_SW_END, src + UM_FX_SW_END, m - UM_FX_SW_END);
@@ -139,7 +139,7 @@ um_fpu_sanitize_for_host(uint8_t *img, uint32_t size, uint64_t xcr0, uint32_t mx
 
 /*
  * Every um thread uses the widest state the HOST enabled (XCR0 as Linux set it, read with xgetbv),
- * never on-demand AVX-512 promotion (coordinator decision): XNU's x86_AVX512_STATE flavors then work
+ * never on-demand AVX-512 promotion: XNU's x86_AVX512_STATE flavors then work
  * on every thread of an AVX-512 host.
  */
 static inline int

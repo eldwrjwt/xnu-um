@@ -31,7 +31,7 @@
  */
 /*
  * xnu-um console tty (the "km" device behind /dev/console): replaces bsd/dev/i386/km.c (xnu-12377.121.6).
- * Modifications Copyright (c) 2026 xnu-um contributors (tty agent); the modifications are also offered under
+ * Modifications Copyright (c) 2026 xnu-um contributors; the modifications are also offered under
  * SPDX-License-Identifier: BSD-2-Clause-Patent.
  * UM-COMPONENT: bsd
  *
@@ -43,7 +43,7 @@
  *  - Input: cons_cinput() passes the byte as unsigned char. km.c passed a (signed) char, which l_rint
  *    sign-extends: any byte >= 0x80 (UTF-8) then carries TTY_ERRORMASK bits, which ttyinput() reads as a
  *    BREAK, so BRKINT flushed the queues and sent SIGINT.
- *  - Window size: the host terminal's (hostops v6 console_winsize, P-T2), else the boot-args um_tty_rows /
+ *  - Window size: the host terminal's (hostops v6 console_winsize), else the boot-args um_tty_rows /
  *    um_tty_cols (tools/run-macos.sh passes them), else 24x80. When the host has a terminal, it is polled
  *    4 times a second while the console is open; when the host size changes, t_winsize is set to it and the
  *    foreground process group gets SIGWINCH, as a terminal emulator's TIOCSWINSZ does. TIOCSWINSZ is allowed
@@ -66,7 +66,7 @@
 #include <sys/fcntl.h>          /* for kmopen */
 #include <sys/errno.h>
 #include <sys/proc.h>           /* for kmopen */
-#include <sys/signalvar.h>      /* tty_pgsignal_locked (P-T2 SIGWINCH) */
+#include <sys/signalvar.h>      /* tty_pgsignal_locked (SIGWINCH) */
 #include <sys/msgbuf.h>
 #include <sys/time.h>
 #include <dev/kmreg_com.h>
@@ -76,7 +76,7 @@ extern int hz;
 
 extern void console_write_char(char);
 extern void um_console_out(const char *buf, unsigned long len);   /* x86_64/um_serial.c */
-extern int um_console_winsize(unsigned short *rows, unsigned short *cols); /* x86_64/um_serial.c, P-T2 */
+extern int um_console_winsize(unsigned short *rows, unsigned short *cols); /* x86_64/um_serial.c */
 
 void    kminit(void);
 void    cons_cinput(char ch);
@@ -95,7 +95,7 @@ static void kmstart(struct tty *tp);
 
 static unsigned short um_tty_rows = 24, um_tty_cols = 80;
 
-/* P-T2: host terminal size polling. um_wsz_last = the host size last applied (rows << 16 | cols); 0 = none yet */
+/* Host terminal size polling. um_wsz_last = the host size last applied (rows << 16 | cols); 0 = none yet */
 #define UM_WSZ_POLL_TICKS (hz / 4)
 static uint32_t um_wsz_last;
 static int um_wsz_polling;      /* the timeout is armed (from the first open on; only if the host has a terminal) */

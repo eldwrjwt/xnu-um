@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64: kernel-mode page faults (PROPOSALS P-M6, kernel side).
+ * xnu-um x86_64: kernel-mode page faults (kernel side).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *
@@ -36,7 +36,7 @@ uint64_t um_kfault_count[UM_MAX_CPUS];
  * the instruction; 1 = not resolvable (the host reports a fatal kernel fault).
  */
 int um_kfault_entry(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc);
-bool um_pmap_klazy_refault(uint64_t va, uint32_t access);      /* um_pmap.c (P-M11) */
+bool um_pmap_klazy_refault(uint64_t va, uint32_t access);      /* um_pmap.c (lazy kernel chunks) */
 uint64_t um_pmap_kslot_peek(uint64_t va);                       /* um_pmap.c (diagnostics) */
 void um_pmap_khist_dump(uint64_t va);                           /* um_pmap.c (diagnostics, um_khist=1) */
 static uint64_t um_kfault_lazy_last[UM_MAX_CPUS];
@@ -74,7 +74,7 @@ um_kfault_entry(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc)
 	if (!um_kfault_kaddr_ok(addr)) {
 		return um_kfault_fail(cpu, addr, access, pc, "not a kernel address", 0);
 	}
-	/* P-M11: a present lazy page whose host PTE went away; never twice in a row for one va (no retry loop) */
+	/* lazy kernel chunks: a present lazy page whose host PTE went away; never twice in a row for one va (no retry loop) */
 	if (cpu < UM_MAX_CPUS && um_kfault_lazy_last[cpu] != (addr & ~(uint64_t)PAGE_MASK)) {
 		if (um_pmap_klazy_refault(addr, access)) {
 			um_kfault_lazy_last[cpu] = addr & ~(uint64_t)PAGE_MASK;

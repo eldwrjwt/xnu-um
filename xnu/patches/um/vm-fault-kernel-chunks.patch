@@ -1,15 +1,15 @@
-xnu-um P-M10: identity chunks for pageable kernel memory filled by vm_fault (kexts, IOKit pageable) (XNU_UM).
+xnu-um: identity chunks for pageable kernel memory filled by vm_fault (kexts, IOKit pageable) (XNU_UM).
 
 vm-kernel-chunks.patch swaps in identity pages where wired kernel memory is populated (kernel_memory_populate). Pageable
 kernel memory (kext_alloc'd kext images, IOKit/BSD pageable maps) is instead filled one page at a time by vm_fault, so
-each page got an unrelated pa and its own host VMA (k49: 1.7k kext submap VMAs).
+each page got an unrelated pa and its own host VMA (the kext submap alone then needs thousands of VMAs).
  - vm_object_xnu.h: struct vm_object_fault_info gets um_kva, the page-aligned kernel VA of a kernel_pmap fault, else 0.
  - vm_fault.c vm_fault_internal(): sets um_kva from (caller_pmap, caller_pmap_addr) when given (vm_fault_wire), else
    (pmap, vaddr). The grab sites that place a page at that VA in the top object (vm_fault_page: placeholder,
    internal-object placeholder, zero fill, COW push; vm_fault_internal fast paths: COW copy, decompression, zero fill) swap the grabbed page for vm_um_kchunk_page(um_kva) when it has
    one (zeroed) and release the grabbed page, so grab accounting is unchanged. User faults are unaffected.
  - counters per site: sysctl machdep.um.kchunk_fault (machine/um/x86_64/um_sysctl.c).
-Machine agent, coordinator grant for the P-M10 VM patches. Depends on vm-kernel-chunks.patch.
+Depends on vm-kernel-chunks.patch.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/vm_object_xnu.h

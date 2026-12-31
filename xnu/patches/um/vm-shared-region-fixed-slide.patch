@@ -1,20 +1,20 @@
-xnu-um P-PERF5 (b) kernel half, opt-in: boot-arg um_slide_fixed=<seed> derives the shared-region slide from the seed and
+xnu-um, kernel half of host-shared slid pages, opt-in: boot-arg um_slide_fixed=<seed> derives the shared-region slide from the seed and
 the cache's maximum slide instead of read_random(), so VMs with the same seed and cache slide it identically and the
 host can share the slid pages. Default 0 = stock random slide. XNU_UM only.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 
---- a/bsd/vm/vm_unix.c	2026-12-23 09:19:49.607728376 +0000
-+++ b/bsd/vm/vm_unix.c	2026-12-23 09:19:49.627728632 +0000
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
 @@ -2174,6 +2174,16 @@
  	return KERN_SUCCESS;
  }
  
 +#if XNU_UM
 +/*
-+ * xnu-um P-PERF5 (b), opt-in: boot-arg um_slide_fixed=<seed> (nonzero) makes the shared-region slide a function of
++ * xnu-um, opt-in: boot-arg um_slide_fixed=<seed> (nonzero) makes the shared-region slide a function of
 + * the seed and the cache's maximum slide instead of read_random(). VMs booted with the same seed and the same dyld
 + * cache then slide it identically, so their slid pages are byte-identical and the host can share one copy
-+ * (machine/um um_slide.c, runtime slide_share). Trade-off: the shared cache's ASLR slide is the same in all of them.
++ * (machine/um um_slide.c, hostop slide_share). Trade-off: the shared cache's ASLR slide is the same in all of them.
 + */
 +static TUNABLE(uint32_t, um_slide_fixed_seed, "um_slide_fixed", 0);
 +#endif /* XNU_UM */

@@ -14,7 +14,7 @@
  *    pv list per managed physical page (um_pmap_core.h). There are no x86 page tables at all.
  *  - Kernel pmap: mappings are host aliases of RAM pages at the same VA (ops->kmem_map_phys / kmem_unmap /
  *    kmem_protect), applied immediately. Kernel VA is one big kmem_reserve() above the image (+ the kext
- *    basement below it when VM_MIN_KERNEL_AND_KEXT_ADDRESS < the image base: P-M5 puts it at UM_KWIN_BASE, first-fit); see pmap_bootstrap.
+ *    basement below it when VM_MIN_KERNEL_AND_KEXT_ADDRESS < the image base: it lies at UM_KWIN_BASE, first-fit); see pmap_bootstrap.
  *  - User pmaps: lazily get a host address space (ops->as_create) on first activation; mappings are mirrored
  *    with as_map/as_unmap/as_protect, queued per pmap (umq, coalescing) and sent with ops->as_batch.
  *    Upgrades (pmap_enter, fast faults) are queued and flushed before the pmap's uthread runs
@@ -30,7 +30,7 @@
  *    arrives as ordinary pmap_enter calls on each task pmap.
  *  - Locking: one global spin lock (simple_lock, preemption disabled) protects every radix table, pv list,
  *    nest record, the page pools and the host op queues. Host calls are made with it held (as_batch
- *    ~3-20 us); as_create/as_destroy (slow) are not. Nothing that can block in XNU is called with it held.
+ *    is short); as_create/as_destroy (slow) are not. Nothing that can block in XNU is called with it held.
  *  - struct pmap layout is stock: the extension pointer lives in pm_pml4, which outside the replaced
  *    objects is only read by kdp_x86_common.c (copied into a debugger info struct; kdp is stubbed).
  *    pm_cr3 is a unique non-zero token (set_dirbase() in wrapped MI objects writes it to the virtual CR3).
@@ -82,6 +82,7 @@
 #include "um_hosted.h"
 #include "um_ho_adopt.h"
 #include <um/hostops_b.h>
+#include "um_hand.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -150,7 +151,7 @@ bool     um_pmap_user_access(struct pmap *pmap, uint64_t va, uint32_t access,
  * Nested ranges of a grand: inline room for UM_NEST_INLINE, then a kalloc'ed array that grows by doubling
  * (um_nest_reserve). Every pmap_unnest of a 2 MiB piece inside a nested range splits it, so a task that unnests
  * many separate pieces of the shared region (COW of shared __DATA pages, mprotect, debugger writes) needs one entry
- * per piece: a fixed table of 16 overflowed (k39 panic "too many nested fragments", runtime agent net1.log).
+ * per piece: a fixed table of 16 overflowed (panic "too many nested fragments").
  */
 #define UM_NEST_INLINE 16
 
@@ -176,16 +177,16 @@ struct um_pmap_ext {
 	struct umq            q;
 	uint32_t              nnest, nestcap;      /* nestcap 0: nest == nest_inline, capacity UM_NEST_INLINE */
 	struct umnest_range  *nest;                /* as grand: subord = struct um_pmap_ext * */
-	uint32_t              nestseq;             /* odd while nest/nnest change (P-PERF10 b lockless readers) */
+	uint32_t              nestseq;             /* odd while nest/nnest change (for the lockless copyio readers) */
 	struct umnest_range   nest_inline[UM_NEST_INLINE];
 	struct um_grand_link *grands;              /* as subord */
 	uint32_t              nrun;                /* vCPUs inside uthread_run on this pmap (um_pmap_user_enter) */
-	uint32_t              rw_skip;             /* B5: 0 not looked up, 1 rewrite allowed, 2 original pages (um_sysrw_orig) */
-	volatile uint32_t     lk;                  /* P-PERF17: this pmap's spin lock, taken with um_pmap_rw shared */
-	/* P-G1 (G1.8 step 2): native ranges, sorted by va, disjoint, never overlapping a leaf (see um_nr_*) */
+	uint32_t              rw_skip;             /* 0 not looked up, 1 rewrite allowed, 2 original library pages (um_sysrw_orig) */
+	volatile uint32_t     lk;                  /* this pmap's spin lock, taken with um_pmap_rw shared */
+	/* native anonymous memory (um_native.c): native ranges, sorted by va, disjoint, never overlapping a leaf (see um_nr_*) */
 	struct umnr_set       nr;
 	bool                  nr_ever;             /* had a range once: pmap_destroy tells um_native.c */
-	/* P-AS1b: the last fast fault resumed as spurious (um_add_spurious); racy by design, either outcome is safe */
+	/* additive ops: the last fast fault resumed as spurious (um_add_spurious); racy by design, either outcome is safe */
 	uint64_t              spur_va;
 	void                 *spur_thr;
 	/* um_nreg_lock */
@@ -197,6 +198,9 @@ struct um_pmap_ext {
 	uint64_t              ho_due_t;            /* mach time of the last one */
 	uint64_t              ho_spur_va;          /* the last fault on a host-owned piece that had the rights (racy, as spur_va) */
 	void                 *ho_spur_thr;
+	/* file mappings that belong to Linux (um_fs_pmap.h) */
+	_Atomic uint32_t      fs_around;           /* fault-arounds under way (um_pmap_fs_around) */
+	uint64_t              fs_gen;              /* file ranges ever made here, for the checker (pmap lock) */
 };
 
 static struct um_pmap_ext um_kernel_ext;
@@ -212,7 +216,7 @@ um_ext(pmap_t p)
  * the lock
  * ====================================================================================== */
 /*
- * P-PERF17 split (k111+): um_pmap_lock is a reader-writer spin lock. UM_LOCK() takes it exclusive, which is the old
+ * The split lock: um_pmap_lock is a reader-writer spin lock. UM_LOCK() takes it exclusive, which is the old
  * global lock: every pmap, the pv lists, the pools, the kernel pmap. UM_LOCK_SH(x) takes it shared plus x's own spin
  * lock (um_pmap_ext.lk): paths that only touch x's tables and queue, and the REF/MOD bits of x's pages with atomic
  * ORs, run in parallel for different pmaps. Shared holders never take the lock exclusive (they drop it and retake it)
@@ -270,12 +274,12 @@ static TUNABLE(bool, um_pmlock_split, "um_pmlock_split", true);
 #define UM_RW_RD  0x3fffffffu
 
 /*
- * P-PERF17: lock diagnostics. UM_LOCK records its owner (vCPU, call-site line, TSC at acquisition); every acquire
+ * Lock diagnostics. UM_LOCK records its owner (vCPU, call-site line, TSC at acquisition); every acquire
  * site counts acquisitions, contended ones, spin and hold cycles (sysctl machdep.um.pmlock, cleared by writing to
  * machdep.um.pmlock_reset). Waits under, or for, the lock leave a per-vCPU breadcrumb (um_lk_where). A waiter
  * spinning longer than um_pmlock_tmo seconds (default 20) panics with the owner's site, how long it has held the
  * lock and every vCPU's breadcrumb: on xnu-um the debugger "NMI" is an ordinary interrupt, so an owner spinning
- * with interrupts off never shows its own backtrace (P-PERF17 4-vCPU shutdown panic).
+ * with interrupts off never shows its own backtrace.
  */
 enum { UM_LKW_NONE, UM_LKW_CIO_QUIESCE, UM_LKW_AS_SEND_LOCKED, UM_LKW_KMEM_OP, UM_LKW_LOCK_SPIN, UM_LKW_N };
 static const char *const um_lkw_name[UM_LKW_N] = { "-", "cio_quiesce", "as_send_locked", "kmem_op", "lock_spin" };
@@ -361,7 +365,7 @@ um_lock_stuck(uint32_t line, uint64_t t0)
 	if (__atomic_exchange_n(&once, 1, __ATOMIC_ACQ_REL) != 0) {
 		return;
 	}
-	/* not printf: interrupts are masked here, and console I/O from such a context panics (k113r1) */
+	/* not printf: interrupts are masked here, and console I/O from such a context panics */
 	{ static const char m[] = "\nxnu-um pmap: um_pmap_lock stuck: "; um_ops->console_write(m, sizeof(m) - 1); }
 	um_ops->console_write(buf, (uint64_t)strlen(buf));
 	um_ops->console_write("\n", 1);
@@ -509,12 +513,11 @@ um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
 }
 
 /*
- * P-PERF17 (1) CPUS=4 shutdown hang, root cause: the trap path takes this lock with interrupts masked (um_trap.c:
+ * Interrupts: the trap path takes this lock with interrupts masked (um_trap.c:
  * um_pmap_fast_fault and um_pmap_user_enter run before interrupts are unmasked), every other path took it with
  * interrupts enabled. A holder (or a writer waiting with UM_RW_WW set, which holds off readers) that took a
  * cross-call IPI (mp_cpus_call / rendezvous: it waits in the handler for every target vCPU) waited there for a vCPU
- * spinning on this lock with interrupts masked: deadlock (k102: owner vCPU 0 "NMI pending on cpus: 0 1"; k111c4a:
- * owner in pmap_clear_refmod; k113r1: no owner, WW set by vCPU 0 inside an interrupt, il 1). As in xnu's rule for a
+ * spinning on this lock with interrupts masked: deadlock (a CPUS=4 shutdown hung this way). As in xnu's rule for a
  * spin lock that is ever taken with interrupts off: every acquisition masks interrupts first, and they stay masked
  * until the lock is released. The saved state is per vCPU (a vCPU holds this lock at most once).
  */
@@ -644,7 +647,7 @@ um_pmap_lockstat(char *buf, size_t sz, bool reset)
 }
 
 /*
- * P-PERF10 (b): lockless copyio fast path (um_pmap_user_access_fast). A copy marks its vCPU busy (um_cio_busy),
+ * Lockless copyio fast path (um_pmap_user_access_fast). A copy marks its vCPU busy (um_cio_busy),
  * fences, and then looks up both sides without the lock. Every change to a translation (pte cleared, downgraded or
  * repointed, ref/mod cleared, nest table changed) happens under UM_LOCK, and UM_UNLOCK first waits until no other vCPU
  * is busy (um_cio_quiesce). So a copy either sees the change, or the changer waits until the copy is done, as a TLB
@@ -722,14 +725,14 @@ um_unlock(volatile uint32_t *pl)
 
 #define UM_LOCK()    um_lock_take(__LINE__)
 #define UM_UNLOCK()  do { um_cio_quiesce(); um_unlock(NULL); } while (0)
-/* P-PERF17: shared global lock + x's lock, for paths that touch only x (see um_pmap_rw) */
+/* shared global lock + x's lock, for paths that touch only x (see um_pmap_rw) */
 #define UM_LOCK_SH(x)   um_lock_take_sh(__LINE__, &(x)->lk)
 #define UM_UNLOCK_SH(x) do { um_cio_quiesce(); um_unlock(&(x)->lk); } while (0)
 
 /* pmap_lock_phys_page: hashed spin locks, independent of the pmap lock */
 #define UM_PHYS_LOCKS 64
 decl_simple_lock_data(static, um_phys_locks[UM_PHYS_LOCKS]);
-extern void um_lk_mix_note(const void *l, uintptr_t pc);   /* um_intr.c (k122u): mixed interrupt-state check */
+extern void um_lk_mix_note(const void *l, uintptr_t pc);   /* um_intr.c: mixed interrupt-state check */
 
 /* ======================================================================================
  * physical page database
@@ -738,10 +741,10 @@ static struct umpv_head *um_pvh;          /* [um_pvh_n], indexed by ppn - um_pvh
 static ppnum_t           um_pvh_base;
 static uint32_t          um_pvh_n;
 
-/* P-S4 DAX window (um_dax.c): pv heads in 2 MiB chunks, made when the DAX pager first fills a chunk */
+/* DAX window (um_dax.c): pv heads in 2 MiB chunks, made when the DAX pager first fills a chunk */
 extern uint32_t um_dax_pn0, um_dax_npn;
 extern struct umpv_dchunk **um_dax_pvdir;
-/* P-S9 slide window (um_slide.c): the same */
+/* slide window (um_slide.c): the same */
 extern uint32_t um_slide_pn0, um_slide_npn;
 extern struct umpv_head **um_slide_pvdir;
 
@@ -757,7 +760,7 @@ um_pvhead(ppnum_t pn)
 		struct umpv_dchunk *d = os_atomic_load(&um_dax_pvdir[i >> 9], acquire);
 		struct umpv_head *h = d != NULL ?
 		    os_atomic_load(&d->sub[(i >> UMPV_DSUB_SHIFT) & (UMPV_DCHUNK_SUBS - 1)], acquire) : NULL;
-		return h != NULL ? &h[i & (UMPV_DSUB - 1)] : NULL;      /* P-PERF20 2b: lazy 64-head sub-chunks */
+		return h != NULL ? &h[i & (UMPV_DSUB - 1)] : NULL;      /* lazy 64-head sub-chunks */
 	}
 	i = pn - um_slide_pn0;
 	if (__improbable(pn >= um_slide_pn0 && i < um_slide_npn && um_slide_pvdir != NULL)) {
@@ -783,16 +786,16 @@ um_pa_is_ram(uint64_t pa)
 	return pa >= um_bi.phys_base && pa < um_bi.phys_base + um_bi.phys_size;
 }
 
-/* RAM, or a P-S4 DAX window page (a read-only host file page): both can be mirrored into stubs and the host */
+/* RAM, or a DAX window page (a read-only host file page): both can be mirrored into stubs and the host */
 extern uint64_t um_dax_base, um_dax_size;
-extern uint64_t um_slide_base, um_slide_size;   /* P-S9 slide window (um_slide.c): RAM-backed, shared read-only */
+extern uint64_t um_slide_base, um_slide_size;   /* slide window (um_slide.c): RAM-backed, shared read-only */
 /*
- * P-G8 GPU window (um_gpumem.c), plus the host part right after it (device shm: gpu0's shm_pa), which is the same
+ * GPU window (um_gpumem.c), plus the host part right after it (device shm: gpu0's shm_pa), which is the same
  * memfd; its size is a host setting (XNU_UM_GPU_HOST_MB, default 32), so up to UM_GPU_HOST_MAX is accepted here and
  * the host validates the rest. Window pages have no pv heads: entered unmanaged (no ref/mod emulation).
  */
 extern uint64_t um_gpumem_base, um_gpumem_size;
-extern uint64_t um_nat_base, um_nat_size;       /* um_native.c (P-G1) */
+extern uint64_t um_nat_base, um_nat_size;       /* native anonymous memory (um_native.c) */
 /* BAR2: the PCI slot's memory BAR, the last window (um_pcislot.c um_pcimem_early_window); 0/0 without one.
    Entered unmanaged like the GPU window (no pv heads); in the physmap like RAM, so phystokv is linear. */
 extern uint64_t um_pcimem_base, um_pcimem_size;
@@ -907,11 +910,11 @@ um_tpool_push(uint64_t pa)
 }
 
 /*
- * P-PERF20 2a: pv entries come from page slabs. Each pv page keeps its own free list and count in a header (the first
+ * pv entries come from page slabs. Each pv page keeps its own free list and count in a header (the first
  * two entry slots); pages with free entries are on a doubly linked partial list. A page whose entries are all free
  * while the pool holds more than UM_PVPOOL_TRIM entries goes on um_pv_empty, and the refill thread gives it back to
  * the VM (as table pages above UM_TPOOL_TRIM), so the pools shrink after a peak instead of only growing.
- * Boot-arg um_pool_trim=0: keep everything (the k121 behaviour).
+ * Boot-arg um_pool_trim=0: keep everything (the old behaviour).
  */
 struct umpv_slab {
 	struct umpv_slab  *next, *prev;        /* partial list (um_pv_partial) or empty list (um_pv_empty, next only) */
@@ -1093,13 +1096,13 @@ um_pool_steal_locked(uint32_t ntbl, uint32_t npv)
 }
 
 /*
- * P-UMR1 (rootfs agent: a logged-in GUI session at MEM=1G stopped about 2 minutes after login). um_reserve runs at
+ * A logged-in GUI session at MEM=1G could stop for good: um_reserve runs at
  * the top of every pmap_enter, and callers may hold the page queues lock: vm_page_relocate (cpm_allocate, from the
  * kchunk spare thread) enters compressor pages with it held. When the pools were short, um_reserve grabbed a page
  * (vm_page_grab waits inside for a VM-privileged thread) and took the page queues lock to wire it: the kchunk thread
  * blocked on the lock it held, and the stack daemon (kmem_alloc -> pmap_enter -> um_reserve) queued behind it, so
- * 154 threads waited for kernel stacks with both vCPUs idle.
- * Now:
+ * threads waited for kernel stacks with every vCPU idle.
+ * So:
  *   - the pools have watermarks; a VM-privileged refill thread (um_pool_refill_thread) keeps them at UM_*POOL_HIGH,
  *     woken when a caller sees them under UM_*POOL_LOW, so pmap_enter normally never allocates;
  *   - a caller that still finds them short grabs with VM_PAGE_GRAB_NOPAGEWAIT. It never takes a vm page lock it
@@ -1305,8 +1308,8 @@ um_reserve(uint32_t ntbl, uint32_t npv, bool canwait)
 		bool ok, low, need_tbl;
 
 		/*
-		 * P-PERF17: once the VM runs, the levels are read without the lock (k108: this check was 25-30% of all
-		 * acquisitions). They were only advisory before too: the lock was dropped before the caller used the pools.
+		 * Once the VM runs, the levels are read without the lock (this check was a large share of all
+		 * acquisitions). They are only advisory anyway: the lock is dropped before the caller uses the pools.
 		 */
 		if (__probable(um_vm_ready)) {
 			uint32_t t = __atomic_load_n(&um_tfree_n, __ATOMIC_RELAXED), v = __atomic_load_n(&um_pvfree_n, __ATOMIC_RELAXED);
@@ -1358,7 +1361,7 @@ int um_dax_diag(uint64_t pa, char *buf, size_t sz);     /* um_dax.c */
 bool um_pa_is_dax(uint64_t pa);                         /* um_dax.c */
 
 /*
- * k115 (um_dax.c um_dax_pv_release): retire a DAX pv chunk. The emptiness check and the pvdir clear run under the
+ * For um_dax.c um_dax_pv_release: retire a DAX pv chunk. The emptiness check and the pvdir clear run under the
  * exclusive lock, so no enter (shared or exclusive; both look the heads up under the lock) can insert into heads
  * that are about to be freed. 0 = cleared (the caller frees h), 1 = a mapping is still in it (*busy_i).
  */
@@ -1386,9 +1389,9 @@ um_pmap_dax_chunk_retire(struct umpv_dchunk **slot, struct umpv_dchunk *d, uint3
 	return busy;
 }
 
-/* k115: a window page entered with no pv heads (see um_dax.c um_dax_relscan); last one in um_dax_nohead_last */
+/* a window page entered with no pv heads (see um_dax.c um_dax_relscan); last one in um_dax_nohead_last */
 uint64_t um_dax_st_nohead;
-extern uint64_t um_daxrel_st;           /* P-DAXREL */
+extern uint64_t um_daxrel_st;           /* DAX releases settled under the lock (below) */
 uint64_t um_dax_nohead_last[2];
 
 static inline void
@@ -1408,7 +1411,7 @@ um_q_send(struct um_pmap_ext *x, const struct umq *q)
 
 	if (__improbable(r < 0)) {
 		/*
-		 * hostops P-S3: the host applies every valid op and returns the first error, so any
+		 * hostops: the host applies every valid op and returns the first error, so any
 		 * error means this layer sent a bad op (or a stale handle: EINVAL). That is a kernel bug:
 		 * dump the batch and panic instead of letting the host AS drift from the pmap.
 		 */
@@ -1441,7 +1444,7 @@ um_q_send(struct um_pmap_ext *x, const struct umq *q)
 /*
  * Send x's queue to the host and wait for the answer, under the lock. Sending after the lock is dropped was faster and
  * lost writes: a page-wide operation finished while another vCPU's UNMAP was still on its way, so guest threads kept
- * writing to a page that was already cleaned or freed (removed 31 Dec 2026, was boot-arg um_flush_defer).
+ * writing to a page that was already cleaned or freed (removed; it was boot-arg um_flush_defer).
  */
 static void
 um_q_flush_locked(struct um_pmap_ext *x)
@@ -1450,7 +1453,7 @@ um_q_flush_locked(struct um_pmap_ext *x)
 		return;
 	}
 	if (x->as_valid) {
-		/* atomics: um_q_flush_locked also runs under UM_LOCK_SH (P-PERF17) */
+		/* atomics: um_q_flush_locked also runs under UM_LOCK_SH */
 		__atomic_fetch_add(&um_stat_as_batch_calls, 1, __ATOMIC_RELAXED);
 		__atomic_fetch_add(&um_stat_as_batch_ops, x->q.n, __ATOMIC_RELAXED);
 		um_lkw_set(UM_LKW_AS_SEND_LOCKED, x->as);
@@ -1461,7 +1464,7 @@ um_q_flush_locked(struct um_pmap_ext *x)
 }
 
 /*
- * P-DAXREL: every pmap lock hold that began before this call has ended, and with it its host sends.
+ * For the DAX release scan: every pmap lock hold that began before this call has ended, and with it its host sends.
  * um_dax_relscan reads the pv lists without the lock: a holder can have removed an entry and not yet told the host.
  */
 void
@@ -1474,10 +1477,10 @@ um_pmap_settle_sync(void)
 	UM_UNLOCK();
 }
 
-uint64_t um_q_mapdrop;                  /* k122u: unsent maps dropped by a later unmap (um_pmap_x86.h umq_push) */
+uint64_t um_q_mapdrop;                  /* unsent maps dropped by a later unmap (um_pmap_x86.h umq_push) */
 
 /*
- * B5: programs that must see the original system library text (self-checks, code hooking) run without the host's
+ * Original library pages: programs that must see the original system library text (self-checks, code hooking) run without the host's
  * syscall rewrite: boot-arg um_sysrw_skip=name[,name...] (process names). The faulting process is the pmap's own for
  * every user page fault, so the name is looked up once per pmap, at its first executable shared-region map.
  */
@@ -1540,14 +1543,14 @@ um_q_push_locked(struct um_pmap_ext *x, uint32_t op, uint64_t va, uint64_t pa, u
  */
 static TUNABLE(bool, um_pmap_defer, "um_pmap_defer", true);   /* 0: flush every downgrade (A/B measurement) */
 
-/* P-DAXREL: releases whose scan ended with the pmap lock held */
+/* DAX releases whose scan ended with the pmap lock held */
 uint64_t um_daxrel_st;
 
 static void
 um_q_sync_locked(struct um_pmap_ext *x)
 {
 	/*
-	 * P-PERF2: um_pmap_user_enter() counts itself in nrun without the lock and then looks at q.n. The op this
+	 * um_pmap_user_enter() counts itself in nrun without the lock and then looks at q.n. The op this
 	 * caller just queued and enter's nrun store are ordered by full fences on both sides (store, fence, load): either
 	 * enter sees the op and flushes, or this sees nrun != 0 and flushes.
 	 */
@@ -1562,8 +1565,8 @@ um_q_sync_locked(struct um_pmap_ext *x)
  * A subord (shared region) page reaches a grand's host AS only when that grand faults on it
  * (um_pmap_fast_fault, um_pmap_nested_fault_done), so a stub holds host VMAs only for the shared pages
  * its own task touched. Eager mirroring pushed every resident shared region page into every stub: each
- * non-contiguous page is one host VMA, so every stub carried the system-wide shared working set and real62
- * hit vm.max_map_count (65530) after about 250 s, with the host kernel memory of all those VMAs charged
+ * non-contiguous page is one host VMA, so every stub carried the system-wide shared working set and a long
+ * run hit vm.max_map_count (65530), with the host kernel memory of all those VMAs charged
  * to the container. Any reduction of a subord page (unmap, pa change, protection downgrade) unmaps it from
  * every grand, so a grand never holds more than the subord entry allows; a grand that holds less (or
  * nothing) faults and gets the page again. Pure upgrades and new mappings are not sent to grands.
@@ -1571,10 +1574,9 @@ um_q_sync_locked(struct um_pmap_ext *x)
 static TUNABLE(bool, um_nest_lazy, "um_nest_lazy", true);
 /*
  * lazy mode: pages per aligned fault-around block for a grand's nested fault (power of two, 1 = off, max 512).
- * 64 (k75; was 16), host-verified on KC CMD boots (k73, um_nest_around=64 vs 16): posix_spawn loop 24.2 vs 27.0 ms,
- * fork loop 6.7 vs 7.3 ms (fast faults per spawn 99 vs 216), stub VMAs 94.5k vs 109.9k, stub VmPTE +3%.
- * 512 (one 2 MiB nest piece) is not the default: CPU -5.0 +- 0.8% in a saturated 3-vCPU guest (12 pairs, shimstudy), but
- * on the desktop (k135, 2 pairs) login CPU is a tie and Safari's first launch 34% / 26% slower, cause not found.
+ * 64: posix_spawn and fork are faster than with 16 (about half the fast faults per spawn, fewer stub VMAs).
+ * 512 (one 2 MiB nest piece) is not the default: it saves some CPU in a saturated guest, but on the desktop Safari's
+ * first launch was slower, cause not found.
  */
 static TUNABLE(uint32_t, um_nest_around, "um_nest_around", 64);
 extern uint32_t um_nest_around_pages;
@@ -1594,7 +1596,7 @@ STARTUP(TUNABLES, STARTUP_RANK_LAST, um_nest_around_init);
 uint64_t um_stat_nest_lazy_maps;        /* pages mapped into a grand on its own fault (machdep.um.stats) */
 
 /*
- * P-AS1b (hostops.h UM_AS_OP_ADDITIVE): with UM_BOOTEXT_AS_ADDITIVE the host may apply an op that tears nothing down
+ * Additive ops (hostops.h UM_AS_OP_ADDITIVE): with UM_BOOTEXT_AS_ADDITIVE the host may apply an op that tears nothing down
  * after as_batch returns, before the next resume or as op in that AS. Set on a user map where this AS had no host
  * mapping of the page, and on a same-page protection widening (um_user_host_update_locked); never on an unmap, a pa
  * change or a downgrade, nor on ops for grands. A sibling already in user mode may fault on the page before the host
@@ -1692,7 +1694,7 @@ um_user_host_update_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint
 		}
 	} else if (old_hw == 0 || pa_changed) {
 		/* old_hw == 0: no grand holds the page (lazy mode); a pa change must drop the old page from them */
-		uint32_t add = pa_changed ? 0 : um_as_add;     /* P-AS1b: no host mapping of the page in this AS */
+		uint32_t add = pa_changed ? 0 : um_as_add;     /* additive: no host mapping of the page in this AS */
 		if (add != 0) {
 			__atomic_fetch_add(&um_add_st[0], 1, __ATOMIC_RELAXED);
 		}
@@ -1700,7 +1702,7 @@ um_user_host_update_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint
 	} else if (old_hw != new_hw) {
 		/* a grand may not hold the page at all, and a host mprotect of a hole fails: unmap instead */
 		bool widen = (old_hw & ~new_hw) == 0;
-		uint32_t add = widen ? um_as_add : 0;           /* P-AS1b: same page, rights only grow */
+		uint32_t add = widen ? um_as_add : 0;           /* additive: same page, rights only grow */
 		if (add != 0) {
 			__atomic_fetch_add(&um_add_st[0], 1, __ATOMIC_RELAXED);
 		}
@@ -1761,7 +1763,7 @@ um_kernel_host_protect(uint64_t va, uint64_t size, uint32_t prot)
 }
 
 /*
- * P-M11: lazy kernel chunks (hostops v6 extension: kmem_map_lazy, kmem_pte_install, kmem_pte_zap; all three or
+ * Lazy kernel chunks (hostops v6 extension: kmem_map_lazy, kmem_pte_install, kmem_pte_zap; all three or
  * none). The first page entered in an aligned um_klazy-KiB chunk of kernel heap / kext basement VA, when no other
  * page of the chunk is mapped, maps the whole chunk with one kmem_map_lazy at base = pa - offset: one host VMA in
  * which no page is present. A page whose pa matches the base is then made present with kmem_pte_install and
@@ -1780,7 +1782,7 @@ enum { UM_KLZ_CHUNKS, UM_KLZ_INSTALL, UM_KLZ_ZAP, UM_KLZ_RELAZY, UM_KLZ_FOREIGN,
        UM_KLZ_REPROT, UM_KLZ_HOLES };
 
 static uint32_t um_khist_on;           /* boot-arg um_khist=1 (diagnostics): kernel pmap transition ring */
-/* boot-arg um_klazy_log=N / sysctl machdep.um.klazy_log (diagnostics, writable since k122y): log the next N
+/* boot-arg um_klazy_log=N / sysctl machdep.um.klazy_log (diagnostics, writable): log the next N
  * foreign enters, with the slot's old entry and a backtrace */
 uint32_t um_klazy_log;
 
@@ -1797,7 +1799,7 @@ um_klazy_init(void)
 		return;
 	}
 	um_klazy_size = (uint64_t)kb << 10;
-	kprintf("xnu-um pmap: lazy kernel chunks (P-M11) %u KiB\n", kb);
+	kprintf("xnu-um pmap: lazy kernel chunks %u KiB\n", kb);
 }
 
 /*
@@ -1806,7 +1808,7 @@ um_klazy_init(void)
  * Pageable kernel memory is touched concurrently with its removal (copyio re-touches a page that pageout is
  * disconnecting, vm_fault brings it back), so a re-touch could land in that window and leave a host PTE for pa where
  * the kernel slot says absent: later writes went to that page and not to the kernel's page (msgstress OOL data
- * corruption on k93, which copied through a bounce buffer: re-touches that took no kernel fault). Map PROT_NONE
+ * corruption with copyio through a bounce buffer: re-touches that took no kernel fault). Map PROT_NONE
  * first (an access faults to kfault, which waits for the pmap lock), then set the protection.
  */
 static int64_t
@@ -1963,11 +1965,11 @@ um_klazy_relazy_locked(uint64_t va, umpt_entry_t *slot)
 }
 
 /*
- * P-KM1: the page number the host has at kernel va while va is absent in a lazy chunk (UMPT_LAZY marker), else 0.
+ * The page number the host has at kernel va while va is absent in a lazy chunk (UMPT_LAZY marker), else 0.
  * Populating va with that page makes the enter a kmem_pte_install instead of a foreign kmem_map_phys. Lock-free
  * read like pmap_find_phys: a stale answer only costs that foreign mapping. Not used by the shipped kernel: the
- * vm_um_kchunk_page() hint built on it (k122v-k122x, scratch/xnu-machine/work/attic/vm-kchunk-lazy-hint.k122x.patch)
- * did not help under memory pressure, where the pa a lazy chunk wants at a va is usually in use elsewhere.
+ * vm_um_kchunk_page() hint built on it was tried and did not help under memory pressure, where the pa a lazy chunk
+ * wants at a va is usually in use elsewhere.
  */
 ppnum_t um_pmap_klazy_hint(vm_offset_t va);
 
@@ -2219,9 +2221,9 @@ um_in_image(uint64_t va)
 
 /*
  * va is a physmap alias (um_phystokv) of a host-backed guest-physical page: RAM, and also the DAX, slide and GPU
- * windows, which the physmap covers linearly too. Before 2026-12-23 only RAM counted, so kvtophys / pmap_find_phys
- * of a GPU-window alias returned 0 and copypv (IOMemoryDescriptor::readBytes/writeBytes into or out of such a
- * buffer) failed with EFAULT, which readBytes ignores: full length reported, no byte moved (gpu agent, boot52).
+ * windows, which the physmap covers linearly too. If only RAM counted, kvtophys / pmap_find_phys
+ * of a GPU-window alias would return 0 and copypv (IOMemoryDescriptor::readBytes/writeBytes into or out of such a
+ * buffer) would fail with EFAULT, which readBytes ignores: full length reported, no byte moved.
  */
 static inline bool
 um_in_physmap(uint64_t va)
@@ -2318,7 +2320,7 @@ um_pmap_kcode_read(uint64_t va, uint8_t *buf, uint32_t n)
  * ====================================================================================== */
 struct um_kunmap_run {
 	uint64_t va, end;
-	bool     zap;           /* P-M11: the run is present lazy pages (kmem_pte_zap), else own mappings (kmem_unmap) */
+	bool     zap;           /* lazy kernel chunks: the run is present lazy pages (kmem_pte_zap), else own mappings (kmem_unmap) */
 };
 
 static void
@@ -2363,7 +2365,7 @@ um_krun_add(struct um_kunmap_run *r, uint64_t va, bool zap)
  * Nested (shared region) leaves live in the subordinate pmap, which has no task ledger, and mirrors in the
  * grand pmap are host-side only, so nothing is counted twice.
  *
- * P-PERF20 2c: also the footprint ledgers, with the stock x86 rules (pmap_x86_common.c pmap_enter_options,
+ * Also the footprint ledgers, with the stock x86 rules (pmap_x86_common.c pmap_enter_options,
  * pmap_remove_range_options, pmap_page_protect_options, phys_attribute_clear), which jetsam limits, memorystatus,
  * task_info phys_footprint and top read:
  *   - a VALID leaf of a managed page is credited by category: internal (+ phys_footprint, or + alternate_accounting
@@ -2372,7 +2374,7 @@ um_krun_add(struct um_kunmap_run *r, uint64_t va, bool zap)
  *   - a compressed marker (UMPT_COMPRESSED) is internal_compressed (+ alternate_accounting_compressed for an ALTACCT
  *     one, else + phys_footprint): sending an internal page to the compressor leaves phys_footprint unchanged;
  *   - wired_mem follows the WIRED bit of VALID leaves.
- * Boot-arg um_ledgers=0: phys_mem only (the k121 behaviour).
+ * Boot-arg um_ledgers=0: phys_mem only (the old behaviour).
  */
 static TUNABLE(bool, um_ledgers, "um_ledgers", true);
 
@@ -2593,7 +2595,7 @@ um_remove_cb(void *ctx, uint64_t va, umpt_entry_t *slot)
 	return 0;
 }
 
-/* P-PERF17: um_remove_cb for a user pmap with no grands under UM_LOCK_SH(x) (pv list under its um_pvlk) */
+/* um_remove_cb for a user pmap with no grands under UM_LOCK_SH(x) (pv list under its um_pvlk) */
 static int
 um_remove_cb_sh(void *ctx, uint64_t va, umpt_entry_t *slot)
 {
@@ -2770,7 +2772,7 @@ um_pmap_native_map(pmap_t pmap, uint64_t va, uint64_t size, uint64_t pa, vm_prot
 }
 
 /*
- * G1.8 step 4 (um_native.c): drop every range piece of pmap that maps window pas in [pa, pa + size), as a downgrade
+ * For um_native.c: drop every range piece of pmap that maps window pas in [pa, pa + size), as a downgrade
  * (synced like pmap_remove: no user thread of pmap can touch those pas once this returns). The native fault fill
  * calls it for one page before it copies that page out of the window, and object teardown for the whole object.
  */
@@ -2909,16 +2911,19 @@ um_pmap_shm_map(pmap_t pmap, uint64_t va, uint64_t end, uint64_t pa, vm_prot_t p
 	return kr;
 }
 
-/* as um_pmap_native_unmap_pa, and the host has done it, also when no thread of pmap runs: the slot can be used again */
-void
+/* as um_pmap_native_unmap_pa, and the host has done it, also when no thread of pmap runs: the slot can be used again. false: pmap is being
+ * destroyed, and what its process has mapped stays until its host address space is gone */
+bool
 um_pmap_shm_unmap(pmap_t pmap, uint64_t pa, uint64_t size)
 {
 	struct um_pmap_ext *x = um_ext(pmap);
 
 	um_pmap_native_unmap_pa(pmap, pa, size);
 	UM_LOCK();
+	const bool ok = !x->destroying;         /* else the queue was thrown away, maybe with this unmap in it */
 	um_q_flush_locked(x);
 	UM_UNLOCK();
+	return ok;
 }
 
 int
@@ -3218,6 +3223,8 @@ int (*um_ip_self)(um_as_t as);
 #define um_hosted_tfar 1          /* a thread on a vCPU: the process's helper takes the piece */
 int um_hosted_other = 1;    /* 0: another task's host-owned memory is refused */
 uint64_t um_hosted_far;     /* pieces the helper took for a thread on a vCPU */
+
+#include "um_fs_pmap.h"         /* file mappings that belong to Linux: records with UMNR_FILE */
 
 /* map [va, va + size) to fresh private memory of the pmap's host process. The caller holds the map lock exclusive and
  * guarantees that the va range has no leaves. pa: the object's cookie range, never used before. zero: a zero piece (UMNR_ZERO), for prot without write */
@@ -4057,7 +4064,7 @@ pmap_cpu_init(void)
 	cdp->cpu_pmap_pcid_enabled = FALSE;
 }
 
-/* shape B (scratch nthreads): pmap_cpu_init's per-CPU fields for a slot that is never started (um_slot.c) */
+/* pmap_cpu_init's per-CPU fields for a slot that is never started (um_slot.c) */
 void um_pmap_slot_cpu_init(cpu_data_t *cdp);
 void
 um_pmap_slot_cpu_init(cpu_data_t *cdp)
@@ -4183,10 +4190,10 @@ pmap_destroy(pmap_t p)
 	}
 	x->destroying = true;
 	/*
-	 * k117: nothing more goes to x's own host AS, which is destroyed below. Its queue may hold ops deferred while no
+	 * Nothing more goes to x's own host AS, which is destroyed below. Its queue may hold ops deferred while no
 	 * vCPU ran x (um_q_sync_locked), e.g. a MAP of a DAX window page whose extent the host has dropped since (the
 	 * map was torn down without pmap cleanup, then the file's pager went away): sent here, together with the UNMAP
-	 * of the removal, the host refused it (k113r2: as_batch EINVAL at a CPUS=4 shutdown).
+	 * of the removal, the host refused it (as_batch EINVAL, seen at a CPUS=4 shutdown).
 	 */
 	had_as = x->as_valid;
 	as = x->as;
@@ -4221,25 +4228,28 @@ pmap_destroy(pmap_t p)
 	struct umnr *nr = x->nr.r;
 	uint32_t nrcap = x->nr.cap;
 	x->nr.r = NULL;
-	x->nr.n = x->nr.cap = 0;
+	x->nr.n = x->nr.cap = x->nr.nh = 0;
 	UM_UNLOCK();
 	if (nr != NULL) {
 		kfree_data(nr, nrcap * sizeof(*nr));
 	}
 	if (x->nr_ever) {
-		extern void um_native_pmap_gone(pmap_t pmap);
 		um_pmap_pins_end(p);            /* before the host address space goes; may sleep */
-		um_native_pmap_gone(p);         /* um_native.c forgets p before it is freed */
+		if (__improbable(um_fs_on)) {
+			um_fs_pmap_gone(p);     /* no new pin, no thread left: the files forget p */
+		}
 	}
 
 	if (had_as && __improbable(um_ops->as_destroy(as) == -UM_EINVAL)) {
-		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)as);
+		panic("xnu-um pmap: as_destroy(%llu): stale handle", (unsigned long long)as);
 	}
 	if (pre != 0 && __improbable(um_ops->as_destroy(pre) == -UM_EINVAL)) {
-		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)pre);
+		panic("xnu-um pmap: as_destroy(%llu): stale handle", (unsigned long long)pre);
 	}
-	if (x->nr_ever) {
-		um_shm_pmap_gone(p);            /* the host address space is gone: slots that waited for it are free now */
+	if (x->nr_ever) {                       /* the host address space is gone: window memory that waited for it is free now */
+		extern void um_native_pmap_gone(pmap_t pmap);
+		um_native_pmap_gone(p);         /* um_native.c forgets p before it is freed */
+		um_shm_pmap_gone(p);
 	}
 	while (fl != NULL) {
 		struct um_grand_link *n = fl->next;
@@ -4307,7 +4317,7 @@ um_replay_locked(struct um_pmap_ext *x)
 }
 
 /*
- * P-PERF18 machdep.um.pacensus (um_fwatch.c): the host-mirrored pages of one pmap grouped in runs whose va and pa
+ * machdep.um.pacensus (um_fwatch.c): the host-mirrored pages of one pmap grouped in runs whose va and pa
  * both continue with the same host protection, i.e. what one host mmap (one VMA) can cover. Classes: RAM, DAX
  * window. Buckets by run length: 1, 2-3, 4-15, 16-63, 64-511, 512+ pages; each bucket counts runs and pages.
  * Nested (shared-region) pages live in their subord and are not counted.
@@ -4473,7 +4483,7 @@ um_pmap_pre_drop(struct um_pmap_ext *x)
 	}
 	UM_UNLOCK();
 	if (p != 0 && __improbable(um_ops->as_destroy(p) == -UM_EINVAL)) {
-		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)p);
+		panic("xnu-um pmap: as_destroy(%llu): stale handle", (unsigned long long)p);
 	}
 }
 
@@ -4519,7 +4529,7 @@ again:
 		if (pre && x->pre_ip) {
 			/* only a half can run the threads of a guest process: install it for a wanted thread that has a place */
 			if (!self) {
-				return 0;       /* no caller today: all run on a thread of pmap. The prepared process stays */
+				return 0;       /* no caller does this: all run on a thread of pmap. The prepared process stays */
 			}
 			if (um_kb_user_want(current_thread()) && um_kb_ip_room()) {
 				ip = true;
@@ -4545,7 +4555,7 @@ again:
 			/*
 			 * No clean error at this point: um_trap_setup finds no AS and kills this task alone. Another thread of the
 			 * task may have installed the prepared AS meanwhile (as_pre read 0 after it was taken): look again under
-			 * the lock, so a healthy task is not killed (slimxnu review).
+			 * the lock, so a healthy task is not killed.
 			 */
 			um_as_t got = 0;
 
@@ -4595,10 +4605,10 @@ again:
 	}
 	UM_UNLOCK();
 	if (lost && as != 0 && __improbable(um_ops->as_destroy(as) == -UM_EINVAL)) {
-		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)as);
+		panic("xnu-um pmap: as_destroy(%llu): stale handle", (unsigned long long)as);
 	}
 	if (spare != 0 && __improbable(um_ops->as_destroy(spare) == -UM_EINVAL)) {
-		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)spare);
+		panic("xnu-um pmap: as_destroy(%llu): stale handle", (unsigned long long)spare);
 	}
 	return x->as;
 }
@@ -4704,14 +4714,14 @@ um_pmap_user_enter(struct pmap *pmap)
 	(void)um_pmap_as(pmap);
 	x = um_ext(pmap);
 	/*
-	 * P-PERF2: no global lock when nothing is queued (the common case: a syscall or fault return). The increment is
+	 * No global lock when nothing is queued (the common case: a syscall or fault return). The increment is
 	 * a full barrier (lock xadd), then q.n is read; see um_q_sync_locked for the other half. An op queued after
 	 * this check without a sync is not needed before the next run, as before (it would also have been queued
 	 * after the locked flush).
 	 */
 	__atomic_fetch_add(&x->nrun, 1, __ATOMIC_SEQ_CST);
 	if (__atomic_load_n(&x->q.n, __ATOMIC_SEQ_CST) != 0) {
-		/* P-PERF17: only x's queue: shared */
+		/* only x's queue: shared */
 		if (um_pmlock_split && x->grands == NULL) {
 			UM_LOCK_SH(x);
 			um_q_flush_locked(x);
@@ -4734,7 +4744,7 @@ um_pmap_user_exit(struct pmap *pmap)
 		return;
 	}
 	x = um_ext(pmap);
-	/* P-PERF2: lock-free; a late decrement only makes a concurrent um_q_sync_locked flush once more */
+	/* lock-free; a late decrement only makes a concurrent um_q_sync_locked flush once more */
 	assert(__atomic_load_n(&x->nrun, __ATOMIC_RELAXED) != 0);
 	__atomic_fetch_sub(&x->nrun, 1, __ATOMIC_RELEASE);
 }
@@ -4748,12 +4758,12 @@ extern bool um_fwatch_on;       /* um_fwatch.c: per-process breakdown (machdep.u
 extern void um_fwatch_fast(int cause);
 
 /*
- * P-PERF17: um_fast_fault under UM_LOCK_SH(x). x's slot and queue are x's, REF/MOD only gain bits (atomic OR; every
- * clear runs exclusive). A nested range (k114): the subord's tables and the grand's nest table only change under the
+ * um_fast_fault under UM_LOCK_SH(x). x's slot and queue are x's, REF/MOD only gain bits (atomic OR; every
+ * clear runs exclusive). A nested range: the subord's tables and the grand's nest table only change under the
  * exclusive lock (subords always have grands, so their enters, removes and fast faults take the exclusive paths), so
  * they are stable here; the lazy case where the subord already mirrors the page (new_hw == old_hw: a second task touches
  * shared text) only queues maps into x, and runs here. That was the largest exclusive user (machdep.um.fastfault
- * "nested", 634k of 1.09M fast faults in a CPUS=4 GUI session). A subord protection change takes the exclusive path.
+ * "nested": most fast faults of a GUI session). A subord protection change takes the exclusive path.
  * 1 = handled, 0 = not an emulation fault, -1 = take the exclusive path.
  */
 static TUNABLE(bool, um_nest_ff_sh, "um_nest_ff_sh", true);
@@ -4995,7 +5005,7 @@ um_kside_ok_locked(uint64_t kva, uint64_t len, bool write)
 }
 
 /*
- * P-PERF10 (b): um_pmap_user_access_k without the pmap lock (protocol at um_cio_quiesce). Returns true when fn ran;
+ * um_pmap_user_access_k without the pmap lock (protocol at um_cio_quiesce). Returns true when fn ran;
  * false = nothing done, take the locked path (it handles pageable kernel buffers, ref/mod updates and faults).
  * kbuf NULL = the kernel side is the physmap (always mapped).
  */
@@ -5155,7 +5165,7 @@ um_pmap_user_access_k(struct pmap *pmap, uint64_t va, uint32_t access, const voi
 		}
 	}
 	if (!ok && __improbable(x->nr.n != 0)) {
-		/* G1.8 step 6: a native range page has no leaf; copy through the physmap (no fault, no copy-out) */
+		/* a native range page has no leaf; copy through the physmap (no fault, no copy-out) */
 		uint64_t pva = va & ~(uint64_t)PAGE_MASK;
 		uint32_t i = umnr_first(&x->nr, pva);
 		if (i < x->nr.n && x->nr.r[i].va <= pva && (access & ~x->nr.r[i].hw & UMP_RWX) == 0 &&
@@ -5298,7 +5308,7 @@ um_enter_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, 
 }
 
 /*
- * P-PERF17: um_enter_locked for one page of a user pmap that is neither nested anywhere (no grands) nor entered
+ * um_enter_locked for one page of a user pmap that is neither nested anywhere (no grands) nor entered
  * inside one of its nested ranges, under UM_LOCK_SH(x): x's table and queue are x's, the pools have their own lock,
  * each page's pv list and REF/MOD/INTERNAL/REUSABLE bits change under its um_pvlk (bits atomically, as the shared
  * fast fault ORs REF/MOD in without it). -1: not such a case (take the exclusive path); 0: short of memory; 1: done.
@@ -6090,7 +6100,7 @@ pmap_disconnect_options(ppnum_t pa, unsigned int options, void *arg)
 }
 
 /*
- * k117 (um_dax.c um_dax_relscan): pmap_disconnect whose queued ops (including ops deferred earlier for the same
+ * For um_dax.c um_dax_relscan: pmap_disconnect whose queued ops (including ops deferred earlier for the same
  * pmaps) reach the host before it returns: the caller is about to give the page's host backing away.
  */
 void um_pmap_disconnect_sync(ppnum_t pn);
@@ -6158,7 +6168,7 @@ pmap_get_refmod(ppnum_t pn)
 		return 0;
 	}
 	/*
-	 * P-PERF17 (k108: 300k acquisitions): the attrs word alone needs no lock. Only kernel mappings can add bits, and
+	 * A hot path: the attrs word alone needs no lock. Only kernel mappings can add bits, and
 	 * finding them walks the pv list, which needs the lock: skip that when both bits are set or nothing is mapped.
 	 */
 	uint32_t a = __atomic_load_n(&h->attrs, __ATOMIC_RELAXED);
@@ -6213,9 +6223,9 @@ um_refclr_note(void)
 /*
  * Second-write refaults: vm_page_balance_inactive (vm_pageout.c) keeps the inactive queue at its target by moving
  * pages off the active tail and clearing REF with PMAP_OPTIONS_NOFLUSH, also with no memory pressure at all
- * (um_refclr_diag: ~95% of the REF clears on mapped pages in the perfbench pass2 loop). On x86 hardware that only
+ * (um_refclr_diag: nearly all REF clears on mapped pages in a benchmark loop). On x86 hardware that only
  * clears the PTE A bit: the next access sets it again with a page walk. Here the only way to observe the next access
- * is to revoke the host mirrors, and every such access then costs a ref-emulation fault (~2-3 us). The caller marks
+ * is to revoke the host mirrors, and every such access then costs a ref-emulation fault. The caller marks
  * that clear PMAP_OPTIONS_UM_AGE (patches/um/vm-balance-inactive-age.patch). With um_reflazy (default on) it is
  * skipped while free memory is plentiful (vm_page_free_count above 2x vm_page_free_target): the page stays referenced.
  * That is a legal outcome of the hardware clear: a stale TLB entry or a later access sets the A bit again, and REF never
@@ -6228,7 +6238,7 @@ static TUNABLE(bool, um_reflazy, "um_reflazy", true);
 uint64_t um_reflazy_skipped;
 
 /*
- * P-PERF20 2c: PMAP_OPTIONS_SET_REUSABLE / CLEAR_REUSABLE (madvise MADV_FREE_REUSABLE / REUSE: vm_object_deactivate_pages,
+ * PMAP_OPTIONS_SET_REUSABLE / CLEAR_REUSABLE (madvise MADV_FREE_REUSABLE / REUSE: vm_object_deactivate_pages,
  * vm_object_reuse_pages) flip the page's REUSABLE attribute and move each user mapping between internal (+ phys_footprint)
  * or external and reusable, as stock phys_attribute_clear. ALTACCT leaves stay where they are (stock leaves their
  * footprint unchanged too). Under UM_LOCK.
@@ -6329,8 +6339,8 @@ pmap_clear_reference(ppnum_t pn)
 }
 
 /*
- * P-PERF14 (1): pmap_clear_noencrypt runs on every page release (vm_page_free_prepare / vm_page_release) and took
- * the global pmap lock each time (part of the 14.2% lock spin of GUI-boot fault time). The bits are already in the
+ * pmap_clear_noencrypt runs on every page release (vm_page_free_prepare / vm_page_release) and would take
+ * the global pmap lock each time (a real part of the lock spin during a GUI boot). The bits are already in the
  * wanted state almost always: look first, unlocked (attrs is one word; a concurrent change to other bits is redone
  * under the lock below), and only lock to change them.
  */
@@ -6591,7 +6601,7 @@ pmap_query_page_info(
 		return KERN_INVALID_ARGUMENT;
 	}
 	x = um_ext(pmap);
-	/* perf 12-24: 8.5M exclusive takes per GUI boot; a read of x's slot (and of a subord's, which only changes
+	/* a hot path (very many exclusive takes per GUI boot); a read of x's slot (and of a subord's, which only changes
 	   exclusive) needs only the shared lock plus x's, as um_pmap_user_enter */
 	sh = um_pmlock_split && x->grands == NULL;
 	if (sh) {
@@ -7391,7 +7401,7 @@ pmap_ce_free_acceleration_buffer(uint8_t *data, size_t size)
 }
 
 /*
- * Test builds only, boot-arg um_nest_selftest=1: regression test for the nest table (k39 panic "too many nested
+ * Test builds only, boot-arg um_nest_selftest=1: regression test for the nest table (the panic "too many nested
  * fragments").
  * Nests a 1 GiB range of one subord into a grand, unnests every other 2 MiB piece (256 pieces, so 256 fragments
  * and table growth well past UM_NEST_INLINE), checks every piece with the lookup, unnests the rest and destroys
@@ -7457,7 +7467,7 @@ STARTUP(LOCKDOWN, STARTUP_RANK_LAST, um_nest_selftest_init);
 #endif /* XNU_UM_TESTS */
 
 /*
- * machdep.um.ptcensus (diagnostic, read-only; numbers for the radix-table note, P-PERF20 follow-up): the tables of every
+ * machdep.um.ptcensus (diagnostic, read-only): the tables of every
  * task pmap and of every subord they nest (each once), walked under UM_LOCK one pmap at a time. Leaf tables are told
  * apart by their address (a leaf slot's table is its page). Per leaf table: valid entries, and whether they are all DAX
  * window pages (droppable if pmap_extract and faults answered DAX from the map), all RAM, or mixed.
@@ -7606,4 +7616,128 @@ um_ptcensus(char *buf, size_t len)
 	kfree_data(pm, UM_PTC_PMAPS * sizeof(pmap_t));
 	kfree_type(struct um_ptc, c);
 	return n;
+}
+
+#if XNU_UM_TESTS
+/* the checker: the file ranges, by address (at most max), the address space, and how many were ever made. Ops still queued are sent first. How many
+   there are */
+uint32_t
+um_pmap_fs_list(pmap_t pmap, struct um_fs_map *out, uint32_t max, um_as_t *as, uint64_t *gen)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	uint32_t n = 0;
+
+	*as = 0;
+	UM_LOCK();
+	*gen = x->fs_gen;
+	if (x->ip && x->as_valid && !x->destroying) {
+		um_q_flush_locked(x);
+		*as = x->as;
+		for (uint32_t i = 0; i < x->nr.n; i++) {
+			const struct umnr *r = &x->nr.r[i];
+			if (!(r->flags & UMNR_FILE)) {
+				continue;
+			}
+			if (n < max) {
+				/* a private one: which file and where is not in the record; the host names it by its address too */
+				out[n] = (struct um_fs_map){ .va = r->va, .end = r->end, .pa = um_nr_shfile(r) ? r->pa : UM_FS_PA | UM_FS_PRIV | r->va,
+					.prot = ((r->hw & UMP_R) ? UM_PROT_READ : 0) | ((r->hw & UMP_W) ? UM_PROT_WRITE : 0) };
+			}
+			n++;
+		}
+	}
+	UM_UNLOCK();
+	return n;
+}
+#endif /* XNU_UM_TESTS */
+
+/* ---- one page handed over (um_hand.c): a written private copy of a shared-region page goes to its process's host process ---- */
+int64_t (*um_hand_give_op)(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa);         /* um_hand_enable; NULL: off */
+
+/* one page of internal memory as um_account charges its leaf: n = 1 credit, -1 debit */
+void
+um_pmap_hand_acct(pmap_t p, int n)
+{
+	if (p == PMAP_NULL || p->ledger == LEDGER_NULL) {
+		return;
+	}
+	/* the per-CPU (scalable) ledger entries want preemption off, as under the pmap lock; the take-back runs with it on */
+	disable_preemption();
+	if (n > 0) {
+		pmap_ledger_credit(p, task_ledgers.phys_mem, PAGE_SIZE);
+	} else {
+		pmap_ledger_debit(p, task_ledgers.phys_mem, PAGE_SIZE);
+	}
+	if (um_ledgers) {
+		um_ledger_cat(p, UM_ACCT_INT, false, n);
+	}
+	enable_preemption();
+}
+
+/* room for a split of a host-owned range; may wait for memory (no VM lock held) */
+bool
+um_pmap_hand_room(pmap_t pmap)
+{
+	return pmap != PMAP_NULL && pmap != kernel_pmap && um_nr_room(um_ext(pmap), true);
+}
+
+/*
+ * The page of pmap at va - XNU page pa, mapped read/write by a leaf of this pmap and by nothing else - becomes fresh private memory of
+ * the pmap's host process with the content it has once the leaf is gone, and [va, va + 4K) a host-owned range with cookie, which
+ * carries the leaf's charge. The caller is a thread of the pmap's own task, running in that process, with va's map entry locked and
+ * the page's object locked exclusive: nobody enters, removes or protects va meanwhile, and no fault reaches the page.
+ * KERN_SUCCESS: done, the caller frees the page. Else the page is XNU's as before: KERN_INVALID_ARGUMENT not such a leaf (nothing
+ * changed); KERN_ABORTED or KERN_RESOURCE_SHORTAGE (no room, or the host said no): only the leaf is gone, the next touch faults.
+ */
+kern_return_t
+um_pmap_hand_give(pmap_t pmap, uint64_t va, uint64_t pa, uint64_t cookie)
+{
+	struct um_pmap_ext *x;
+	uint64_t st[UMNR_ST] = { 0 };
+
+	if (pmap == PMAP_NULL || pmap == kernel_pmap || ((va | pa | cookie) & PAGE_MASK) != 0 || cookie < UM_HOSTED_PA ||
+	    um_hand_give_op == NULL || um_hosted_take_op == NULL || um_ip_self == NULL) {
+		return KERN_INVALID_ARGUMENT;
+	}
+	x = um_ext(pmap);
+	if (!um_nr_room(x, false)) {
+		return KERN_RESOURCE_SHORTAGE;
+	}
+	/* 1. the leaf goes. The unlock sends its unmap and waits for any lockless copy that found it (um_cio_quiesce) */
+	UM_LOCK();
+	umpt_entry_t *slot = x->pt.root != NULL ? umpt_slot(&x->pt, va, false) : NULL;
+	const umpt_entry_t e = slot != NULL ? *slot : 0;
+	const struct umpv_head *h = (e & UMPT_VALID) ? um_pvhead((ppnum_t)atop_64(umpt_pa(e))) : NULL;
+	const uint32_t i0 = umnr_first(&x->nr, va);
+	const bool ok = !x->is_kernel && x->ip && x->as_valid && !x->destroying && x->grands == NULL && (e & UMPT_VALID) &&
+	    umpt_pa(e) == pa && !(e & (UMPT_WIRED | UMPT_ALTACCT | UMPT_LAZY)) && (umpt_prot(e) & UMP_W) && !(umpt_prot(e) & UMP_X) &&
+	    umpt_acct(e) == UM_ACCT_INT && h != NULL && h->nmap == 1 && h->first != NULL && h->first->pmap == (void *)x &&
+	    h->first->va == va && (i0 >= x->nr.n || x->nr.r[i0].va >= va + PAGE_SIZE) && um_ip_self(x->as) == 1;
+	if (!ok) {
+		UM_UNLOCK();
+		return KERN_INVALID_ARGUMENT;
+	}
+	um_remove_range_locked(x, va, va + PAGE_SIZE, false);
+	um_flush_tree_locked(x);
+	UM_UNLOCK();
+	/* 2. copy, map privately (one host step), record the range: all under one hold, so nobody sees the range without the memory */
+	UM_LOCK();
+	slot = x->pt.root != NULL ? umpt_slot(&x->pt, va, false) : NULL;
+	const uint32_t i1 = umnr_first(&x->nr, va);
+	if (!x->as_valid || x->destroying || (slot != NULL && (*slot & UMPT_VALID)) || (i1 < x->nr.n && x->nr.r[i1].va < va + PAGE_SIZE) ||
+	    x->nr.n >= x->nr.cap) {
+		UM_UNLOCK();
+		return KERN_ABORTED;
+	}
+	um_q_flush_locked(x);
+	if (um_hand_give_op(x->as, va, PAGE_SIZE, &pa) != 1) {
+		UM_UNLOCK();
+		return KERN_RESOURCE_SHORTAGE;
+	}
+	(void)umnr_add_fl(&x->nr, va, va + PAGE_SIZE, cookie, UMP_R | UMP_W, UMNR_HOSTED, um_nr_op_none, x, st);   /* room and no overlap: checked */
+	x->nr_ever = true;
+	um_pmap_hand_acct(pmap, 1);
+	UM_UNLOCK();
+	__atomic_fetch_add(&um_nr_st[0], st[0], __ATOMIC_RELAXED);
+	return KERN_SUCCESS;
 }

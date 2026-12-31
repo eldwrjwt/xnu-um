@@ -8,11 +8,10 @@ in machine_set_current_thread() with interrupts masked; the host defines the slo
 asserts its offset at startup; the host's interrupt-save path rewinds a pc interrupted on the ldr to the mrs, so
 a preemption that migrates the thread between the two instructions re-reads the new vCPU's slot.
 getCpuDatap() (current_thread()->machine.CpuDatap) and every other arm64 path are unchanged. x86_64: no change.
-Agreed smc + machine 2026-12-24 (M1/K1). SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains
-under APSL.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
 
---- a/osfmk/arm/cpu_data.h	2026-12-24 15:36:25.544050783 +0000
-+++ b/osfmk/arm/cpu_data.h	2026-12-24 15:36:38.514216591 +0000
+--- a/osfmk/arm/cpu_data.h
++++ b/osfmk/arm/cpu_data.h
 @@ -48,12 +48,31 @@
  
  __ASSUME_PTR_ABI_SINGLE_BEGIN

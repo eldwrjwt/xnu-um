@@ -1,12 +1,12 @@
 /*
- * xnu-um wrapper TU (scratch nthreads, shape D PROTOTYPE): unmodified osfmk/kern/sched_prim.c with thread_wait and
+ * xnu-um wrapper TU (shape D PROTOTYPE): unmodified osfmk/kern/sched_prim.c with thread_wait and
  * thread_stop renamed to stock helpers, and new thread_wait / thread_stop that first recall a released target
  * (um_urel.c um_urel_recall: interrupt its stub and wait until its user state is in its saved state), so
  * thread_suspend / task_suspend + thread_get_state see the current user state within microseconds instead of the
  * 10 ms wait tick. Without um_user_release they are the stock functions plus one test.
  * Replaces sched_prim.o (auto-exclusion: same symbols).
  *
- * Shape B stage B1 kernel halves (prototype, off by default; um_kb.h): thread_setrun,
+ * Shape B kernel halves (prototype, off by default; um_kb.h): thread_setrun,
  * thread_block_reason, thread_run and thread_allowed_for_handoff calls (inside this file too) go through hooks that,
  * for a thread paired with a host thread, wake that host thread / park it instead of using a run queue and a vCPU.
  * Without the boot-arg um_kb: one load and a branch per call, then the stock function.
@@ -76,7 +76,7 @@ thread_stop(thread_t thread, boolean_t until_not_runnable)
 	return um_thread_stop_stock(thread, until_not_runnable);
 }
 
-/* ===================== shape B stage B1: kernel halves (um_kb.h) ===================== */
+/* ===================== shape B: kernel halves (um_kb.h) ===================== */
 #include <i386/cpu_data.h>
 #include <i386/thread.h>
 #include "um_private.h"
@@ -85,6 +85,8 @@ thread_stop(thread_t thread, boolean_t until_not_runnable)
 #if defined(__x86_64__)
 #include "um_shm.h"
 #include "um_hosted.h"
+#include "um_fs.h"
+#include "um_hand.h"
 void um_ip_reuse_enable(const struct um_slot_ops_b1 *ops);      /* um_pmap.c */
 #endif
 
@@ -150,7 +152,7 @@ struct um_kb_pair {
 	uint32_t          exit;         /* UM_KB_EXIT_*: why the host thread left T's stack for good */
 	uint64_t          wake_abs;     /* mach_absolute_time of the last thread_setrun (wake-to-run latency, LATE) */
 	void             *home[5];      /* __builtin_setjmp buffer on the host thread's own stack */
-	/* B2 user halves (DESIGN-B 12): user = T is a user thread (um_kb_user); in_user = H is in (or about to enter)
+	/* user halves: user = T is a user thread (um_kb_user); in_user = H is in (or about to enter)
 	   the host call that runs T's user code, holding no slot: an AST poster must kick ut (Dekker with T->ast) */
 	uint32_t          user;
 	volatile uint32_t in_user;
@@ -288,7 +290,7 @@ um_kb_grow(void)
 		(void)ml_set_interrupts_enabled(ie);
 		ok = true;
 		if (n > 1 && (n & (n - 1)) == 0) {
-			printf("xnu-um: B2 pair table grown to %u threads (%lu bytes each here)\n", um_kb_cap,
+			printf("xnu-um: pair table grown to %u threads (%lu bytes each here)\n", um_kb_cap,
 			    (unsigned long)sizeof(*c));
 		}
 	} else {
@@ -874,10 +876,10 @@ um_kb_half_main(void *arg)
 	um_kb_leave(p);
 }
 
-/* ---- B2 user halves (DESIGN-B 12; boot-arg um_kb_user=NAME[,NAME...] or *: off unless given) ---- */
+/* ---- user halves (boot-arg um_kb_user=NAME[,NAME...] or *: off unless given) ---- */
 extern void *get_bsdtask_info(task_t t);
 bool um_kb_user_on;
-static int32_t um_kb_dbg;       /* boot-arg um_kb_dbg=N: kprintf the first N B2 events (0 = off) */
+static int32_t um_kb_dbg;       /* boot-arg um_kb_dbg=N: kprintf the first N um_kb debug events (0 = off) */
 
 #define KB_DBG(...) do { if (__improbable(um_kb_dbg > 0) && os_atomic_dec_orig(&um_kb_dbg, relaxed) > 0) kprintf(__VA_ARGS__); } while (0)
 static const char *
@@ -916,7 +918,7 @@ um_kb_user_match(thread_t th)
 }
 
 /*
- * B2 adoption (exec'd main threads, any user thread that predates the filter match): T, running on a vCPU in thread
+ * User-half adoption (exec'd main threads, any user thread that predates the filter match): T, running on a vCPU in thread
  * context, waits on a private event with continuation um_kb_adopt_cont, and a thread_call fires 50 us later and wakes
  * it. The wakeup's thread_setrun finds T off its vCPU at that continuation and pairs it (um_kb_try_pair); its half
  * calls the continuation, which returns to user through um_user_loop on the half. If the wakeup comes before the block
@@ -946,7 +948,7 @@ um_kb_adopt_cont(void *param, wait_result_t wr)
 		os_atomic_store(&um_kb_adopt_grp, !g, relaxed);
 		uint64_t l = KB_INC(KB_ADOPT_LATE);
 		if ((l & (l - 1)) == 0) {
-			printf("xnu-um: B2 WARNING: %llu adoption calls late by %u ms, now using thread-call group %u\n", l,
+			printf("xnu-um: WARNING: %llu user-half adoption calls late by %u ms, now using thread-call group %u\n", l,
 			    UM_KB_ADOPT_LATE_MS, !g);
 		}
 	}
@@ -963,7 +965,7 @@ um_kb_adopt_cont(void *param, wait_result_t wr)
 		/* the thread runs on vCPUs (ring path): say so at 1, 2, 4, 8 ... misses (thread context, interrupts on) */
 		uint64_t m = um_kb_st[KB_ADOPT_MISS];
 		if ((m & (m - 1)) == 0) {
-			printf("xnu-um: B2 adoption miss %llu (no free pair %llu, pairs %u, live %u, host gave no thread %llu, "
+			printf("xnu-um: user-half adoption miss %llu (no free pair %llu, pairs %u, live %u, host gave no thread %llu, "
 			    "no kernel stack %llu, interrupt %llu, no timer slot %llu)\n", m, um_kb_st[KB_FULL], um_kb_cap,
 			    um_kb_live, um_kb_st[KB_CFAIL], um_kb_st[KB_NOSTACK], um_kb_st[KB_INTR], um_kb_st[KB_ADOPT_NOTC]);
 		}
@@ -1154,7 +1156,7 @@ um_kb_keep_back(struct um_kb_pair *p, bool light, uint64_t t0, uint64_t user_ns)
 }
 
 /*
- * B2 return_to_user on the half (DESIGN-B 12.1 steps 3-5), interrupts masked, the user state in regs: give the slot
+ * return_to_user on the half, interrupts masked, the user state in regs: give the slot
  * back, run T's user code on its stub (no vCPU, no spin), claim a slot again. Returns 1 without running when a
  * per-thread AST arrived after the caller's check (the caller re-checks), else the run's result (0 or -errno).
  * *user_ns = the wall time of the host call (T's user time: no XNU processor ran meanwhile).
@@ -1262,10 +1264,10 @@ um_kb_try_pair(thread_t th)
 	} else if (um_kb_user_on && th->continuation == (thread_continue_t)thread_bootstrap_return &&
 	    get_threadtask(th) != kernel_task && um_kb_user_match(th) &&
 	    (__probable(um_kb_ip_create == NULL) || um_kb_ip_only(th))) {
-		kind = KB_P_USER;       /* B2: a new user thread of a task um_kb_user names, before its first run */
+		kind = KB_P_USER;       /* user half: a new user thread of a task um_kb_user names, before its first run */
 	} else if (um_kb_user_on && th->continuation == (thread_continue_t)um_kb_adopt_cont &&
 	    get_threadtask(th) != kernel_task) {
-		kind = KB_P_USER;       /* B2: adoption (um_kb_user_adopt) */
+		kind = KB_P_USER;       /* user half: adoption (um_kb_user_adopt) */
 	} else if ((um_kb_mask & UM_KB_MPSC) && th->continuation == um_kb_mpsc_fn) {
 		kind = KB_P_MPSC;
 	} else if ((um_kb_mask & UM_KB_IOWL) && th->continuation != NULL &&
@@ -1436,7 +1438,9 @@ um_ip_enable(uint32_t *mask, const struct um_slot_ops_b1 *ops)
 #if defined(__x86_64__)
 	um_shm_enable(ops);
 	um_hosted_enable(ops);
+	um_hand_enable(ops);
 	um_ip_reuse_enable(ops);
+	um_fs_enable(ops);              /* after um_hosted_enable: its private kind builds on that */
 #endif
 }
 
@@ -1481,7 +1485,7 @@ um_kb_enable(uint32_t mask, const struct um_slot_ops_b1 *ops)
 	(void)um_kb_grow();             /* 64 pairs to begin with */
 	(void)um_kb_grow();
 	os_atomic_store(&um_kb_on, true, release);
-	printf("xnu-um: shape B B1 kernel halves on (um_kb=0x%x): thread_call workers move to host threads at their "
+	printf("xnu-um: shape B kernel halves on (um_kb=0x%x): thread_call workers move to host threads at their "
 	    "next wakeup\n", mask);
 }
 

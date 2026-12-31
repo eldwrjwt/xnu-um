@@ -1,5 +1,5 @@
 /*
- * xnu-um P-S4: DAX for hostfs files. Read-only and private mappings of UMHostFS files map the host page cache
+ * xnu-um x86_64: DAX for hostfs files. Read-only and private mappings of UMHostFS files map the host page cache
  * directly instead of copying the file into guest RAM (UBC).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -26,7 +26,7 @@
  *    memory_object_control_to_vm_object (dyld shared cache mappings and their slide pager's backing object).
  *    MAP_SHARED mappings whose max protection includes write stay on UBC.
  *  - DAX pages are pv-tracked (um_pmap: um_dax_pvhead), so pmap_disconnect works for truncation.
- *  - UMHostFS boundary (drivers/UMHostFS/umhostfs.h "P-S4 DAX boundary"): this file sets umhfs_dax to its zap and
+ *  - UMHostFS boundary (drivers/UMHostFS/umhostfs.h "DAX boundary"): this file sets umhfs_dax to its zap and
  *    reclaim hooks and asks umhfs_dax_info() for a vnode's host handle and EOF.
  *    zap(vp, s, INT64_MAX), s > 0 (before a shrinking truncate): eof drops, resident pages past it leave every
  *    pmap, and later faults there fail with KERN_MEMORY_ERROR (SIGBUS for that task only).
@@ -37,7 +37,7 @@
  *  - host-side shrinking behind our back: the host converts SIGBUS on window addresses (zero page, host side)
  *    and stub SIGBUS on DAX pages into EXC_BAD_ACCESS / KERN_MEMORY_ERROR (um_trap.c, um_dax_user_sigbus).
  *
- * Boot-args: um_dax=0 off; um_dax_cluster=<pages> populate cluster (default 64, P-S9 step 2); um_dax_log=1.
+ * Boot-args: um_dax=0 off; um_dax_cluster=<pages> populate cluster (default 64); um_dax_log=1.
  * In-process mode populates only the page asked for: a page that is populated is also checked, and a page's first check
  * belongs to its own touch.
  */
@@ -69,11 +69,12 @@
 #include <pexpert/pexpert.h>
 #include <libkern/OSAtomic.h>
 #include "um_private.h"
+#include "um_fs.h"
 extern boolean_t ubc_is_mapped_writable(const struct vnode *);
 typedef struct vnode *vnode_t;          /* bsd/sys/kernel_types.h (not visible to osfmk code) */
 
 /*
- * UMHostFS (drivers/UMHostFS/umhostfs.h, P-S4 DAX boundary): same layout as struct umhfs_dax_hooks there. Weak: a
+ * UMHostFS (drivers/UMHostFS/umhostfs.h, DAX boundary): same layout as struct umhfs_dax_hooks there. Weak: a
  * kernel without UMHostFS links, and DAX then never sees a vnode.
  */
 struct umhfs_dax_hooks {
@@ -122,7 +123,7 @@ struct umpv_dchunk **um_dax_pvdir;                       /* one umpv_dchunk per 
 #define UM_DAX_CHUNK       (1u << UM_DAX_CHUNK_SHIFT)
 
 static TUNABLE(uint32_t, um_dax_enable, "um_dax", 1);
-static TUNABLE(uint32_t, um_dax_cluster, "um_dax_cluster", 64);   /* P-S9 step 2 (was 16) */
+static TUNABLE(uint32_t, um_dax_cluster, "um_dax_cluster", 64);   /* pages populated around a fault */
 static TUNABLE(uint32_t, um_dax_log, "um_dax_log", 0);
 
 /* statistics (sysctl via um_dax_stats) */
@@ -142,7 +143,7 @@ um_dax_early_window(uint64_t ram_end)
 	if (!UM_BEXT_HAS(dax_size)) {
 		return 0;
 	}
-	b = um_bext->dax_base;          /* P-BI1 */
+	b = um_bext->dax_base;          /* boot_ext */
 	s = um_bext->dax_size;
 	if (b != ram_end || (b | s) & ((2ull << 20) - 1) || s == 0 || atop_64(b + s) > (uint64_t)PPNUM_MAX) {
 		return 0;
@@ -168,7 +169,7 @@ um_pa_is_dax(uint64_t pa)
 }
 
 /*
- * pv heads for [pa, pa+size) exist (sleeps). P-PERF20 2b: the 2 MiB chunk's directory, and only the 64-head
+ * pv heads for [pa, pa+size) exist (sleeps): the 2 MiB chunk's directory, and only the lazy 64-head
  * sub-chunks the range touches (the fill path passes its cluster, a shared slid run its whole range).
  */
 static void
@@ -215,7 +216,7 @@ um_dax_head(uint64_t pi)
 
 static void um_dax_extent_hold(uint64_t pa, uint64_t size);
 
-/* P-PERF5 (b) (um_slide.c): pv heads for a shared slid run the host placed in the DAX window */
+/* shared slid pages (um_slide.c): pv heads for a shared slid run the host placed in the DAX window */
 void um_dax_pv_ensure_range(uint64_t pa, uint64_t size);
 void
 um_dax_pv_ensure_range(uint64_t pa, uint64_t size)
@@ -268,7 +269,7 @@ um_dax_pvocc(char *buf, size_t len)
 	           sizeof(struct umpv_head), hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], hist[8]);
 }
 
-/* diagnostics for a failed as_batch (um_pmap.c um_q_send, k115): the chunk state of a window pa; no locks */
+/* diagnostics for a failed as_batch (um_pmap.c um_q_send): the chunk state of a window pa; no locks */
 int um_dax_diag(uint64_t pa, char *buf, size_t sz);
 int
 um_dax_diag(uint64_t pa, char *buf, size_t sz)
@@ -298,22 +299,22 @@ um_dax_extent_hold(uint64_t pa, uint64_t size)
 }
 
 /*
- * k115 diagnostics for the CPUS=4 as_batch EINVAL (k113r2: a MAP of a window pa whose host extent was gone), to tell
- * the two suspects apart:
+ * Diagnostics for an as_batch EINVAL with several vCPUs (a MAP of a window pa whose host extent was gone), to tell
+ * the two causes apart:
  *  (a) um_dax_st_relmapped: an extent goes back to the host while pages of it are still mapped (pv list not empty):
  *      the host unmap then leaves a pmap pointing at nothing. Counted per page; the first reports name a mapping.
- *      k116r1 (CPUS=4 GUI session + shutdown): this is it. vm_object_destroy (from um_dax_pager_last_unmap at
- *      vm_map_terminate, and from umhfs_vnop_reclaim at shutdown) came with 49-55111 pages of the extent still mapped
- *      (nmap 1-3) by pmaps whose map entries were gone. k117 disconnects them first (below).
+ *      This was the cause: vm_object_destroy (from um_dax_pager_last_unmap at vm_map_terminate, and from
+ *      umhfs_vnop_reclaim at shutdown) came with pages of the extent still mapped by pmaps whose map entries were
+ *      gone. These mappings are disconnected first (below).
  *  (b) um_dax_st_nohead (um_pmap.c): a window page entered while it has no pv heads, i.e. an enter raced a chunk
- *      release (the chunk scan used to run without the pmap lock, so an enter on another vCPU could insert into
- *      heads being freed). The scan and the pvdir clear now run under the exclusive pmap lock
+ *      release (a chunk scan without the pmap lock would let an enter on another vCPU insert into heads being
+ *      freed). The scan and the pvdir clear run under the exclusive pmap lock
  *      (um_pmap_dax_chunk_retire), which excludes every enter; um_dax_st_relbusy counts chunks kept because a
  *      mapping was still in them.
  */
 uint64_t um_dax_st_relmapped, um_dax_st_relbusy;
 uint64_t um_dax_st_relshared;   /* as relmapped, but another pager keeps the extent: nothing goes back */
-uint64_t um_dax_st_destroy_busy;        /* k118: pager destroyed while its object had other references */
+uint64_t um_dax_st_destroy_busy;        /* pager destroyed while its object had other references */
 static uint32_t um_dax_relmapped_reports;
 int um_pmap_dax_chunk_retire(struct umpv_dchunk **slot, struct umpv_dchunk *d, uint32_t *busy_i);
 void um_pmap_disconnect_sync(ppnum_t pn);
@@ -346,17 +347,17 @@ um_dax_relscan(uint64_t pa, uint64_t size, struct um_dax_rel *r)
 				r->nmap = h->nmap;
 			}
 			/*
-			 * k117 fix: no VM object maps this page any more (its object lost the pager), but a pmap still
+			 * No VM object maps this page any more (its object lost the pager), but a pmap still
 			 * does: a map torn down without pmap cleanup (vm_map_terminate, shared region teardown) leaves its
 			 * mappings to a later pmap_destroy. Remove them now, before the host drops the extent, with every
 			 * touched queue sent (um_pmap_disconnect_sync: no deferral), so no queued op can name a window range
-			 * the host no longer has (k113r2 as_batch EINVAL). A page another pager still maps (same host
+			 * the host no longer has (the host refuses the batch with EINVAL). A page another pager still maps (same host
 			 * extent) only refaults.
 			 */
 			um_pmap_disconnect_sync((ppnum_t)(a >> PAGE_SHIFT));
 		}
 	}
-	um_pmap_settle_sync();          /* P-DAXREL: "no pv entry" was read without the lock */
+	um_pmap_settle_sync();          /* "no pv entry" was read without the lock: let every pmap lock hold end */
 	r->n = n;
 }
 
@@ -450,25 +451,25 @@ struct um_dax_pager {
 	struct cs_blob *cs_head;            /* um_cs16k: the vnode's record list then, before any page was filled; only compared */
 	uint64_t        cs_gen;             /* um_cs16k: um_cs_free_gen, read before cs_head */
 	bool            detached;           /* no longer in the registry */
-	bool            sc;                 /* k120 diagnostics: mapped by a shared region (um_dax_sr_control_to_object) */
+	bool            sc;                 /* diagnostics: mapped by a shared region (um_dax_sr_control_to_object) */
 	struct um_dax_pager *next;          /* registry hash chain */
 };
 typedef struct um_dax_pager *um_dax_pager_t;
 static void um_dax_tails_release(struct um_dax_tail *t, uint32_t n);
 
 /*
- * k120 diagnostics (runtime desk-ac0-3: CODE SIGNING reject of an unvalidated shared-region page on k119): the
- * lifecycle of every pager of at least 32 MiB (the shared cache files) goes to the console, at most 160 lines:
- * create, sr / link substitution, map (vnode usecount taken or not), last unmap, detach (blobs / grow), reclaim,
- * destroy; with the object's ref_count where it matters and 4 return addresses. Pages filled without a vnode or
+ * Diagnostics for a CODE SIGNING reject of an unvalidated shared-region page: the lifecycle of every pager of at
+ * least 32 MiB (the shared cache files) goes to the console, at most 160 lines: create, sr / link substitution,
+ * map (vnode usecount taken or not), last unmap, detach (blobs / grow), reclaim, destroy; with the object's
+ * ref_count where it matters and 4 return addresses. Pages filled without a vnode or
  * without its signature (um_dax_fill_page: they stay unvalidated) are counted (machdep.um.dax_fill_novp /
  * dax_fill_noblob) and the first 8 of such big pagers are printed. um_dax_cs_diag() prints a rejected page's chain.
  */
 uint64_t um_dax_st_fill_novp, um_dax_st_fill_noblob;
-uint64_t um_dax_st_map_novref;           /* k120: first mappings that could not take the vnode usecount */
+uint64_t um_dax_st_map_novref;           /* first mappings that could not take the vnode usecount */
 static uint32_t um_dax_ev_n, um_dax_ev_sc_n, um_dax_fillrep_n;
 /*
- * k122s (diagnostic only; u31-1 rejected a page of a pager that had its signature the whole time):
+ * Diagnostics only (for a rejected page of a pager that had its signature the whole time):
  *  - um_dax_st_fill_nohash: fills where the vnode had blobs but cs_validate_page found no hash (the page is inserted
  *    unvalidated, as stock would); the first 8 are printed.
  *  - um_dax_st_cs_reset[site]: stock code cleared vmp_cs_validated on a private page (vm-um-dax-cs-diag.patch calls
@@ -524,7 +525,7 @@ um_dax_lookup_pager(memory_object_t mo)
 }
 
 /*
- * P-PERF5 (b) (runtime test 3: nokey 14/14): a shared cache file mapped through DAX has this pager, not a vnode
+ * Shared slid pages, strict variant: a shared cache file mapped through DAX has this pager, not a vnode
  * pager, at the bottom of the slide pager's backing chain. Returns 0 and the pager's vnode with an iocount (the caller
  * vnode_put()s it), ENOENT if mo is not a DAX pager or is detached, else vnode_getwithvid's error. The caller holds
  * a reference on mo.
@@ -611,7 +612,7 @@ um_dax_pager_deallocate(memory_object_t mo)
 		vm_object_t o = memory_object_control_to_vm_object(p->hdr.mo_control);
 		if (o != VM_OBJECT_NULL && p->hdr.mo_last_unmap_ctid != thread_get_ctid(current_thread()) &&
 		    os_ref_get_count_raw(&o->ref_count) > 1) {
-			/* k118 diagnostic: destroyed while something besides the name still references the object */
+			/* diagnostic: destroyed while something besides the name still references the object */
 			if (os_atomic_inc_orig(&um_dax_st_destroy_busy, relaxed) < 8) {
 				printf("xnu-um dax: pager %p (pa 0x%llx size 0x%llx) destroyed with object %p ref_count %u\n", p,
 				    p->pa, p->size, o, os_ref_get_count_raw(&o->ref_count));
@@ -704,7 +705,7 @@ um_dax_pager_map(memory_object_t mo, __unused vm_prot_t prot)
 		struct vnode *vp = os_atomic_load(&p->vp, relaxed);
 		int gerr = vp != NULL ? vnode_getwithvid(vp, p->vid) : -1;
 		if (gerr == 0) {
-			/* k120: vnode_ref fails (ENOENT) on a draining / terminating vnode; a vref we never took would
+			/* vnode_ref fails (ENOENT) on a draining / terminating vnode; a vref we never took would
 			   later drop somebody else's usecount in um_dax_pager_last_unmap */
 			gerr = vnode_ref(vp);
 			(void)vnode_put(vp);
@@ -743,6 +744,9 @@ um_dax_pager_last_unmap(memory_object_t mo)
 	if (drop) {
 		vm_object_t o = memory_object_control_to_vm_object(p->hdr.mo_control);
 		um_dax_ev(p, "last_unmap", o != VM_OBJECT_NULL ? os_ref_get_count_raw(&o->ref_count) : 0, vref);
+	}
+	if (vref && __improbable(um_fs_on)) {
+		um_fs_dax_unmapped(vref_vp, p->vid);
 	}
 	if (vref) {
 		/* not p->vp: a forced unmount reclaims a mapped vnode (vp is NULL then); our usecount keeps its memory */
@@ -910,8 +914,8 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 		}
 		os_atomic_inc(&um_dax_st_validated, relaxed);
 		if (__improbable(validated == 0)) {
-			/* k122s: outside every blob's range (another slice of a fat file, past codeLimit: as stock, the page
-			   is just unvalidated) vs inside a blob's range with no hash (the u31-1 question) */
+			/* outside every blob's range (another slice of a fat file, past codeLimit: as stock, the page
+			   is just unvalidated) vs inside a blob's range with no hash (a page of a signed file left unvalidated) */
 			const bool cov = ubc_cs_blob_get(vp, -1, -1, (off_t)off) != NULL;
 			os_atomic_inc(&um_dax_st_fill_nohash, relaxed);
 			if (cov) {
@@ -955,7 +959,7 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 	}
 	if (!sidt) {
 		/*
-		 * k122f1 (boot249): make the private page and attach the validation result in one object lock hold.
+		 * Make the private page and attach the validation result in one object lock hold.
 		 * vm_object_populate_with_private inserted it not busy and dropped the lock before the bits were set
 		 * below, so a concurrent fault in another task (shared cache pages are mapped everywhere, and a cluster
 		 * fills neighbours of other faults) could find the page resident with cs_validated 0. vm_page_validate_cs
@@ -1010,7 +1014,7 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 }
 
 /*
- * Fix F: a pager follows its file as it grows, also under mappings made before (stock maps new pages of a grown file
+ * A pager follows its file as it grows, also under mappings made before (stock maps new pages of a grown file
  * through an old mapping; here they failed with SIGBUS). Only eof and the extents move here: nothing is filled, entered
  * or checked, and a page is still filled and validated by um_dax_fill_page alone.
  *
@@ -1281,7 +1285,7 @@ um_dax_detach_locked(um_dax_pager_t p)
 }
 
 /*
- * k121 (k119 CODE SIGNING panic, runtime desk-ac0-3; k120 repro boot 2): UMHostFS can hand out a second vnode for
+ * Against a CODE SIGNING panic: UMHostFS can hand out a second vnode for
  * the same host file (another path or name to it). The second vnode has no code signature attached, and the host
  * gives its pager the same extent (it refcounts extents per inode and range). A pager made from it fills pages
  * unvalidated, and a shared region set up from that vnode passes the root-ownership check without a blob
@@ -1366,9 +1370,9 @@ um_dax_alias_find(struct vnode *vp, uint64_t pa, uint64_t size)
 }
 
 /*
- * Since the t18 fix an extent of a file without a signature takes whole window slots, one of a signed file ends at the
+ * An extent of a file without a signature takes whole window slots, one of a signed file ends at the
  * file's last page. The host gives the same address back only for the same file AND the same size (dax.c), so a signed
- * and an unsigned vnode of one file no longer met in um_dax_alias_find. So look under the other size too: if a pager of
+ * and an unsigned vnode of one file would not meet in um_dax_alias_find. So look under the other size too: if a pager of
  * another vnode has that size, ask the host for the extent. It is that pager's address exactly when it is the same
  * file, unchanged since; um_dax_alias_find then decides as always. The host reference taken for the question goes back
  * at once: no page of it was used, and a pager found holds its own. Not found, as before: a pager made before the file
@@ -1474,9 +1478,16 @@ uint64_t um_dax_st_race_short, um_dax_st_race_repl;
 uint64_t um_dax_st_push_refused, um_dax_st_push_again, um_dax_st_wr_older;
 #define UM_DAX_RACE_TRIES 4
 
-/* the DAX pager of vnode vp with a reference for the caller, made on first use; NULL: not eligible */
+/* stores of a writable mapping that reach the host only at pageout. Not when Linux maps the file: for a private mapping (priv) the window is right */
+static inline bool
+um_dax_unpushed(struct vnode *vp, bool priv)
+{
+	return ubc_is_mapped_writable(vp) && !(priv && __improbable(um_fs_on) && um_fs_dax_ok(vp));
+}
+
+/* the DAX pager of vnode vp with a reference for the caller, made on first use; NULL: not eligible. priv: for a private mapping */
 static um_dax_pager_t
-um_dax_get(struct vnode *vp)
+um_dax_get(struct vnode *vp, bool priv)
 {
 	um_hfd_t hfd;
 	uint64_t fsize;
@@ -1487,7 +1498,7 @@ um_dax_get(struct vnode *vp)
 again:
 	old = NULL;
 	if (!um_dax_on || vp == NULL || umhfs_dax_info(vp, &hfd, &fsize) != 0 || fsize == 0 ||
-	    ubc_is_mapped_writable(vp)) {
+	    um_dax_unpushed(vp, priv)) {
 		/* not UMHostFS, empty, or mapped MAP_SHARED writable: its stores reach the host only at pageout */
 		return NULL;
 	}
@@ -1500,7 +1511,7 @@ again:
 	 */
 	for (int tries = 0;; tries++) {
 		const uint32_t w0 = umhfs_dax_wmaps(vp);
-		if (tries == 2 || umhfs_dax_push(vp) != 0 || ubc_is_mapped_writable(vp)) {
+		if (tries == 2 || umhfs_dax_push(vp) != 0 || um_dax_unpushed(vp, priv)) {
 			os_atomic_inc(&um_dax_st_push_refused, relaxed);
 			return NULL;
 		}
@@ -1549,7 +1560,7 @@ again:
 	}
 	n = um_dax_pager_create(vp, hfd, fsize, mutated != 0, &alias);
 	if (n == NULL && alias != NULL) {
-		/* another vnode of the same host file: its pager (k121); its eof may be from before a truncation */
+		/* another vnode of the same host file: its pager; its eof may be from before a truncation */
 		lck_mtx_lock(&alias->lock);
 		if (fsize > alias->eof) {
 			alias->eof = MAX(alias->eof, MIN(fsize, alias->fend));  /* its own vnode's faults and mappings follow further */
@@ -1648,6 +1659,35 @@ um_dax_note_writer(struct vnode *vp)
 	lck_mtx_unlock(&um_dax_reg_lock);
 }
 
+/*
+ * The file behind a pager of the window, with no lock: good while the caller keeps an object of it mapped. NULL: another pager, or a mapping that got no
+ * usecount of the vnode (um_dax_st_map_novref), which then may be gone. vref_vp is set only once that usecount is held, and cleared at the last unmap.
+ */
+struct vnode *
+um_dax_pager_file(memory_object_t mo, uint32_t *vid)
+{
+	const um_dax_pager_t p = um_dax_lookup_pager(mo);
+
+	*vid = p != NULL ? p->vid : 0;
+	return p != NULL ? os_atomic_load(&p->vref_vp, relaxed) : NULL;
+}
+
+bool
+um_dax_vp_mapped(struct vnode *vp)
+{
+	bool mapped = false;
+
+	if (!um_dax_on) {
+		return false;
+	}
+	lck_mtx_lock(&um_dax_reg_lock);
+	for (um_dax_pager_t p = um_dax_reg[um_dax_bucket(vp)]; p != NULL && !mapped; p = p->next) {
+		mapped = p->vp == vp && os_atomic_load(&p->is_mapped, relaxed);
+	}
+	lck_mtx_unlock(&um_dax_reg_lock);
+	return mapped;
+}
+
 /* mmap(2) and exec map_segment: read-only or private mappings of a UMHostFS file use the DAX pager */
 kern_return_t
 vm_map_enter_mem_object_control(vm_map_t target_map, vm_map_offset_ut *address_u, vm_map_size_ut initial_size_u,
@@ -1655,9 +1695,12 @@ vm_map_enter_mem_object_control(vm_map_t target_map, vm_map_offset_ut *address_u
     vm_object_offset_ut offset_u, boolean_t needs_copy, vm_prot_ut cur_protection_u, vm_prot_ut max_protection_u,
     vm_inherit_ut inheritance_u)
 {
+	if (__improbable(um_fs_on) && control != MEMORY_OBJECT_CONTROL_NULL && (VM_SANITIZE_UNSAFE_UNWRAP(cur_protection_u) & VM_PROT_EXECUTE)) {
+		um_fs_object_off(memory_object_control_to_vm_object(control), UM_FW_EXEC);
+	}
 	if (um_dax_on && target_map != kernel_map && control != MEMORY_OBJECT_CONTROL_NULL &&
 	    (needs_copy || !(VM_SANITIZE_UNSAFE_UNWRAP(max_protection_u) & VM_PROT_WRITE))) {
-		um_dax_pager_t p = um_dax_get(um_dax_object_vnode(memory_object_control_to_vm_object(control)));
+		um_dax_pager_t p = um_dax_get(um_dax_object_vnode(memory_object_control_to_vm_object(control)), needs_copy);
 		if (p != NULL) {
 			kern_return_t kr = um_real_vm_map_enter_mem_object_control(target_map, address_u, initial_size_u,
 			    mask_u, vmk_flags, p->hdr.mo_control, offset_u, needs_copy, cur_protection_u, max_protection_u,
@@ -1683,21 +1726,21 @@ vm_object_t
 um_dax_sr_control_to_object(memory_object_control_t control)
 {
 	vm_object_t o = memory_object_control_to_vm_object(control);
-	um_dax_pager_t p = um_dax_get(um_dax_object_vnode(o));
+	um_dax_pager_t p = um_dax_get(um_dax_object_vnode(o), false);
 	if (p != NULL) {
 		vm_object_t d = memory_object_control_to_vm_object(p->hdr.mo_control);
 		/*
-		 * k118: the caller maps d without memory_object_map, so take what ubc_map would: the pager's mapped state
+		 * The caller maps d without memory_object_map, so take what ubc_map would: the pager's mapped state
 		 * and the vnode usecount, until d is down to its named reference (um_dax_pager_last_unmap). Without it
 		 * the vnode could be reclaimed while the shared region still mapped d, and um_dax_vnode_reclaim destroyed
-		 * d under it (no pager: unvalidated pages, "file <nil>", and the extent went back to the host): runtime
-		 * ab0-2 on k102, CODE SIGNING reject of a shared-region page at phys 0x865d1a (DAX window), 22 s.
+		 * d under it (no pager: unvalidated pages, "file <nil>", and the extent went back to the host), and a
+		 * shared-region page in the DAX window failed its code-signing check.
 		 */
 		p->sc = true;
 		um_dax_ev(p, "sr", os_ref_get_count_raw(&d->ref_count), p->is_mapped);
 		if (!p->had_blobs && os_atomic_inc_orig(&um_dax_sr_unsigned_reports, relaxed) < 8) {
-			/* k121: a shared region on a pager whose pages fill unvalidated (vm_unix.c lets a root-owned cache
-			   without a blob through); with an alias vnode this is the k119 panic's setup */
+			/* a shared region on a pager whose pages fill unvalidated (vm_unix.c lets a root-owned cache
+			   without a blob through); with an alias vnode this is the setup of a CODE SIGNING panic */
 			struct vnode *svp = um_dax_object_vnode(o);
 			char *buf = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_ZERO);
 			char comm[MAXCOMLEN + 1] = "";
@@ -1727,11 +1770,11 @@ vm_object_t
 um_dax_link_control_to_object(memory_object_control_t control)
 {
 	vm_object_t o = memory_object_control_to_vm_object(control);
-	um_dax_pager_t p = um_dax_get(um_dax_object_vnode(o));
+	um_dax_pager_t p = um_dax_get(um_dax_object_vnode(o), false);
 	if (p != NULL) {
 		vm_object_t d = memory_object_control_to_vm_object(p->hdr.mo_control);
 		um_dax_ev(p, "link", os_ref_get_count_raw(&d->ref_count), p->is_mapped);
-		(void)um_dax_pager_map((memory_object_t)p, VM_PROT_READ);     /* k118: as um_dax_sr_control_to_object */
+		(void)um_dax_pager_map((memory_object_t)p, VM_PROT_READ);     /* as um_dax_sr_control_to_object */
 		um_dax_pager_deallocate((memory_object_t)p);
 		return d;
 	}
@@ -1877,7 +1920,7 @@ um_dax_user_sigbus(pmap_t pmap, uint64_t va)
 }
 
 /*
- * k120: vm_fault.c calls this before it rejects a page for code signing (diagnostic only, the decision is stock):
+ * vm_fault.c calls this before it rejects a page for code signing (diagnostic only, the decision is stock):
  * the page's object chain and, for a DAX object, its pager, vnode and signature state now.
  */
 void um_dax_cs_diag(vm_page_t m, vm_object_t object);
@@ -1911,7 +1954,7 @@ um_dax_cs_diag(vm_page_t m, vm_object_t object)
 			    os_ref_get_count_raw(&p->hdr.mo_ref));
 			if (live && blobs > 0 && vm_page_is_private(m) && um_dax_pa_in(ptoa_64(VM_PAGE_GET_PHYS_PAGE(m))) &&
 			    vnode_getwithvid(vp, p->vid) == 0) {
-				/* k122s: what a fill would compute now (printed only; the decision above is stock) */
+				/* what a fill would compute now (printed only; the decision above is stock) */
 				int nv = 0, nt = 0, nn = 0;
 				cs_validate_page(vp, NULL, m->vmp_offset,
 				    (const void *)um_phystokv(ptoa_64(VM_PAGE_GET_PHYS_PAGE(m))), &nv, &nt, &nn);
@@ -1928,7 +1971,7 @@ um_dax_cs_diag(vm_page_t m, vm_object_t object)
 }
 
 /*
- * k122s, diagnostic only (vm-um-dax-cs-diag.patch): stock code is about to clear vmp_cs_validated on private page m
+ * Diagnostic only (vm-um-dax-cs-diag.patch): stock code is about to clear vmp_cs_validated on private page m
  * (object locked). Count it by site and print the first 8 with the page, its object and a backtrace.
  */
 void um_dax_cs_reset_note(vm_page_t m, int site);
@@ -1971,7 +2014,7 @@ um_dax_stats(uint64_t out[10])
 }
 
 /*
- * machdep.um.pagecensus (runtime P-MEM1, diagnostic): resident pages on the active, inactive, anonymous, throttled and
+ * machdep.um.pagecensus (diagnostic): resident pages on the active, inactive, anonymous, throttled and
  * speculative queues, by owner class: anonymous (internal), compressor, kernel_object, the DAX pager, device pagers,
  * other pagers, no object, and vnode pagers by the vnode's file system (vfs_name: the registered name, so umhostfs
  * shows as umhostfs even where f_fstypename says apfs). Plus the 10 vnode objects with the most queued pages (path
@@ -2124,9 +2167,9 @@ um_pagecensus(char *buf, size_t len)
 	upc_queue(c, &vm_page_queue_anonymous, 2);
 	upc_queue(c, &vm_page_queue_throttled, 3);
 	/*
-	 * k122b fix: only queues 0..vm_page_max_speculative_age_q are initialized (vm_page_bootstrap); the rest of the
-	 * VM_PAGE_RESERVED_SPECULATIVE_AGE_Q + 1 array is zero, and iterating a zero head reads page NULL (machdep.um.
-	 * pagecensus took the kernel down with a fault at 0x1c in memgui k122b)
+	 * Only queues 0..vm_page_max_speculative_age_q are initialized (vm_page_bootstrap); the rest of the
+	 * VM_PAGE_RESERVED_SPECULATIVE_AGE_Q + 1 array is zero, and iterating a zero head reads page NULL (a kernel
+	 * fault at 0x1c)
 	 */
 	for (unsigned int i = 0; i <= vm_page_max_speculative_age_q && i <= VM_PAGE_RESERVED_SPECULATIVE_AGE_Q; i++) {
 		upc_queue(c, &vm_page_queue_speculative[i].age_q, 4);

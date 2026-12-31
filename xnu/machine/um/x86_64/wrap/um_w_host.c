@@ -14,7 +14,7 @@
 #include "um_pv.h"
 #include <kern/processor.h>     /* declares processor_count before the macro below exists */
 #include "um_slot.h"
-/* B1 (level >= 2): host_processors / host_processor_info / HOST_CPU_LOAD_INFO cover the started processors only;
+/* level >= 2: host_processors / host_processor_info / HOST_CPU_LOAD_INFO cover the started processors only;
    the slots' processor_t exist (criterion 1) but userland's per-CPU views match hw.ncpu's world */
 #define processor_count um_slot_host_processor_count()
 #define host_info um_host_info_stock

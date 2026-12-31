@@ -23,7 +23,7 @@
 #include <libkern/OSAtomic.h>
 
 extern "C" uint32_t um_platform_ncpus(void);   /* um_firmware.c: vCPUs the host provides */
-extern "C" uint32_t um_platform_start_cpus(void); /* um_firmware.c: CPUs to start (< ncpus: shape B B0 slots) */
+extern "C" uint32_t um_platform_start_cpus(void); /* um_firmware.c: CPUs to start (< ncpus: shape B slots) */
 extern "C" uint64_t um_platform_wall_ns(void); /* um_firmware.c: host CLOCK_REALTIME */
 extern "C" void um_ml_cpus_registered(void);   /* um_machine_routines.c: releases ml_wait_max_cpus() */
 extern "C" void um_platform_halt_restart(int restart) __attribute__((noreturn)); /* um_firmware.c */
@@ -213,7 +213,7 @@ UMPlatformExpert::registerCPUs(void)
 		}
 		cpus[i]->setMachProcessor(proc);
 	}
-	/* shape B B0 (um_slot.c): n counts every slot, only the vCPUs start (the cpus= path); off: start == n */
+	/* shape B slots (um_slot.c): n counts every slot, only the vCPUs start (the cpus= path); off: start == n */
 	const uint32_t start = um_platform_start_cpus();
 	ml_set_max_cpus(start < n ? start : n);
 	for (uint32_t i = 0; i < n; i++) {
@@ -330,7 +330,7 @@ UMPlatformExpert::getUTCTimeOfDay(clock_sec_t *secs, clock_nsec_t *nsecs)
 }
 
 /*
- * P-K2 handshake between UMPlatformExpert::start (an IOKit matching thread) and the LOCKDOWN startup
+ * Handshake between UMPlatformExpert::start (an IOKit matching thread) and the LOCKDOWN startup
  * hook (kernel_bootstrap_thread): whichever comes second publishes /options.
  * 0: neither yet; 1: the PE is waiting for lockdown; 2: lockdown passed, no PE yet; 3: published.
  */
@@ -390,7 +390,7 @@ UMPlatformExpert::startNVRAM(void)
 		strlcpy(fake_bootuuid, id->boot_uuid, 37);
 	}
 	/*
-	 * P-K2: /options appears only after the security extensions are loaded, as on an Intel Mac where
+	 * /options appears only after the security extensions are loaded, as on an Intel Mac where
 	 * AppleEFINVRAM publishes it after matching. AppleImage4's phase 0 (image4_start, from
 	 * mac_policy_initmach -> loadSecurityExtensions) looks up /options and, when it exists, queries a
 	 * property with a NULL key on x86 (IODTNVRAM::getProperty(NULL) -> strnlen(NULL)). Its phase 1
@@ -414,7 +414,7 @@ UMPlatformExpert::publishNVRAMDeferred(void)
 	IORegistryEntry *options = IORegistryEntry::fromPath("/options", gIODTPlane);
 
 	if (options == NULL) {
-		/* the device tree has no /options (um_firmware.c, P-K2): add the node createNVRAM() needs */
+		/* the device tree has no /options (um_firmware.c): add the node createNVRAM() needs */
 		IORegistryEntry *dtRoot = IORegistryEntry::fromPath("/", gIODTPlane);
 
 		options = new IORegistryEntry;

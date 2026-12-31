@@ -1,14 +1,14 @@
 /*
- * xnu-um wrapper TU (scratch nthreads, shape B PROTOTYPE): unmodified osfmk/kern/ledger.c, except that a slot (a
+ * xnu-um wrapper TU (shape B PROTOTYPE): unmodified osfmk/kern/ledger.c, except that a slot (a
  * borrowed XNU CPU in [um_ncpus, um_nslots) whose processor is never started) never keeps a ledger tab open.
  *
  * Why: per-CPU ledger tabs batch charges for the ledger that was activated on that CPU (ledger_tab_open, from
  * PMAP_ACTIVATE_MAP / pmap_switch). ledger_tab_settle(ledger) - task_ledgers_footprint, task_info, exec, task
  * terminate - sends a maintenance IPI to every CPU whose tab is open on that ledger and spins until each one acks.
  * IPIs to slots are dropped (never cpu_running), and a slot runs kernel code only while a half holds it, so a tab left
- * open on a slot (a B2 user half that exec'd: pmap_switch on the slot) is never acked and the settler spins forever
- * with preemption enabled (host-verified 25 Dec, d5 / d7: halves and a vCPU in ledger_tab_settle from
- * um_fault_around -> vm_map_page_range_info_internal -> task_ledgers_footprint; no guest output).
+ * open on a slot (a user half that exec'd: pmap_switch on the slot) is never acked and the settler spins forever
+ * with preemption enabled (seen as halves and a vCPU in ledger_tab_settle from
+ * um_fault_around -> vm_map_page_range_info_internal -> task_ledgers_footprint, with no guest output).
  * Here ledger_tab_open on a slot settles and closes the slot's tab (stock behaviour for LEDGER_NULL) instead of
  * opening it, so le_tab_credit / le_tab_debit take their direct path there and a settler never waits for a slot.
  * Off (no slots: every cpu_number() < um_ncpus): stock plus one compare.

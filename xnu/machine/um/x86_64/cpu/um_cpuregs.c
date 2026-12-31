@@ -49,7 +49,7 @@ um_rdfsbase(void)
 
 bool um_x86_early_cpu_ready;
 
-/* the kernel per-cpu base: host op when offered (P-RT5, works without FSGSBASE), else wrgsbase */
+/* the kernel per-cpu base: host op when offered (works without FSGSBASE), else wrgsbase */
 void
 um_x86_set_gsbase(uint64_t base)
 {
@@ -442,7 +442,7 @@ rdmsr_carefully(uint32_t msr, uint32_t *lo, uint32_t *hi)
  * a sequestered zone (ZC_SEQUESTER, e.g. select_set) keeps the VA of a freed element but zone_gc may
  * depopulate its page, and waitq wakeups still lock such a set through a stale link with
  * hw_lck_ticket_lock_allow_invalid() (fatal kernel fault at shutdown: select_waitq_wakeup_and_deinit
- * <- sowakeup <- unp_detach, scratch/smc/boot4.log). In xnu-um a kernel fault is a host signal that
+ * <- sowakeup <- unp_detach). In xnu-um a kernel fault is a host signal that
  * the kfault op can only retry or make fatal, so both test the kernel mapping first (lock-free pmap
  * lookup) and report "invalid" when the page is gone. Not closed: a depopulation of that very page
  * between the test and the access (a resumable kfault with register state would close it).

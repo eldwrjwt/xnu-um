@@ -2,8 +2,8 @@ xnu-um: kernel VA pages get the pa after their VA neighbour's where it is free, 
 
 The host maps each kernel VA page with its own mmap of the guest RAM memfd at offset pa (kmem_map_phys); Linux merges
 neighbouring mappings only if the file offsets follow the VAs. Zone expansion and vm_page_alloc_list pushed pages
-LIFO (first page grabbed = highest VA) and took whatever the free queue gave, so the k42 kernel process held about
-29k VMAs 60 s into a KC boot and hit vm.max_map_count (65530: kmem_map_phys ENOMEM, panic) when the VM compressor
+LIFO (first page grabbed = highest VA) and took whatever the free queue gave, so the kernel process held tens of
+thousands of VMAs during a KC boot and hit vm.max_map_count (65530: kmem_map_phys ENOMEM, panic) when the VM compressor
 filled its segments under memory pressure.
 Under XNU_UM:
  - zone_expand and vm_page_alloc_list keep their page lists in grab order (first page at the lowest VA);
@@ -13,7 +13,6 @@ Under XNU_UM:
    compressor), or right before the page mapped just above (zone_expand fills a fresh VA run top down), else
    after the last kernel grab. kernel_memory_populate uses vm_um_page_alloc_list_at() to pass its VA.
 Boot-arg um_kcontig=0 = stock page choice (the lists stay in grab order). Counters: sysctl machdep.um.kcontig_*.
-Machine agent, round 11 (coordinator item b: per-page kernel VA mappings).
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
 --- a/osfmk/vm/vm_resident.c
@@ -27,7 +26,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 + * xnu-um: the host maps every kernel VA page with its own mmap of the guest RAM memfd at offset pa, and Linux
 + * merges neighbouring mappings only when the offsets follow the VAs. So kernel pages mapped at consecutive VAs
 + * should have consecutive pa, or the kernel process runs into vm.max_map_count (65530) with one VMA per page
-+ * (k42: about 19k single-page VMAs on a quiet boot, ENOMEM at 63k when the compressor fills under pressure).
++ * (kmem_map_phys then fails with ENOMEM when the compressor fills its segments under pressure).
 + *
 + * vm_um_grab_kernel() grabs a page for kernel VA population, preferring physical page *next if it is free
 + * (stolen off the free queue like vm_page_find_contiguous does), and sets *next to the page after the one it

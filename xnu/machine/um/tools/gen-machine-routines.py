@@ -182,7 +182,7 @@ void um_ml_cpus_registered(void);
 void
 um_ml_cpus_registered(void)
 {
-	um_slot_cpus_registered();   /* shape B B0: no-op when off */
+	um_slot_cpus_registered();   /* shape B slots: no-op when off */
 	lck_mtx_lock(&max_cpus_lock);
 	um_cpus_registered = true;
 	thread_wakeup((event_t) &max_cpus_initialized);
@@ -203,17 +203,17 @@ ml_wait_max_cpus(void)
 	return machine_info.max_cpus;
 }''')
 
-# k122u: the mixed interrupt-state check (um_intr.c um_lk_mix_note) on the timer evaluation lock
+# the mixed interrupt-state check (um_intr.c um_lk_mix_note) on the timer evaluation lock
 sub('''static SIMPLE_LOCK_DECLARE(ml_timer_evaluation_slock, 0);
 ''', '''static SIMPLE_LOCK_DECLARE(ml_timer_evaluation_slock, 0);
-extern void um_lk_mix_note(const void *l, uintptr_t pc);   /* um_intr.c (k122u): mixed interrupt-state check */
+extern void um_lk_mix_note(const void *l, uintptr_t pc);   /* um_intr.c: mixed interrupt-state check */
 ''')
 sub('''	simple_lock(&ml_timer_evaluation_slock, LCK_GRP_NULL);
 ''', '''	um_lk_mix_note(&ml_timer_evaluation_slock, (uintptr_t)__builtin_return_address(0));
 	simple_lock(&ml_timer_evaluation_slock, LCK_GRP_NULL);
 ''')
 
-# shape B (scratch nthreads, P-SB0 / DESIGN-B 4.1, B1 entry criterion 1): slot counts, slot registration
+# shape B: slot counts, slot registration
 sub('''#include <i386/cpu_data.h>
 ''', '''#include <i386/cpu_data.h>
 #include "um_slot.h"
@@ -223,12 +223,12 @@ sub('''	 * of this, the cluster_type parameter is ignored.
 	if (logical && available) {''', '''	 * of this, the cluster_type parameter is ignored.
 	 */
 	if (um_allow_cpus != 0) {
-		return um_allow_cpus;   /* shape B B0 (um_slot.c): hw.perflevel0.* report the allowance */
+		return um_allow_cpus;   /* shape B slots (um_slot.c): hw.perflevel0.* report the allowance */
 	}
 	if (logical && available) {''')
 sub('''		cpu_topology_sort( num_registered );
 		done_topo_sort = TRUE;''', '''		cpu_topology_sort( num_registered );
-		um_slot_topology_init();   /* shape B B1: processor_init + smr_cpu_init for never-started slots */
+		um_slot_topology_init();   /* shape B: processor_init + smr_cpu_init for never-started slots */
 		done_topo_sort = TRUE;''')
 
 lic_end = s.index('@APPLE_OSREFERENCE_LICENSE_HEADER_END@')

@@ -1325,7 +1325,7 @@ fpu_thread_promote_avx512(thread_t thread)
 int
 fpUDflt(user_addr_t rip)
 {
-	/* xnu-um: no on-demand AVX-512 (coordinator decision): every #UD is a real #UD */
+	/* xnu-um: no on-demand AVX-512: every #UD is a real #UD */
 	(void)rip;
 	return 1;
 }
