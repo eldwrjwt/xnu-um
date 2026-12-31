@@ -37,7 +37,6 @@ um/kern-validation-defaults.patch
 um/vm-fault-around-nohash.patch
 um/vm-fault-around-onepass.patch
 um/vm-fault-watch.patch
-um/vm-fault-zfpart.patch
 um/vm-user-chunks-watermark.patch
 um/work-interval-priv-shipped-rule.patch
 um/vm-user-chunks-ahead-cow-watch.patch

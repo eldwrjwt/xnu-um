@@ -547,19 +547,6 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, pmlock, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG
     NULL, 0, um_sysctl_pmlock, "A", "P-PERF17 um_pmap_lock per-site line:acq/cont/spin_us/hold_us/maxhold_us");
 SYSCTL_PROC(_machdep_um, OID_AUTO, pmlock_reset, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
     (void *)1, 0, um_sysctl_pmlock, "A", "P-PERF17 write anything: clear machdep.um.pmlock");
-/* P-PERF16 partial-window zero fill (vm-fault-zfpart.patch: vm_fault.c vm_um_zf_part) */
-extern uint64_t vm_um_zfp_st[6];
-static int
-um_sysctl_zfpart SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	char buf[160];
-	int n = scnprintf(buf, sizeof(buf), "windows:%llu inserted:%llu entered:%llu lowmem:%llu sparse:%llu",
-	    vm_um_zfp_st[0], vm_um_zfp_st[1], vm_um_zfp_st[2], vm_um_zfp_st[3], vm_um_zfp_st[4]);
-	return SYSCTL_OUT(req, buf, (size_t)n + 1);
-}
-SYSCTL_PROC(_machdep_um, OID_AUTO, zfpart, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, um_sysctl_zfpart, "A", "P-PERF16 partial-window zero fill counters");
 /* P-G8 GPU window allocator (um_gpumem.c) */
 extern uint64_t um_gpumem_size, um_gpumem_st_inuse, um_gpumem_st_peak, um_gpumem_st_allocs, um_gpumem_st_frees,
     um_gpumem_st_fails;

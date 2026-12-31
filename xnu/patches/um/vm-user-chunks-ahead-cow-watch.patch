@@ -108,8 +108,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  extern vm_page_t vm_um_grab_near(ppnum_t pn);
  extern bool um_pmap_discarded(ppnum_t pn);                          /* machine/um: host copy discarded (zero) */
  static TUNABLE(bool, vm_um_uchunk_on, "um_uchunk", true);
-@@ -5250,6 +5288,91 @@
- 	return sm;
+@@ -5168,6 +5206,91 @@
+ 	return true;
  }
  
 +/*
@@ -200,7 +200,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  /* top object locked exclusive; returns the (busy, not inserted, zeroed) page for offset, or VM_PAGE_NULL */
  static vm_page_t
  vm_um_uchunk_fill(pmap_t pmap, vm_map_offset_t vaddr, vm_object_t object, vm_object_offset_t offset, vm_prot_t prot,
-@@ -5334,34 +5457,9 @@
+@@ -5334,34 +5457,10 @@
  	}
  	*why = 6;
  	os_atomic_inc(&vm_um_uc_fault_st[1], relaxed);
@@ -234,7 +234,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 -		vm_page_wakeup_done(object, p);
 +	vm_um_uchunk_install(pmap, object, ws, woff, run, n, slot, prot, fi);
 +	if (vm_um_uc_ahead != 0 && prefer != 0) {
-+		vm_um_uchunk_ahead(pmap, object, ws, woff, n, VM_PAGE_GET_PHYS_PAGE(run[n - 1]) + 1, ohi, prot, fi);
++		vm_um_uchunk_ahead(pmap, object, ws, woff, n, VM_PAGE_GET_PHYS_PAGE(run[n - 1]) + 1,
++		    MIN(fi->hi_offset, object->vo_size), prot, fi);
  	}
  	return run[slot];
  }

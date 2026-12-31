@@ -604,9 +604,9 @@ um_sysctl_fwstat SYSCTL_HANDLER_ARGS
 	    "fa_us:%llu fa_pages:%llu", um_fw_st[0], um_fw_fast[0], um_fw_fast[1], um_fw_fast[2], um_fw_fast[3],
 	    um_fw_st[1], um_fw_st[2] / 1000, um_fw_st[4] / 1000, um_fw_st[3]);
 	n += (size_t)scnprintf(buf + n, sz - n, " zfwin(nowrite:%llu prot:%llu obj:%llu bounds:%llu resident:%llu "
-	    "nochunk:%llu filled:%llu notcalled:%llu shadow:%llu pager:%llu copy:%llu purgeable:%llu owner:%llu part:%llu)",
+	    "nochunk:%llu filled:%llu notcalled:%llu shadow:%llu pager:%llu copy:%llu purgeable:%llu owner:%llu)",
 	    um_fw_zf[0], um_fw_zf[1], um_fw_zf[2], um_fw_zf[3], um_fw_zf[4], um_fw_zf[5], um_fw_zf[6], um_fw_zf[7],
-	    um_fw_zf[8], um_fw_zf[9], um_fw_zf[10], um_fw_zf[11], um_fw_zf[12], um_fw_zf[13]);
+	    um_fw_zf[8], um_fw_zf[9], um_fw_zf[10], um_fw_zf[11], um_fw_zf[12]);
 	uint64_t cc_ns, cd_ns;
 	absolutetime_to_nanoseconds(um_fw_cow[1], &cc_ns);
 	absolutetime_to_nanoseconds(um_fw_cow[3], &cd_ns);

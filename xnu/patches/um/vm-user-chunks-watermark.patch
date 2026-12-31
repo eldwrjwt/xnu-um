@@ -1,5 +1,5 @@
 xnu-um (P-PERF16): boot-arg um_uc_wm, the free-memory floor of the user window fills (vm_um_uchunk_take,
-vm_um_uchunk_scatter, vm_um_zf_part) in percent of vm_page_free_target. Default 100 (k120; 200 was the old 2x floor).
+vm_um_uchunk_scatter) in percent of vm_page_free_target. Default 100 (k120; 200 was the old 2x floor).
 Machine agent, round 13.
 SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
 
@@ -23,15 +23,6 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  		return false;
  	}
  	for (unsigned i = 0; i < n; i++) {
-@@ -5201,7 +5203,7 @@
- 		os_atomic_inc(&vm_um_zfp_st[4], relaxed);
- 		return VM_PAGE_NULL;
- 	}
--	if (vm_page_free_count < 2 * vm_page_free_target + absent) {
-+	if (vm_page_free_count < VM_UM_UC_FLOOR() + absent) {
- 		os_atomic_inc(&vm_um_zfp_st[3], relaxed);
- 		return VM_PAGE_NULL;
- 	}
 --- a/osfmk/vm/vm_resident.c
 +++ b/osfmk/vm/vm_resident.c
 @@ -5993,6 +5993,14 @@
@@ -39,8 +30,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
   */
  static TUNABLE(bool, vm_um_uc_zero_ok, "um_uchunk_zero", true);
 +/*
-+ * vm-user-chunks-watermark.patch (P-PERF16): the free-memory floor of the window fills (chunk take here, scatter and
-+ * the partial fill in vm_fault.c), in percent of vm_page_free_target: free pages must stay above it plus the pages
++ * vm-user-chunks-watermark.patch (P-PERF16): the free-memory floor of the window fills (chunk take here, scatter in
++ * vm_fault.c), in percent of vm_page_free_target: free pages must stay above it plus the pages
 + * the fill takes. Boot-arg um_uc_wm, default 100 (k120; was 200, the old 2x floor). At MEM=1G the pageout daemon
 + * holds free memory near the target, so 200 declined most fills there: wmab110 / wmab119 (n=2 each) had 20-25%
 + * fewer faults and less utrap time with 100 in every app launch phase, at the same free memory.
