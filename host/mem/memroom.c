@@ -12,6 +12,7 @@
 #include "runtime_int.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -80,12 +81,35 @@ static const char *slurp(const char *path, char *b, size_t sz)
 	return b;
 }
 
+#if XNU_UM_TESTS
+/* XNU_UM_TEST_ROOM_LESS_MB: the machine seems to have that much less, so that a test of a shortage leaves it enough */
+static int64_t test_less(int64_t room, const char *meminfo)
+{
+	static int64_t less = -1;
+
+	if (less < 0) {
+		const char *const e = getenv("XNU_UM_TEST_ROOM_LESS_MB");
+		less = e ? (int64_t)strtoull(e, NULL, 10) << 20 : 0;
+		if (less)
+			fprintf(stderr, "xnu-um: TEST: the machine's memory counts as %lld MiB less\n", (long long)(less >> 20));
+	}
+	const int64_t m = um_mem_room_eval(NULL, NULL, NULL, NULL, NULL, meminfo);
+	return room < 0 || m < 0 ? room : min64(room, pos(m - less));
+}
+#endif
+
 /* hostops_b.h mem_room: one caller at a time */
 int64_t um_mem_room(void)
 {
 	static char st[8192], mi[4096], n[4][32];
 #define CG "/sys/fs/cgroup/memory."
-	return um_mem_room_eval(slurp(CG "max", n[0], sizeof(n[0])), slurp(CG "current", n[1], sizeof(n[1])),
-	                        slurp(CG "stat", st, sizeof(st)), slurp(CG "swap.max", n[2], sizeof(n[2])),
-	                        slurp(CG "swap.current", n[3], sizeof(n[3])), slurp("/proc/meminfo", mi, sizeof(mi)));
+	const int64_t r = um_mem_room_eval(slurp(CG "max", n[0], sizeof(n[0])), slurp(CG "current", n[1], sizeof(n[1])),
+	                                   slurp(CG "stat", st, sizeof(st)), slurp(CG "swap.max", n[2], sizeof(n[2])),
+	                                   slurp(CG "swap.current", n[3], sizeof(n[3])),
+	                                   slurp("/proc/meminfo", mi, sizeof(mi)));
+#if XNU_UM_TESTS
+	return test_less(r, mi);
+#else
+	return r;
+#endif
 }

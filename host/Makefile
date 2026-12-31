@@ -2,6 +2,7 @@
 #
 #   make                      native x86_64 build (primary), with the fast-mode host fast/xnu-um
 #                                                                  -> build/x86_64/{xnu-um,fast/xnu-um,umld-inspect,umld-kextlink,test-loader,test-kmem-lazy,test-helper,test-helper-probe,test-boot-ext,test-kext-vt,test-slideshare,test-opsize}
+#   make UM_TESTS=1           test build: with the code behind XNU_UM_TESTS, never for use (give it its own B=)
 #   make ARCH=aarch64         cross build, static (secondary)      -> build/aarch64/...
 #   make test                 loader unit tests (+ under qemu-aarch64 for ARCH=aarch64), kmem lazy and helper
 #                             sandbox tests (native; XNU_UM_TEST_REQUIRE_NS=1 also requires user+net namespaces)
@@ -41,6 +42,10 @@ CFLAGS_COMMON := -std=c11 -O2 -g -Wall -Wextra -Werror -fno-strict-aliasing -I..
 ifeq ($(ARCH),aarch64)
 # host code must not hold PAC-signed return addresses across the PAC-off prctl in main()
 CFLAGS_COMMON += -mbranch-protection=none
+endif
+
+ifeq ($(UM_TESTS),1)
+CFLAGS_COMMON += -DXNU_UM_TESTS=1
 endif
 
 MODULE_SRCS :=
