@@ -130,5 +130,8 @@ are most likely to need:
 
 Switches for logs are in [debugging.md](debugging.md).
 
+Switches that only tests need exist in test builds only (`UM_TESTS=1` in the environment of the build). Such an image says
+`TEST BUILD` at the start, and `xnu/build/check-product.sh` refuses it.
+
 Some code is in the tree but off, and was never shown to help or to be complete: `um_native_anon`, `um_shape_b`,
 `um_user_release`, `um_uc_ahead`, `um_fault_around`.
