@@ -2662,6 +2662,16 @@ static void parent_loop(void *a)
 	}
 }
 
+/* When memory runs out Linux takes a program, not the process that the kernel started in: its score is as high as it goes. Raising it needs no right.
+   Every later program process is a clone of this one and has the score too */
+static void oom_first(void)
+{
+	const int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+	if (fd < 0 || write(fd, "1000", 4) != 4)
+		(void)!write(2, "xnu-um: inproc: oom_score_adj cannot be set\n", 44);
+	if (fd >= 0)
+		close(fd);
+}
 static void proc_main(void *a)
 {
 	struct ipthr *h = a;
@@ -2670,6 +2680,7 @@ static void proc_main(void *a)
 	if (syscall(SYS_getppid) != g_p[0].pid)
 		_exit(1);
 	syscall(SYS_setsid);
+	oom_first();
 	if (__rseq_size && syscall(SYS_rseq, p->rseq, 32, 1, IA_RSEQ_SIG) < 0)
 		(void)syscall(SYS_rseq, p->rseq, __rseq_size, 1, IA_RSEQ_SIG);
 	thr_enter(h);
