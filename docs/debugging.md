@@ -19,9 +19,12 @@ A panic or crash prints the registers and the call chain through host program, k
 
 ## The guest hangs
 
-1. Send `SIGUSR2` to the `xnu-um` process. It prints where each virtual CPU is. With `XNU_UM_DUMP_ON_TERM=1` the time limit does the same.
-2. Boot with `DEBUG=1`: a list of processes every 60 seconds, and a list of all kernel threads when nothing has run for 60 seconds.
-3. `python3 -I host/tests/vcpuexit.py LOG` tells whether a virtual CPU never worked (see [known-issues.md](known-issues.md)).
+1. Send `SIGUSR2` to the `xnu-um` process. It prints where each virtual CPU is. With `XNU_UM_DUMP_ON_TERM=1` the time
+   limit does the same.
+2. Boot with `DEBUG=1`: a list of processes every 60 seconds, and a list of all kernel threads when nothing has run for
+   60 seconds.
+3. `python3 -I host/tests/vcpuexit.py LOG` tells whether a virtual CPU never worked (see
+   [known-issues.md](known-issues.md)).
 4. The kernel itself reports a hold of its page table lock over 20 seconds.
 
 ## A program fails
@@ -41,8 +44,8 @@ The usual tools of macOS work as well: `log show`, `sample`, crash reports in `/
 
 ## Settings of the host program
 
-The launcher passes on the first four. For the others write a small script that sets the variable and starts `xnu-um "$@"`, and name it with
-`HOSTBIN`.
+The launcher passes on the first four. For the others write a small script that sets the variable and starts
+`xnu-um "$@"`, and name it with `HOSTBIN`.
 
 | variable | effect |
 |---|---|
@@ -56,8 +59,9 @@ The launcher passes on the first four. For the others write a small script that 
 
 ## In the running guest
 
-`sysctl machdep.um` shows about 100 counters. Useful ones: `stats` (faults and mapping calls), `pmlock` (waits for the page table lock),
-`freerep` (memory given back), `dax_pagers` and `dax_freed` (files in the file window), `taskdump_pid` and `taskdump` (threads of one process).
+`sysctl machdep.um` shows about 100 counters. Useful ones: `stats` (faults and mapping calls), `pmlock` (waits for
+the page table lock), `freerep` (memory given back), `dax_pagers` and `dax_freed` (files in the file window),
+`taskdump_pid` and `taskdump` (threads of one process).
 
 ## Tools without a boot
 
@@ -67,10 +71,10 @@ The launcher passes on the first four. For the others write a small script that 
 | `host/build/x86_64/umld-kextlink --kernel K --kext-dir DIR ID` | link a kext and list missing symbols |
 | `xnu/build/build.sh info` | segments and number of stubs of the kernel image |
 
-To try a kernel change without touching the shared image, link with `UM_LINK_WORK=DIR` and `UM_LINK_IMAGE=FILE` and boot with
-`KERNEL=FILE`.
+To try a kernel change without touching the shared image, link with `UM_LINK_WORK=DIR` and `UM_LINK_IMAGE=FILE` and
+boot with `KERNEL=FILE`.
 
 ## Driving the console by script
 
-`tests/tty/drive.py --pty SCRIPT -- COMMAND` runs a guest with `SHELL=1`, types text and waits for answers. The commands of the
-script are explained at its top.
+`tests/tty/drive.py --pty SCRIPT -- COMMAND` runs a guest with `SHELL=1`, types text and waits for answers. The
+commands of the script are explained at its top.

@@ -1,39 +1,40 @@
 # Known issues
 
-Open bugs and known weaknesses of this tree. Dates say when something was seen or read in the code. "By reading" means it follows
-from the source and was not shown by a test.
+Open bugs and known weaknesses of this tree. Dates say when something was seen or read in the code. "By reading" means
+it follows from the source and was not shown by a test.
 
 ## Security limits
 
-**Do not run programs you do not trust in a guest.** xnu-um is a research project. No outside party has reviewed it, and the points
-below are open.
+**Do not run programs you do not trust in a guest.** xnu-um is a research project. No outside party has reviewed it, and
+the points below are open.
 
 ### The container
 
-`tools/run-macos.sh` starts the guest in a Docker container as your own user, without network unless you ask for it (`NET=1`).
-It is a weaker wall than a usual container:
+`tools/run-macos.sh` starts the guest in a Docker container as your own user, without network unless you ask for it
+(`NET=1`). It is a weaker wall than a usual container:
 
-- `SYS_PTRACE` is allowed. The ptrace engine and the crash reports need it.
-- Docker's seccomp profile is off (`seccomp=unconfined`). The system calls we use to build the user processes would be blocked.
-- `$WORK` is mounted at `/k` with write access. A guest that takes over the host program can therefore change everything in
-  `$WORK`, including the sources and the macOS root. `K_RO=1` mounts it read-only.
+- `SYS_PTRACE` is allowed. The ptrace engine needs it.
+- Docker's seccomp profile is off (`seccomp=unconfined`), so more of Linux can be attacked from inside.
+- `$WORK` is mounted at `/k` with write access. A guest that takes over the host program can therefore change
+  everything in `$WORK`, including the sources and the macOS root. `K_RO=1` mounts it read-only.
 
 ### Normal mode
 
-- **A program can pretend to be stopped (shown by a test, 26 Dec 2026).** Each user thread reports its state in a slot that the
-  program itself can write. A program made for it can write "stopped" and keep running. XNU then takes a page away from it that it
-  can still use. In the test such a program read a page that already belonged to another process (20 of 20 rounds), and changed
-  the memory of its child after a fork (at least 19 of 20). `tests/skas/fstop_test.c` shows it. The fix is not in this tree.
+- **A program can pretend to be stopped (shown by a test, 26 Dec 2026).** Each user thread reports its state in a slot
+  that the program itself can write. A program made for it can write "stopped" and keep running. XNU then takes a page
+  away from it that it can still use. In the test such a program read a page that already belonged to another process
+  (20 of 20 rounds), and changed the memory of its child after a fork (at least 19 of 20). `tests/skas/fstop_test.c`
+  shows it. The fix is not in this tree.
 - **Kernel addresses are visible to ordinary users.** Some of our counters under `sysctl machdep.um` (for example
   `machdep.um.fault_log`) print them. A fix is in progress.
-- **One page rewrite skips a check.** Pages with an instruction that reads the CPU number are copied and patched. The copy
-  is made also when the page did not pass the signature check. A fix is in progress.
+- **One page rewrite skips a check.** Pages with an instruction that reads the CPU number are copied and patched. The
+  copy is made also when the page did not pass the signature check. A fix is in progress.
 
 ### Fast mode
 
-Isolation is weak by design. Guest programs, the kernel and the host program share one address space. A guest program can read their
-memory. Protection keys stop accidental writes, but a program made for it can get around them. On a CPU without them it can write as
-well. See [architecture.md](architecture.md#isolation).
+Isolation is weak by design. Guest programs, the kernel and the host program share one address space. A guest program
+can read their memory. Protection keys stop accidental writes, but a program made for it can get around them. On a CPU
+without them it can write as well. See [architecture.md](architecture.md#isolation).
 
 ### Policy inside the guest
 
@@ -56,24 +57,26 @@ well. See [architecture.md](architecture.md#isolation).
 
 The full list is in [hostfs.md](hostfs.md#limits). The two that can lose data:
 
-- `fsync` in the guest starts writing on the host but does not wait for it. A power failure of the host can lose that data.
-- A program that writes to a file through a mapping while another one uses `write` on the same page can lose one of the two.
+- `fsync` in the guest starts writing on the host but does not wait for it. A power failure of the host can lose that
+  data.
+- A program that writes to a file through a mapping while another one uses `write` on the same page can lose one of the
+  two.
 
 ## Memory growth
 
 These rise during use. It is not shown whether they level off.
 
-- Files in the file window and the file descriptors behind them: 976, 1218 and 1916 live files at three points of one desktop
-  run (December 2026).
+- Files in the file window and the file descriptors behind them: 976, 1218 and 1916 live files at three points of one
+  desktop run (December 2026).
 - Mappings of the host program: from 3688 to 5007 during about 11,000 process starts.
 - The kernel's count of `proc_task` elements wanders between about 122 and 173 without a clear direction.
 
 ## Speed
 
-- `write` to a file whose pages are cached takes 177-221 us; before 28 Dec 2026 it took 28-33 us. This is the price of a
-  fix that keeps `write` and mappings consistent.
-- Under load the host locks in `mem.c` and `dax.c` make virtual CPUs wait, because the kernel calls into them while it holds
-  its page table lock.
+- `write` to a file whose pages are cached takes 177-221 us; before 28 Dec 2026 it took 28-33 us. This is the price of
+  a fix that keeps `write` and mappings consistent.
+- Under load the host locks in `mem.c` and `dax.c` make virtual CPUs wait, because the kernel calls into them while it
+  holds its page table lock.
 - The first login of a new root is slow. On a loaded host the Dock took minutes to appear (24 Dec).
 
 Numbers are in [performance.md](performance.md).

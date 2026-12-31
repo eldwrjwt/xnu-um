@@ -29,34 +29,38 @@ Run `xnu-um` without arguments for its options. Normally `tools/run-macos.sh` st
 
 ## Adding a module
 
-Put the code into its own folder with a `module.mk` that appends to `MODULE_SRCS`, `MODULE_CFLAGS` and `MODULE_LDLIBS`. Then register a function:
+Put the code into its own folder with a `module.mk` that appends to `MODULE_SRCS`, `MODULE_CFLAGS` and
+`MODULE_LDLIBS`. Then register a function:
 
 ```c
 static void foo_install(struct um_hostops *ops) { ops->hfs_root = foo_root; }
 UM_HOST_MODULE(foo, 200, foo_install);      /* lower numbers are installed first */
 ```
 
-Set only the functions you own. Unknown options `--foo key=value,...` are kept for the module: read them with `um_opt_get` and
-`um_opt_kv`. `core/runtime.h` lists what modules may call.
+Set only the functions you own. Unknown options `--foo key=value,...` are kept for the module: read them with
+`um_opt_get` and `um_opt_kv`. `core/runtime.h` lists what modules may call.
 
 ## Rules inside this process
 
 - **The kernel's code runs in this process.** It uses `%gs` for its CPU data on x86_64. Host code never touches `%gs`.
 - **Nothing may be mapped into the kernel window** except by the loader and `kmem_*`.
-- **Signals** `SIGRTMIN+2` to `SIGRTMIN+4` belong to the CPU code. A system call on a CPU thread can return `EINTR`: repeat it. At most one
-  signal per CPU may be on its way.
-- **Never call back into the kernel with a host lock held.** Many functions are called while the kernel holds a spin lock with interrupts off:
-  keep them short.
+- **Signals** `SIGRTMIN+2` to `SIGRTMIN+4` belong to the CPU code. A system call on a CPU thread can return `EINTR`:
+  repeat it. At most one signal per CPU may be on its way.
+- **Never call back into the kernel with a host lock held.** Many functions are called while the kernel holds a spin
+  lock with interrupts off: keep them short.
 - **Never use `wait(-1)`** and leave `SIGCHLD` alone: the user processes are children of this program.
-- **Everything a user process or the guest can write is untrusted.** Read it once into a local variable, check it, use the copy.
-- **Host functions run on a large stack of their own.** The macro in `core` switches to it, since kernel stacks are small.
+- **Everything a user process or the guest can write is untrusted.** Read it once into a local variable, check it, use
+  the copy.
+- **Host functions run on a large stack of their own.** `cpu/hstack.c` switches to it, since kernel stacks are small.
 
 ## The loader
 
-- **Kexts from Apple's collections:** `--kc-boot FILE`, `--kc FILE`, `--kext ID`. The host loads the kext and everything it depends on.
+- **Kexts from Apple's collections:** `--kc-boot FILE`, `--kc FILE`, `--kext ID`. The host loads the kext and
+  everything it depends on.
 - **Our kexts:** `--kext-bundle DIR`.
 - A missing symbol becomes a stub that panics with its name. `--kext-report -` lists them.
-- **Snapshots:** the kernel and the kexts are mapped from copies in `scratch/imgcache`, so replacing a file does not harm a running guest, and
-  several guests share the pages. Copies that no guest uses are removed after three days or beyond 1 GiB (`XNU_UM_IMGCACHE_MB`).
-  `XNU_UM_IMGCACHE=0` turns the cache off.
-- **Pointer signing (arm64 only):** `--pac sign` signs the kernel's pointers with the keys of this process, `raw` leaves them unsigned.
+- **Snapshots:** the kernel and the kexts are mapped from copies in `scratch/imgcache`, so replacing a file does not
+  harm a running guest, and several guests share the pages. Copies that no guest uses are removed after three days or
+  beyond 1 GiB (`XNU_UM_IMGCACHE_MB`). `XNU_UM_IMGCACHE=0` turns the cache off.
+- **Pointer signing (arm64 only):** `--pac sign` signs the kernel's pointers with the keys of this process, `raw`
+  leaves them unsigned.

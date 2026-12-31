@@ -2,7 +2,8 @@
 
 xnu-um runs macOS programs on Linux without a virtual machine. It builds Apple's open-source XNU kernel as an ordinary
 Linux user process and starts an unmodified macOS 26 (x86_64) userland on it: launchd, the shell, the window server,
-Finder and applications. It runs as an ordinary user in a container; no kernel module and no hardware virtualization are needed.
+Finder and applications. It runs as an ordinary user in a container; no kernel module and no hardware virtualization are
+needed.
 
 The idea is the one of User-Mode Linux, applied to XNU. The kernel is a real Mach-O kernel image. A small Linux program
 loads it and gives it CPUs (threads), memory (a memory file) and devices. macOS programs run directly on the CPU, inside
@@ -33,14 +34,14 @@ read kernel and host memory, and without protection keys in the CPU it can also 
 
 In progress:
 
-- A translator for arm64 programs ([translator/](translator/README.md)). It is in the tree, for test VMs only so far; the
-  kernel side is not merged.
+- A translator for arm64 programs ([translator/](translator/README.md)). It is in the tree, for test VMs only so far;
+  the kernel side is not merged.
 - macOS 27 and the kernel half of the fast mode. They are not in this tree yet.
 
 ## What you need
 
-- A Linux x86_64 host with Docker and Linux 5.9 or later (user FSGSBASE). A text guest is capped at 2 to 3 GiB of memory,
-  a desktop guest at 4.5 GiB with the default settings.
+- A Linux x86_64 host with Docker and Linux 5.9 or later (user FSGSBASE). A text guest is capped at 2 to 3 GiB of
+  memory, a desktop guest at 4.5 GiB with the default settings.
 - The UniXNU project's checkout and toolchain image. They supply the XNU source and the Apple-target build tools.
 - macOS itself is not included. A script downloads Apple's public installer from Apple and unpacks it on your machine.
   You are responsible for having the right to use it.

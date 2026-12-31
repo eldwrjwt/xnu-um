@@ -1,10 +1,10 @@
 # Host folders as file systems
 
-macOS sees no disk. Its root is a folder on the host, called an export. The kernel driver UMHostFS (`drivers/UMHostFS`) turns file operations
-into calls to the host module `host/dev/hostfs`, which works as an ordinary user.
+macOS sees no disk. Its root is a folder on the host, called an export. The kernel driver UMHostFS (`drivers/UMHostFS`)
+turns file operations into calls to the host module `host/dev/hostfs`, which works as an ordinary user.
 
-There is one file cache, that of Linux. `read` and `write` go straight to the host, and mapped files come from the file window
-(see [architecture.md](architecture.md#memory)).
+There is one file cache, that of Linux. `read` and `write` go straight to the host, and mapped files come from the
+file window (see [architecture.md](architecture.md#memory)).
 
 ## How macOS data is stored
 
@@ -28,10 +28,10 @@ Linux cannot store everything that macOS knows about a file, so extended attribu
 
 ## Safety
 
-- Each lookup is one name in one folder, opened without following links. `..` stops at the root of the export. Another file system
-  mounted below is refused.
-- A **sealed** export is read-only except below a `user.xnu-um.rw` mark. The launcher uses it (`SEALED=1`), and `mklayout.py` sets the marks on
-  the folders that macOS has on its data volume. Every refusal is EROFS.
+- Each lookup is one name in one folder, opened without following links. `..` stops at the root of the export. Another
+  file system mounted below is refused.
+- A **sealed** export is read-only except below a `user.xnu-um.rw` mark. The launcher uses it (`SEALED=1`), and
+  `mklayout.py` sets the marks on the folders that macOS has on its data volume. Every refusal is EROFS.
 - Do not change an export on the host while a guest uses it.
 
 ## The exports of a guest
@@ -42,12 +42,13 @@ Linux cannot store everything that macOS knows about a file, so extended attribu
 | 1 | `/System/Volumes/Data`; the same tree as 0 |
 | 2 | the folder with the local user accounts |
 
-Exports with the same root and the same options share their files: a file has one identity, whichever way a program reaches it.
+Exports with the same root and the same options share their files: a file has one identity, whichever way a program
+reaches it.
 
 macOS has a system volume and a data volume joined by "firmlinks". Here both are one tree.
 
-An export may ignore upper and lower case, as macOS disks do. Letters with accents must be written the same way (no Unicode
-normalization).
+An export may ignore upper and lower case, as macOS disks do. Letters with accents must be written the same way (no
+Unicode normalization).
 
 ## When data reaches the disk
 
@@ -57,15 +58,17 @@ normalization).
 | `fcntl(F_BARRIERFSYNC)` | `fdatasync` | 885-903 us |
 | `fcntl(F_FULLFSYNC)` | `fsync` | 996-1045 us |
 
-Written data is in Linux's cache at once and survives a crash of the guest. If the host loses power, data that was only `fsync`ed can be lost.
-On a Mac, `fsync` waits for the drive. The host program waits as well with
-`XNU_UM_HOSTFS_FSYNC_DATA=wait`, or does a complete `fsync` with `=full`. The launcher does not pass this variable on yet.
+Written data is in Linux's cache at once and survives a crash of the guest. If the host loses power, data that was only
+`fsync`ed can be lost. On a Mac, `fsync` waits for the drive. The host program waits as well with
+`XNU_UM_HOSTFS_FSYNC_DATA=wait`, or does a complete `fsync` with `=full`. The launcher does not pass this variable on
+yet.
 
 ## File descriptors
 
-Each file that XNU keeps in memory holds one descriptor on the host, a listed folder one or two. The number of such files is limited to guest
-memory / 64 KiB + 1024, at most 24576. One costs about 1.1 KiB of Linux kernel memory. A part of the limit is kept back for the rest of the host
-program; beyond it the guest gets ENFILE. The launcher sets the limit to 262144.
+Each file that XNU keeps in memory holds one descriptor on the host, a listed folder one or two. The number of such
+files is limited to guest memory / 64 KiB + 1024, at most 24576. One costs about 1.1 KiB of Linux kernel memory. A part
+of the limit is kept back for the rest of the host program; beyond it the guest gets ENFILE. The launcher sets the limit
+to 262144.
 
 ## Settings for debugging
 
@@ -88,5 +91,6 @@ Tests: `make -C tests/hostfs`.
 - A listing shows devices as ordinary files; `stat` shows the real type.
 - A file can be found by its number only while XNU has it in memory.
 - A file with two hard links, one inside and one outside a writable folder, can be changed through the writable name.
-- A program that needs its own copy of the shared library region, for example after `chroot`, does not start ("Library missing", found by
-  reading on 30 Dec 2026 after a failed boot). The kernel then finds the library cache through another mount than it expects.
+- A program that needs its own copy of the shared library region, for example after `chroot`, does not start ("Library
+  missing", found by reading on 30 Dec 2026 after a failed boot). The kernel then finds the library cache through
+  another mount than it expects.

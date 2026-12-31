@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # Where the kernel source and the patches come from
 
-**Base:** Apple's XNU 12377.121.6, commit `ac9718fb` of the checkout that [UniXNU](https://github.com/UniXNU/UniXNU) makes.
-`xnu/build/prepare-src.sh` unpacks it to `xnu/src` and applies the patches in the order of `series`.
+**Base:** Apple's XNU 12377.121.6, commit `ac9718fb` of the checkout that [UniXNU](https://github.com/UniXNU/UniXNU)
+makes. `xnu/build/prepare-src.sh` unpacks it to `xnu/src` and applies the patches in the order of `series`.
 
 **From UniXNU, unchanged** (they only make the build work on Linux):
 
@@ -15,8 +15,8 @@
 | `unixnu/public-entitlements-header.patch` | `132dd15ce3fc31dbe175c2fcf1d9cebcd42559cc1d97391ce2bd11122ffb652b` |
 | `unixnu/public-entitlements-v2-header.patch` | `3646aa669c4126b715f5b3504ec6f641a38d15399addbc67ab47308d35245e1c` |
 
-**Headers that Apple's published source leaves out** (copied from UniXNU's XNU tree, Apple's notices kept; `Types.h` is changed
-afterwards by `um/trustcache-mutable-runtime-pad.patch`):
+**Headers that Apple's published source leaves out** (copied from UniXNU's XNU tree, Apple's notices kept; `Types.h` is
+changed afterwards by `um/trustcache-mutable-runtime-pad.patch`):
 
 | file | sha256 |
 |---|---|
@@ -26,11 +26,12 @@ afterwards by `um/trustcache-mutable-runtime-pad.patch`):
 | `overlay/EXTERNAL_HEADERS/TrustCache/Types.h` | `68f179189fb0f5e37f6898c8a0daa80e44b4a05c5a7834e4ae68e05f1ef99c4a` |
 | `overlay/EXTERNAL_HEADERS/TrustCache/TypesConfig.h` | `bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3` |
 
-**Ours:** everything in `um/`. The changes are under BSD-2-Clause-Patent; the changed files stay under Apple's licence (APSL). Each patch says at its
-top what it does, except `vm-fault-um-cow-private*.patch`, which say it in the code. Overview by subject:
-[docs/kernel-changes.md](../../docs/kernel-changes.md).
+**Ours:** everything in `um/`. The changes are under BSD-2-Clause-Patent; the changed files stay under Apple's licence
+(APSL). Each patch says at its top what it does, except `vm-fault-um-cow-private*.patch`, which say it in the code.
+Overview by subject: [docs/kernel-changes.md](../../docs/kernel-changes.md).
 
-`um/work-interval-priv-shipped-rule.patch` follows the behaviour of Apple's released kernel, which was read from its binary. No code was copied.
+`um/work-interval-priv-shipped-rule.patch` follows the behaviour of Apple's released kernel, which was read from its
+binary. No code was copied.
 
 **Small edits made by `prepare-src.sh` itself**, for tools on Linux: `bsd/kern/makesyscalls.sh`, `kextsymboltool.c`,
 `IOCircularDataQueueImplementation.h`, `libkern/os/base.h`.
