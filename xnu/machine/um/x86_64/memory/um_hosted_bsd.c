@@ -49,6 +49,7 @@ um_hosted_fatal_limit(void *proc)
 
 void *um_hosted_find(int pid, uint64_t uid);
 void um_hosted_end_proc(void *proc, uint64_t size, uint64_t room);
+void um_hosted_end_pieces(void *proc, uint32_t n);
 extern kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
 
 /* Ends p as XNU's memory killer does: this thread stops all of p's threads and ends the task, and waits until each has
@@ -86,15 +87,11 @@ um_hosted_find(int pid, uint64_t uid)
 
 /* Ends the process and gives the reference back. The caller goes on at once and can watch the memory: a thread of its
    own waits for the threads of the process, and holds the lock of the task meanwhile. */
-void
-um_hosted_end_proc(void *proc, uint64_t size, uint64_t room)
+static void
+um_hosted_end_start(proc_t p)
 {
-	const proc_t p = proc;
-	const int pid = proc_getpid(p);
-	char name[2 * MAXCOMLEN + 1];
 	thread_t th;
 
-	strlcpy(name, proc_best_name(p), sizeof(name));
 	if (kernel_thread_start_priority(um_hosted_end_thread, p, 95 /* MAXPRI_KERNEL */, &th) == KERN_SUCCESS) {
 		thread_deallocate(th);          /* it gives p back */
 	} else {
@@ -102,8 +99,30 @@ um_hosted_end_proc(void *proc, uint64_t size, uint64_t room)
 		    JETSAM_REASON_MEMORY_VMPAGESHORTAGE));
 		proc_rele(p);
 	}
-	printf("xnu-um hosted: %llu MiB left at the host: ending %s (pid %d), which holds %llu MiB\n", room >> 20, name, pid,
-	    size >> 20);
+}
+
+void
+um_hosted_end_proc(void *proc, uint64_t size, uint64_t room)
+{
+	const int pid = proc_getpid(proc);
+	char name[2 * MAXCOMLEN + 1];
+
+	strlcpy(name, proc_best_name(proc), sizeof(name));
+	um_hosted_end_start(proc);
+	printf("xnu-um hosted: %llu MiB left at the host: ending %s (pid %d), which holds %llu MiB\n", room >> 20, name,
+	    pid, size >> 20);
+}
+
+void
+um_hosted_end_pieces(void *proc, uint32_t n)
+{
+	const int pid = proc_getpid(proc);
+	char name[2 * MAXCOMLEN + 1];
+
+	strlcpy(name, proc_best_name(proc), sizeof(name));
+	um_hosted_end_start(proc);
+	printf("xnu-um hosted: ending %s (pid %d): its memory is in %u pieces, and Linux allows a process only a few more "
+	    "mappings (vm.max_map_count)\n", name, pid, n);
 }
 
 bool um_ip_cred_changed(void *proc);

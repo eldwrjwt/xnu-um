@@ -26,6 +26,7 @@
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <kern/locks.h>
+#include <kern/thread_call.h>
 #include <kern/misc_protos.h>
 #include <vm/vm_map_xnu.h>
 #include <vm/pmap.h>
@@ -115,6 +116,51 @@ um_hr_walk(bool grown, bool again, uint64_t skip, const struct um_hr_pick *ended
 	return r;
 }
 
+/* A program with more pieces of host-owned memory than um_nr_many (um_pmap.c) is near Linux's limit of mappings, and
+   these can not be given back: ends it, before this kernel finds no room for its own mappings in that process */
+static thread_call_data_t um_hm_tc;
+
+static void
+um_hm_end(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+{
+	for (;;) {
+		uint64_t uid = 0;
+		uint32_t n = 0;
+		int pid = 0;
+		task_t t;
+
+		lck_mtx_lock(&tasks_threads_lock);
+		queue_iterate(&tasks, t, task_t, tasks) {
+			if (t == kernel_task || !t->active) {
+				continue;
+			}
+			task_lock(t);
+			struct proc *const p = t->active && t->map != VM_MAP_NULL ? get_bsdtask_info(t) : NULL;
+			if (p != NULL && proc_pid(p) > 1 && um_pmap_hosted_many(vm_map_pmap(t->map), &n)) {
+				uid = get_task_uniqueid(t);
+				pid = proc_pid(p);
+			}
+			task_unlock(t);
+			if (uid != 0) {
+				break;
+			}
+		}
+		lck_mtx_unlock(&tasks_threads_lock);
+		void *const p = uid != 0 ? um_hosted_find(pid, uid) : NULL;
+		if (p != NULL) {
+			um_hosted_end_pieces(p, n);
+		} else if (uid == 0) {
+			break;
+		}
+	}
+}
+
+void
+um_hosted_many(void)
+{
+	(void)thread_call_enter(&um_hm_tc);
+}
+
 __attribute__((noreturn))
 static void
 um_hr_thread(__unused void *arg, __unused wait_result_t wr)
@@ -188,6 +234,9 @@ um_hosted_room_start(const struct um_slot_ops_b1 *ops)
 {
 	thread_t th;
 
+	thread_call_setup_with_options(&um_hm_tc, um_hm_end, NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+	const uint64_t lim = UM_SLOT_OPS_HAS(ops, map_limit) ? ops->map_limit() : 65530;
+	um_nr_many = (uint32_t)MIN(lim / 4 * 3, 1u << 20);
 	if (!UM_SLOT_OPS_HAS(ops, mem_room) || um_hosted_anon_op == NULL) {
 		printf("xnu-um hosted: the host has no mem_room: when memory runs out Linux ends the VM\n");
 		return;

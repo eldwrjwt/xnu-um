@@ -63,6 +63,7 @@
 #include "stub_layout.h"
 #include "stubgone.h"
 #include "iplk.h"
+#include "ipdrop.h"
 #include "um_falloc.h"
 
 #ifndef NT_X86_XSTATE
@@ -1068,9 +1069,12 @@ struct skas_as {
 	   knows them; set and cleared under lock, read without it by run_enter */
 	_Atomic int evicted;
 	uint32_t ev_kept;                /* runs the eviction left mapped (GPU, DAX without a stub fd): under lock */
+	uint32_t map_n, map_look;        /* inproc: map ops since this process's mappings were counted, and when to count again (ip_look) */
 	struct ipp *ip;                  /* inproc: a guest process with the kernel mapped (user/fast/inproc.c), else NULL */
 };
 static int ip_call(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int64_t *res);
+#define IP_PROT_COPY 1u                  /* op[5] of an mprotect: UM_AS_OP_COPY */
+static __thread struct skas_as *ip_lk;   /* the address space whose lock is held around this thread's work (um_skas_ip_room) */
 
 static struct skas_as *as_get(um_as_t h)
 {
@@ -3185,6 +3189,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 		mops = (struct um_as_op *)(res + n);
 	}
 	const uint32_t cap = n <= 16 ? 16 : n;   /* raw[] and res[] entries (a split may need more: sent early) */
+	const struct um_as_op *const ops0 = ops;
 	if (flagged) {                      /* the rest of the host sees plain op numbers */
 		for (uint32_t i = 0; i < n; i++) {
 			mops[i] = ops[i];
@@ -3211,6 +3216,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 		atomic_fetch_sub(&as->lkw, 1);
 		as->hot = CSPIN_HOT;     /* vCPUs fault this task at once: keep spinning for a while */
 	}
+	ip_lk = as;
 	if (prof_on) {
 		ab_t1 = mono_ns();
 		ab_add(AB_LOCKW, ab_t1 - ab_t0);
@@ -3361,6 +3367,8 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 			continue;
 		}
 		encode_op(&ops[i], raw[m]);
+		if (as->ip && ops[i].op == 3 && (ops0[i].op & UM_AS_OP_COPY))
+			raw[m][5] = IP_PROT_COPY;
 		if (pt)
 			pt_note(as, &ops[i]);
 		tk_note_locked(as, &ops[i]);
@@ -3453,6 +3461,7 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 		ab_add(AB_HELD, t2 - ab_t1);
 		ab_add(AB_BATCH, t2 - ab_t0);
 	}
+	ip_lk = NULL;
 	pthread_mutex_unlock(&as->lock);
 	free(buf);
 	if (rc) {
@@ -6808,7 +6817,7 @@ static void ft_dump(void)
 		um_log("ipfault rest %llu x %llu cycles", (unsigned long long)n, (unsigned long long)(c / n));
 }
 static struct { _Atomic uint64_t n, pg, cy; } ip_ops[5];        /* mmap ram, mmap none, mprotect, munmap, other */
-static int64_t ip_exec(struct skas_as *as, const uint64_t op[7])
+static int64_t ip_exec1(struct skas_as *as, const uint64_t op[7])
 {
 	uint64_t a4 = op[5];
 	if (op[0] == IP_NR_THREAD)
@@ -6905,9 +6914,113 @@ static int64_t ip_exec(struct skas_as *as, const uint64_t op[7])
 	return r == -1 ? -errno : r;
 }
 
+/* Linux allows a process only so many mappings (vm.max_map_count). Before it gets there, an eighth of them still free, the copies are given
+   back (ipdrop.h): the rest is for the kernel's own mappings in this process, which nobody can wait for. An op adds
+   two mappings at most, so they are counted again when half of the way could be used up. Should a call fail at the limit all the same, the copies go too, and it is
+   repeated. as->lock is held for the address space and the caller runs in its process */
+static _Atomic uint64_t ip_looks, ip_full_n, ip_full_gone, ip_full_ns, ip_full_max;
+static struct um_drop_id ip_file_id(int fd)
+{
+	struct stat st;
+	if (fd < 0 || fstat(fd, &st))
+		return (struct um_drop_id){ 0 };
+	return (struct um_drop_id){ major(st.st_dev), minor(st.st_dev), st.st_ino };
+}
+/* the display's memory: the host follows writes through these mappings (tk_note_locked), and they are few and large */
+static int ip_drop_keep(void *ctx, uint64_t a, uint64_t z)
+{
+	const struct skas_as *as = ctx;
+	for (uint32_t i = 0; i < as->tk_n; i++)
+		if (as->tk[i].va < z && a < as->tk[i].va + as->tk[i].len)
+			return 1;
+	return 0;
+}
+static uint32_t ip_map_top(void)                 /* as many it may have */
+{
+	static _Atomic uint32_t top;
+	uint32_t t = atomic_load_explicit(&top, memory_order_relaxed);
+	if (!t) {
+		const uint64_t lim = um_map_limit();
+		t = (uint32_t)((lim < 1u << 30 ? lim : 1u << 30) / 8 * 7);
+		atomic_store(&top, t);
+	}
+	return t;
+}
+static void ip_look_again(struct skas_as *as, uint32_t n)
+{
+	const uint32_t top = ip_map_top();
+	as->map_n = 0;
+	as->map_look = n + 2048 < top ? (top - n) / 2 : 1024;
+}
+/* how many mappings went */
+static uint32_t ip_drop(struct skas_as *as)
+{
+	const uint64_t t0 = mono_ns();
+	struct um_drop d = { .lo = UM_KWIN_BASE, .hi = IP_END, .top = STUB_BASE, .keep = ip_drop_keep, .ctx = as };
+	d.ram_id = ip_file_id(G.physmem_fd);
+	d.stay[0] = ip_file_id(GW.fd);
+	d.stay[1] = ip_file_id(NW.fd);
+	d.stay[2] = ip_file_id(PW.fd);
+	d.stay[3] = ip_file_id(RL.mfd);                /* the trampolines are mapped once */
+	d.files = !atomic_load(&fs_maps_n);
+	const uint32_t gone = d.ram_id.ino ? um_drop_copies(&d) : 0;
+	const uint64_t ns = mono_ns() - t0, n = atomic_fetch_add(&ip_full_n, 1);
+	ip_look_again(as, d.ram + d.file + d.own + d.kernel - gone);
+	atomic_fetch_add(&ip_full_gone, gone);
+	atomic_fetch_add(&ip_full_ns, ns);
+	amax(&ip_full_max, ns);
+	if (n < 20 || !gone)
+		um_log("inproc: process %d is near Linux's limit of mappings: %u of guest RAM, %u of files, %u of its own, %u of the kernel; "
+		       "gave %u back in %llu us with %u calls (error %d)", as->pid, d.ram, d.file, d.own, d.kernel, gone,
+		       (unsigned long long)(ns / 1000), d.calls, d.err);
+	return gone;
+}
+/* the same for the handler of a fault in the kernel window, which has no lock. 1: something went, try again */
+int um_skas_ip_room(void *arg)
+{
+	struct skas_as *as = arg;
+	if (ip_lk == as)                              /* the interrupted code of this thread has the lock */
+		return ip_drop(as) != 0;
+	for (int i = 0; pthread_mutex_trylock(&as->lock); i++) {
+		if (i == 10000)                       /* 2 s: its holder waits for this thread */
+			return 0;
+		usleep(200);
+	}
+	ip_lk = as;
+	const uint32_t gone = ip_drop(as);
+	ip_lk = NULL;
+	pthread_mutex_unlock(&as->lock);
+	return gone != 0;
+}
+static __attribute__((noinline)) void ip_look(struct skas_as *as)
+{
+	const uint32_t n = um_drop_count();
+	atomic_fetch_add(&ip_looks, 1);
+	ip_look_again(as, n);
+	if (n + 2048 >= ip_map_top())
+		ip_drop(as);
+}
+static int64_t ip_exec(struct skas_as *as, const uint64_t op[7])
+{
+	if (__builtin_expect(++as->map_n > as->map_look, 0))
+		ip_look(as);
+	int64_t r = ip_exec1(as, op);
+	if (__builtin_expect(r != -ENOMEM, 1) || op[0] == IP_NR_THREAD)
+		return r;
+	/* new rights for a copy that is not there (any more): without it the next access gets a new one */
+	const int copy = op[0] == SYS_mprotect && op[5] == IP_PROT_COPY;
+	if (copy && syscall(SYS_munmap, op[1], op[2]) == 0)
+		return 0;
+	if (!ip_drop(as))
+		return r;
+	return copy ? syscall(SYS_munmap, op[1], op[2]) ? -errno : 0 : ip_exec1(as, op);
+}
+
 static int ip_batch(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int64_t *res)
 {
 	int rc = 0;
+	struct skas_as *const was = ip_lk;
+	ip_lk = as;
 	for (uint32_t i = 0; i < n; i++) {
 		/* an unmap that the next map replaces anyway */
 		const int skip = i + 1 < n && ops[i][0] == SYS_munmap && ops[i + 1][0] == SYS_mmap && (ops[i + 1][4] & MAP_FIXED) &&
@@ -6918,6 +7031,7 @@ static int ip_batch(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, in
 		if (r < 0 && r >= -4095 && !rc)
 			rc = (int)r;
 	}
+	ip_lk = was;
 	return rc;
 }
 
@@ -6933,6 +7047,10 @@ void um_skas_ip_stats(uint64_t o[9])
 			um_log("inproc: user %s %llu, %llu pages, avg %llu cycles", nm[i], (unsigned long long)n,
 			       (unsigned long long)atomic_load(&ip_ops[i].pg), (unsigned long long)(atomic_load(&ip_ops[i].cy) / n));
 	}
+	if (atomic_load(&ip_full_n))
+		um_log("inproc: near Linux's limit of mappings %llu times (counted %llu times): %llu mappings given back, %llu us, longest %llu us",
+		       (unsigned long long)atomic_load(&ip_full_n), (unsigned long long)atomic_load(&ip_looks), (unsigned long long)atomic_load(&ip_full_gone),
+		       (unsigned long long)atomic_load(&ip_full_ns) / 1000, (unsigned long long)atomic_load(&ip_full_max) / 1000);
 	if (atomic_load(&ho_maps))
 		um_log("inproc: host-owned memory: %llu maps, %llu pages; taken back %llu pages (%llu empty) in %llu calls, %llu from another process, avg %llu cycles",
 		       (unsigned long long)atomic_load(&ho_maps), (unsigned long long)atomic_load(&ho_map_pg), (unsigned long long)atomic_load(&ho_take_pg),
@@ -7028,6 +7146,7 @@ int64_t um_skas_ip_as_create2(um_as_t *out, uint32_t flags)
 	as->pidfd = as->wpidfd = as->mb_fd = as->done_rd = -1;
 	as->tk_uffd = as->tk_pm = -1;
 	as->mb = memalign(4096, 8192);
+	as->map_look = ip_map_top() / 28;            /* no count for a short life */
 	as->ip = as->mb ? um_ip_new(as, !(flags & UM_IP_AS_REUSE) || (flags & UM_IP_AS_FRESH)) : NULL;
 	if (!as->ip) {
 		free(as->mb);
@@ -7068,6 +7187,7 @@ int64_t um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], 
 	as->pidfd = as->wpidfd = as->mb_fd = as->done_rd = -1;
 	as->tk_uffd = as->tk_pm = -1;
 	as->mb = memalign(4096, 8192);
+	as->map_look = ip_map_top() / 28;            /* no count for a short life */
 	as->ip = as->mb ? um_ip_new_slot(as) : NULL;
 	if (!as->ip) {
 		free(as->mb);
@@ -7363,7 +7483,22 @@ int64_t um_skas_fs_maps(um_as_t h, struct um_fs_map *out, uint32_t max)
 	return n;
 }
 
-/* hostops_b.h hosted_advise. No lock of the host: the caller has the addresses for itself */
+/* One change of this process's own mappings for a kernel thread that holds no lock. as->lock all the same: ip_drop unmaps
+   what it has read in the maps file, and that address must not have become private memory meanwhile. The kernel can not
+   switch threads in here: an interrupt that finds host code running stays pending, and a thread of fast mode runs until
+   it blocks */
+static int64_t ip_exec_lock(struct skas_as *as, const uint64_t op[7])
+{
+	pthread_mutex_lock(&as->lock);
+	struct skas_as *const was = ip_lk;
+	ip_lk = as;
+	const int64_t r = atomic_load(&as->dead) ? -ESRCH : ip_exec(as, op);
+	ip_lk = was;
+	pthread_mutex_unlock(&as->lock);
+	return r;
+}
+
+/* hostops_b.h hosted_advise. Advice needs no lock of the host: the caller has the addresses for itself */
 #define HO_PIECE (2ull << 20)
 int64_t um_skas_hosted_advise(um_as_t h, uint64_t va, uint64_t size, uint32_t how)
 {
@@ -7381,12 +7516,12 @@ int64_t um_skas_hosted_advise(um_as_t h, uint64_t va, uint64_t size, uint32_t ho
 		const int e = hosted_encode(as, &o, raw);
 		if (e)
 			return e;
-		const int64_t r = ip_exec(as, raw);
+		const int64_t r = ip_exec_lock(as, raw);
 		return r < 0 && r >= -4095 ? r : 0;
 	}
 	if ((how & ~3u) == UM_HA_PROT) {
 		const uint64_t raw[7] = { SYS_mprotect, va, size, how & 3 };
-		return ip_exec(as, raw);
+		return ip_exec_lock(as, raw);
 	}
 	if (how == UM_HA_UNMAP) {
 		/* Linux holds the map lock of the process while it frees the pages of a munmap, and every other mmap
@@ -7396,7 +7531,7 @@ int64_t um_skas_hosted_advise(um_as_t h, uint64_t va, uint64_t size, uint32_t ho
 			return -EINVAL;
 		for (uint64_t o = 0; size > HO_PIECE && o < size; o += HO_PIECE)
 			(void)syscall(SYS_madvise, va + o, size - o < HO_PIECE ? size - o : HO_PIECE, MADV_DONTNEED);
-		return ip_exec(as, raw);
+		return ip_exec_lock(as, raw);
 	}
 	if (how == UM_HA_FREE)
 		um_ip_lazy_mark(as->ip);

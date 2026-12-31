@@ -24,6 +24,7 @@
 #define UMQ_OP_MASK    0xffu   /* == UM_AS_OP_MASK: the op number; bits above are flags */
 #define UMQ_OP_ORIG    0x200u  /* == UM_AS_OP_ORIG: this process keeps the original library pages */
 #define UMQ_OP_ADDITIVE 0x100u /* == UM_AS_OP_ADDITIVE: the op tears nothing down */
+#define UMQ_OP_COPY    0x400u  /* == UM_AS_OP_COPY: a protect of a mapping that a fault brings back */
 #define UMQ_MAX        64u   /* the host mailbox takes up to 72 ops per round trip */
 
 struct umq_op {                    /* == struct um_as_op (hostops.h) */

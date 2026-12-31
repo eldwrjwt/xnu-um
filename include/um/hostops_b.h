@@ -188,6 +188,9 @@ struct um_slot_ops_b1 {
 	   whichever is nearer; swap and file cache that can go count. A negative errno: not known. One caller at
 	   a time */
 	int64_t (*mem_room)(void); /* [SLEEP] */
+	/* how many mappings Linux allows one process. The host gives back those that the kernel can ask for again (its own
+	   pages) when a process reaches it, so only the pieces of host-owned memory have to stay well below it */
+	uint64_t (*map_limit)(void);
 };
 #define UM_FS_PA         (1ull << 52)
 #define UM_FS_PRIV       (1ull << 53)

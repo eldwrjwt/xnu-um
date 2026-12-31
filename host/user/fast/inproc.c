@@ -961,7 +961,7 @@ void um_ip_hot(uint64_t addr)
 	}
 }
 
-/* klk held, see() done: map the run of pages around va as the table says, 1 = mapped */
+/* klk held, see() done: map the run of pages around va as the table says. 1 = mapped, -1 = no room for one more mapping */
 static int kmap_one(struct ipp *p, uint64_t va, uint64_t err, int again)
 {
 	const uint64_t lo0 = va & ~0x1fffffull, hi0 = lo0 + 0x200000;
@@ -988,7 +988,10 @@ static int kmap_one(struct ipp *p, uint64_t va, uint64_t err, int again)
 		uint64_t w = um_ip_self && um_ip_pk > 0 && pr == (PROT_READ | PROT_WRITE) && !again ? um_ip_ram_va(pa, b - a) : 0;
 		if (w && UM_IP_LK(LK_KREMAP, 0, syscall(SYS_mremap, w, 0, b - a, MREMAP_MAYMOVE | MREMAP_FIXED, a)) != (long)a)
 			w = 0;
-		if (w || (um_ip_backing(pa, &fd, &off) == 0 && um_ip_kmmap(a, b - a, pr, fd, off) == 0)) {
+		const int bad = w ? 0 : um_ip_backing(pa, &fd, &off) ? EINVAL : um_ip_kmmap(a, b - a, pr, fd, off);
+		if (bad == ENOMEM)
+			rc = -1;
+		if (!bad) {
 			rc = 1;
 			if (um_ip_lk_on && um_ip_self) {
 				const uint64_t np = (b - a) >> IP_PGSH, ib = (va - UM_KIMAGE_BASE) >> 21;
@@ -1028,7 +1031,7 @@ static void warm(struct ipp *p)
 	for (uint32_t i = 0; i < n && i < NWARM; i++) {
 		const uint64_t a = UM_KWIN_BASE + ((uint64_t)va[i] << IP_PGSH);
 		see(p, a, IP_PG);
-		did += (uint64_t)kmap_one(p, a, 0, 0);
+		did += kmap_one(p, a, 0, 0) > 0;
 	}
 	klk_unlock(p);
 	atomic_fetch_add(&st_warm, did);
@@ -1049,7 +1052,7 @@ static void wake_set(struct ipp *p, uint32_t s)
 		for (uint32_t e = i + 8; i < n && i < e; i++) {
 			const uint64_t a = UM_KWIN_BASE + ((uint64_t)p->wa[i] << IP_PGSH);
 			see(p, a, IP_PG);
-			if (kmap_one(p, a, 0, 0)) {
+			if (kmap_one(p, a, 0, 0) > 0) {
 				have[p->wa[i] >> 6 & 127] |= 1ull << (p->wa[i] & 63);
 				p->wa[w++] = p->wa[i];
 				uint32_t j = 0;
@@ -1072,7 +1075,7 @@ static void wake_set(struct ipp *p, uint32_t s)
 		if (!trim_in(p, s))
 			break;
 		see(p, a, IP_PG);
-		if (kmap_one(p, a, 0, 0))
+		if (kmap_one(p, a, 0, 0) > 0)
 			all++;
 		else
 			atomic_store_explicit(&g_wkg[i], 0, memory_order_relaxed);
@@ -1341,6 +1344,16 @@ static int um_ip_kfault(uint64_t addr, uint64_t err)
 		n1 = um_now_ns();
 	see(p, va, IP_PG);
 	rc = kmap_one(p, va, err, t_kf_rep != 0);
+	if (__builtin_expect(rc < 0, 0)) {
+		/* the program's own mappings have used up Linux's limit. Whoever has the address space may wait for klk */
+		if (lk)
+			klk_unlock(p);
+		const int room = um_ip_self && um_skas_ip_room(p->as);
+		if (lk)
+			klk_lock(p);
+		see(p, va, IP_PG);
+		rc = room && kmap_one(p, va, err, t_kf_rep != 0) > 0;
+	}
 	if (smp)
 		n2 = um_now_ns();
 	if (rc && um_ip_lk_on && um_ip_self) {

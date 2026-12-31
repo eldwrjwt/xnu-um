@@ -57,6 +57,7 @@ void um_memlog_sample(const char *tag);     /* one line now (tag e.g. "exit"; NU
 /* memroom.c: bytes that Linux can still give, or a negative errno; the pure part, on the text of the files (NULL: not
    there) */
 int64_t um_mem_room(void);
+uint64_t um_map_limit(void);                /* dax.c: vm.max_map_count */
 int64_t um_mem_room_eval(const char *max, const char *cur, const char *stat, const char *swmax, const char *swcur,
                          const char *meminfo);
 /* (mem.c): fit slide + GPU window (kernel part, host part) under container memory.max - 512 MiB - RAM; 1 = changed */

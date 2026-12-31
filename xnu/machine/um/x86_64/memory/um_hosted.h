@@ -29,6 +29,10 @@ void um_hosted_room_start(const struct um_slot_ops_b1 *ops);
 int um_hosted_room_report(char *buf, size_t len);
 void *um_hosted_find(int pid, uint64_t uid);    /* um_hosted_bsd.c */
 void um_hosted_end_proc(void *proc, uint64_t size, uint64_t room);
+void um_hosted_end_pieces(void *proc, uint32_t n);
+void um_hosted_many(void);              /* a program has too many pieces: ends it. Any context */
+bool um_pmap_hosted_many(pmap_t pmap, uint32_t *n);
+extern uint32_t um_nr_many;
 extern uint32_t um_ho_n;
 bool um_hosted_p1_ok(void);
 vm_object_t um_hosted_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot, vm_prot_t maxprot, int alias);

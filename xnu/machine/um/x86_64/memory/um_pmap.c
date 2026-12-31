@@ -201,6 +201,7 @@ struct um_pmap_ext {
 	uint64_t              ho_spur_va;          /* the last fault on a host-owned piece that had the rights (racy, as spur_va) */
 	void                 *ho_spur_thr;
 	uint64_t              ho_seen;             /* um_hosted_room.c's alone */
+	bool                  nr_many;             /* too many pieces: its program is to be ended (um_nr_room_n) */
 	/* changes of host-owned memory under way without the lock (um_ho_apply) */
 	uint32_t              ho_out;
 	/* file mappings that belong to Linux (um_fs_pmap.h) */
@@ -1799,7 +1800,7 @@ uint64_t um_stat_nest_lazy_maps;        /* pages mapped into a grand on its own 
 static TUNABLE(bool, um_as_additive, "um_as_additive", true);
 static uint32_t um_as_add;              /* UMQ_OP_ADDITIVE when the host takes it, else 0 */
 uint64_t um_add_st[3];                  /* [0] additive ops queued [1] faults resumed as spurious [2] repeats re-sent */
-_Static_assert(UMQ_OP_ADDITIVE == UM_AS_OP_ADDITIVE && UMQ_OP_ORIG == 0x200u && UMQ_OP_MASK == UM_AS_OP_MASK, "umq op flags == hostops");
+_Static_assert(UMQ_OP_ADDITIVE == UM_AS_OP_ADDITIVE && UMQ_OP_ORIG == 0x200u && UMQ_OP_COPY == UM_AS_OP_COPY && UMQ_OP_MASK == UM_AS_OP_MASK, "umq op flags == hostops");
 
 static void
 um_as_additive_init(void)
@@ -1899,7 +1900,7 @@ um_user_host_update_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint
 		if (add != 0) {
 			__atomic_fetch_add(&um_add_st[0], 1, __ATOMIC_RELAXED);
 		}
-		um_host_op2_locked(x, UMQ_OP_PROTECT | add, va, 0, new_hw, widen ? 0 : UMQ_OP_UNMAP);
+		um_host_op2_locked(x, UMQ_OP_PROTECT | UMQ_OP_COPY | add, va, 0, new_hw, widen ? 0 : UMQ_OP_UNMAP);
 	}
 }
 
@@ -2931,6 +2932,10 @@ um_nr_protect_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e, uint32_t mas
 	um_nr_count(st);
 }
 
+/* Each piece of host-owned memory is a mapping in Linux, which allows a process only so many (vm.max_map_count, 65530
+   unless changed). With more than this its program is ended; the array then grows in small steps until it is gone */
+uint32_t um_nr_many = UINT32_MAX;       /* um_hosted_room_start */
+
 /* make room for at least so many more ranges (outside the lock); false when !canwait and no memory */
 static bool
 um_nr_room_n(struct um_pmap_ext *x, uint32_t need, bool canwait)
@@ -2941,6 +2946,12 @@ um_nr_room_n(struct um_pmap_ext *x, uint32_t need, bool canwait)
 			return true;
 		}
 		uint32_t ncap = cap < 8 ? 8 : cap * 2;
+		if (__improbable(ncap > um_nr_many)) {
+			ncap = MAX(um_nr_many, cap + 1024 + need);
+			if (cap >= um_nr_many && !__atomic_exchange_n(&x->nr_many, true, __ATOMIC_RELAXED)) {
+				um_hosted_many();
+			}
+		}
 		struct umnr *n = kalloc_data(ncap * sizeof(*n), canwait ? Z_WAITOK : Z_NOWAIT);
 		struct umnr *old = NULL;
 		if (n == NULL) {
@@ -4035,6 +4046,16 @@ um_pmap_hosted_anon(pmap_t pmap)
 	const um_as_t as = um_pmap_ip(pmap);
 
 	return um_hosted_anon_op != NULL && as != 0 ? um_hosted_anon_op(as) : -1;
+}
+
+/* was it found to have too many pieces? True once for each time it was; *n: how many now */
+bool
+um_pmap_hosted_many(pmap_t pmap, uint32_t *n)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+
+	*n = __atomic_load_n(&x->nr.n, __ATOMIC_RELAXED);
+	return __atomic_load_n(&x->nr_many, __ATOMIC_RELAXED) && __atomic_exchange_n(&x->nr_many, false, __ATOMIC_RELAXED);
 }
 
 /* what um_hosted_room.c keeps for each program */

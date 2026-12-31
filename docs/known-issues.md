@@ -58,7 +58,7 @@ with no time limit, and the guest hangs. There is no way around it: run only dev
 
 | fault | effect | way around |
 |---|---|---|
-| **Linux runs out of mappings.** Every separate mapping counts against `vm.max_map_count`. | At the limit a program is killed or the guest panics. | Set it to 1048576. The launcher refuses to start the desktop below 262144. |
+| **Linux runs out of mappings.** Every separate mapping counts against `vm.max_map_count`. | At the limit a program is killed or the guest panics. Fast mode gives the mappings of XNU's own pages back before the limit, and a fault brings them again: the program goes on, only slower. A program whose private memory alone is in more pieces than three quarters of the limit is ended. | Set it to 1048576. The launcher refuses to start the desktop below 262144. |
 | **A virtual CPU does nothing.** In a few boots one virtual CPU is hardly used from the start. The cause is not known. | The guest runs, but slower. | `host/tests/vcpuexit.py LOG` finds such boots. Boot again. |
 | **"Library missing".** A program that needs its own copy of the shared library region, for example after `chroot`, cannot get it. | The program stops. | None. See [hostfs.md](hostfs.md#limits). |
 | **Very many mappings of one page.** The kernel holds its page table lock while it visits all of them. | Around a million mappings can bring the watchdog's report of a hold over 20 seconds (estimate). | None. |
