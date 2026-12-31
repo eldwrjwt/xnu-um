@@ -40,7 +40,8 @@ static struct um_hostops_x g_kx;
 /* prom24: with shape D off the kernel gets the same table as before P-D1: the base table at offset 0 of g_kx, its
    own size, every slot at its old offset (hostops.h is the live 1402d7cc, 648 bytes). A header change that moves
    this must update UM_HOSTOPS_P24_SIZE on purpose. The staged header (P-M12 in the last reserved slot, no size change;
-   P-PCI1's three ops appended) makes it 672; the host fills no PCI op yet, so they reach the kernel as NULL. */
+   the PCI slot's three ops appended) makes it 672; dev/pci fills the PCI ops only while a slot is up, else they
+   reach the kernel as NULL. */
 #ifdef UM_HOSTOPS_PCI_SLOT
 #define UM_HOSTOPS_P24_SIZE 672u
 #else

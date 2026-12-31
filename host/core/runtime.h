@@ -161,6 +161,9 @@ int um_dev_register(const struct um_dev_backend *be);
 int um_exit_report_register(void (*fn)(void));   /* exitrep.c */
 /* raise the irq line assigned to an opened device (delivered to vCPU 0) */
 void um_dev_irq(uint32_t dev_id);
+/* reserve a free irq line for a device outside the registry (the PCI slot): never handed to dev_open,
+   never notified or closed by the registry. 0 when none is free. */
+uint32_t um_dev_reserve_line(void);
 
 /* ---------- boot info ---------- */
 /* modules may provide an Apple device tree before the kernel starts */

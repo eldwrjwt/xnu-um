@@ -1,0 +1,282 @@
+/*
+ * The generic PCI slot's host ops (pci_slot_info, pci_mmio, pci_msi_take) on top of umpci_host.c. Nothing in it
+ * knows any particular device. Off by default: with no --pci-slot option the three ops stay NULL and nothing
+ * changes (no process, no thread, no irq line, no boot layout change). The kernel side needs boot-arg um_pcislot=1.
+ *
+ *   --pci-slot dev=<device executable>[,arg=<one argument>][,mem32=<base>][,pref=<base>][,limit_ms=<ms>][,msi_trace=<n>]
+ *              [,gpu=1[,render=/dev/dri/renderD<N>]][,proto=vfio-user[,start_ms=<ms>]]
+ *
+ * The device program is not part of xnu-um: the user names it with dev=, there is no default.
+ *
+ * proto=vfio-user (umpci_vfu.c): the device speaks vfio-user (public spec) on its fd 4, a SOCK_STREAM socketpair end;
+ * the slot reads its config space, regions and interrupts and shows the kernel the same info as for our own first
+ * protocol (the default for now, to be taken out). start_ms (default 2000, at most 30000): the whole start's deadline
+ * (a device's own start-up, e.g. Vulkan, may take longer than one access).
+ *
+ * Every device runs in a minimal root (umpci_host.h: its executable, the library directories, /etc/ld.so.cache, the
+ * Vulkan ICD directory, drirc.d and /dev/null, read-only; nothing else). gpu=1 (off by default) is the real GPU
+ * device only: its render node (render=, else the lowest /dev/dri/renderD<N>) and /dev/udmabuf when the host has
+ * them, RLIMIT_NOFILE 4096; the dummy device's HELLO is then refused. render= without gpu=1 is refused.
+ *
+ * msi_trace (default 0, at most 64): log the first n MSI messages with the host CLOCK_MONOTONIC ns at which the
+ * reader thread raised the line (latency triage; the device and the kernel stamp the same clock).
+ *
+ * limit_ms (default UMPCI_ACCESS_LIMIT_MS, 250; fixed for the boot): one access's limit from its turn, send to answer;
+ * past it the slot is dead. The slot is refused when vCPUs x limit_ms > UMPCI_TURNS_MAX_MS (2000: the worst sum of
+ * turns, below the arm64 masked-interrupt panic, ~2.3 s, and the x86 fixed-tick lock timeout, 4 s on a 4 GHz TSC;
+ * so up to 8 vCPUs with the default, more need a smaller limit_ms). It covers one access: drivers must not poll
+ * registers in a loop inside one interrupts-off or spin-lock section. arm64 has no slot: --pci-slot is refused there
+ * with one line.
+ *
+ * The device runs as a separate process, started by the runtime's sandboxed helper spawn (core/helper.c, through
+ * pcislot_host.c): 0 /dev/null, 1-2 stderr, 3 one SOCK_SEQPACKET socketpair end (no path, no listening socket, no
+ * TCP), nothing else; a fixed environment of four variables; PR_SET_PDEATHSIG(SIGKILL) on the helper's supervisor
+ * thread with the parent check, so it dies with the host; RLIMIT_NOFILE 64, no core; its own user+net+ipc+mount
+ * namespaces, required (no network), identity-mapped uid. It never gets guest RAM. Windows (guest-physical, below
+ * 4 GiB, under RAM, which starts at phys_base >= 4 GiB; both end below 0xd0000000, clear of the 0xfec00000-4 GiB
+ * range): mem32 256 MiB at 0xc0000000 (UMPCI_MEM32_SPAN, the trapped BARs' limit in HELLO), pref 1 GiB at 0x80000000
+ * (UMPCI_MEMORY_MAX, for the memory BAR); each overridable, aligned to its length, the two apart. HELLO is checked
+ * whole before the slot exists (umpci_host.c hello_ok). The register BARs (UM_PCI_BAR_TRAP) are placed in mem32 by
+ * the kernel. The slot's irq line is reserved from the device registry (um_dev_reserve_line), so dev_open never
+ * hands it to another device.
+ *
+ * The memory BAR (a device's own memfd) is not offered by this host: the slot shows its register BARs only.
+ *
+ * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+#define _GNU_SOURCE
+#include <stdlib.h>
+#include <string.h>
+#include "runtime.h"
+#include "umpci_host.h"
+
+#define PCISLOT_MEM32_LEN UMPCI_MEM32_SPAN
+#define PCISLOT_PREF_LEN  UMPCI_MEMORY_MAX
+#define PCISLOT_WIN_END   0xfec00000ull /* every window ends at or below it (the x86 APIC range up to 4 GiB stays clear) */
+
+/* um_pci_slot_info.flags bit, host and kernel side (the kernel's um_pcislot.c), until hostops.h has it */
+#ifndef UM_PCI_SLOT_GONE
+#define UM_PCI_SLOT_GONE  2u    /* the device is gone: BAR2 reads zeros, no new mapping may be made */
+#endif
+
+static struct umpci_slot g_slot;
+static struct um_pci_slot_info g_info;
+static uint32_t g_line;
+static int g_on;
+static uint32_t g_trace_left;    /* msi_trace: messages still to log */
+static uint64_t g_mmio_vcpu, g_mmio_slot, g_mmio_other;   /* pci_mmio calls on a vCPU / a borrowed slot / else */
+
+static int64_t op_pci_slot_info(uint32_t slot, struct um_pci_slot_info *out)
+{
+	if (!out)
+		return -UM_DARWIN_EINVAL;
+	if (slot != 0 || !g_on)
+		return -UM_DARWIN_ENOENT;
+	if (__atomic_load_n(&g_slot.dead, __ATOMIC_SEQ_CST))
+		__atomic_fetch_or(&g_info.flags, UM_PCI_SLOT_GONE, __ATOMIC_SEQ_CST);
+	return umpci_info_copy(&g_info, out);   /* -22 is EINVAL in Darwin and Linux */
+}
+
+static int64_t op_pci_mmio(uint32_t slot, uint32_t bar, uint64_t off, uint32_t size, uint64_t *val, uint32_t write)
+{
+	if (slot != 0 || !g_on)
+		return -UMPCI_ENXIO;
+	if (!val || bar >= UM_PCI_BARS || !(g_info.bar_flags[bar] & UM_PCI_BAR_TRAP) ||
+	    (size != 1 && size != 2 && size != 4 && size != 8) || (off & (size - 1)) != 0 ||
+	    off >= g_info.bar_size[bar] || size > g_info.bar_size[bar] - off)
+		return -UM_DARWIN_EINVAL;
+	/* which kind of host thread makes the access (shows pci_mmio on a borrowed slot) */
+	const uint32_t c = um_cpu_self();
+	__atomic_fetch_add(c < um_ncpus() ? &g_mmio_vcpu : c != UINT32_MAX ? &g_mmio_slot : &g_mmio_other, 1,
+	    __ATOMIC_RELAXED);
+	return umpci_mmio(&g_slot, bar, off, size, val, write != 0);
+}
+
+static uint64_t op_pci_msi_take(uint32_t slot)
+{
+	return slot == 0 && g_on ? umpci_msi_take(&g_slot) : 0;
+}
+
+/* the reader thread, after the vector's bit is set: the kick (any host thread may raise a line) */
+static void pcislot_on_msi(struct umpci_slot *s, uint32_t vector, void *ctx)
+{
+	(void)s;
+	(void)ctx;
+	um_irq_raise(0, g_line);
+	if (__builtin_expect(__atomic_load_n(&g_trace_left, __ATOMIC_RELAXED) != 0, 0)) {
+		const uint64_t t = um_now_ns();
+		if (__atomic_fetch_sub(&g_trace_left, 1, __ATOMIC_RELAXED) != 0)
+			um_log("pci-slot: msi trace: vector %u line raised at %llu ns", vector, (unsigned long long)t);
+	}
+}
+
+/* exit report: what the slot's accesses really took */
+static void pcislot_exit_report(void)
+{
+	/* no lock: plain relaxed reads of two maxima a vCPU may still be raising */
+	const unsigned long long t = __atomic_load_n(&g_slot.max_turn_ns, __ATOMIC_RELAXED),
+	    a = __atomic_load_n(&g_slot.max_answer_ns, __ATOMIC_RELAXED);
+	um_log("pci-slot: exit: max_turn_ns %llu max_answer_ns %llu limit_ms %u msi_messages %llu dead %u%s%s", t, a,
+	    g_slot.limit_ms, (unsigned long long)__atomic_load_n(&g_slot.msi_messages, __ATOMIC_RELAXED),
+	    (unsigned)g_slot.dead, g_slot.dead ? ": " : "", g_slot.dead ? g_slot.dead_why : "");
+	um_log("pci-slot: exit: register accesses %llu on vCPUs, %llu on borrowed slots (cpu >= %u), %llu on other "
+	    "threads", (unsigned long long)__atomic_load_n(&g_mmio_vcpu, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_mmio_slot, __ATOMIC_RELAXED), um_ncpus(),
+	    (unsigned long long)__atomic_load_n(&g_mmio_other, __ATOMIC_RELAXED));
+	if (g_info.memfd_len) {
+		const int pu = __atomic_load_n(&g_slot.punched, __ATOMIC_ACQUIRE);
+		um_log("pci-slot: exit: memory BAR %llu MiB: %llu KiB allocated now; device ended %s, %llu KiB at its end, "
+		    "%llu KiB right after emptying", (unsigned long long)(g_info.memfd_len >> 20),
+		    (unsigned long long)umpci_mem_kib(&g_slot), pu ? "yes" : "no",
+		    (unsigned long long)(pu ? g_slot.kib_at_death : 0), (unsigned long long)(pu ? g_slot.kib_after_punch : 0));
+		if (pu && g_slot.size_at_death > g_info.memfd_len)
+			um_log("pci-slot: exit: the device grew its memory file to %llu MiB, past its %llu MiB BAR",
+			    (unsigned long long)(g_slot.size_at_death >> 20), (unsigned long long)(g_info.memfd_len >> 20));
+	}
+	/* the device is told to leave and given 200 ms, so it ends by itself (its own end line) rather than by PDEATHSIG */
+	const int er = umpci_slot_end_at_exit(&g_slot, 200);
+	um_log("pci-slot: exit: device %s", er == 2 ? "had ended before" : er == 1 ? "told to leave: ended by itself" :
+	    er == 0 ? "told to leave: still running after 200 ms, it ends with the host" : "none");
+}
+
+static int parse_base(const char *o, const char *key, uint64_t len, uint64_t *v)
+{
+	char b[32];
+	if (!um_opt_kv(o, key, b, sizeof(b)))
+		return 0;
+	char *e = NULL;
+	const unsigned long long x = strtoull(b, &e, 0);
+	if (!e || *e || x == 0 || (x & (len - 1)) || x > PCISLOT_WIN_END - len) {
+		um_log("pci-slot: %s=%s refused (nonzero, %llu MiB aligned, window ending at or below 0xfec00000)", key, b,
+		    (unsigned long long)(len >> 20));
+		return -1;
+	}
+	*v = x;
+	return 0;
+}
+
+static void pcislot_install(struct um_hostops *ops)
+{
+	const char *o = um_opt_get("pci-slot", 0);
+	char dev[512], arg[128];
+	uint64_t mem32 = 0xc0000000ull, pref = 0x80000000ull;
+
+	if (!o)
+		return;                         /* the default: no slot */
+#if !defined(__x86_64__)
+	um_log("pci-slot: refused: no PCI slot on arm64 (its kernel has none): slot stays empty");
+	return;
+#endif
+	if (!um_opt_kv(o, "dev", dev, sizeof(dev)) || dev[0] != '/') {
+		um_log("pci-slot: needs dev=<absolute path>: slot stays empty");
+		return;
+	}
+	uint32_t limit = UMPCI_ACCESS_LIMIT_MS;
+	char lb[16];
+	if (um_opt_kv(o, "limit_ms", lb, sizeof(lb))) {
+		char *e = NULL;
+		const unsigned long x = strtoul(lb, &e, 10);
+		if (!e || *e || !umpci_limit_ok(1, (uint32_t)(x > UMPCI_TURNS_MAX_MS ? 0 : x))) {
+			um_log("pci-slot: limit_ms=%s refused (1..%u): slot stays empty", lb, UMPCI_TURNS_MAX_MS);
+			return;
+		}
+		limit = (uint32_t)x;
+	}
+	char tb[16];
+	if (um_opt_kv(o, "msi_trace", tb, sizeof(tb))) {
+		const unsigned long x = strtoul(tb, NULL, 10);
+		g_trace_left = (uint32_t)(x > 64 ? 64 : x);
+	}
+	if (!umpci_limit_ok(um_ncpus(), limit)) {
+		um_log("pci-slot: %u vCPUs x limit %u ms > %u ms (worst sum of turns): slot stays empty; with %u vCPUs give "
+		    "limit_ms=%u or less", um_ncpus(), limit, UMPCI_TURNS_MAX_MS, um_ncpus(), UMPCI_TURNS_MAX_MS / um_ncpus());
+		return;
+	}
+	if (parse_base(o, "mem32", PCISLOT_MEM32_LEN, &mem32) < 0 || parse_base(o, "pref", PCISLOT_PREF_LEN, &pref) < 0)
+		return;
+	if (mem32 < pref + PCISLOT_PREF_LEN && pref < mem32 + PCISLOT_MEM32_LEN) {
+		um_log("pci-slot: mem32 and pref windows overlap: slot stays empty");
+		return;
+	}
+	if (um_physmem_base() < (1ull << 32)) {
+		um_log("pci-slot: guest RAM starts below 4 GiB (%#llx): no room for the windows, slot stays empty",
+		    (unsigned long long)um_physmem_base());
+		return;
+	}
+	char gb[4], rb[256];
+	struct umpci_open_opts oo = { 0, NULL, UMPCI_PROTO_OURS, 0 };
+	if (um_opt_kv(o, "gpu", gb, sizeof(gb))) {
+		if (strcmp(gb, "0") && strcmp(gb, "1")) {
+			um_log("pci-slot: gpu=%s refused (0 or 1): slot stays empty", gb);
+			return;
+		}
+		oo.gpu = gb[0] == '1';
+	}
+	if (um_opt_kv(o, "render", rb, sizeof(rb))) {
+		if (!oo.gpu) {
+			um_log("pci-slot: render= needs gpu=1: slot stays empty");
+			return;
+		}
+		oo.render = rb;
+	}
+	char pb[16], sb[16];
+	if (um_opt_kv(o, "proto", pb, sizeof(pb))) {
+		if (strcmp(pb, "vfio-user") != 0) {
+			um_log("pci-slot: proto=%s refused (vfio-user, or leave it out): slot stays empty", pb);
+			return;
+		}
+		oo.proto = UMPCI_PROTO_VFU;
+	}
+	if (um_opt_kv(o, "start_ms", sb, sizeof(sb))) {
+		char *e = NULL;
+		const unsigned long x = strtoul(sb, &e, 10);
+		if (!oo.proto || !e || *e || x < 1 || x > 30000) {
+			um_log("pci-slot: start_ms=%s refused (1..30000, with proto=vfio-user): slot stays empty", sb);
+			return;
+		}
+		oo.start_ms = (uint32_t)x;
+	}
+	const int has_arg = um_opt_kv(o, "arg", arg, sizeof(arg));
+	char *argv[3] = { dev, has_arg ? arg : NULL, NULL };
+	const int rc = umpci_slot_open_opts(&g_slot, argv, &oo);
+	if (rc != 0) {
+		um_log("pci-slot: device %s did not start or sent no valid HELLO (%d): slot stays empty", dev, rc);
+		return;
+	}
+	g_slot.limit_ms = limit;                /* before any access: the ops are not installed yet */
+	g_line = um_dev_reserve_line();
+	if (g_line == 0) {
+		um_log("pci-slot: no free irq line: slot stays empty");
+		umpci_slot_close(&g_slot);
+		return;
+	}
+	/* the memory BAR: not offered by this host (the register BARs only), with one log line */
+	if (g_slot.memfd_map != NULL)
+		um_log("pci-slot: memory BAR%u (%llu MiB) not offered: this host has no PCI memory window",
+		    g_slot.hello.memfd_bar, (unsigned long long)(g_slot.memfd_len >> 20));
+	{
+		umpci_info_build(&g_slot, mem32, PCISLOT_MEM32_LEN, pref, PCISLOT_PREF_LEN, 0, g_line, &g_info);
+		g_info.memfd_pa = 0;
+		g_info.memfd_len = 0;
+		for (uint32_t b = 0; b < UM_PCI_BARS; b++) {
+			if (g_info.bar_flags[b] & UM_PCI_BAR_MEMORY) {
+				g_info.bar_size[b] = 0;
+				g_info.bar_flags[b] = 0;
+			}
+		}
+	}
+	/* the reader thread already runs: a vector raised before this only sets its bit, and later ones find the mask
+	   nonempty and do not kick either; the kernel takes once after it registers the line's handler, which empties
+	   the mask and re-arms the kick */
+	__atomic_store_n(&g_slot.on_msi, pcislot_on_msi, __ATOMIC_RELEASE);
+	ops->pci_slot_info = op_pci_slot_info;
+	ops->pci_mmio = op_pci_mmio;
+	ops->pci_msi_take = op_pci_msi_take;
+	__atomic_store_n(&g_on, 1, __ATOMIC_RELEASE);
+	(void)um_exit_report_register(pcislot_exit_report);
+	um_log("pci-slot: slot 0 %04x:%04x, %u vectors, irq line %u, mem32 +256 MiB, pref +1 GiB%s, memory BAR %llu MiB "
+	    "(write-back), limit %u ms", g_info.vendor, g_info.device, g_info.vectors, g_line,
+	    g_info.memfd_len ? " (the memory BAR's window)" : "", (unsigned long long)(g_info.memfd_len >> 20), limit);
+}
+/* 90: before skas (100), so every stub inherits the memory BAR's memfd */
+UM_HOST_MODULE(pcislot, 90, pcislot_install);
