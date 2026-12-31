@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * The few system services the self-check needs, for Darwin (raw svc) and Linux (libc, for the QEMU comparison). */
-#ifndef XLAT_OS_H
-#define XLAT_OS_H
+#ifndef A64_OS_H
+#define A64_OS_H
 #include <stddef.h>
 #include <stdint.h>
 #define MAX_THREADS 8

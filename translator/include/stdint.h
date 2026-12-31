@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * Our own <stdint.h> for macOS targets: the header collection's own file carries no licence text, so it is not used.
  * Types come from the APSL sys/_types headers, everything else from what the compiler says about the target. */
-#ifndef XLAT_STDINT_H
-#define XLAT_STDINT_H
+#ifndef A64_STDINT_H
+#define A64_STDINT_H
 #include <sys/_types/_int8_t.h>
 #include <sys/_types/_int16_t.h>
 #include <sys/_types/_int32_t.h>
