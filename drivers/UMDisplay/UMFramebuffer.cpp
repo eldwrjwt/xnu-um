@@ -28,7 +28,7 @@
 #include <libkern/OSAtomic.h>
 
 #include <um/dev_display.h>
-#include "../UMGPU/um_kdev.h"
+#include "um_kdev.h"
 #include "umfb_scanout.h"
 #include <pexpert/pexpert.h>
 
