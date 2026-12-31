@@ -235,13 +235,13 @@ static volatile uint32_t um_pool_lk;
 #define UM_PVLK_N 256
 static struct { volatile uint32_t v; uint32_t pad[15]; } um_pvlk[UM_PVLK_N];
 
+static void um_spin_wait(volatile uint32_t *l);
+
 static inline void
 um_spin_take(volatile uint32_t *l)
 {
-	while (__improbable(__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE) != 0)) {
-		while (*l != 0) {
-			__builtin_ia32_pause();
-		}
+	if (__improbable(__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE) != 0)) {
+		um_spin_wait(l);
 	}
 }
 
@@ -430,12 +430,37 @@ static uint32_t um_rw_hard;
 static uint64_t um_rw_barge_st[2];              /* readers that passed a mark; marks made hard */
 
 /*
- * um_spin_yield=1: the wait for um_pmap_lock gives up its host CPU after 5 us, as every spin lock of XNU does with native
- * threads (um_lock_spin_timebase). More host threads can be ready than there are CPUs; a waiter that only spins may hold the
- * CPU that the holder needs. Interrupts stay masked and preemption off: only the host thread steps back once.
+ * um_spin_yield=1: the wait for um_pmap_lock, for a leaf lock (um_spin_wait) and for a running copy (um_cio_quiesce) gives up
+ * its host CPU after 5 us, as every spin lock of XNU does with native threads (um_lock_spin_timebase). More host threads can
+ * be ready than there are CPUs; a waiter that only spins may hold the CPU that the holder needs. Interrupts stay masked and
+ * preemption off: only the host thread steps back once.
  */
 static TUNABLE(uint32_t, um_spin_yield, "um_spin_yield", 0);
 static bool um_lk_yield;
+
+/* pass i of a wait loop */
+static inline void
+um_spin_pause(uint32_t i, bool yield)
+{
+	__builtin_ia32_pause();
+	if (__improbable(yield) && (i & 15) == 0) {
+		(void)um_lock_spin_timebase();
+	}
+}
+
+/* a leaf lock was taken: wait for it, then take it */
+static void __attribute__((noinline))
+um_spin_wait(volatile uint32_t *l)
+{
+	const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
+	uint32_t i = 0;
+
+	do {
+		while (*l != 0) {
+			um_spin_pause(++i, yield);
+		}
+	} while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE) != 0);
+}
 
 void
 um_pmap_ip_waits(void)
@@ -478,10 +503,7 @@ um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
 	const bool barge = __atomic_load_n(&um_rw_barge_t, __ATOMIC_RELAXED) != 0;
 	const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
 	for (uint32_t i = 1;; i++) {
-		__builtin_ia32_pause();
-		if (__improbable(yield) && (i & 15) == 0) {
-			(void)um_lock_spin_timebase();
-		}
+		um_spin_pause(i, yield);
 		if (pl != NULL) {
 			if (*pl == 0 && __atomic_exchange_n(pl, 1, __ATOMIC_ACQUIRE) == 0) {
 				break;
@@ -687,8 +709,9 @@ um_cio_quiesce(void)
 		}
 		um_cio_waits++;
 		um_lkw_set(UM_LKW_CIO_QUIESCE, c);
-		while (__atomic_load_n(&um_cio_busy[c].v, __ATOMIC_ACQUIRE) != 0) {
-			__builtin_ia32_pause();
+		const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
+		for (uint32_t i = 1; __atomic_load_n(&um_cio_busy[c].v, __ATOMIC_ACQUIRE) != 0; i++) {
+			um_spin_pause(i, yield);
 		}
 		um_lkw_clr();
 	}
