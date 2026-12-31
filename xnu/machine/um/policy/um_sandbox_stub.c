@@ -223,7 +223,7 @@ um_rootless_class(int call, user_addr_t arg)
  * or invented one is refused.
  * Handles are kept in a table of fixed size, per process and token, with a count, as one token may be consumed more
  * than once. Release and the end of the process free them; ENOSPC when the table is full. A child does not inherit
- * them.
+ * them; across exec they live on, as the process stays the same.
  * NOT done: no check whether the issuer may give this extension away (without a sandbox it may), none whether the
  * file exists. The error numbers are our choice, not read from Apple's kext.
  */
