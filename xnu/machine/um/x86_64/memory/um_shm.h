@@ -12,6 +12,9 @@ struct um_slot_ops_b1;
 void um_shm_enable(const struct um_slot_ops_b1 *ops);
 /* a user access to va faulted. true: the page is mapped now, try again. false: vm_fault. No lock held; may sleep */
 bool um_shm_fault(vm_map_t map, uint64_t va, uint32_t access);
+/* the calling task has just mapped [start, end), no lock held: all of it that is this kind's is the host's from now on,
+   and no first touch faults */
+void um_shm_open(vm_map_t map, uint64_t start, uint64_t end);
 /* free advice: stock has checked that the pages may go (object locked exclusive) */
 void um_shm_free(vm_object_t object, vm_object_offset_t start, vm_object_size_t size);
 /* pmap_destroy, after the host address space is gone */

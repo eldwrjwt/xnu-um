@@ -39,6 +39,7 @@
 #define vm_map_page_info um_real_vm_map_page_info
 #define vm_map_page_range_info_internal um_real_vm_map_page_range_info_internal
 #define vm_map_enter_mem_object um_real_vm_map_enter_mem_object
+#define vm_map_enter um_real_vm_map_enter
 #include <vm/pmap.h>
 #include <vm/vm_map_internal.h>
 #include <vm/vm_object_internal.h>     /* declares it, so before the macro */
@@ -232,6 +233,7 @@ um_hofk_unprepared(vm_map_entry_t e)      /* the preflight: pass 1 has no use fo
 #undef vm_map_page_info
 #undef vm_map_page_range_info_internal
 #undef vm_map_enter_mem_object
+#undef vm_map_enter
 #include <um/hostops.h>
 #include <um/hostops_b.h>
 #include "um_private.h"
@@ -559,7 +561,8 @@ um_hofk_enter(vm_map_t map, const struct um_hofk_e *e, vm_object_t object)
 {
 	vm_map_offset_t a = e->start;
 
-	return vm_map_enter(map, &a, e->end - e->start, 0, VM_MAP_KERNEL_FLAGS_FIXED(.vm_tag = e->alias), object, object != VM_OBJECT_NULL ? e->off : 0, FALSE,
+	return um_real_vm_map_enter(map, &a, e->end - e->start, 0, VM_MAP_KERNEL_FLAGS_FIXED(.vm_tag = e->alias),
+	    object, object != VM_OBJECT_NULL ? e->off : 0, FALSE,
 	           e->prot, e->maxprot, VM_INHERIT_COPY);
 }
 
@@ -639,6 +642,26 @@ H_PROTO(kern_return_t, vm_map_enter_mem_object, vm_map_t map, vm_map_offset_ut *
 	    page_list, page_list_count);
 
 	um_hosted_end(g, map);
+	/* shared memory without a name, and memory entries: usable from here on */
+	if (__improbable(um_shm_on) && kr == KERN_SUCCESS && map == current_map() && (IP_VALID(port) ||
+	    H_U(inheritance) == VM_INHERIT_SHARE)) {
+		um_shm_open(map, H_U(*address), H_U(*address) + H_U(size));
+	}
+	return kr;
+}
+
+/* mach_vm_allocate: purgeable memory is the shared kind's too */
+H_PROTO(kern_return_t, vm_map_enter, vm_map_t map, vm_map_offset_t *address, vm_map_size_t size, vm_map_offset_t mask,
+    vm_map_kernel_flags_t vmk_flags,
+    vm_object_t object, vm_object_offset_t offset, boolean_t needs_copy, vm_prot_t cur, vm_prot_t max,
+        vm_inherit_t inheritance)
+{
+	const kern_return_t kr = um_real_vm_map_enter(map, address, size, mask, vmk_flags, object, offset, needs_copy,
+	    cur, max, inheritance);
+
+	if (__improbable(um_shm_on) && kr == KERN_SUCCESS && vmk_flags.vmf_purgeable && map == current_map()) {
+		um_shm_open(map, *address, *address + size);
+	}
 	return kr;
 }
 

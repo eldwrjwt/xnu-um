@@ -97,6 +97,9 @@ struct um_slot_ops_b1;
 void um_fs_enable(const struct um_slot_ops_b1 *ops);
 /* a fault of the current thread at va: 1: Linux has it now, touch again; 0: the normal way. Interrupts on, no lock held */
 int um_fs_fault(vm_map_t map, uint64_t va, uint32_t access);
+/* the calling task has just mapped [start, end), no lock held: what may be Linux's is so from now on, the whole entry,
+   and no first touch faults */
+void um_fs_open(vm_map_t map, uint64_t start, uint64_t end);
 /* a host SIGBUS at va: 1: past the end of the file, 2: touch again, 0: not ours */
 int um_fs_sigbus(vm_map_t map, uint64_t va);
 /* a kernel copy to or from a file range did not finish: 1: past the end of the file, EFAULT; 2: try again; 0: vm_fault decides */

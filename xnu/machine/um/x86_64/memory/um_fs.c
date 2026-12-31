@@ -100,8 +100,10 @@ static struct um_fs **um_fs_slots;
 /* [0] shared ranges made that can write, [1] their bytes, [2] files put on, [3] copied up by that, [4] their bytes, [5] files with pages pushed out first,
    [6] read-only ranges, [7] their bytes, [8] private ranges, [9] faults on a range already there, [10] longest off (ns), [11] SIGBUS past the end,
    [12] bytes of private ranges, [13] refused by um_hosted.c, [14] take-backs of all private ranges of a file, [15] ranges that one left (must be 0),
-   [16] private ranges given back to XNU's path by a SIGBUS, [17] files taken off because faults on a range that is there did not end (must be 0) */
-#define UM_FS_NST 18
+   [16] private ranges given back to XNU's path by a SIGBUS, [17] files taken off because faults on a range that is
+      there did not end (must be 0),
+   [18] entries opened when they were mapped */
+#define UM_FS_NST 19
 static uint64_t um_fs_st[UM_FS_NST];
 static uint64_t um_fs_offs[UM_FW_N];    /* files that were on and went off, by reason */
 enum { NO_NONE, NO_FLAG, NO_READONLY, NO_KIND, NO_MACHO, NO_SIGNED, NO_MOVED, NO_PAGES, NO_COPY, NO_HOST, NO_WRITER, NO_MAP, NO_SIZE, NO_N };
@@ -782,6 +784,21 @@ um_fs_fault(vm_map_t map, uint64_t va, uint32_t access)
 	return 0;
 }
 
+void
+um_fs_open(vm_map_t map, uint64_t start, uint64_t end)
+{
+	for (uint64_t va = trunc_page_64(start), to = 0; va < end && map == current_map(); va = to) {
+		vm_map_ilk_lock_shared(map);
+		const vm_map_entry_t e = vm_map_is_sealed(map) ? VM_MAP_ENTRY_NULL : vm_map_lookup(map, va);
+		to = e != VM_MAP_ENTRY_NULL ? e->vme_end : 0;
+		vm_map_ilk_unlock_shared(map);
+		if (to <= va) {
+			return;
+		}
+		ST(18, um_fs_fault(map, va, UM_PROT_READ) != 0);
+	}
+}
+
 /* where a bad access was: 1: past the last page of the file, 2: the range is gone and nothing is there, 3: inside the file, 0: not on such a range */
 static int
 um_fs_where(vm_map_t map, uint64_t va, const struct um_fs_ent *e, const struct umhfs_fs_ref *r, bool *priv)
@@ -939,7 +956,8 @@ um_fs_stats(char *buf, size_t len)
 		"moved", "writer" };
 	static const char *const nn[NO_N] = { "none", "flag", "readonly", "kind", "macho", "signed", "disturbed", "pages", "copy", "host", "writer", "map", "size" };
 	static const char *const sn[UM_FS_NST] = { "ranges", "bytes", "files_on", "copyup", "copyup_bytes", "pushed", "ro_ranges", "ro_bytes", "priv_ranges",
-		"again", "off_max_ns", "past_end", "priv_bytes", "priv_refused", "take_backs", "take_left", "priv_sigbus", "loops" };
+		"again", "off_max_ns", "past_end", "priv_bytes", "priv_refused", "take_backs", "take_left",
+		    "priv_sigbus", "loops", "opened" };
 	static const char *const dn[UM_FD_N] = { "nomap", "extra", "pages", "signed" };
 	int n = scnprintf(buf, len, "on %d wr %d ro %d priv %d", um_fs_on, um_fs_wr, um_fs_rd, um_fs_pr);
 

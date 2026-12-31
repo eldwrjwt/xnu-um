@@ -118,6 +118,9 @@ extern struct cs_blob *ubc_cs_blob_get(struct vnode *, int, int, long long);   /
 extern kern_return_t um_real_vm_map_enter_mem_object_control(vm_map_t, vm_map_offset_ut *, vm_map_size_ut,
     vm_map_offset_ut, vm_map_kernel_flags_t, memory_object_control_t, vm_object_offset_ut, boolean_t, vm_prot_ut,
     vm_prot_ut, vm_inherit_ut);
+static kern_return_t um_dax_enter_control(vm_map_t, vm_map_offset_ut *, vm_map_size_ut, vm_map_offset_ut,
+    vm_map_kernel_flags_t,
+    memory_object_control_t, vm_object_offset_ut, boolean_t, vm_prot_ut, vm_prot_ut, vm_inherit_ut);
 extern bool um_sidt_page_has_site(const uint8_t *pg);   /* um_sidt.c */
 extern void um_sidt_rewrite_page(uint8_t *pg);
 
@@ -1857,6 +1860,25 @@ um_dax_vp_mapped(struct vnode *vp)
 /* mmap(2) and exec map_segment: read-only or private mappings of a UMHostFS file use the DAX pager */
 kern_return_t
 vm_map_enter_mem_object_control(vm_map_t target_map, vm_map_offset_ut *address_u, vm_map_size_ut initial_size_u,
+    vm_map_offset_ut mask_u, vm_map_kernel_flags_t vmk_flags, memory_object_control_t control,
+    vm_object_offset_ut offset_u, boolean_t needs_copy, vm_prot_ut cur_protection_u, vm_prot_ut max_protection_u,
+    vm_inherit_ut inheritance_u)
+{
+	const kern_return_t kr = um_dax_enter_control(target_map, address_u, initial_size_u, mask_u, vmk_flags, control,
+	    offset_u, needs_copy,
+	    cur_protection_u, max_protection_u, inheritance_u);
+
+	if (__improbable(um_fs_on) && kr == KERN_SUCCESS && target_map == current_map() &&
+	    control != MEMORY_OBJECT_CONTROL_NULL &&
+	    !(VM_SANITIZE_UNSAFE_UNWRAP(cur_protection_u) & VM_PROT_EXECUTE)) {
+		const uint64_t va = VM_SANITIZE_UNSAFE_UNWRAP(*address_u);
+		um_fs_open(target_map, va, va + VM_SANITIZE_UNSAFE_UNWRAP(initial_size_u));
+	}
+	return kr;
+}
+
+static kern_return_t
+um_dax_enter_control(vm_map_t target_map, vm_map_offset_ut *address_u, vm_map_size_ut initial_size_u,
     vm_map_offset_ut mask_u, vm_map_kernel_flags_t vmk_flags, memory_object_control_t control,
     vm_object_offset_ut offset_u, boolean_t needs_copy, vm_prot_ut cur_protection_u, vm_prot_ut max_protection_u,
     vm_inherit_ut inheritance_u)

@@ -1142,7 +1142,7 @@ um_nb_start(void)
 	thread_t th;
 
 	if (os_atomic_xchg(&started, true, relaxed)) {
-		return;                 /* um_native_start or um_native_use */
+		return;
 	}
 	if (!um_native_balloon) {
 		printf("xnu-um native: balloon off (um_native_balloon=0)\n");
@@ -1155,14 +1155,11 @@ um_nb_start(void)
 	}
 }
 
-/* um_shm.c, once, at its start: may it use the window? The balloon counts all of it, whoever has the ranges */
+/* um_shm.c, once, at its start: may it use the window? No balloon is started for it: its memory comes on top of MEM */
 bool um_native_use(void);
 bool
 um_native_use(void)
 {
-	if (um_nat_ops && !um_native_on) {
-		um_nb_start();
-	}
 	return um_nat_ops;
 }
 

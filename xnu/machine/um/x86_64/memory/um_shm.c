@@ -9,6 +9,11 @@
  *  - a page map gets a range only over clear bits, with the rights of the entry it was asked through.
  * Locks: map entry (shared) > object (exclusive) > um_shm_lock > pmap lock. The bits change under the object lock and um_shm_lock, so
  * either is enough to read them. The list of page maps and the charges are under um_shm_lock alone: pmap_destroy and the settling thread have no object.
+ * A range is open from its mapping on: the call that maps shared, named or purgeable memory gives the slot and all of
+ * the entry to the task (um_shm_open),
+ * and no first touch comes here. This memory comes on top of MEM, as that of um_hosted.c: no balloon follows it. Memory
+ * that a fork, a remap or a change
+ * of rights made this kind's comes at its first touch (um_shm_fault), an entry at a time.
  * Code-signing state (validated, tainted, nx, mapped executable) belongs to a vm_page, and only XNU sets it. An object with such a page is not
  * taken (signed); one that was taken goes back whole before a page of it can get one (um_native_home). A window page never has any.
  * SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -107,9 +112,11 @@ static const char *const um_shm_wn[UW_N] = { "file", "private", "zone", "cow", "
 	"closed", "xnupage", "rights", "mapfail", "signed", "othermap" };
 static uint64_t um_shm_why[UW_N];
 enum { US_ADOPT, US_MOVED, US_KEPT, US_GRANT, US_AGAIN, US_PULL, US_PULLZERO, US_SHORT, US_CLOSE, US_PURGE, US_PURGED, US_DISCARD, US_DROP, US_PARK,
-       US_UNPARK, US_BAD, US_PASS, US_CNTFAIL, US_SIGNED, US_HOME, US_LATE, US_SWEEP, US_SWEPT, US_FLAT, US_SWAP, US_UNOWED, US_BACK, US_UNBACK, US_LETGO, US_LETWAIT, US_ENDWAIT, US_DYING, US_N };
+       US_UNPARK, US_BAD, US_PASS, US_CNTFAIL, US_SIGNED, US_HOME, US_LATE, US_SWEEP, US_SWEPT, US_FLAT, US_SWAP,
+           US_UNOWED, US_BACK, US_UNBACK, US_LETGO, US_LETWAIT, US_ENDWAIT, US_DYING, US_OPEN, US_MADE, US_N };
 static const char *const um_shm_sn[US_N] = { "adopt", "moved", "kept", "grant", "again", "pull", "pullzero", "short", "close", "purge", "purged",
-	"discard", "drop", "park", "unpark", "bad", "pass", "cntfail", "signedobj", "home", "late", "sweep", "swept", "flat", "swap", "unowed", "back", "unback", "letgo", "letwait", "endwait", "dying" };
+	"discard", "drop", "park", "unpark", "bad", "pass", "cntfail", "signedobj", "home", "late", "sweep", "swept",
+	    "flat", "swap", "unowed", "back", "unback", "letgo", "letwait", "endwait", "dying", "open", "made" };
 static uint64_t um_shm_st[US_N];
 static uint64_t um_shm_live[2];         /* slots, their bytes: back to where it was when all objects are gone */
 #define ST(i) os_atomic_inc(&um_shm_st[i], relaxed)
@@ -828,8 +835,11 @@ um_shm_entry_why(vm_map_entry_t e)
 	if (is_kernel_object(o)) {
 		return UW_SPECIAL;
 	}
-	/* memory shared by fork has no true_share: there the entry says so, and the object copies with delay (vm_map_fork_share) */
-	if (o->purgable == VM_PURGABLE_DENY && !o->true_share && !(e->is_shared && o->copy_strategy == MEMORY_OBJECT_COPY_DELAY)) {
+	/* memory shared by fork has no true_share: there the entry says so, and the object copies with delay
+	   (vm_map_fork_share). What will be shared by the
+	 * next fork has such an object from its mapping on (um_shm_open) */
+	if (o->purgable == VM_PURGABLE_DENY && !o->true_share &&
+	    !((e->is_shared || e->inheritance == VM_INHERIT_SHARE) && o->copy_strategy == MEMORY_OBJECT_COPY_DELAY)) {
 		return UW_PRIVATE;
 	}
 	if (o->copy_strategy == MEMORY_OBJECT_COPY_DELAY_FORK && !e->is_shared) {
@@ -1202,7 +1212,7 @@ um_shm_fault(vm_map_t map, uint64_t va, uint32_t access)
 	struct um_shm_map *spare = NULL;
 	vm_object_t object = VM_OBJECT_NULL;
 	uint64_t size = 0;
-	bool known = false, pages = false;
+	bool known = false, pages = false, had = false;
 
 	va = trunc_page_64(va);
 	if (pmap == PMAP_NULL || pmap == kernel_pmap || (need & VM_PROT_EXECUTE) || VM_MAP_PAGE_SHIFT(map) != PAGE_SHIFT || !um_pmap_shm_ok(pmap)) {
@@ -1271,17 +1281,16 @@ um_shm_fault(vm_map_t map, uint64_t va, uint32_t access)
 				} else if (r == NULL && (fresh == NULL || fresh->n.size != object->vo_size)) {
 					why = UW_SPECIAL;
 				} else {
-					bool first = false;
 					if (r == NULL && um_shm_adopt(fresh, object)) {
 						r = fresh;
 						fresh = NULL;
-						first = true;
+						had = r->maps != NULL;
 					}
 					if (r == NULL) {
 						um_shm_refuse(object);
 					}
 					why = r == NULL ? UW_OTHERMAP : um_shm_grant(r, object, pmap, e, va, need, &spare);
-					if (first) {    /* what moved has left the ledgers just now. The object is locked, so r stays */
+					if (had) {      /* what moved just left the ledgers; the object is locked: r stays */
 						SHM_LOCK();
 						if (!r->asking && r->ending == 0) {
 							um_shm_ask(r, LEDGER_NULL);
@@ -1304,6 +1313,65 @@ um_shm_fault(vm_map_t map, uint64_t va, uint32_t access)
 	}
 	ST(US_GRANT);
 	return true;
+}
+
+/* an entry without an object that the next fork will share (mmap, MAP_SHARED and MAP_ANON): it gets the object that
+   fork would make (vm_map_fork_share) */
+static void
+um_shm_make(vm_map_t map, uint64_t start, uint64_t end)
+{
+	vm_map_t m2 = map;
+
+	VM_MAP_LOCK_CTX_DECLARE(ctx);
+	vm_map_lock_ctx_init(ctx);
+	if (vm_map_range_ex_lock(ctx, &m2, start, end, VMRL_EX_ATOMIC | VMRL_EX_RESOLVE_COW_AND_OBJ) != KERN_SUCCESS) {
+		return;
+	}
+	const vm_map_entry_t e = vm_map_range_atomic_next(ctx);
+	const vm_object_t o = e == VM_MAP_ENTRY_NULL || e->is_sub_map || e->vme_start != start || e->vme_end != end ?
+	    VM_OBJECT_NULL : VME_OBJECT(e);
+	if (o != VM_OBJECT_NULL && e->inheritance == VM_INHERIT_SHARE && !e->needs_copy) {
+		vm_object_lock(o);
+		if (o->internal && !o->um_native && o->copy_strategy == MEMORY_OBJECT_COPY_SYMMETRIC &&
+		    o->resident_page_count == 0 && !o->pager_created &&
+		    o->shadow == VM_OBJECT_NULL && o->vo_copy == VM_OBJECT_NULL && os_ref_get_count_raw(&o->ref_count) == 1) {
+			o->copy_strategy = MEMORY_OBJECT_COPY_DELAY;
+			ST(US_MADE);
+		}
+		vm_object_unlock(o);
+	}
+	vm_map_range_ex_unlock(ctx, &m2);
+}
+
+void
+um_shm_open(vm_map_t map, uint64_t start, uint64_t end)
+{
+	if (map != current_map() || current_thread()->vm_map_lock_ctx_held != NULL || !preemption_enabled() ||
+	    !ml_get_interrupts_enabled()) {
+		return;
+	}
+	for (uint64_t va = trunc_page_64(start), to = 0; va < end; va = to) {
+		bool none = false;
+
+		vm_map_ilk_lock_shared(map);
+		const vm_map_entry_t e = vm_map_is_sealed(map) ? VM_MAP_ENTRY_NULL : vm_map_lookup(map, va);
+		if (e != VM_MAP_ENTRY_NULL) {
+			to = e->vme_end;
+			none = !e->is_sub_map && VME_OBJECT(e) == VM_OBJECT_NULL &&
+			    e->inheritance == VM_INHERIT_SHARE && e->vme_start == va &&
+			    (e->protection & VM_PROT_ALLEXEC) == 0 && !e->used_for_jit;
+		}
+		vm_map_ilk_unlock_shared(map);
+		if (to <= va) {
+			return;
+		}
+		if (none) {
+			um_shm_make(map, va, to);
+		}
+		if (um_shm_fault(map, va, UM_PROT_READ)) {
+			ST(US_OPEN);
+		}
+	}
 }
 
 /* a shared object whose only obstacle is an object below it. Without the locks a hint */
