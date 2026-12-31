@@ -278,11 +278,9 @@ SIMPLE_LOCK_DECLARE(um_uthr_lock, 0);
  * debugger entry timed out (ap4, k122s: "Spinlock[um_uthr_lock] timeout" and "expected 3 acks but received 2"). As for
  * um_pmap_lock (P-PERF17): every acquisition masks interrupts first and restores the caller's state after the release.
  * Nothing under the lock blocks or allocates.
- * Repro knobs (spdrun2.sh A/B only, never set by default): um_uthr_irqsafe=0 restores the k122s behaviour (the lock taken
- * in the caller's interrupt state); um_uthr_hold_us=N holds the lock N us on every acquisition made with interrupts
+ * Repro knob (never set by default): um_uthr_hold_us=N holds the lock N us on every acquisition made with interrupts
  * enabled by the caller, which widens the window from a few ns to N us.
  */
-static TUNABLE(bool, um_uthr_irqsafe, "um_uthr_irqsafe", true);
 /* B5 rewrite support (kernel side), boot-arg um_sysrw [0]: 0 = k126b run path (no UM_UREGS_FPOK, no fp_live) */
 extern bool um_sysrw_on;
 TUNABLE(bool, um_sysrw_on, "um_sysrw", false);
@@ -291,7 +289,7 @@ static TUNABLE(uint32_t, um_uthr_hold_us, "um_uthr_hold_us", 0);
 static inline boolean_t
 um_uthr_lock_take(void)
 {
-	boolean_t ie = um_uthr_irqsafe ? ml_set_interrupts_enabled(FALSE) : ml_get_interrupts_enabled();
+	boolean_t ie = ml_set_interrupts_enabled(FALSE);
 
 	simple_lock(&um_uthr_lock, LCK_GRP_NULL);
 	if (__improbable(um_uthr_hold_us != 0) && ie) {
@@ -309,9 +307,7 @@ static inline void
 um_uthr_lock_drop(boolean_t ie)
 {
 	simple_unlock(&um_uthr_lock);
-	if (um_uthr_irqsafe) {
-		(void)ml_set_interrupts_enabled(ie);
-	}
+	(void)ml_set_interrupts_enabled(ie);
 }
 
 /* transport buffers: used only between conversion and uthread_run with the soft mask set */
