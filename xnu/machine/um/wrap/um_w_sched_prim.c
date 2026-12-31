@@ -86,6 +86,7 @@ thread_stop(thread_t thread, boolean_t until_not_runnable)
 #include "um_shm.h"
 #include "um_hosted.h"
 #include "um_fs.h"
+#include "um_hand.h"
 void um_ip_reuse_enable(const struct um_slot_ops_b1 *ops);      /* um_pmap.c */
 #endif
 
@@ -1437,6 +1438,7 @@ um_ip_enable(uint32_t *mask, const struct um_slot_ops_b1 *ops)
 #if defined(__x86_64__)
 	um_shm_enable(ops);
 	um_hosted_enable(ops);
+	um_hand_enable(ops);
 	um_ip_reuse_enable(ops);
 	um_fs_enable(ops);              /* after um_hosted_enable: its private kind builds on that */
 #endif

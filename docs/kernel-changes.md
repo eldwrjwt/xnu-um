@@ -152,6 +152,7 @@ are most likely to need:
 | `um_fs` | 0 | in-process mode: shared, writable mappings of unsigned files belong to Linux |
 | `um_fs_ro` | 0 | the same for mappings that cannot be written |
 | `um_fs_priv` | 0 | with `um_hosted=1`: the same for private mappings that can be written |
+| `um_hand` | 0 | with `um_hosted=1`: a written private copy of a shared-region data page belongs to Linux |
 | `um_ip_reuse` | 0 | in-process mode: finished host processes are cleaned, checked and used again |
 | `um_csr` | 0x7f, launcher 0x6f | System Integrity Protection flags |
 

@@ -82,6 +82,7 @@
 #include "um_hosted.h"
 #include "um_ho_adopt.h"
 #include <um/hostops_b.h>
+#include "um_hand.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -7651,3 +7652,94 @@ um_pmap_fs_list(pmap_t pmap, struct um_fs_map *out, uint32_t max, um_as_t *as, u
 	return n;
 }
 #endif /* XNU_UM_TESTS */
+
+/* ---- one page handed over (um_hand.c): a written private copy of a shared-region page goes to its process's host process ---- */
+int64_t (*um_hand_give_op)(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa);         /* um_hand_enable; NULL: off */
+
+/* one page of internal memory as um_account charges its leaf: n = 1 credit, -1 debit */
+void
+um_pmap_hand_acct(pmap_t p, int n)
+{
+	if (p == PMAP_NULL || p->ledger == LEDGER_NULL) {
+		return;
+	}
+	/* the per-CPU (scalable) ledger entries want preemption off, as under the pmap lock; the take-back runs with it on */
+	disable_preemption();
+	if (n > 0) {
+		pmap_ledger_credit(p, task_ledgers.phys_mem, PAGE_SIZE);
+	} else {
+		pmap_ledger_debit(p, task_ledgers.phys_mem, PAGE_SIZE);
+	}
+	if (um_ledgers) {
+		um_ledger_cat(p, UM_ACCT_INT, false, n);
+	}
+	enable_preemption();
+}
+
+/* room for a split of a host-owned range; may wait for memory (no VM lock held) */
+bool
+um_pmap_hand_room(pmap_t pmap)
+{
+	return pmap != PMAP_NULL && pmap != kernel_pmap && um_nr_room(um_ext(pmap), true);
+}
+
+/*
+ * The page of pmap at va - XNU page pa, mapped read/write by a leaf of this pmap and by nothing else - becomes fresh private memory of
+ * the pmap's host process with the content it has once the leaf is gone, and [va, va + 4K) a host-owned range with cookie, which
+ * carries the leaf's charge. The caller is a thread of the pmap's own task, running in that process, with va's map entry locked and
+ * the page's object locked exclusive: nobody enters, removes or protects va meanwhile, and no fault reaches the page.
+ * KERN_SUCCESS: done, the caller frees the page. Else the page is XNU's as before: KERN_INVALID_ARGUMENT not such a leaf (nothing
+ * changed); KERN_ABORTED or KERN_RESOURCE_SHORTAGE (no room, or the host said no): only the leaf is gone, the next touch faults.
+ */
+kern_return_t
+um_pmap_hand_give(pmap_t pmap, uint64_t va, uint64_t pa, uint64_t cookie)
+{
+	struct um_pmap_ext *x;
+	uint64_t st[UMNR_ST] = { 0 };
+
+	if (pmap == PMAP_NULL || pmap == kernel_pmap || ((va | pa | cookie) & PAGE_MASK) != 0 || cookie < UM_HOSTED_PA ||
+	    um_hand_give_op == NULL || um_hosted_take_op == NULL || um_ip_self == NULL) {
+		return KERN_INVALID_ARGUMENT;
+	}
+	x = um_ext(pmap);
+	if (!um_nr_room(x, false)) {
+		return KERN_RESOURCE_SHORTAGE;
+	}
+	/* 1. the leaf goes. The unlock sends its unmap and waits for any lockless copy that found it (um_cio_quiesce) */
+	UM_LOCK();
+	umpt_entry_t *slot = x->pt.root != NULL ? umpt_slot(&x->pt, va, false) : NULL;
+	const umpt_entry_t e = slot != NULL ? *slot : 0;
+	const struct umpv_head *h = (e & UMPT_VALID) ? um_pvhead((ppnum_t)atop_64(umpt_pa(e))) : NULL;
+	const uint32_t i0 = umnr_first(&x->nr, va);
+	const bool ok = !x->is_kernel && x->ip && x->as_valid && !x->destroying && x->grands == NULL && (e & UMPT_VALID) &&
+	    umpt_pa(e) == pa && !(e & (UMPT_WIRED | UMPT_ALTACCT | UMPT_LAZY)) && (umpt_prot(e) & UMP_W) && !(umpt_prot(e) & UMP_X) &&
+	    umpt_acct(e) == UM_ACCT_INT && h != NULL && h->nmap == 1 && h->first != NULL && h->first->pmap == (void *)x &&
+	    h->first->va == va && (i0 >= x->nr.n || x->nr.r[i0].va >= va + PAGE_SIZE) && um_ip_self(x->as) == 1;
+	if (!ok) {
+		UM_UNLOCK();
+		return KERN_INVALID_ARGUMENT;
+	}
+	um_remove_range_locked(x, va, va + PAGE_SIZE, false);
+	um_flush_tree_locked(x);
+	UM_UNLOCK();
+	/* 2. copy, map privately (one host step), record the range: all under one hold, so nobody sees the range without the memory */
+	UM_LOCK();
+	slot = x->pt.root != NULL ? umpt_slot(&x->pt, va, false) : NULL;
+	const uint32_t i1 = umnr_first(&x->nr, va);
+	if (!x->as_valid || x->destroying || (slot != NULL && (*slot & UMPT_VALID)) || (i1 < x->nr.n && x->nr.r[i1].va < va + PAGE_SIZE) ||
+	    x->nr.n >= x->nr.cap) {
+		UM_UNLOCK();
+		return KERN_ABORTED;
+	}
+	um_q_flush_locked(x);
+	if (um_hand_give_op(x->as, va, PAGE_SIZE, &pa) != 1) {
+		UM_UNLOCK();
+		return KERN_RESOURCE_SHORTAGE;
+	}
+	(void)umnr_add_fl(&x->nr, va, va + PAGE_SIZE, cookie, UMP_R | UMP_W, UMNR_HOSTED, um_nr_op_none, x, st);   /* room and no overlap: checked */
+	x->nr_ever = true;
+	um_pmap_hand_acct(pmap, 1);
+	UM_UNLOCK();
+	__atomic_fetch_add(&um_nr_st[0], st[0], __ATOMIC_RELAXED);
+	return KERN_SUCCESS;
+}

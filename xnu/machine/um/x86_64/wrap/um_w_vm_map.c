@@ -46,12 +46,16 @@
 #include "um_hosted.h"
 #include "um_ho_adopt.h"
 #include "um_shm.h"
+#include "um_hand.h"
 /* the two places that give a range's data up (the names fold to constants): the entry is deleted, or gets the object of a copy that is written
    over it (entry locked exclusively). The second one meets host-owned memory only when it was not converted first: the look said no and
    stock still did a part, or the protection changed in between */
 #define pmap_remove(p, s, e) do { \
 	const bool um_del = __builtin_strcmp(__func__, "vm_map_delete_handle_entry") == 0 || \
 	    __builtin_strcmp(__func__, "vm_map_copy_overwrite_transfer_object") == 0; \
+	if (um_del && __improbable(um_hand_on)) { \
+		um_hand_gone(p, s, e);  /* handed-over pages of the range go, with their charge */ \
+	} \
 	if (um_del && __improbable(um_hosted_on) && um_ho_n != 0) { \
 		um_hosted_before_delete(p, (uint64_t)((e) - (s)), false); \
 		um_hosted_keep(p, s, e); \
@@ -173,6 +177,9 @@ um_hofk_unprepared(vm_map_entry_t e)      /* the preflight: pass 1 has no use fo
 	} \
 	if ((kill) && __improbable((o)->um_native) && um_shm_on) { \
 		um_shm_free(o, off, sz); \
+	} \
+	if ((kill) && __improbable((o)->um_native) && um_hand_on) { \
+		um_hand_free(o, off, sz);       /* handed-over pages back first, stock decides */ \
 	} \
 	vm_object_deactivate_pages(o, off, sz, kill, reusable, nowrite, pm, pva); \
 } while (0)
@@ -365,12 +372,24 @@ h_buffer(vm_map_t map, vm_map_address_ut addr, vm_map_size_ut size, int flags)
 
 /* run call with [a, a + n) of map converted first */
 #define H_AROUND(map, a, n, why, need, call) \
+	/* um_hand: no hand-over of map until the call has ended (gate), and the handed-over pages back first; if some are left, fail */ \
+	const int h_g = __improbable(um_hand_on) ? um_hosted_gate(map) : 0; \
+	if (h_g != 0 && !um_hand_back_map(map, trunc_page_64(a), round_page_64((uint64_t)(a) + (n)))) { \
+		um_hosted_end(h_g); \
+		return KERN_RESOURCE_SHORTAGE; \
+	} \
 	const int h_b = um_hosted_begin(map, trunc_page_64(a), round_page_64((uint64_t)(a) + (n)), why, need); \
 	if (h_b < 0) { \
+		if (h_g != 0) { \
+			um_hosted_end(h_g); \
+		} \
 		return KERN_MEMORY_FAILURE; \
 	} \
 	const kern_return_t h_kr = (call); \
 	um_hosted_end_kr(h_b, why, h_kr, map, trunc_page_64(a), round_page_64((uint64_t)(a) + (n))); \
+	if (h_g != 0) { \
+		um_hosted_end(h_g); \
+	} \
 	if (__improbable(um_shm_on) && h_kr == KERN_SUCCESS && ((why) == UM_HO_EXTRACT || (why) == UM_HO_REMAP)) { \
 		um_ho_due_again(vm_map_pmap(map));      /* it may be shared from now on: um_shm_sweep */ \
 	} \
@@ -562,10 +581,19 @@ vm_map_fork(ledger_t ledger, vm_map_t old_map, int options)
 	if (b < 0) {
 		return VM_MAP_NULL;             /* a corpse of another task */
 	}
+	const int hg = __improbable(um_hand_on) ? um_hosted_gate(old_map) : 0;
+	if (hg != 0 && !um_hand_back_map(old_map, 0, ~0ull)) {
+		um_hosted_end(hg);
+		um_hosted_end(b);
+		return VM_MAP_NULL;             /* pages are left (no free page or room): the fork fails, as for a lack of memory */
+	}
 	vm_map_t m = um_real_vm_map_fork(ledger, old_map, options);
 
 	if (__improbable(um_ip_on != 0)) {
 		um_ip_forked(m);
+	}
+	if (hg != 0) {
+		um_hosted_end(hg);
 	}
 	um_hosted_end(b);
 	if (__improbable(um_hosted_on) && m != VM_MAP_NULL && !(options & VM_MAP_FORK_CORPSE_FOOTPRINT)) {
@@ -846,7 +874,7 @@ um_hosted_enter(vm_map_t map, uint64_t va, uint64_t end, vm_object_t want, uint6
 		while (cur != want && vm_page_lookup(cur, co) == VM_PAGE_NULL && cur->internal && !cur->pager_created && !cur->shadow_severed &&
 		    cur->shadow != VM_OBJECT_NULL) {
 			const vm_object_t s = cur->shadow;
-			if (cur->um_native) {
+			if (cur->um_native && !(__improbable(um_hand_on) && um_hand_below(cur, co))) {
 				os_atomic_inc(&um_ho_nocover[1], relaxed);
 				break;          /* cur is not want: left for the program's own touch */
 			}

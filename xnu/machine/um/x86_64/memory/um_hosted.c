@@ -40,6 +40,7 @@
 #include "um_hosted.h"
 #include "um_native_kind.h"
 #include "um_ho_adopt.h"
+#include "um_hand.h"
 
 /* the mode and fork by clone (boot-args um_hosted=1, um_hosted_fork=1; both need um_inproc=1) */
 TUNABLE(uint32_t, um_hosted_arg, "um_hosted", 0);
@@ -278,13 +279,13 @@ static uint64_t um_ho_t_gaveup;        /* when a wait last ended without memory 
 static uint64_t
 um_ho_open_all(void)
 {
-	return um_ho_m1[0];
+	return um_ho_m1[0] + (__improbable(um_hand_on) ? um_hand_bytes() : 0);
 }
 
 static bool
 um_ho_covered(uint64_t size)
 {
-	/* 1 MiB to spare, as tested */
+	/* 1 MiB to spare, also for pages handed over by threads that asked at the same time (um_hand.c counts them without this lock) */
 	return um_hosted_exact == 0 || um_ho_open_all() + size + (1ull << 20) <= um_ho_cover;
 }
 
@@ -504,6 +505,7 @@ um_ho_count(ledger_t l, int who)
 {
 	const uint64_t t0 = mach_absolute_time();
 	uint64_t gone0 = 0;
+	uint64_t hb0 = 0, hg0 = 0;              /* um_hand: handed-over bytes charged at the start, pages uncharged until then (all) */
 	const struct um_ho_acct *from = NULL;
 	uint64_t th = t0, moved = 0, ns = 0, late = 0, added0 = 0, at, sum;
 	struct um_ho_acct *a = um_ho_acct(l, false);
@@ -521,6 +523,10 @@ um_ho_count(ledger_t l, int who)
 		int64_t z = -1;
 
 		gone0 = os_atomic_load(&a->gone, relaxed);
+		if (__improbable(um_hand_on)) {
+			hb0 = um_hand_bytes_locked(a->pmap);
+			hg0 = um_hd_ungone;
+		}
 		from = a;
 		if (um_pmap_pin(a->pmap)) {     /* a few us, waits for nothing: the lock stays held, so there is no second try */
 			z = um_pmap_hosted_anon(a->pmap);
@@ -536,6 +542,10 @@ um_ho_count(ledger_t l, int who)
 		const uint64_t gen = a->gen + os_atomic_load(&um_ho_moves, relaxed);
 		const uint64_t added = added0 = a->added;
 		gone0 = os_atomic_load(&a->gone, relaxed);      /* what goes from here on counts for the next time */
+		if (__improbable(um_hand_on)) {
+			hb0 = um_hand_bytes_locked(a->pmap);
+			hg0 = um_hd_ungone;
+		}
 		from = a;
 		bool again = false;
 
@@ -578,6 +588,14 @@ um_ho_count(ledger_t l, int who)
 		sum -= MIN(sum, (uint64_t)MAX(z, 0));
 	}
 figure:
+	/* um_hand: handed-over pages are charged by page (um_hand.c) and are in sum too (given to the host first, then charged). Only
+	   those charged during the whole count come out: what was charged at its start, less every page uncharged meanwhile (of any
+	   process: that only makes the figure higher). Left: a page unmapped at the host and not uncharged yet is one page too low, per
+	   thread, for that moment; its own charge still covers it */
+	if (__improbable(um_hand_on)) {
+		const uint64_t went = ptoa_64(um_hd_ungone - hg0);
+		sum -= MIN(sum, hb0 - MIN(hb0, went));
+	}
 	for (struct um_nobj *h = um_nreg_of_pmap(a->pmap); h != NULL; h = h->pnext) {
 		if (h->kind == &um_kind_hosted && h->pmap == a->pmap) {
 			moved += os_atomic_load(&h->fly, acquire);     /* before moved: what is not in this one any more is in that one */
@@ -871,6 +889,9 @@ um_ho_vm_room(uint64_t size)
 		return os_atomic_load(&um_ho_live, relaxed) + size <= ((uint64_t)um_hosted_max_mb << 20);
 	}
 	const uint64_t cap = (uint64_t)um_hosted_present_mb << 20;
+	if (__improbable(um_hand_on)) {
+		size += um_hand_bytes();
+	}
 	um_nreg_take();
 	bool room = um_ho_m1[0] + size <= cap;
 	if (um_ho_m1[0] + size > cap / 2) {
@@ -3904,6 +3925,11 @@ um_hofk_begin(vm_map_t map)
 		um_nreg_take();
 	}
 	um_nreg_drop();
+	if (__improbable(um_hand_on) && !um_hand_back_map(map, 0, ~0ull)) {     /* handed-over pages back under the gate, so none comes meanwhile */
+		um_hosted_end(f->gate);
+		kfree_type(struct um_hofk, f);
+		return NULL;                    /* the old way tries again and fails the fork if pages are left */
+	}
 	for (int try = 0;; try++) {
 		uint32_t odd = 0;
 		const bool listed = um_hofk_list(f, map);
