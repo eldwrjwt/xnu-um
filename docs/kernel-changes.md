@@ -143,7 +143,10 @@ are most likely to need:
 | `um_kb_light` | 0 | with `um_kb_keep=1`: when the slot was not taken meanwhile, binding it again is skipped |
 | `um_ip_lazy` | 1 | fast mode: other processes drop a removed kernel mapping later; 0: at once |
 | `um_rw_barge_us` | 20 | fast mode: a reader goes past a writer that has waited this long for the page map lock; 0: never |
-| `um_spin_yield` | 0 | fast mode: a wait for the page map lock gives up its Linux CPU after 5 us |
+| `um_spin_yield` | 0 | fast mode: a wait for the page map lock or one of its small locks gives up its Linux CPU after 5 us |
+| `um_lock_sleep` | 0 | fast mode: a wait for the page map lock sleeps in the host after 5 us; the end of the lock wakes it |
+| `um_enter_share` | 0 | fast mode: threads that go back to user code while another one sends the page map changes wait for that send, not for the lock |
+| `um_lock_one` | 0 | only one thread at a time spins for a mutex, and one writer for a read/write lock; the others block at once |
 | `um_pvlock` | 0, launcher 1 | a CPU that waits for a kernel lock sleeps; never with the fast mode |
 | `um_sysrw` | 0, launcher 1 | allow the system call rewrite |
 | `um_cow_priv` | 0, launcher 1 | see above |

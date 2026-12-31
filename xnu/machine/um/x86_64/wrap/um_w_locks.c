@@ -23,5 +23,38 @@
 #undef LOCK_SNOOP_SPINS_MCS
 #define LOCK_SNOOP_SPINS um_lock_snoop_spins
 #define LOCK_SNOOP_SPINS_MCS um_lock_snoop_spins
+/* the stock function, for every use but the one below */
+#define lck_mcs_enqueue um_lck_mcs_enqueue_stock
+lck_mcs_node_t lck_mcs_enqueue(lck_mcs_id_t *, lck_mcs_mode_t, void *, hw_spin_policy_t);
 #include "src/osfmk/kern/locks.c"
+#undef lck_mcs_enqueue
+
+/*
+ * The threads that wait for a mutex or a read/write lock stand in a strict queue and spin there without a time limit;
+ * only the first one has a limit and then blocks. That needs every one of them to keep its CPU. With native threads
+ * Linux takes CPUs away: the first in the queue may not run, and all behind it spin for it.
+ * um_lock_one=1: only one thread at a time spins for a mutex, or to write to a read/write lock. Whoever finds another one
+ * there gets NULL, which the callers know as a wait that was given up: they block at once, and a blocked thread gives its
+ * slot back. Readers of a read/write lock never stand in this queue; they spin side by side up to their limit, as in stock.
+ * The queues that can not be left (spin locks, the inside of a mutex) stay as they are.
+ */
+static TUNABLE(uint32_t, um_lock_one, "um_lock_one", 0);
+
+lck_mcs_node_t
+lck_mcs_enqueue(lck_mcs_id_t *link, lck_mcs_mode_t mode, void *lock, hw_spin_policy_t pol)
+{
+	if (__probable(um_lock_one == 0) || (mode & LCK_MCS_ABORTABLE) == 0) {
+		return um_lck_mcs_enqueue_stock(link, mode, lock, pol);
+	}
+
+	lck_mcs_node_t node = lck_mcs_node(cpu_number(), LCK_MCS_SLOT_SLEEPABLE);
+
+	node->lmn_link = link;
+	node->lmn_mode = mode;
+	if (os_atomic_cmpxchg(link, LCK_MCS_ID_NULL, lck_mcs_node_id(node), acq_rel)) {
+		return node;
+	}
+	lck_mcs_node_free(node, mode);
+	return NULL;
+}
 #undef lock_get_timebase
