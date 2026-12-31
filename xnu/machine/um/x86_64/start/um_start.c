@@ -310,6 +310,9 @@ um_kernel_entry(const struct um_hostops *ops, const struct um_boot_info *bi)
 {
 	um_hostops_attach(ops, bi);
 	um_early_puts("xnu-um: XNU xnu-12377.121.6 x86_64 DEVELOPMENT: um_kernel_entry (machine layer)\n");
+#if XNU_UM_TESTS
+	um_early_puts("xnu-um: TEST BUILD (XNU_UM_TESTS=1), not for promotion\n");
+#endif /* XNU_UM_TESTS */
 
 	for (uint32_t i = 0; i < um_nslots; i++) {   /* shape B B0: slots too (um_slot.c); off: um_nslots == um_ncpus */
 		um_x86_cpuregs_init(i);

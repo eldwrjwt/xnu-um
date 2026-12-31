@@ -79,7 +79,7 @@ struct umhostfs_args2 {
  * Version 3: version 2 followed by fsevparent, a NUL-terminated directory path inside the export (walked like subdir,
  * from the export root; "" = none). If set, the mount root's entry ".fseventsd" (lookup, create, remove, rename)
  * lives in that directory instead of the mount root. For the Data mount (tools/mount_hostfs): its root is the run
- * root, the same host directory as "/", and is sealed (host/backends/hostfs.md). So fseventsd cannot create
+ * root, the same host directory as "/", and is sealed (host/dev/hostfs/hostfs.md). So fseventsd cannot create
  * /System/Volumes/Data/.fseventsd (EROFS). It runs the Data volume without an event store, makes a new FSEvents UUID
  * every boot, and every CacheDelete/Spotlight client replays from event 0 at login. A writable /.fseventsd in the
  * root would be shared by "/" and Data. "/" keeps fseventsd's own read-only-root fallback, /private/var/db/fseventsd.
@@ -277,13 +277,6 @@ void umhfs_cache_enter_gen(struct umhfs_mount *um, vnode_t dvp, vnode_t vp, stru
 int  cache_enter_if_gen(vnode_t dvp, vnode_t vp, struct componentname *cnp, const uint64_t *genp, uint64_t gen);
 void name_cache_lock(void);
 void name_cache_unlock(void);
-/*
- * TEST ONLY (fsrace proof): 1 builds a sleep of um_hfs_ncdelay=US (boot-arg) between a host lookup's reply and its
- * name-cache enter, for names starting with "fsr". Shipped kernels build it out (0).
- */
-#ifndef UMHFS_NC_TESTDELAY
-#define UMHFS_NC_TESTDELAY 0
-#endif
 /* P-PERF4/7 node caches (umhostfs_vnops.c) */
 uint64_t umhfs_cache_gen(struct umhfs_mount *um);          /* take before a host call whose reply fills a cache */
 void umhfs_attr_store_locked(struct umhfs_node *np, const struct um_hfs_attr *a, uint64_t gen);   /* um_lock held */

@@ -49,6 +49,10 @@ if [ "$foreign" -gt 0 ] && [ "$(id -u)" != 0 ]; then
 	find "$W" -type f ! -user "$(id -u)" -exec rm -f {} + 2>/dev/null || true
 fi
 
+if [ "$UM_TESTS" != "$(cat "$OUT/.um-tests" 2>/dev/null || echo 0)" ]; then
+	say "ERROR: UM_TESTS=$UM_TESTS, but the objects in $OUT were built with the other setting"; exit 1
+fi
+
 # 1. XNU objects
 : > "$W/xnu.objs"
 for c in osfmk bsd libkern iokit pexpert libsa security san; do
@@ -338,7 +342,7 @@ arm64)
 esac
 say "ld: $CLT/bin/clang ${LDARGS[*]} -o $IMG"
 # link to a temp file in the same directory and rename it over the target (AGENTS.md: replace shared images
-# atomically). The host maps image pages straight from the file (runtime/mem.c um_phys_alias_file, MAP_PRIVATE): an
+# atomically). The host maps image pages straight from the file (host/mem/mem.c um_phys_alias_file, MAP_PRIVATE): an
 # in-place rewrite truncates the inode under a running VM and its kernel text faults with SIGBUS (gpu boot17). The
 # rename leaves running VMs on the old inode. The temp name is unique, so concurrent links of one target do not clash.
 IMG_TMP="$IMG.tmp.$$"
