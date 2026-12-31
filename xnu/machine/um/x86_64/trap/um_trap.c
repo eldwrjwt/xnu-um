@@ -62,6 +62,7 @@ typedef x86_saved_state64_t um_x86_ss64_t;
 #include "um_shm.h"
 #include "um_hosted.h"
 #include "um_ho_adopt.h"
+#include "um_hand.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -1074,6 +1075,9 @@ kb_ran:
 				if (pmap_find_phys(pmap, fva) != 0) {
 					um_pmap_nested_fault_done(pmap, fva, facc);
 					fan = um_fault_around(th->map, pmap, fva, fwrite);
+				}
+				if (__improbable(um_hand_on) && fwrite) {
+					um_hand_after_fault(th->map, fva);      /* um_hand.c */
 				}
 				if (__improbable(ft0 != 0)) {
 					uint64_t ns, fns;
