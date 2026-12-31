@@ -25,7 +25,9 @@
  *   - with um_sandbox_answers=1 and um_os27=1 (test machines of macOS 27 only, off otherwise): a storage class on a
  *     folder (0x105, 0x108) and sandbox extensions (0x5 issue, 0x6 consume, 0x7 release), see below; and the question
  *     0xc, "may this open file be used for writing" (cfprefsd before it saves): 0, allowed, if the descriptor is an
- *     open file, else EBADF. macOS 27's dirhelper takes a new cache folder away again when 0x105 fails;
+ *     open file, else EBADF. macOS 27's dirhelper takes a new cache folder away again when 0x105 fails. A process that
+ *     was answered 0 to its own call 0 then counts as "in a sandbox" until it ends: a check (2) of its pid that names
+ *     no operation gets 1. A check that names one stays "allowed";
  *   - everything else: ENOPOLICY, the same answer as before this policy existed.
  * If another policy named "Sandbox" with a policy syscall is registered later (the real kext loaded
  * as a kext), every call is forwarded to it, so this stand-in never shadows the real one. It is not
@@ -439,6 +441,69 @@ out:
 	return err;
 }
 
+/*
+ * um_sandbox_answers only: who has entered its sandbox. No sandbox stands behind it; programs that end when the kernel
+ * does not confirm their own entry go on. An entry of the table above with a kind of its own and handle 0, so no
+ * release finds it; the end of the process frees it. It lives on across exec; a child starts without it. When the table
+ * is full, the process does not count as entered.
+ */
+#define UM_SBX_ENTERED          UINT32_MAX
+
+static struct um_sbx_handle *
+um_sbx_entry(uint64_t owner, struct um_sbx_handle **room)
+{
+	for (struct um_sbx_handle *h = um_sbx_handles; h < um_sbx_handles + UM_SBX_HANDLES; h++) {
+		if (h->count == 0) {
+			*room = *room ? *room : h;
+		} else if (h->owner == owner && h->kind == UM_SBX_ENTERED) {
+			return h;
+		}
+	}
+	return NULL;
+}
+
+static void
+um_sbx_enter(struct proc *p)
+{
+	uint64_t me = proc_uniqueid(p);
+	struct um_sbx_handle *room = NULL;
+
+	lck_spin_lock(&um_sbx_lock);
+	if (um_sbx_entry(me, &room) == NULL && room != NULL) {
+		memset(room, 0, sizeof(*room));
+		room->owner = me;
+		room->kind = UM_SBX_ENTERED;
+		room->count = 1;
+		um_sbx_used++;
+	}
+	lck_spin_unlock(&um_sbx_lock);
+}
+
+/*
+ * The argument of a check: { address for the answer, pid, the operation and what belongs to it }. Only the first two
+ * words are known; so the answer is 1 only when the next six are all 0, as in a question without an operation. For a
+ * question with one, 1 would mean "denied".
+ */
+static uint64_t
+um_sbx_entered(user_addr_t arg)
+{
+	struct um_sbx_handle *room = NULL;
+	uint64_t q[8], who;
+	struct proc *of;
+	bool in;
+
+	if (!um_sandbox_answers || copyin(arg, q, sizeof(q)) != 0 || q[1] == 0 || q[1] > INT_MAX ||
+	    (q[2] | q[3] | q[4] | q[5] | q[6] | q[7]) != 0 || (of = proc_find((int)q[1])) == NULL) {
+		return 0;
+	}
+	who = proc_uniqueid(of);
+	proc_rele(of);
+	lck_spin_lock(&um_sbx_lock);
+	in = um_sbx_entry(who, &room) != NULL;
+	lck_spin_unlock(&um_sbx_lock);
+	return in;
+}
+
 static int
 um_sbx_release(struct proc *p, user_addr_t arg)
 {
@@ -528,7 +593,7 @@ static int
 um_sandbox_policy_syscall(struct proc *p, int call, user_addr_t arg)
 {
 	mpo_policy_syscall_t *real = um_sandbox_real();
-	const uint64_t allowed = 0;
+	uint64_t answer = 0;            /* allowed; without an operation: not in a sandbox */
 	uint64_t result;
 	int err = 0;
 
@@ -541,7 +606,8 @@ um_sandbox_policy_syscall(struct proc *p, int call, user_addr_t arg)
 		if (um_os27) {
 			err = copyin(arg, &result, sizeof(result));
 			if (err == 0) {
-				err = copyout(&allowed, (user_addr_t)result, sizeof(allowed));
+				answer = um_sbx_entered(arg);
+				err = copyout(&answer, (user_addr_t)result, sizeof(answer));
 			}
 		}
 		if (err != 0) {
@@ -549,9 +615,13 @@ um_sandbox_policy_syscall(struct proc *p, int call, user_addr_t arg)
 			return err;
 		}
 		os_atomic_inc(&um_sandbox_stub_calls[0], relaxed);
-		um_stub_call_seen(um_sandbox_name, p, call, 0);
+		um_stub_call_seen(um_sandbox_name, p, call, (int)answer);       /* 1: "in a sandbox" */
 		return 0;
 	case 0:                 /* set profile */
+		if (um_sandbox_answers) {
+			um_sbx_enter(p);
+		}
+		OS_FALLTHROUGH;
 	case 1:                 /* init with parameters (builtin profile) */
 	case 3:                 /* note */
 	case 0x16:              /* builtin query: the named builtin profile exists */
@@ -616,7 +686,8 @@ um_sandbox_stub_register(void)
 	err = mac_policy_register(&um_sandbox_conf, &um_sandbox_handle, NULL);
 	printf("xnu-um: Sandbox stand-in MACF policy %s (err %d)\n", err ? "not registered" : "registered", err);
 	if (um_sandbox_answers) {
-		printf("xnu-um: um_sandbox_answers=1: storage classes and sandbox extensions are answered, "
+		printf("xnu-um: um_sandbox_answers=1: storage classes, sandbox extensions and "
+		    "\"in a sandbox\" are answered, "
 		    "no sandbox is in force\n");
 	}
 }

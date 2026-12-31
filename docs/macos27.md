@@ -106,6 +106,8 @@ Two switches add answers for test machines of macOS 27. Both are off by default,
   sandbox extensions (0x5, 0x6, 0x7), and allows writing to a file that is open already (0xc). Without it dirhelper cannot
   make the cache and temporary folders of a service. The services that need one before they enter their sandbox then end,
   WindowServer among them. An extension is a real token with a check value, but no sandbox stands behind it.
+  A process that asked to enter its sandbox (0) counts as being in one until it ends: a check without an operation (2)
+  says so. Programs of the app sandbox end without that answer. They run without any limit then.
 - `um_quarantine_none=1` says that a process has no quarantine data (0x54) and accepts the name of a responsible process
   (0xb5) without recording it. Without it xpcproxy cannot start some XPC services.
 
