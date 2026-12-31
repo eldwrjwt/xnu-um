@@ -1,0 +1,219 @@
+xnu-um: check page hashes made over 16 KiB (um_cs16k).
+
+Signatures of arm64 files hash 16 KiB at once, this kernel has pages of 4 KiB. With um_cs16k=1 the check in ubc_subr.c
+and the file window hash the whole 16 KiB block a page belongs to. A block that is not wholly there is refused. Off by
+default; with the switch off nothing changes.
+XNU_UM on x86_64 only.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -120,6 +120,25 @@
+ 
+ #define PAGE_SHIFT_4K           (12)
+ 
++#if defined(__x86_64__)
++/*
++ * xnu-um: signatures with one hash per 16 KiB (arm64 files) on this kernel's 4 KiB pages. Boot-arg um_cs16k, default 0:
++ * then no such record is ever accepted and nothing below is reached. Such a block is judged only as a whole, by
++ * um_cs_validate_fill; every caller that sees a single page gets "not validated, tainted".
++ */
++#define UM_CS16K_SHIFT          (14)
++TUNABLE(bool, um_cs16k, "um_cs16k", false);
++uint64_t um_cs16k_blocks;       /* whole blocks hashed */
++uint64_t um_cs16k_bad;          /* of those, hash differs */
++uint64_t um_cs16k_refused;      /* pages refused: block not wholly inside the file window, or not page aligned */
++uint64_t um_cs16k_single;       /* pages refused: the caller has only one page */
++uint64_t um_cs_blob_ealready;   /* ubc_cs_blob_add refused a record because of another one of the same file */
++uint64_t um_cs_free_gen;        /* um_cs16k: raised before a file's records are freed, so before an address can be used again.
++                                   The increment is a locked add, which also holds back the frees after it; x86_64 only: on
++                                   arm64 its release order alone would not */
++void um_cs_validate_fill(struct cs_blob *, memory_object_offset_t, const void *, uint64_t, uint64_t, int *, int *, int *, bool *);
++#endif /* __x86_64__ */
++
+ static boolean_t
+ cs_valid_range(
+ 	const void *start,
+@@ -366,7 +385,11 @@
+ 	if (ntohl(cd->magic) != CSMAGIC_CODEDIRECTORY) {
+ 		return EBADEXEC;
+ 	}
+-	if ((cd->pageSize != PAGE_SHIFT_4K) && (cd->pageSize != PAGE_SHIFT)) {
++	if ((cd->pageSize != PAGE_SHIFT_4K) && (cd->pageSize != PAGE_SHIFT)
++#if defined(__x86_64__)
++	    && !(um_cs16k && cd->pageSize == UM_CS16K_SHIFT)
++#endif /* __x86_64__ */
++	    ) {
+ 		printf("disallowing unsupported code signature page shift: %u\n", cd->pageSize);
+ 		return EBADEXEC;
+ 	}
+@@ -4101,6 +4124,12 @@
+ 		blob->csb_hash_firstlevel_pageshift = 0;
+ 		blob->csb_flags = (ntohl(cd->flags) & CS_ALLOWED_MACHO) | CS_VALID;
+ 		blob->csb_end_offset = (((vm_offset_t)ntohl(cd->codeLimit) + hash_pagemask) & ~hash_pagemask);
++#if defined(__x86_64__)
++		if (blob->csb_hash_pageshift > PAGE_SHIFT) {
++			/* xnu-um: pages behind codeLimit are in no hash: they stay outside the record */
++			blob->csb_end_offset = ((vm_offset_t)ntohl(cd->codeLimit) + PAGE_MASK) & ~(vm_offset_t)PAGE_MASK;
++		}
++#endif /* __x86_64__ */
+ 		if ((ntohl(cd->version) >= CS_SUPPORTSSCATTER) && (ntohl(cd->scatterOffset))) {
+ 			const SC_Scatter *scatter = (const SC_Scatter*)
+ 			    ((const char*)cd + ntohl(cd->scatterOffset));
+@@ -5163,6 +5192,11 @@
+ 
+ out:
+ 	if (error) {
++#if defined(__x86_64__)
++		if (error == EALREADY) {
++			os_atomic_inc(&um_cs_blob_ealready, relaxed);
++		}
++#endif /* __x86_64__ */
+ 		if (error != EAGAIN) {
+ 			printf("check_signature[pid: %d]: error = %d\n", proc_getpid(current_proc()), error);
+ 		}
+@@ -5563,6 +5597,11 @@
+ 
+ 	vnode_unlock(vp);
+ 
++#if defined(__x86_64__)
++	if (__improbable(um_cs16k) && cs_blobs != NULL) {
++		os_atomic_inc(&um_cs_free_gen, release);
++	}
++#endif /* __x86_64__ */
+ 	for (blob = cs_blobs;
+ 	    blob != NULL;
+ 	    blob = next_blob) {
+@@ -5587,6 +5626,11 @@
+ {
+ 	struct cs_blob  *blob, *next_blob;
+ 
++#if defined(__x86_64__)
++	if (__improbable(um_cs16k) && uip->cs_blobs != NULL) {
++		os_atomic_inc(&um_cs_free_gen, release);
++	}
++#endif /* __x86_64__ */
+ 	for (blob = uip->cs_blobs;
+ 	    blob != NULL;
+ 	    blob = next_blob) {
+@@ -5892,6 +5936,15 @@
+ 			if (hashtype->cs_digest_size > sizeof(actual_hash)) {
+ 				panic("hash size too large");
+ 			}
++#if defined(__x86_64__)
++			if (blob->csb_hash_pageshift > PAGE_SHIFT) {
++				/* xnu-um: one page is not enough to check a larger block (um_cs_validate_fill does that) */
++				os_atomic_inc(&um_cs16k_single, relaxed);
++				*bytes_processed = PAGE_SIZE;
++				*tainted = CS_VALIDATE_TAINTED;
++				return FALSE;
++			}
++#endif /* __x86_64__ */
+ 			if (offset & ((1U << blob->csb_hash_pageshift) - 1)) {
+ 				panic("offset not aligned to cshash boundary");
+ 			}
+@@ -5996,6 +6049,104 @@
+ 	return validated;
+ }
+ 
++#if defined(__x86_64__)
++/*
++ * xnu-um, only with um_cs16k: check the page at page_offset of a file whose bytes from win_first up to win_end lie
++ * contiguously in kernel memory; data is this page's address there. blobs is the caller's one read of the vnode's record
++ * list (new records go in front of it, so it does not change). A record with 4 KiB hashes: cs_validate_hash, as
++ * cs_validate_page does. One with larger blocks: the whole block that holds the page is hashed now, and the page is
++ * validated only if that matches. Nothing is remembered for the block's other pages. *large_p: the record is such a one,
++ * whatever the result.
++ */
++void
++um_cs_validate_fill(
++	struct cs_blob          *blobs,
++	memory_object_offset_t  page_offset,
++	const void              *data,
++	uint64_t                win_first,
++	uint64_t                win_end,
++	int                     *validated_p,
++	int                     *tainted_p,
++	int                     *nx_p,
++	bool                    *large_p)
++{
++	union cs_hash_union     mdctx;
++	unsigned char           actual_hash[CS_HASH_MAX_SIZE];
++	struct cs_blob          *blob;
++	const CS_CodeDirectory  *cd;
++	const unsigned char     *hash;
++	const char              *lower_bound;
++	off_t                   offset = 0, block, code_limit;
++	uint64_t                start, size;
++
++	*validated_p = VMP_CS_ALL_FALSE;
++	*tainted_p = VMP_CS_ALL_FALSE;
++	*nx_p = VMP_CS_ALL_FALSE;
++	*large_p = false;
++
++	/* the record cs_validate_hash would use */
++	for (blob = blobs; blob != NULL; blob = blob->csb_next) {
++		offset = page_offset - blob->csb_base_offset;
++		if (offset >= blob->csb_start_offset && offset < blob->csb_end_offset &&
++		    blob->csb_mem_kaddr != NULL && blob->csb_cd != NULL) {
++			break;
++		}
++	}
++	if (blob == NULL || blob->csb_hash_pageshift <= PAGE_SHIFT) {
++		vm_size_t bytes_processed = 0;
++		unsigned tainted = 0;
++		boolean_t validated = cs_validate_hash(blobs, NULL, page_offset, data, &bytes_processed, &tainted);
++
++		if (bytes_processed != 0) {
++			*validated_p = validated ? VMP_CS_ALL_TRUE : VMP_CS_ALL_FALSE;
++			*tainted_p = (tainted & CS_VALIDATE_TAINTED) ? VMP_CS_ALL_TRUE : VMP_CS_ALL_FALSE;
++			*nx_p = (tainted & CS_VALIDATE_NX) ? VMP_CS_ALL_TRUE : VMP_CS_ALL_FALSE;
++		}
++		return;
++	}
++
++	*large_p = true;
++	cd = blob->csb_cd;
++	size = 1ULL << blob->csb_hash_pageshift;
++	block = offset & ~((off_t)size - 1);
++	code_limit = ntohl(cd->codeLimit);
++	start = (uint64_t)(blob->csb_base_offset + block);
++
++	lower_bound = (const char *)blob->csb_mem_kaddr + blob->csb_mem_offset;
++	hash = hashes(cd, (uint32_t)(block >> blob->csb_hash_pageshift), blob->csb_hashtype->cs_size, lower_bound,
++	    lower_bound + blob->csb_mem_size);
++	if (hash == NULL) {
++		/* as cs_validate_hash: no hash for it, so not validated */
++		cs_validate_page_no_hash++;
++		return;
++	}
++	if (offset >= code_limit) {
++		size = 0;       /* cannot be: the record ends with the page that holds codeLimit */
++	} else if (block + (off_t)size > code_limit) {
++		/* partial block at the end: the bytes up to codeLimit, and not executable where that is enforced */
++		size = (uint64_t)(code_limit - block);
++		*nx_p = VMP_CS_ALL_TRUE;
++	}
++	if (size == 0 || (offset & PAGE_MASK) != 0 || start < win_first || start >= win_end || size > win_end - start) {
++		os_atomic_inc(&um_cs16k_refused, relaxed);
++		*tainted_p = VMP_CS_ALL_TRUE;
++		return;
++	}
++
++	blob->csb_hashtype->cs_init(&mdctx);
++	blob->csb_hashtype->cs_update(&mdctx, (const unsigned char *)data - (offset - block), (size_t)size);
++	blob->csb_hashtype->cs_final(actual_hash, &mdctx);
++	os_atomic_inc(&um_cs16k_blocks, relaxed);
++	if (bcmp(hash, actual_hash, blob->csb_hashtype->cs_size) != 0) {
++		cs_validate_page_bad_hash++;
++		os_atomic_inc(&um_cs16k_bad, relaxed);
++		*tainted_p = VMP_CS_ALL_TRUE;
++		return;
++	}
++	*validated_p = VMP_CS_ALL_TRUE;
++}
++#endif /* __x86_64__ */
++
+ boolean_t
+ cs_validate_range(
+ 	struct vnode    *vp,

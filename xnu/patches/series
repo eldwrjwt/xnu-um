@@ -59,3 +59,4 @@ um/vm-fault-wired-dax.patch
 um/vm-fault-unwire-dax.patch
 um/vm-user-chunks-zero-guard.patch
 um/vm-fault-inproc-own-touch.patch
+um/cs-16k-hash.patch
