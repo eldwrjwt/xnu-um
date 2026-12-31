@@ -2630,6 +2630,321 @@ um_pmap_native_ranges(pmap_t pmap, uint64_t *bytes)
 	return n;
 }
 
+/* ---- shared ranges (um_shm.c): window ranges of objects that many page maps share. All of them reach the host before they return ---- */
+#include "um_shm.h"
+extern int64_t um_native_resident(uint64_t pa, uint64_t size, uint8_t *vec);
+static void um_remove_range_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e, bool del);
+static bool um_enter_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, uint32_t fault, bool wired, unsigned int options,
+    uint32_t npages, uint32_t cache);
+/* which pages of these ranges the guest process has in its own page table: hostops_b.h. NULL: the host has no such call, the slot's pages count */
+int64_t (*um_mapped_present_op)(um_as_t as, const uint64_t (*r)[2], uint32_t n);
+
+/* all of [pa, pa + size) in the native window */
+static inline bool
+um_shm_pa_ok(uint64_t pa, uint64_t size)
+{
+	return size != 0 && pa - um_nat_base < um_nat_size && size <= um_nat_size - (pa - um_nat_base);
+}
+
+/* a look without a lock; um_pmap_shm_map decides */
+bool
+um_pmap_shm_ok(pmap_t pmap)
+{
+	const struct um_pmap_ext *x = pmap == kernel_pmap ? NULL : um_ext(pmap);
+
+	return x != NULL && x->ip && x->as_valid && !x->destroying && x->grands == NULL && um_ip_on != 0;
+}
+
+bool
+um_pmap_shm_room(pmap_t pmap)
+{
+	return um_nr_room_n(um_ext(pmap), 4, true);
+}
+
+/* map the window range pa at [va, end) in place of whatever is there; the host has it when this returns. The caller holds the entry */
+kern_return_t
+um_pmap_shm_map(pmap_t pmap, uint64_t va, uint64_t end, uint64_t pa, vm_prot_t prot)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	const uint32_t hw = um_vmprot_to_ump(prot) & (UMP_R | UMP_W);
+	kern_return_t kr = KERN_FAILURE;
+
+	x->nr_ever = true;      /* also when it fails below: the object has pmap on its list already, so pmap_destroy must tell it */
+	if (pmap == kernel_pmap || end <= va || ((va | end | pa) & PAGE_MASK) != 0 || !um_shm_pa_ok(pa, end - va) ||
+	    !(hw & UMP_R)) {
+		return KERN_INVALID_ARGUMENT;
+	}
+	UM_LOCK();
+	if (x->ip && x->as_valid && !x->destroying && x->grands == NULL && x->nr.cap - x->nr.n >= 3 && umnr_hosted_in(&x->nr, va, end) == NULL) {
+		/* what is there already stays, with its host pages: it only gets the new rights. The rest is mapped piece by piece */
+		kr = KERN_SUCCESS;
+		uint32_t pieces = 0;
+		for (uint64_t at = va, to; at < end && kr == KERN_SUCCESS; at = to) {
+			const uint32_t i = umnr_first(&x->nr, at);
+			struct umnr *r = i < x->nr.n && x->nr.r[i].va < end ? &x->nr.r[i] : NULL;
+			if (r != NULL && r->va <= at) {
+				to = MIN(end, r->end);
+				if (r->flags == 0 && r->pa + (at - r->va) == pa + (at - va)) {
+					if (r->hw == hw) {
+						continue;       /* another thread was first */
+					}
+					if (r->va >= va && r->end <= end) {
+						r->hw = hw;
+						um_nr_op(x, UMQ_OP_PROTECT, r->va, 0, r->end - r->va, hw);
+						continue;
+					}
+				}
+			} else {
+				to = r != NULL ? r->va : end;
+			}
+			if (x->nr.cap - x->nr.n < 3 || ++pieces > 32) {
+				at = va;                /* no room for pieces, or too many for one hold of the lock: one range */
+				to = end;
+			}
+			um_remove_range_locked(x, at, to, true);
+			if (umnr_add(&x->nr, at, to, pa + (at - va), hw, um_nr_op, x, um_nr_st) != 0) {
+				kr = KERN_FAILURE;
+			}
+		}
+		um_q_flush_locked(x);
+	}
+	UM_UNLOCK();
+	return kr;
+}
+
+/* as um_pmap_native_unmap_pa, and the host has done it, also when no thread of pmap runs: the slot can be used again */
+void
+um_pmap_shm_unmap(pmap_t pmap, uint64_t pa, uint64_t size)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+
+	um_pmap_native_unmap_pa(pmap, pa, size);
+	UM_LOCK();
+	um_q_flush_locked(x);
+	UM_UNLOCK();
+}
+
+int
+um_pmap_shm_leaves(ppnum_t pn, struct um_shm_leaf *v, int max)
+{
+	int n = 0;
+
+	UM_LOCK();
+	const struct umpv_head *h = um_pvhead(pn);
+	for (const struct umpv_entry *e = h != NULL ? h->first : NULL; e != NULL && n >= 0; e = e->next) {
+		struct um_pmap_ext *x = e->pmap;
+		const umpt_entry_t *slot = umpt_slot(&x->pt, e->va, false);
+		if (x->is_kernel) {
+			continue;               /* not charged to anybody; it goes with pmap_disconnect and faults again */
+		}
+		if (n == max || !x->ip || !x->as_valid || x->destroying || x->grands != NULL || slot == NULL || !(umpt_prot(*slot) & UMP_R)) {
+			n = -1;
+			break;
+		}
+		x->nr_ever = true;
+		v[n++] = (struct um_shm_leaf){ .pmap = x->pmap, .va = e->va, .alt = (*slot & UMPT_ALTACCT) != 0,
+			                          .free = umpt_acct(*slot) == UM_ACCT_REU };
+	}
+	UM_UNLOCK();
+	return n;
+}
+
+void
+um_pmap_shm_lower(pmap_t pmap, uint64_t pa, uint64_t size)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+
+	(void)um_nr_room_n(x, 4, false);        /* no room: the piece is unmapped instead */
+	UM_LOCK();
+	for (uint32_t i = 0; i < x->nr.n;) {
+		const struct umnr *r = &x->nr.r[i];
+		const uint64_t rlen = r->end - r->va;
+		if (r->flags != 0 || !(r->hw & ~UMP_R) || pa >= r->pa + rlen || r->pa >= pa + size) {
+			i++;
+			continue;
+		}
+		const uint64_t s = MAX(pa, r->pa) - r->pa + r->va, e = MIN(pa + size, r->pa + rlen) - r->pa + r->va;
+		umnr_protect(&x->nr, s, e, UMP_R, um_nr_op, x, um_nr_st);
+		i = 0;                  /* the array changed; what was lowered is not found again */
+	}
+	um_q_flush_locked(x);
+	UM_UNLOCK();
+}
+
+int
+um_pmap_shm_held(pmap_t pmap, uint64_t pa, bool owed, uint64_t *va, int max)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	int n = 0, k = 0;
+
+	UM_LOCK_SH(x);
+	if (!x->as_valid || x->destroying) {
+		UM_UNLOCK_SH(x);
+		return 0;
+	}
+	const um_as_t as = x->as;
+	for (uint32_t i = 0; i < x->nr.n && n < max; i++) {
+		const struct umnr *r = &x->nr.r[i];
+		if (r->flags == 0 && pa >= r->pa && pa - r->pa < r->end - r->va) {
+			va[n++] = r->va + (pa - r->pa);
+		}
+	}
+	UM_UNLOCK_SH(x);
+	if (owed) {
+		return n;
+	}
+	for (int i = 0; i < n; i++) {
+		const uint64_t r[1][2] = { { va[i], va[i] + PAGE_SIZE } };
+		const int64_t b = um_mapped_present_op != NULL ? um_mapped_present_op(as, r, 1) : um_native_resident(pa, PAGE_SIZE, NULL);
+		if (b < 0) {
+			return -1;
+		}
+		if (b != 0) {
+			va[k++] = va[i];
+		}
+	}
+	return k;
+}
+
+int
+um_pmap_shm_back(pmap_t pmap, uint64_t pa, ppnum_t pn, bool alt, const uint64_t *va, int n)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	int done = 0;
+
+	if (n != 0) {
+		(void)um_reserve(4, (uint32_t)n, false);        /* not enough: um_enter_locked says so */
+	}
+	(void)um_nr_room_n(x, 4, false);        /* no room: the clip drops the cut-off piece instead (it refaults) */
+	UM_LOCK();
+	for (uint32_t i = 0; i < x->nr.n;) {
+		const struct umnr *r = &x->nr.r[i];
+		if (r->flags != 0 || pa < r->pa || pa - r->pa >= r->end - r->va) {
+			i++;
+			continue;
+		}
+		const uint64_t at = r->va + (pa - r->pa);
+		um_nr_clip_locked(x, at, at + PAGE_SIZE);
+		i = 0;                  /* the array changed; this place is gone from it */
+		for (int k = 0; k < n; k++) {
+			if (va[k] == at && x->ip && x->as_valid && !x->destroying && x->grands == NULL) {
+				done += um_enter_locked(x, at, ptoa_64(pn), UMP_R, 0, false, PMAP_OPTIONS_INTERNAL | (alt ? PMAP_OPTIONS_ALT_ACCT : 0), 1, 0);
+				break;
+			}
+		}
+	}
+	um_q_flush_locked(x);
+	UM_UNLOCK();
+	return done;
+}
+
+bool
+um_pmap_shm_room_now(pmap_t pmap, uint32_t n)
+{
+	return um_nr_room_n(um_ext(pmap), n, false);
+}
+
+uint64_t
+um_pmap_shm_swap(pmap_t pmap, uint64_t va, uint64_t n, uint64_t pa, const ppnum_t *pns)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	uint64_t done = 0;
+
+	UM_LOCK();
+	if (x->ip && x->as_valid && !x->destroying && x->grands == NULL) {
+		for (uint64_t i = 0, j; i < n; i = j) {
+			uint64_t k = i;
+			for (; k < n; k++) {
+				const umpt_entry_t *slot = umpt_slot(&x->pt, va + (k << PAGE_SHIFT), false);
+				if (slot == NULL || !(*slot & UMPT_VALID) || umpt_pa(*slot) != ptoa_64(pns[k]) || !(umpt_prot(*slot) & UMP_R)) {
+					break;
+				}
+			}
+			j = MAX(k, i + 1);
+			if (k == i || x->nr.cap - x->nr.n < 3) {
+				continue;               /* unmapped since, or no room: the caller counts what is left */
+			}
+			const uint64_t s = va + (i << PAGE_SHIFT), e = va + (k << PAGE_SHIFT);
+			um_remove_range_locked(x, s, e, true);
+			if (umnr_add(&x->nr, s, e, pa + (i << PAGE_SHIFT), UMP_R, um_nr_op, x, um_nr_st) == 0) {
+				done += k - i;
+			}
+		}
+		um_q_flush_locked(x);
+	}
+	UM_UNLOCK();
+	return done;
+}
+
+/* bytes of the slot [pa, pa + size) that are present in pmap's ranges, -1: not known. The caller keeps pmap from being freed; may sleep.
+ * owed: only the pages with a bit in it, and those of them that are not present */
+int64_t
+um_pmap_shm_present(pmap_t pmap, uint64_t pa, uint64_t size, const uint64_t *owed)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	uint64_t at = 0;
+	int64_t sum = 0;
+
+	for (;;) {
+		int64_t all = 0;
+		uint64_t r[32][2], p[32];
+		uint32_t n = 0;
+		UM_LOCK_SH(x);
+		if (!x->as_valid || x->destroying) {
+			UM_UNLOCK_SH(x);
+			return sum;
+		}
+		const um_as_t as = x->as;
+		for (uint32_t i = umnr_first(&x->nr, at); i < x->nr.n && n < 32; i++) {
+			const struct umnr *q = &x->nr.r[i];
+			if (!(q->flags & UMNR_HOSTED) && q->pa - pa < size) {   /* a range lies in one slot */
+				if (owed == NULL) {
+					r[n][0] = q->va;
+					r[n][1] = q->end;
+					p[n++] = q->pa;
+					continue;
+				}
+				for (uint64_t v = MAX(q->va, at); v < q->end && n < 32;) {     /* the runs of it that have the bit */
+					const uint64_t g0 = (q->pa - pa + (v - q->va)) >> PAGE_SHIFT;
+					uint64_t g = g0 + 1;    /* a bit can be cleared meanwhile: a run is never empty */
+					const uint64_t gend = g0 + ((q->end - v) >> PAGE_SHIFT);
+					const bool b = (owed[g0 >> 6] >> (g0 & 63)) & 1;
+					while (g < gend && ((owed[g >> 6] >> (g & 63)) & 1) == b) {
+						g++;
+					}
+					if (b) {
+						r[n][0] = v;
+						r[n][1] = v + ((g - g0) << PAGE_SHIFT);
+						all += (int64_t)(r[n][1] - r[n][0]);
+						p[n++] = q->pa + (v - q->va);
+					}
+					v += (g - g0) << PAGE_SHIFT;
+				}
+			}
+		}
+		UM_UNLOCK_SH(x);
+		if (n == 0) {
+			return sum;
+		}
+		at = r[n - 1][1];
+		if (um_mapped_present_op != NULL) {
+			const int64_t k = um_mapped_present_op(as, (const uint64_t (*)[2])r, n);
+			if (k < 0) {
+				return -1;
+			}
+			sum += owed == NULL ? k : all - k;
+		} else {
+			for (uint32_t i = 0; i < n; i++) {
+				const int64_t k = um_native_resident(p[i], r[i][1] - r[i][0], NULL);
+				if (k < 0) {
+					return -1;
+				}
+				sum += owed == NULL ? k << PAGE_SHIFT : (int64_t)(r[i][1] - r[i][0]) - (k << PAGE_SHIFT);
+			}
+		}
+	}
+}
+
 /*
  * A pin keeps a pmap and its host address space while um_nreg_lock is let go. No pmap lock: that one can be held for long. A pmap
  * found through a record or an account under um_nreg_lock is not freed yet (um_native_pmap_gone takes that lock first), but
