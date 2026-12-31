@@ -57,6 +57,7 @@ program turns core dumps off and has a64run fill the arm64 region, then it becom
 | `um_a64lv` | 0 | also programs that ask for library validation |
 | `um_os27` | 0 | system calls and records of macOS 27 |
 | `um_a64hw` | as `um_os27` | the machine names itself as a macOS virtual machine on Apple silicon |
+| `um_sandbox_answers` | 0 | test machines only: further answers of the Sandbox stand-in, see [Stand-ins](#stand-ins). Needs `um_os27=1`. |
 | `um_dtdisp` | 0 | a display node in the device tree, which the framebuffer library of macOS 27 counts |
 | `um_a64_memadd` | 0 | MiB added to each memory limit of an arm64 program, for the translator's own memory |
 
@@ -88,8 +89,14 @@ no quarantine is in force then. The Sandbox stand-in answers "allowed" to a chec
 (`um_quarantine_stub=1`) pretends success for "apply to process" (0x57). Every other call gets "no such policy". The log
 names each new pair of program and call.
 
-The guests that reached WindowServer had further test answers. They are not in this tree, so more services of macOS 27
-will fail with it.
+One switch adds answers for test machines of macOS 27. It is off by default and does not belong in a release:
+
+- `um_sandbox_answers=1` stores and compares the storage class of a folder (0x105, 0x108), issues, consumes and releases
+  sandbox extensions (0x5, 0x6, 0x7), and allows writing to a file that is open already (0xc). Without it dirhelper cannot
+  make the cache and temporary folders of a service. The services that need one before they enter their sandbox then end,
+  WindowServer among them. An extension is a real token with a check value, but no sandbox stands behind it.
+
+Call 0x4 of the Sandbox kext stays unanswered in every case. Many services make it and go on after the error.
 
 ## Open points
 
