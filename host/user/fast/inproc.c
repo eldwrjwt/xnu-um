@@ -862,12 +862,12 @@ void um_ip_dax_see(uint64_t va, uint64_t size) { see(me(), va, size); }
 #define KTMP_SZ 0x200000000ull                        /* 8 GiB: larger than any piece */
 static __thread uint32_t t_ktmp;
 static _Atomic uint64_t st_ktmp_no;
-/* klk held: map kernel memory in this process, with the key in a guest process. 0 or errno */
 /* a failed mapping call of the kernel window ends in a kernel panic with only an error number: say which call it was */
 static void map_failed(const char *call, uint64_t va, uint64_t size, int e)
 {
 	static _Atomic int said;
 	static char b[16384];
+	char maps[24] = "an unknown number of";
 	long n = 0, r;
 
 	if (atomic_fetch_add(&said, 1) >= 8)                   /* the first one is the cause */
@@ -876,11 +876,14 @@ static void map_failed(const char *call, uint64_t va, uint64_t size, int e)
 	while (fd >= 0 && (r = read(fd, b, sizeof(b))) > 0)
 		for (long i = 0; i < r; i++)
 			n += b[i] == '\n';
-	if (fd >= 0)
+	if (fd >= 0) {
 		close(fd);
-	um_log("inproc: %s for %#llx + %#llx failed: Linux error %d (%s); this process has %ld mappings", call,
-	       (unsigned long long)va, (unsigned long long)size, e, strerror(e), n);
+		snprintf(maps, sizeof(maps), "%ld", n);
+	}
+	um_log("inproc: %s for %#llx + %#llx failed: Linux error %d (%s); this process has %s mappings", call,
+	       (unsigned long long)va, (unsigned long long)size, e, strerror(e), maps);
 }
+/* klk held: map kernel memory in this process, with the key in a guest process. 0 or errno */
 int um_ip_kmmap(uint64_t va, uint64_t size, int pr, int fd, uint64_t off)
 {
 	const int k = um_ip_self ? um_ip_pk : -1;
