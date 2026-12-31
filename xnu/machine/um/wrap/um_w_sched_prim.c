@@ -82,6 +82,9 @@ thread_stop(thread_t thread, boolean_t until_not_runnable)
 #include "um_private.h"
 #include <um/hostops_b.h>
 #include "um_slot.h"
+#if defined(__x86_64__)
+#include "um_shm.h"
+#endif
 
 void
 thread_setrun(thread_t thread, sched_options_t options)
@@ -1299,6 +1302,9 @@ um_ip_enable(uint32_t *mask, const struct um_slot_ops_b1 *ops)
 	um_ip_on = 1;
 	printf("xnu-um: inproc on: tasks %s run with this kernel mapped (WEAK isolation, development only)\n", um_kb_user_name);
 	/* parts that build on this mode are switched on here, one line each: um_<part>_enable(ops) */
+#if defined(__x86_64__)
+	um_shm_enable(ops);
+#endif
 }
 
 void

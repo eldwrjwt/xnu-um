@@ -59,6 +59,7 @@ typedef x86_saved_state64_t um_x86_ss64_t;
 #include "um_hostops_d.h"
 #include "um_urel.h"
 #include "um_kb.h"
+#include "um_shm.h"
 
 /* host-op results are -(Darwin errno) (hostops.h); osfmk has no <sys/errno.h> */
 #define UM_EINVAL 22
@@ -1044,6 +1045,14 @@ kb_ran:
 				uint32_t fwrite = (facc & UM_PROT_WRITE) != 0, fan = 0;
 				uint64_t ft0 = 0, ft1 = 0;
 
+				if (__improbable(um_shm_on)) {
+					/* shared or purgeable memory that Linux owns. May sleep; what user_trap needs is in ss */
+					(void)um_irq_set_enabled(true);
+					if (um_shm_fault(th->map, fva, facc)) {
+						continue;
+					}
+					(void)um_irq_set_enabled(false);
+				}
 				if (__improbable(um_fwatch_on)) {
 					ft0 = mach_absolute_time();
 					um_fwatch_trap_begin();

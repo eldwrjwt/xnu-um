@@ -15,7 +15,18 @@
 #define vm_map_exec      um_real_vm_map_exec
 #define vm_map_terminate um_real_vm_map_terminate
 #define vm_map_inherit   um_real_vm_map_inherit
+/* free advice: stock has checked that the pages may go (vm_map_msync, vm_map_reusable_pages; entry and object locked) */
+#include <vm/vm_map_internal.h>
+#include <vm/vm_object_internal.h>     /* declares it, so before the macro */
+#include "um_shm.h"
+#define vm_object_deactivate_pages(o, off, sz, kill, reusable, nowrite, pm, pva) do { \
+	if ((kill) && __improbable((o)->um_native) && um_shm_on) { \
+		um_shm_free(o, off, sz); \
+	} \
+	vm_object_deactivate_pages(o, off, sz, kill, reusable, nowrite, pm, pva); \
+} while (0)
 #include "src/osfmk/vm/vm_map.c"
+#undef vm_object_deactivate_pages
 #undef vm_map_fork
 #undef vm_map_exec
 #undef vm_map_terminate

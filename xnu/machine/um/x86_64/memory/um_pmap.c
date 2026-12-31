@@ -2945,6 +2945,15 @@ um_pmap_shm_present(pmap_t pmap, uint64_t pa, uint64_t size, const uint64_t *owe
 	}
 }
 
+/* its last reference is gone: nothing more is sent to its host address space, and pmap_destroy tells um_shm_pmap_gone. The caller has a record of
+ * pmap under um_shm_lock, so it is not freed yet */
+bool um_pmap_dying(pmap_t pmap);
+bool
+um_pmap_dying(pmap_t pmap)
+{
+	return __atomic_load_n(&um_ext(pmap)->destroying, __ATOMIC_ACQUIRE);
+}
+
 /*
  * A pin keeps a pmap and its host address space while um_nreg_lock is let go. No pmap lock: that one can be held for long. A pmap
  * found through a record or an account under um_nreg_lock is not freed yet (um_native_pmap_gone takes that lock first), but
@@ -3341,6 +3350,9 @@ pmap_destroy(pmap_t p)
 	}
 	if (pre != 0 && __improbable(um_ops->as_destroy(pre) == -UM_EINVAL)) {
 		panic("xnu-um pmap: as_destroy(%llu): stale handle (hostops P-S3)", (unsigned long long)pre);
+	}
+	if (x->nr_ever) {
+		um_shm_pmap_gone(p);            /* the host address space is gone: slots that waited for it are free now */
 	}
 	while (fl != NULL) {
 		struct um_grand_link *n = fl->next;

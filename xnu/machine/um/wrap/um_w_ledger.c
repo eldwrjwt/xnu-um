@@ -19,8 +19,20 @@
 /* osfmk/conf/Makefile.template: ledger.o_CWARNFLAGS_ADD += -Wno-sign-conversion */
 #pragma clang diagnostic ignored "-Wsign-conversion"
 #define ledger_tab_open                 um_ledger_tab_open_stock
+#if defined(__x86_64__)
+#define ledger_get_balance              um_st_ledger_get_balance
+#define ledger_get_lifetime_max         um_st_ledger_get_lifetime_max
+#define ledger_get_interval_max         um_st_ledger_get_interval_max
+#define ledger_get_task_entry_info_multiple um_st_ledger_get_task_entry_info_multiple
+#endif
 #include <kern/ledger.c>
 #undef ledger_tab_open
+#if defined(__x86_64__)
+#undef ledger_get_balance
+#undef ledger_get_lifetime_max
+#undef ledger_get_interval_max
+#undef ledger_get_task_entry_info_multiple
+#endif
 
 #include "um_private.h"
 
@@ -45,3 +57,47 @@ um_ledger_slot_close_count(void)
 {
 	return um_ledger_slot_closes;
 }
+
+#if defined(__x86_64__)
+#include "um_shm.h"
+/* um_shm=1: what a task has of memory that Linux owns is counted when somebody asks for it. With um_shm=0 stock's functions and one compare each */
+kern_return_t ledger_get_balance(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *balance);
+kern_return_t
+ledger_get_balance(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *balance)
+{
+	if (__improbable(um_shm_on)) {
+		um_shm_ledger_settle(ledger, entry);
+	}
+	return um_st_ledger_get_balance(ledger, entry, options, balance);
+}
+
+kern_return_t ledger_get_lifetime_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *max);
+kern_return_t
+ledger_get_lifetime_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *max)
+{
+	if (__improbable(um_shm_on)) {
+		um_shm_ledger_settle(ledger, entry);
+	}
+	return um_st_ledger_get_lifetime_max(ledger, entry, options, max);
+}
+
+kern_return_t ledger_get_interval_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *max);
+kern_return_t
+ledger_get_interval_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *max)
+{
+	if (__improbable(um_shm_on)) {
+		um_shm_ledger_settle(ledger, entry);
+	}
+	return um_st_ledger_get_interval_max(ledger, entry, options, max);
+}
+
+int ledger_get_task_entry_info_multiple(task_t task, void **buf, int *len, bool v2);
+int
+ledger_get_task_entry_info_multiple(task_t task, void **buf, int *len, bool v2)
+{
+	if (__improbable(um_shm_on)) {
+		um_shm_ledger_settle(task->ledger, task_ledgers.phys_footprint);
+	}
+	return um_st_ledger_get_task_entry_info_multiple(task, buf, len, v2);
+}
+#endif /* __x86_64__ */

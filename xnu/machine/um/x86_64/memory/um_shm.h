@@ -7,6 +7,20 @@
 extern bool um_shm_on;
 /* the calling task, no lock held: memory that became shared after it was mapped */
 void um_shm_sweep(vm_map_t map);
+struct um_slot_ops_b1;
+/* boot-arg um_shm=1: called once, when the in-process mode has been switched on */
+void um_shm_enable(const struct um_slot_ops_b1 *ops);
+/* a user access to va faulted. true: the page is mapped now, try again. false: vm_fault. No lock held; may sleep */
+bool um_shm_fault(vm_map_t map, uint64_t va, uint32_t access);
+/* free advice: stock has checked that the pages may go (object locked exclusive) */
+void um_shm_free(vm_object_t object, vm_object_offset_t start, vm_object_size_t size);
+/* pmap_destroy, after the host address space is gone */
+void um_shm_pmap_gone(pmap_t pmap);
+/* before a memory figure of a task is read */
+void um_shm_ledger_settle(ledger_t l, ledger_entry_id_t entry);
+/* machdep.um.shm, machdep.um.shm_left */
+int um_shm_report(char *buf, size_t len);
+int um_shm_left_report(char *buf, size_t len);
 
 /* um_pmap.c. All of them reach the host before they return */
 bool um_pmap_shm_ok(pmap_t pmap);

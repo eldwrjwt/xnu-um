@@ -1,0 +1,341 @@
+Places in Apple's VM for memory whose pages Linux owns and several page maps show (um_shm.c). A page that such an object does not have
+resident is not empty: its data is in the window. An object goes back to XNU whole before a page of it is mapped executable or signed.
+--- a/osfmk/vm/vm_object_internal.h
++++ b/osfmk/vm/vm_object_internal.h
+@@ -206,6 +206,18 @@
+ /* xnu-um P-G1 (docs/NATIVE-VM.md G1 surfaces): machine/um um_native.c; object locked exclusive */
+ __BEGIN_DECLS
+ extern void um_native_demote(vm_object_t object);
++/* shared and purgeable memory (um_shm.c). false: another kind, nothing done */
++extern bool um_native_close(vm_object_t object);
++extern bool um_native_close_write(vm_object_t object);
++extern void um_native_changed(vm_object_t object);
++extern unsigned int um_native_purge(vm_object_t object);
++/* any kind: a page that is not resident has no data in the window either */
++extern bool um_native_absent(vm_object_t object, vm_object_offset_t offset);
++/* before a page can get code-signing state (executable mapping, vm_map_sign): the whole object goes back to XNU */
++extern bool um_native_home_due(vm_object_t object);
++extern void um_native_home(vm_object_t object);
++extern void um_native_exec_check(vm_object_t object);
++extern uint64_t um_native_pages(vm_object_t object, vm_object_offset_t start, vm_object_size_t size);
+ __END_DECLS
+ #endif /* XNU_UM */
+ static inline void
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -4276,6 +4276,11 @@
+ 	if (__improbable((kr != KERN_SUCCESS) || *page_needs_sleep)) {
+ 		return kr;
+ 	}
++#if XNU_UM
++	if (__improbable(object->um_native && (*prot & VM_PROT_ALLEXEC) != 0)) {
++		um_native_exec_check(object);
++	}
++#endif /* XNU_UM */
+ 	kr = vm_fault_validate_cs(cs_bypass, object, m, pmap, vaddr,
+ 	    *prot, caller_prot, fault_page_size, fault_phys_offset,
+ 	    fault_info, &is_tainted);
+@@ -4735,7 +4740,8 @@
+ 
+ 	vm_object_lock_shared(object);
+ 	if (object->blocked_access || (!object->pager_created && object->phys_contiguous) ||
+-	    VM_OBJECT_PURGEABLE_FAULT_ERROR(object)) {
++	    VM_OBJECT_PURGEABLE_FAULT_ERROR(object) ||
++	    object->um_native) {        /* xnu-um: an absent page may be Linux's, not the shadow's */
+ 		*lo = *hi;
+ 		goto out;
+ 	}
+@@ -4768,7 +4774,8 @@
+ 				vm_object_unlock(cur);
+ 			}
+ 			cur = next;
+-			if (cur->blocked_access || (!cur->pager_created && cur->phys_contiguous)) {
++			if (cur->blocked_access || (!cur->pager_created && cur->phys_contiguous) ||
++			    cur->um_native) {   /* xnu-um: further down too */
+ 				break;
+ 			}
+ 		}
+@@ -4782,7 +4789,7 @@
+ 		} else if (m->vmp_cs_tainted != 0) {
+ 			os_atomic_inc(&vm_um_fa_skip[2], relaxed);
+ 			m = VM_PAGE_NULL;
+-		} else if (vm_fault_cs_need_validation(pmap, m, cur, PAGE_SIZE, 0) ||
++		} else if (vm_fault_cs_need_validation(pmap, m, cur, PAGE_SIZE, 0) || (cur->um_native && (prot & VM_PROT_ALLEXEC) != 0) ||
+ 		    (__improbable(um_ip_on != 0) && (m->vmp_cs_nx != 0 ||
+ 		    ((prot & VM_PROT_ALLEXEC) && (m->vmp_cs_validated != VMP_CS_ALL_TRUE || m->vmp_wpmapped)) ||
+ 		    (m->vmp_cs_validated != 0 && m->vmp_wpmapped)))) {
+@@ -5447,7 +5454,7 @@
+ 	if (
+ 	    !object->internal || object->shadow != VM_OBJECT_NULL || object->pager_created ||
+ 	    object->vo_copy != VM_OBJECT_NULL || object->purgable != VM_PURGABLE_DENY || object->vo_owner != NULL ||
+-	    object->phys_contiguous || object->private || object->code_signed ||
++	    object->phys_contiguous || object->private || object->code_signed || object->um_native ||
+ 	    !HAS_DEFAULT_CACHEABILITY(object->wimg_bits & VM_WIMG_MASK)) {
+ 		return VM_PAGE_NULL;
+ 	}
+@@ -5957,6 +5964,22 @@
+ #endif /* HAS_MTE */
+ 
+ 	while (TRUE) {
++#if XNU_UM
++		if (__improbable(cur_object->um_native && (prot & VM_PROT_ALLEXEC) != 0) && um_native_home_due(cur_object)) {
++			/* xnu-um: back to XNU before a page of it is mapped executable (um_shm.c). Then the fault runs again, with every check of stock's */
++			vm_object_t um_o = cur_object;
++
++			os_ref_retain_raw(&um_o->ref_count, &vm_object_refgrp);       /* it is locked, shared or exclusive */
++			vm_object_unlock(cur_object);
++			if (cur_object != object) {
++				vm_object_unlock(object);
++			}
++			vm_fault_unlock_ctx(ctx, vml_ctx_for_vaddr);
++			um_native_home(um_o);
++			vm_object_deallocate(um_o);
++			goto RetryFault;
++		}
++#endif /* XNU_UM */
+ 		if (!cur_object->pager_created &&
+ 		    cur_object->phys_contiguous) { /* superpage */
+ 			break;
+@@ -7692,6 +7715,21 @@
+ 		prot &= ~VM_PROT_WRITE;
+ 	}
+ 
++#if XNU_UM
++	if (__improbable(m != VM_PAGE_NULL && m_object->um_native && (prot & VM_PROT_ALLEXEC) != 0) && um_native_home_due(m_object)) {
++		/* xnu-um: as in the fast path */
++		vm_object_t um_o = m_object;
++
++		vm_object_reference_locked(um_o);
++		RELEASE_PAGE(m);
++		vm_fault_cleanup(m_object, top_page);
++		vm_object_deallocate(object);
++		vm_fault_unlock_ctx(ctx, vml_ctx_for_vaddr);
++		um_native_home(um_o);
++		vm_object_deallocate(um_o);
++		goto RetryFault;
++	}
++#endif /* XNU_UM */
+ 	if (!need_copy &&
+ 	    !fault_info->no_copy_on_read &&
+ 	    m != VM_PAGE_NULL &&
+@@ -8770,6 +8808,9 @@
+ 	 */
+ 	m = vm_page_lookup(object, vm_object_trunc_page(offset));
+ 	if ((m == VM_PAGE_NULL) || (m->vmp_busy) ||
++#if XNU_UM
++	    (object->um_native && (prot & VM_PROT_ALLEXEC) != 0 && um_native_home_due(object)) ||      /* vm_fault() brings it back */
++#endif /* XNU_UM */
+ 	    (m->vmp_unusual && (m->vmp_error || m->vmp_restart || m->vmp_absent))) {
+ 		kr = KERN_FAILURE;
+ 		goto unlock_and_deallocate;
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -3029,6 +3029,7 @@
+ #if XNU_UM
+ /* xnu-um P-G1 (docs/NATIVE-VM.md G1.8 step 4): machine/um um_native.c */
+ extern bool um_native_hook;     /* native on, or the anon census */
++extern bool um_shm_on;          /* um_shm.c */
+ extern vm_object_t um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot,
+     vm_prot_t maxprot, int alias);
+ extern bool um_native_nocow_defer(int alias, uint64_t size, vm_prot_t prot, vm_prot_t maxprot);
+@@ -14315,6 +14316,16 @@
+ 
+ 			return;
+ 		}
++#if XNU_UM
++		if (__improbable(object->um_native) && um_native_pages(object, offset, PAGE_SIZE) != 0) {
++			extended->pages_resident++;     /* xnu-um: present in the window (um_shm.c) */
++			extended->pages_dirtied++;
++			if (object != caller_object) {
++				vm_object_unlock(object);
++			}
++			return;
++		}
++#endif /* XNU_UM */
+ 		if (object->internal &&
+ 		    object->alive &&
+ 		    !object->terminating &&
+@@ -18640,7 +18651,7 @@
+ 	if (__improbable(original_map->pmap == NULL)) {
+ 		/* Some VM tests reach this. (TODO make this more strict, rdar://148290198) */
+ 		panic_on_release_builds("null pmap");
+-	} else {
++	} else if (__probable(!um_shm_on) || do_region_footprint) {     /* xnu-um: nobody reads the two figures otherwise, and with um_shm=1 they cost a recount */
+ 		task_ledgers_footprint(original_map->pmap->ledger, &ledger_resident, &ledger_compressed);
+ 	}
+ 
+@@ -18786,6 +18797,14 @@
+ 					break;
+ 				}
+ 
++#if XNU_UM
++				if (__improbable(curr_object->um_native && !um_no_refmod) &&
++				    um_native_pages(curr_object, vm_object_trunc_page(curr_object_offs), PAGE_SIZE) != 0) {
++					/* xnu-um: present in the window (um_shm.c) */
++					disposition |= VM_PAGE_QUERY_PAGE_PRESENT | VM_PAGE_QUERY_PAGE_DIRTY | VM_PAGE_QUERY_PAGE_REF;
++					break;
++				}
++#endif /* XNU_UM */
+ 				if (curr_object->internal &&
+ 				    curr_object->alive &&
+ 				    !curr_object->terminating &&
+@@ -20078,6 +20097,9 @@
+ 	 * Streaming so that it can unlock the entry lock while holding the object lock.
+ 	 * VMRL_SH_NO_MIN_MAX_CHECK for ABI compatibility
+ 	 */
++#if XNU_UM
++um_again:
++#endif /* XNU_UM */
+ 	kr = vm_map_find_entry_sh_locked(ctx, &map, start,
+ 	    VMRL_FIND_SH_NO_MIN_MAX_CHECK);
+ 	if (kr != KERN_SUCCESS) {
+@@ -20117,6 +20139,17 @@
+ 	}
+ 
+ 	vm_object_lock(object);
++#if XNU_UM
++	if (__improbable(object->um_native) && um_native_home_due(object)) {
++		/* xnu-um: back to XNU before its pages are signed (um_shm.c) */
++		vm_object_reference_locked(object);
++		vm_object_unlock(object);
++		vm_map_found_entry_sh_unlock(ctx, &map);
++		um_native_home(object);
++		vm_object_deallocate(object);
++		goto um_again;
++	}
++#endif /* XNU_UM */
+ 
+ 	entry_start = entry->vme_start;
+ 	entry_offset = VME_OFFSET(entry);
+--- a/osfmk/vm/vm_object.c
++++ b/osfmk/vm/vm_object.c
+@@ -3207,6 +3207,25 @@
+ 		return;
+ 	}
+ 
++#if XNU_UM
++	if (__improbable(object->um_native)) {
++		/*
++		 * xnu-um: a native object's data is mostly not resident (it is in the window, mapped by ranges), so the walk over
++		 * resident pages below would leave a range writable, e.g. across a fork's symmetric copy setup. With a page map:
++		 * take the rights over the whole address range. Without one: no page map writes the window any more.
++		 */
++		if (pmap != PMAP_NULL) {
++			vm_object_unlock(object);
++			pmap_protect_options(pmap, pmap_start, pmap_start + size, prot,
++			    options & ~PMAP_OPTIONS_NOFLUSH, NULL);
++			return;
++		}
++		if (!((prot & VM_PROT_READ) ? um_native_close_write(object) : um_native_close(object))) {
++			um_native_demote(object);
++		}
++	}
++#endif /* XNU_UM */
++
+ 	assert(object->internal);
+ 
+ 	while (TRUE) {
+@@ -3522,6 +3541,12 @@
+ 
+ 				_result_page = vm_page_lookup(src_object,
+ 				    src_offset);
++#if XNU_UM
++				if (__improbable(_result_page == VM_PAGE_NULL && src_object->um_native) &&
++				    !um_native_absent(src_object, src_offset)) {
++					can_skip_page = FALSE;  /* xnu-um: not missing, its data is in the window */
++				} else
++#endif /* XNU_UM */
+ 				if (_result_page == VM_PAGE_NULL) {
+ 					/*
+ 					 * This page is neither resident nor
+@@ -3853,6 +3878,11 @@
+ 
+ 	copy_size = vm_object_round_page(copy_size);
+ Retry:
++#if XNU_UM
++	if (__improbable(src_object->um_native)) {
++		(void)um_native_close_write(src_object);      /* xnu-um: a later write must fault, or the copy sees it (um_shm.c) */
++	}
++#endif /* XNU_UM */
+ 	if (!vm_object_copy_delayed_paging_wait_disable) {
+ 		/*
+ 		 * Wait for paging in progress.
+@@ -5255,6 +5285,7 @@
+ 
+ 		if (!backing_object->internal ||
+ 		    backing_object->um_native ||       /* xnu-um P-G1: its absent pages are not zero */
++		    object->um_native ||               /* xnu-um: nor are the parent's */
+ 		    backing_object->paging_in_progress != 0 ||
+ 		    backing_object->activity_in_progress != 0) {
+ 			/* try and collapse the rest of the shadow chain */
+@@ -6082,6 +6113,11 @@
+ 	}
+ 
+ 	vm_object_lock_assert_exclusive(object);
++#if XNU_UM
++	if (__improbable(object->um_native)) {
++		total_purged_pgcount += um_native_purge(object);        /* xnu-um: the window pages read zero now (um_shm.c) */
++	}
++#endif /* XNU_UM */
+ 
+ 	total_purged_pgcount += pgcount;
+ 
+@@ -6487,6 +6523,11 @@
+ 	*state = old_state;
+ 
+ 	vm_object_lock_assert_exclusive(object);
++#if XNU_UM
++	if (__improbable(object->um_native)) {
++		um_native_changed(object);      /* xnu-um: the owner's other ledger (um_shm.c) */
++	}
++#endif /* XNU_UM */
+ 
+ 	return KERN_SUCCESS;
+ }
+@@ -6565,6 +6606,14 @@
+ 	}
+ 
+ out:
++#if XNU_UM
++	if (__improbable(object->um_native)) {
++		const unsigned int um_n = (unsigned int)um_native_pages(object, offset, size);   /* xnu-um: present in the window (um_shm.c) */
++
++		local_resident_count += um_n;
++		local_dirty_count += um_n;
++	}
++#endif /* XNU_UM */
+ 	if (resident_page_count != NULL) {
+ 		*resident_page_count = local_resident_count;
+ 	}
+@@ -6644,6 +6693,9 @@
+ 	object1_locked = TRUE;
+ 	if (!object1->alive || object1->terminating ||
+ 	    object1->vo_copy || object1->shadow || object1->shadowed ||
++#if XNU_UM
++	    (object1->um_native && um_native_pages(object1, 0, object1->vo_size) != 0) || /* xnu-um: not all of it is in the object */
++#endif /* XNU_UM */
+ 	    object1->purgable != VM_PURGABLE_DENY) {
+ 		/*
+ 		 * We don't deal with copy or shadow objects (yet).
+@@ -6673,6 +6725,9 @@
+ 	object2_locked = TRUE;
+ 	if (!object2->alive || object2->terminating ||
+ 	    object2->vo_copy || object2->shadow || object2->shadowed ||
++#if XNU_UM
++	    (object2->um_native && um_native_pages(object2, 0, object2->vo_size) != 0) || /* xnu-um: not all of it is in the object */
++#endif /* XNU_UM */
+ 	    object2->purgable != VM_PURGABLE_DENY) {
+ 		retval = KERN_INVALID_VALUE;
+ 		goto done;
+@@ -9426,6 +9481,11 @@
+ 	if (new_task_objq_locked) {
+ 		task_objq_unlock(new_owner);
+ 	}
++#if XNU_UM
++	if (__improbable(object->um_native)) {
++		um_native_changed(object);      /* xnu-um: the new owner pays for the window pages (um_shm.c) */
++	}
++#endif /* XNU_UM */
+ 
+ 	return KERN_SUCCESS;
+ }

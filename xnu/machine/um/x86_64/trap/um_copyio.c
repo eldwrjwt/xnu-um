@@ -36,6 +36,7 @@
 
 #include "um_private.h"
 #include "um_pmap_core.h"
+#include "um_shm.h"
 
 #undef copyin
 #undef copyout
@@ -426,6 +427,10 @@ copyio(int copy_type, user_addr_t user_addr, char *kernel_addr,
 					break;
 				}
 				/* r == 0: the user side is not accessible; fault it in below */
+			}
+			/* shared or purgeable memory that Linux owns; after eight rounds stock's fault decides */
+			if (__improbable(um_shm_on) && tries < 8 && !um_cio_is_atomic(copy_type) && um_cio_can_fault() && um_shm_fault(map, va, access)) {
+				continue;
 			}
 			if (um_cio_fault(map, vm_map_trunc_page(va, PAGE_MASK),
 			    in ? VM_PROT_READ : (VM_PROT_READ | VM_PROT_WRITE), (uint32_t)tries, false) != 0) {

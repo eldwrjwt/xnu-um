@@ -61,3 +61,4 @@ um/vm-user-chunks-zero-guard.patch
 um/vm-fault-inproc-own-touch.patch
 um/vm-um-native-nocow.patch
 um/vm-um-native-upl.patch
+um/vm-um-shm.patch

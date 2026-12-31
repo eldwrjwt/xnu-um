@@ -131,6 +131,7 @@ are most likely to need:
 | `um_pvlock` | 0, launcher 1 | a CPU that waits for a kernel lock sleeps; never with the fast mode |
 | `um_sysrw` | 0, launcher 1 | allow the system call rewrite |
 | `um_cow_priv` | 0, launcher 1 | see above |
+| `um_shm` | 0 | shared and purgeable memory belongs to Linux; only with the in-process mode (`um_inproc=1`) |
 | `um_csr` | 0x7f, launcher 0x6f | System Integrity Protection flags |
 
 Switches for logs are in [debugging.md](debugging.md).

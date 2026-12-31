@@ -36,6 +36,7 @@ static TUNABLE(uint32_t, um_native_anon, "um_native_anon", 0);
 
 uint64_t um_nat_base, um_nat_size;      /* guest-physical window (boot_ext only) */
 bool um_native_on;                      /* window + ops + um_native_anon=1 */
+static bool um_nat_ops;                 /* window + ops: what um_shm.c needs */
 /*
  * vm_map_enter calls um_native_grant while this is set: native on, or the anon census (GPU 12-24, CoreAnimation
  * surfaces: which tags and sizes of fresh private anonymous entries are there, to pick the G1 grant tags). Boot-arg
@@ -136,6 +137,12 @@ um_native_start(void)
 	um_nat_mincore_op = um_hostop_sz(nat_mincore);
 	if (um_nat_alloc_op == NULL || um_nat_free_op == NULL || um_nat_mincore_op == NULL) {
 		um_native_why = "host has no nat_alloc/nat_free/nat_mincore";
+		anon = false;
+	} else {
+		um_nat_ops = true;
+	}
+	if (!um_nat_ops) {
+		/* the reason is set */
 	} else if (!anon) {
 		um_native_why = ip != 0 ? "um_inproc=1" : "um_native_anon=0";
 	} else {
@@ -161,7 +168,7 @@ um_native_alloc(uint64_t size, uint64_t *pa)
 {
 	int64_t r;
 
-	if (!um_native_on || size == 0 || (size & PAGE_MASK) != 0) {
+	if (!um_nat_ops || size == 0 || (size & PAGE_MASK) != 0) {
 		return -22;   /* EINVAL */
 	}
 	r = um_nat_alloc_op(size, pa);
@@ -188,7 +195,7 @@ um_native_free(uint64_t pa, uint64_t size)
 	if (size == 0) {
 		return;
 	}
-	assert(um_native_on && um_pa_is_native(pa) && um_pa_is_native(pa + size - 1));
+	assert(um_nat_ops && um_pa_is_native(pa) && um_pa_is_native(pa + size - 1));
 	r = um_nat_free_op(pa, size);
 	if (r != 0) {
 		panic("xnu-um native: host nat_free [%#llx, +%#llx) = %lld", pa, size, r);
@@ -205,7 +212,7 @@ um_native_resident(uint64_t pa, uint64_t size, uint8_t *vec)
 	uint8_t buf[256];
 	int64_t n = 0;
 
-	if (!um_native_on) {
+	if (!um_nat_ops) {
 		return -1;
 	}
 	os_atomic_inc(&um_native_st[5], relaxed);
@@ -954,6 +961,17 @@ um_nb_start(void)
 		thread_deallocate(th);
 		printf("xnu-um native: balloon on, slack %u MiB, every %u ms\n", um_native_slack_mb, um_native_balloon_ms);
 	}
+}
+
+/* um_shm.c, once, at its start: may it use the window? The balloon counts all of it, whoever has the ranges */
+bool um_native_use(void);
+bool
+um_native_use(void)
+{
+	if (um_nat_ops && !um_native_on) {
+		um_nb_start();
+	}
+	return um_nat_ops;
 }
 
 /* machdep.um.anoncensus (um_sysctl.c) */
