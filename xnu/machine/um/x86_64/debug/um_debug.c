@@ -15,6 +15,7 @@
 #include <kern/thread.h>
 #include <kern/task.h>
 #include <kern/processor.h>
+#include <kern/sched.h>
 #include <i386/thread.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
@@ -122,6 +123,9 @@ um_debug_idle_hook(void)
  * machdep.um.taskdump (um_sysctl.c; written to debug a hang of `sample`): one task's suspend state and every thread's
  * state, suspend / stop counts, wait event, block hint, wait result, continuation and an rbp-chain backtrace of the
  * blocked kernel stack. Task locked while the threads are walked; values of a running thread may be stale.
+ * Then what pri comes from: base priority, sched_mode and saved_mode (1 realtime, 2 fixed, 3 timeshare), sched_flags
+ * (TH_SFLAG_*: 0x2 fail-safe, 0x40 depress, 0x80 poll depress), depress timers in flight, QoS, sched_usage and
+ * pri_shift (timeshare: pri = base - (usage >> shift); shift 127: no decay), ticks since the last update_priority.
  */
 int um_debug_task_report(task_t task, char *buf, size_t len);
 int
@@ -153,14 +157,18 @@ um_debug_task_report(task_t task, char *buf, size_t len)
 			UM_TR("... (truncated)\n");
 			break;
 		}
-		UM_TR("thread tid %llu state 0x%x%s%s%s%s susp %d ustop %d pri %d wev 0x%llx hint %d wres %d cont %p user rax 0x%llx rdi 0x%llx rsi 0x%llx\n",
+		UM_TR("thread tid %llu state 0x%x%s%s%s%s susp %d ustop %d pri %d wev 0x%llx hint %d wres %d cont %p user rax 0x%llx rdi 0x%llx rsi 0x%llx"
+		    " base %d mode %d saved %d sfl 0x%x dep %d qos %u usage %u shift %u age %u\n",
 		    (unsigned long long)th->thread_id, th->state, (th->state & TH_SUSP) ? " SUSP" : "",
 		    (th->state & TH_WAIT) ? " WAIT" : "", (th->state & TH_RUN) ? " RUN" : "",
 		    (th->state & TH_UNINT) ? " UNINT" : "", th->suspend_count, th->user_stop_count, th->sched_pri,
 		    (unsigned long long)th->wait_event, th->block_hint, th->wait_result, th->continuation,
 		    (unsigned long long)(th->machine.iss != NULL ? USER_REGS64(th)->rax : 0),
 		    (unsigned long long)(th->machine.iss != NULL ? USER_REGS64(th)->rdi : 0),
-		    (unsigned long long)(th->machine.iss != NULL ? USER_REGS64(th)->rsi : 0));
+		    (unsigned long long)(th->machine.iss != NULL ? USER_REGS64(th)->rsi : 0),
+		    th->base_pri, (int)th->sched_mode, (int)th->saved_mode, (unsigned)th->sched_flags, th->depress_timer_active,
+		    (unsigned)th->effective_policy.thep_qos, th->sched_usage, th->pri_shift,
+		    os_atomic_load(&sched_tick, relaxed) - th->sched_stamp);
 		uint64_t pc[13];
 		int npc = 0;
 		spl_t spl = splsched();
