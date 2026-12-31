@@ -1,5 +1,5 @@
 /*
- * inproc on x86_64: what differs from other architectures (runtime/inproc_arch.h).
+ * inproc on x86_64: what differs from other architectures (user/fast/inproc_arch.h).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #ifndef _GNU_SOURCE

@@ -80,7 +80,7 @@ um_x86_trapno_matches_signal(uint32_t te, int signo)
 /*
  * Trap frame (isf.trapno, isf.err) for a UM_UEV_EXCEPTION.
  * hostops.h defines esr = trapno << 32 | error code for x86_64, but a host may fill it with
- * something else (host/skas currently stores si_addr there). The recovered trapno is only trusted if
+ * something else (host/user/skas currently stores si_addr there). The recovered trapno is only trusted if
  * it is consistent with the host signal AND its error code is plausible (0 for vectors without one,
  * a 16-bit selector error code otherwise); else the signal mapping decides and err = 0.
  * rip needs no adjustment: the host reports Linux's rip, which already has XNU's semantics

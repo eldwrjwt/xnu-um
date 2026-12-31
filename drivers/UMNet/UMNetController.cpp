@@ -1,7 +1,7 @@
 /*
  * UMNetController: the xnu-um Ethernet NIC. An IOEthernetController (Apple's binary IONetworkingFamily 3.4 from the
  * boot KC) whose "hardware" is the host's net0 ring device (include/um/dev_net.h): an outbound-only user-mode NAT
- * (host/backends/net, libslirp). The guest sees 10.0.2.0/24 with DHCP, gateway 10.0.2.2 and DNS 10.0.2.3.
+ * (host/dev/net, libslirp). The guest sees 10.0.2.0/24 with DHCP, gateway 10.0.2.2 and DNS 10.0.2.3.
  *
  * Matching: IOResources once IOBSD is up (kext/Info.plist). start() opens net0 first; when the host runs without
  * --net (the default) dev_open fails with ENXIO and start() returns false: no interface.

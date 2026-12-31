@@ -5,7 +5,7 @@
  * Opt-in: XNU_UM_SLIDE_DIR=<dir> (the kernel side needs its um_slide_fixed boot-arg, with the seed the dir was
  * built for). Without it, or without the DAX window, both ops stay NULL and the kernel slides every run itself.
  *
- * The dir is built by the host tool um-slidegen (host/slidegen/) from the dyld cache files, one file per slid run,
+ * The dir is built by the host tool um-slidegen (host/tools/slidegen/) from the dyld cache files, one file per slid run,
  * slide-<key hex>, mode 0444; the launcher mounts it read-only. key = sha256 over "xnu-um slide v2", the dyld cache
  * UUID, file offset, size, slide and page size (slidegen.h); the kernel computes the same key. A hit maps the file
  * read-only into the DAX window, so every VM on this host shares one page-cache copy.

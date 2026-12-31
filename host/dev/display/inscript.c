@@ -2,7 +2,7 @@
  * Scripted input for headless runs and tests: replays a text file into input0 (include/um/dev_input.h), so the guest
  * HID path (UMHID.kext -> IOHIDFamily) can be driven without a window. A file, not a socket: nothing listens.
  *
- *   --display ...,input=FILE          (host/backends/display/display_module.c starts it when the guest opens input0)
+ *   --display ...,input=FILE          (host/dev/display/display_module.c starts it when the guest opens input0)
  *
  * One command per line, '#' starts a comment; every command is followed by a UMIN_EV_SYNC (one HID report):
  *   wait MS                 sleep (the first command usually waits for the guest to finish booting)

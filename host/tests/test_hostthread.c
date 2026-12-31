@@ -1,5 +1,5 @@
 /*
- * xnu-um host: unit test of P-CR1 (runtime/hostthread.c), so that every host thread can report a crash. Linked like
+ * xnu-um host: unit test of P-CR1 (core/hostthread.c), so that every host thread can report a crash. Linked like
  * xnu-um (dynamic, exported interposers):
  *   - pthread_sigmask/sigprocmask never block SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGTRAP; other signals still block;
  *   - the global (dlsym RTLD_DEFAULT) pthread_sigmask/pthread_create are ours, so dlopen'ed libraries bind to them;

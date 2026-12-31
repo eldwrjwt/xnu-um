@@ -1,6 +1,6 @@
 /*
  * xnu-um SKAS engine: runs Darwin user code in Linux stub processes (ptrace SYSEMU).
- * Public API used by host/runtime. See host/skas/README.md.
+ * Public API used by host/core. See host/user/skas/README.md.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -76,7 +76,7 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 
 /* 1 once the engine is installed and keeps the UM_BOOTEXT_STUB_GONE promise (include/um/hostops.h): every report of a
    task's death, and every as_destroy return, comes after no thread of the task's stub can run user code. 0 before
-   install, and in backends that do not keep it (runtime/bootext.c declares it weak: absent = 0). */
+   install, and in backends that do not keep it (core/bootext.c declares it weak: absent = 0). */
 int um_skas_stub_gone(void);
 
 /* Make whatever uthread is running on vCPU `cpu` return UM_UEV_INTERRUPT (or, if none is running,
@@ -222,7 +222,7 @@ int um_skas_errno_l2d(int linux_errno);
 /* op validation used by as_map/unmap/protect/batch: returns 0 or -(Linux errno) */
 int um_skas_check_op(const struct um_as_op *op, uint64_t phys_base, uint64_t phys_size, uint64_t page_size);
 
-/* P-S4 DAX: guest-physical window [win_pa, win_pa + win_size) of host files mapped read-only (runtime/dax.c).
+/* P-S4 DAX: guest-physical window [win_pa, win_pa + win_size) of host files mapped read-only (mem/dax.c).
    lookup(pa, len) gives the host fd, file offset, extent id (unique, never reused) and the bytes left in the
    extent, or nonzero. as_map of a window pa makes the stub mmap that file (read-only, MAP_SHARED); the stub
    opens it once per extent through /proc/<host pid>/fd/<fd> and keeps the fd, so adjacent pages merge into one
@@ -271,7 +271,7 @@ void um_phys_track_stats(uint64_t out[8]);
 int um_skas_sysrw_build(uint8_t *out, size_t len, uint64_t lo, const uint64_t *sysc, const uint32_t *nr,
 			const uint8_t *r10set, uint32_t n);
 
-/* inproc (runtime/inproc.c) */
+/* inproc (user/fast/inproc.c) */
 int64_t um_skas_ip_as_create(um_as_t *out);
 int64_t um_skas_ip_as_create2(um_as_t *out, uint32_t flags);
 int64_t um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], uint32_t n);

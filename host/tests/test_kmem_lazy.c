@@ -1,5 +1,5 @@
 /*
- * xnu-um host: unit test of the P-M11 lazy kernel mappings (runtime/mem.c: kmem_map_lazy, kmem_pte_install,
+ * xnu-um host: unit test of the P-M11 lazy kernel mappings (mem/mem.c: kmem_map_lazy, kmem_pte_install,
  * kmem_pte_zap) and of the P-S9 slide window (um_slide_window, physmap and kmem_map_phys of window pa). Runs the real mem.c against a 64 MiB guest RAM memfd in this process. Absent pages are detected
  * with a SIGBUS/SIGSEGV handler (the runtime routes these to kfault; here they only longjmp back).
  * If userfaultfd is not usable on this host, the behaviour checks are skipped (exit 0) after the -ENOTSUP check.

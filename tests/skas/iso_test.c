@@ -51,7 +51,7 @@
 #define E_SYSLOOP 0x1c0
 #define E_SCRIB   0x200
 #define E_FILL    0x280
-/* ring slot header (host/skas/x86_64/stub_layout.h) */
+/* ring slot header (host/user/skas/x86_64/stub_layout.h) */
 #define RS_EV   0x00
 #define RS_INFO 0x18
 #define RS_UC   0x20

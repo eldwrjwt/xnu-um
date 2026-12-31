@@ -5,7 +5,7 @@
  * damage rectangles. The viewer maps the fd and presents straight from guest VRAM (Vulkan host-pointer import,
  * or wl_shm from the same fd): no pixel is copied by xnu-um, and nothing listens on the network.
  *
- *   xnu-um                                    viewer (host/backends/display/umview.c)
+ *   xnu-um                                    viewer (host/dev/display/umview.c)
  *   --display ...,share=/path/sock    <-- connect
  *   HELLO + fd (O_RDONLY unless sharerw=1)  -->  mmap(fd, PROT_READ) the shm range (one VMA)
  *   FRAME {seq, px_off, damage[]}     -->  import / upload damaged rects / present

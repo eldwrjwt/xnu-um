@@ -41,7 +41,7 @@
 #            text boots and is capped at the CPUs available).
 #            An explicit SKAS_SPIN / SKAS_SSPIN still wins. Unknown modes are refused.
 #   SKAS_RUN | XNU_UM_SKAS_RUN   the SKAS run engine [ring]: ring = `--skas run=ring,spin=$SKAS_SPIN,sspin=$SKAS_SSPIN`
-#            (P-S7, host/skas/README.md "Ring mode": no ptrace stop per syscall; spin/sspin in ns [5000 5000]);
+#            (P-S7, host/user/skas/README.md "Ring mode": no ptrace stop per syscall; spin/sspin in ns [5000 5000]);
 #            ptrace = `--skas run=ptrace`, the engine's own default before 23 Dec. SKAS_OPTS=k=v,... adds more --skas
 #            keys (fault=, mm=, spawn=, pool=, check=). The host falls back to ptrace by itself without user FSGSBASE
 #   MEM CPUS                                        [1G 2; MEM 2G with SHELL=1 or KC_SYS=1; CPUS 3 with GUI=1]
@@ -203,14 +203,14 @@
 #   VIEW=1   interactive VNC (RFB 3.8) viewer on the unix socket $K/scratch/<RUN>/view.sock (VIEW_SOCK=PATH), mode 0600
 #            in a 0700 dir, no TCP; remote: ssh -L 127.0.0.1:5900:<that path> <this host>, VNC client on localhost:5900
 #   INPUT_SCRIPT=FILE  (a file under $K) keyboard/mouse script the display backend replays into the guest once, timed
-#            from host start (wait MS / type TEXT / tap USAGE / abs X Y / click N ...; host/backends/display/inscript.c)
+#            from host start (wait MS / type TEXT / tap USAGE / abs X Y / click N ...; host/dev/display/inscript.c)
 #   OSK=1    Apple SMC with the user's own OSK keys (P-SMC1..3, smc agent): the host reads the key file
 #            XNU_UM_OSK_FILE [$K/osk.txt]; this script passes only its path (docker -e XNU_UM_OSK_FILE=/k/...) and never
 #            reads, prints or copies the contents. The file must be under $K but outside $R (the repo) and $M (the
 #            guest-visible exports and layers); a group/other-readable file gets a warning. Loads build/kexts/UMSMC.kext
 #            and Apple's com.apple.Dont_Steal_Mac_OS_X (boot KC; needs KC=1), and passes the host `--smc osk=PATH`
 #            (never `--smc on`: that is an SMC without keys and overrides the env). Never in boot-args. The host needs
-#            the smc module (host/backends/smc); until the shared host/build has it use
+#            the smc module (host/dev/smc); until the shared host/build has it use
 #            HOSTBIN=$K/scratch/smc/hbin/xnu-um2-osk (smc agent's wrapper). A wrong key makes DSMOS panic ("SMC returned
 #            incorrect key"). Off by default
 #   AUTOLOGIN=1  log `user` (uid 501, guiuser.py) in automatically, with macOS's own auto-login: adds the layer
@@ -232,7 +232,7 @@
 #            for IOGraphicsFamily) for the families they link against; with KC=0 only the bundles' OSBundleLibraries
 #            closure is loaded from the KCs, not the KEXTS list (Sandbox etc.)
 #   KEXT_REPORT=-  add --kext-report - (link report on stderr, i.e. in the log)
-#   NET      guest networking, OFF by default (P-N1). NET=1: host `--net slirp` (host/backends/net: outbound-only
+#   NET      guest networking, OFF by default (P-N1). NET=1: host `--net slirp` (host/dev/net: outbound-only
 #            user-mode NAT, libslirp; guest 10.0.2.15 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3; no host listening
 #            socket, no port forward, docker publishes nothing), plus the UMNet kext (drivers/UMNet) as a KEXT_BUNDLES
 #            entry and com.apple.iokit.IONetworkingFamily from the boot KC (with KC=0: --kc-boot for the families only).
@@ -293,7 +293,7 @@
 #                                 like APFS on macOS. Not ro=1, because launchd remounts / rw (mount -P 2 runs
 #                                 hostfs.fs/Contents/Resources/mount_hostfs -o update) and the Data paths
 #                                 (/private, /Library, /Users, /System/Library/Caches, ...) are written during boot.
-#                                 sealed=1 (host/backends/hostfs.md "Sealed exports") keeps everything else
+#                                 sealed=1 (host/dev/hostfs/hostfs.md "Sealed exports") keeps everything else
 #                                 read-only, like the sealed system volume: mutations outside the directories
 #                                 carrying user.xnu-um.rw (every /usr/share/firmlinks target and System/Volumes/*
 #                                 except Preboot, set by tools/macos-root/mklayout.py) return EROFS.
@@ -375,7 +375,7 @@ if [ -n "${SCREEN_PNG:-}" ]; then
 	echo "run-macos: SCREEN_PNG: frames to $SPD" >&2
 fi
 # INPUT_SCRIPT=FILE (under $K): the display backend replays it into the guest's keyboard/mouse (input0, UMHID) once,
-# timed from host start (host/backends/display/inscript.c: wait MS, type TEXT, tap USAGE, key USAGE 0|1, abs X Y,
+# timed from host start (host/dev/display/inscript.c: wait MS, type TEXT, tap USAGE, key USAGE 0|1, abs X Y,
 # rel DX DY, button N 0|1, click N, scroll DX DY, reset). Nothing listens; it is a file read at start
 if [ -n "${INPUT_SCRIPT:-}" ]; then
 	ISF=$(realpath -e "$INPUT_SCRIPT") && [ -f "$ISF" ] || { echo "run-macos: INPUT_SCRIPT $INPUT_SCRIPT: no such file"; exit 1; }
@@ -384,7 +384,7 @@ if [ -n "${INPUT_SCRIPT:-}" ]; then
 	if [ -n "$DISPO" ]; then DISPO="$DISPO,input=/k${ISF#"$K"}"; else DISPO="--display sink=headless,input=/k${ISF#"$K"}"; fi
 	echo "run-macos: INPUT_SCRIPT: $ISF replayed into input0" >&2
 fi
-# VIEW=1: interactive viewer (gpu agent, host/backends/display/vnc.c). The display backend serves RFB 3.8 (VNC) on a
+# VIEW=1: interactive viewer (gpu agent, host/dev/display/vnc.c). The display backend serves RFB 3.8 (VNC) on a
 # filesystem unix socket only (no TCP listener at all): mode 0600 in a 0700 directory, peers of another uid refused.
 # VIEW_SOCK overrides the path [$K/scratch/<RUN>/view.sock]. Remote use: your own SSH local forward,
 #   ssh -L 127.0.0.1:5900:<socket path> <this host>
@@ -418,7 +418,7 @@ if [ "${OSK:-0}" = 1 ]; then
 	# the host must have the smc module, or DSMOS just waits ("Waiting for DSMOS"); a wrapper script is trusted
 	HB=$HOSTBIN; case "$HB" in /*) ;; *) HB=$R/$HB ;; esac
 	if [ -f "$HB" ] && [ "$(head -c 2 "$HB")" != "#!" ] && ! grep -a -q 'smc: Apple SMC present' "$HB"; then
-		echo "run-macos: OSK=1: $HOSTBIN has no smc module (host/backends/smc); until the shared rebuild use" \
+		echo "run-macos: OSK=1: $HOSTBIN has no smc module (host/dev/smc); until the shared rebuild use" \
 		    "HOSTBIN=$K/scratch/smc/hbin/xnu-um2-osk"; exit 1
 	fi
 	OSKE=(-e "XNU_UM_OSK_FILE=/k${OSKF#"$K"}")
@@ -427,7 +427,7 @@ if [ "${OSK:-0}" = 1 ]; then
 fi
 if [ -z "${MEM:-}" ]; then MEM=1G; { [ "${SHELL:-}" = 1 ] || [ "${KC_SYS:-0}" = 1 ]; } && MEM=2G; fi
 if [ -z "${CPUS:-}" ]; then CPUS=2; [ "${XNU_UM_MODE:-}" = coloc ] && CPUS=4; [ "${GUI:-0}" = 1 ] && CPUS=3; fi   # P-PERF19; an explicit CPUS= wins
-# P-S7 ring mode by default (host/skas/README.md "Ring mode"); SKAS_RUN/XNU_UM_SKAS_RUN=ptrace switches back
+# P-S7 ring mode by default (host/user/skas/README.md "Ring mode"); SKAS_RUN/XNU_UM_SKAS_RUN=ptrace switches back
 SKASRUN=${XNU_UM_SKAS_RUN:-${SKAS_RUN:-ring}}
 case "${XNU_UM_MODE:-ring}" in
 ring) ;;

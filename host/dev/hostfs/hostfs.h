@@ -2,7 +2,7 @@
  * xnu-um hostfs: host-directory filesystem backend (Linux host side).
  *
  * Implements the hfs_* members of struct um_hostops (include/um/hostops.h) over one or more
- * "export" directories on the host. See host/backends/hostfs.md for the on-disk scheme.
+ * "export" directories on the host. See host/dev/hostfs/hostfs.md for the on-disk scheme.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */

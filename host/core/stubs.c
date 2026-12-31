@@ -1,6 +1,6 @@
 /*
  * xnu-um host runtime: -ENOSYS (Darwin 78) placeholders for hostops owned by other modules
- * (host/skas: as_*, uthread_*; host/backends/hostfs: hfs_*). Those modules overwrite the slots in
+ * (host/user/skas: as_*, uthread_*; host/dev/hostfs: hfs_*). Those modules overwrite the slots in
  * their UM_HOST_MODULE install function.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

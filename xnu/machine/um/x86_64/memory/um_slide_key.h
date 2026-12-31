@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64: P-PERF5 (b) strict run key input (shared with the host's um-slidegen, host/slidegen/slidegen.h).
+ * xnu-um x86_64: P-PERF5 (b) strict run key input (shared with the host's um-slidegen, host/tools/slidegen/slidegen.h).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *
  * The key of a slid run is SHA-256 over these 63 bytes:

@@ -25,12 +25,12 @@ at runtime:
   System/Volumes/Data   -> an empty directory (the export has a symlink to the root): the mount point of host
                            export 1, which mount_hostfs mounts after the rw update of / (tools/run-macos.sh).
   user.xnu-um.rw on every /usr/share/firmlinks target and every System/Volumes/* directory except Preboot
-                           the writable subtrees of a sealed=1 hostfs export (host/backends/hostfs.md "Sealed
+                           the writable subtrees of a sealed=1 hostfs export (host/dev/hostfs/hostfs.md "Sealed
                            exports"): what is the Data volume (or a separate rw volume) on a real Mac stays
                            writable, the rest of the system volume returns EROFS. Preboot is left sealed: here
                            it holds only Cryptexes/OS, which macOS mounts from a sealed cryptex image; only
                            PREBOOT_RW_DIRS (cryptexd's state directory, created here) is writable there.
-Every added object gets its Darwin metadata in user.xnu-um.meta (host/backends/hostfs.md).
+Every added object gets its Darwin metadata in user.xnu-um.meta (host/dev/hostfs/hostfs.md).
 Re-running without --fresh only (re)applies the additions; --fresh moves RUNROOT aside to RUNROOT.old-<time> and
 clones again. Nothing here deletes anything (AGENTS.md): files are overwritten in place (os.replace), objects in
 the way are moved to RUNROOT.aside/, old run roots to RUNROOT.old-<time>; the paths to move to the trash by hand (tools/trash.sh) are printed.

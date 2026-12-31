@@ -1,6 +1,6 @@
 /*
- * Glue between the SKAS engine and host/runtime (UM_HOST_MODULE). Built only as part of the
- * runtime binary (host/skas/module.mk); libumskas.a and the tests do not use this file.
+ * Glue between the SKAS engine and host/core (UM_HOST_MODULE). Built only as part of the
+ * runtime binary (host/user/skas/module.mk); libumskas.a and the tests do not use this file.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -18,7 +18,7 @@ static void skas_kick_hook(uint32_t cpu)
 }
 
 #ifdef UM_HAVE_DAX
-/* P-S4: runtime/dax.c extent lookup for the engine */
+/* P-S4: mem/dax.c extent lookup for the engine */
 static int skas_dax_lookup(uint64_t pa, uint64_t len, int *fd, uint64_t *foff, uint64_t *id, uint64_t *left)
 {
 	struct um_dax_ref r;
@@ -31,7 +31,7 @@ static int skas_dax_lookup(uint64_t pa, uint64_t len, int *fd, uint64_t *foff, u
 	return 0;
 }
 
-/* P-DX3: runtime/dax.c range lookup (one hold of its extent lock) for the engine */
+/* P-DX3: mem/dax.c range lookup (one hold of its extent lock) for the engine */
 static int skas_dax_range(uint64_t pa, uint64_t len, struct um_skas_dax_part *p, uint32_t max)
 {
 	struct um_dax_ref r[16];

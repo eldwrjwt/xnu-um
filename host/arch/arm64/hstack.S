@@ -1,5 +1,5 @@
 /*
- * xnu-um arm64 hostops thunks (see runtime/hstack.c). Thunk i: x16 = i, branch to the common part, which
+ * xnu-um arm64 hostops thunks (see cpu/hstack.c). Thunk i: x16 = i, branch to the common part, which
  * switches to this thread's host stack unless already on it (um_hst_depth != 0) or there is none.
  * Host-stack frame (top = um_hst_top): top-16 frame record {x29, x30} (x29 points here, so frame-pointer
  * backtraces continue into the kernel), top-32 kernel sp. All hostops take <= 8 arguments (registers).

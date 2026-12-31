@@ -1,5 +1,5 @@
 /*
- * xnu-um x86_64 hostops thunks (see runtime/hstack.c). Thunk i: r11 = i, jump to the common part, which
+ * xnu-um x86_64 hostops thunks (see cpu/hstack.c). Thunk i: r11 = i, jump to the common part, which
  * switches to this thread's host stack unless already on it (um_hst_depth != 0) or there is none.
  * Host-stack frame (top = um_hst_top): top-8 kernel rsp, top-16 return address, top-24 saved rbp (rbp
  * points here, so frame-pointer backtraces continue into the kernel frames), top-48 = rsp at the call

@@ -6,7 +6,7 @@
  *
  * current_thread() on xnu-um arm64 (P-A64-TLS1, xnu/patches/um/arm64-current-thread-tls-slot.patch) is
  *     mrs Xd, TPIDR_EL0 ; ldr Xd, [Xd, #UM_A64_TLS_KTHREAD]
- * a slot in the static TLS of the vCPU's host thread (host/runtime main.c um_a64_kthread). TPIDR_EL0 itself is
+ * a slot in the static TLS of the vCPU's host thread (host/core main.c um_a64_kthread). TPIDR_EL0 itself is
  * the host's thread pointer and is never written by the kernel. machine_set_current_thread() stores the slot with
  * the soft interrupt mask set: an interrupt between reading TPIDR_EL0 and the store could preempt the thread
  * and resume it on another vCPU, whose slot it would then overwrite. (The host rewinds an interrupted ldr of the

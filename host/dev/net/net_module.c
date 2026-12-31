@@ -1,5 +1,5 @@
 /*
- * Glue between the net0 backend (umnet.c) and host/runtime (UM_HOST_MODULE, um_dev_register).
+ * Glue between the net0 backend (umnet.c) and host/core (UM_HOST_MODULE, um_dev_register).
  *
  *   --net slirp[,mac=02:00:00:00:00:01][,pcap=FILE][,deny=CIDR[:CIDR...]][,nodefaultdeny=1][,slots=N][,ipv6=auto|on|off]
  *              [,mtu=1280..65520 (default 16384: large-MTU link, ring v2.1)][,csum=0 (no checksum offload)][,prof=1]

@@ -24,9 +24,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 R = os.path.dirname(os.path.dirname(HERE))
 K = os.path.dirname(R)
 HZ = 999.0
-STUB_BASE = 0x7fffffe02000          # host/skas/x86_64/stub_layout.h: the code memfd page 0 starts with um_skas_stub_start
+STUB_BASE = 0x7fffffe02000          # host/user/skas/x86_64/stub_layout.h: the code memfd page 0 starts with um_skas_stub_start
 
-# stub code labels (host/skas/x86_64/stub.S) -> what that code does. The signal frame itself (all registers, XSAVE)
+# stub code labels (host/user/skas/x86_64/stub.S) -> what that code does. The signal frame itself (all registers, XSAVE)
 # is written and read back by the Linux kernel on delivery and rt_sigreturn: that is in the Linux kernel box.
 STUB_KIND = {
     "um_skas_stub_sig": "signal entry, save fs/gs bases", "sysrw_hook_back": "signal entry, save fs/gs bases",

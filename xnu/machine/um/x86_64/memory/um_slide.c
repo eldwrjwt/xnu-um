@@ -214,7 +214,7 @@ um_slide_count_page(void)
  * P-PERF5 (b) strict variant: shared slid pages across VMs (opt-in, boot-arg um_slide_fixed=<seed>, which also
  * fixes the slide in bsd/vm/vm_unix.c; hostop slide_share). Trade-off: every VM booted with the same seed and the
  * same dyld cache has the same shared-region slide, so ASLR of the shared cache is the same across those VMs.
- * The host computes the slid runs itself from the cache files, read-only (host/slidegen); the guest only looks
+ * The host computes the slid runs itself from the cache files, read-only (host/tools/slidegen); the guest only looks
  * them up and never publishes one (slide_share_commit is not used). A pager's run is keyed by sha256 over 63 bytes
  * (um_slide_key.h): the backing cache file's own dyld uuid (header bytes 0x58..0x67, um_slide_uuid.c), the
  * mapping's file offset and size, the slide and the page size. On a hit the host returns a read-only DAX-window

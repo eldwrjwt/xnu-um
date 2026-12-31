@@ -1,5 +1,5 @@
 /*
- * Unit test for P-BI1 boot_ext (runtime/bootext.c): field copy, UM_BOOTEXT_HAVE_GPU, and the tunables block
+ * Unit test for P-BI1 boot_ext (core/bootext.c): field copy, UM_BOOTEXT_HAVE_GPU, and the tunables block
  * (user um_*=v words only, first copy of a key wins, NUL-separated, double-NUL terminated, overflow drops whole words).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

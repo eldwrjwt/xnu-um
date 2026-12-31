@@ -1,5 +1,5 @@
 /*
- * inproc on arm64: what differs from x86_64 (runtime/inproc_arch.h).
+ * inproc on arm64: what differs from x86_64 (user/fast/inproc_arch.h).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *
  * No isolation: user code can read and write kernel memory. The way in and out is ipentry.S; Darwin's thread register is TPIDR_EL0,
@@ -243,7 +243,7 @@ void ia_regs_out(struct ipthr *h, const siginfo_t *si, const ucontext_t *uc, int
 	if (part || !f)                       /* rt_sigreturn loads everything at once */
 		_exit(123);
 	const uint64_t *e = um_arch_uc_rec((void *)(uintptr_t)uc, ESR_MAGIC_);
-	h->g[0] = e ? e[1] : 0;               /* for skas/arm64/skas_arm64.c */
+	h->g[0] = e ? e[1] : 0;               /* for user/skas/arm64/skas_arm64.c */
 	memcpy(u->x, m->regs, sizeof(u->x));
 	if (si->si_signo == SIGSYS)
 		u->x[0] = sys_x0(si, uc);

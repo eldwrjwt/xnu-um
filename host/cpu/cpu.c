@@ -14,7 +14,7 @@
  *    retry kick is scheduled 1 ms later. The kernel should also check pending after hostops calls that
  *    ran with interrupts enabled.
  *  - Every raise also calls the kick hook (SKAS: um_skas_kick_cpu, so a vCPU blocked in uthread_run
- *    returns UM_UEV_INTERRUPT), as host/skas/README.md requires.
+ *    returns UM_UEV_INTERRUPT), as host/user/skas/README.md requires.
  *  - Preemption (hostops v2, P-M2): if irq_entry returns 1 on the trampoline path, x86_64 leaves the
  *    trampoline into the registered preempt trampoline exactly as if the interrupted instruction had
  *    been "call fn" ([rsp] = interrupted rip, rsp = interrupted rsp - 8, every other register as

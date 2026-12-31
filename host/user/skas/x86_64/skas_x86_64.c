@@ -1051,7 +1051,7 @@ struct skas_as {
 	   knows them; set and cleared under lock, read without it by run_enter */
 	_Atomic int evicted;
 	uint32_t ev_kept;                /* runs the eviction left mapped (GPU, DAX without a stub fd): under lock */
-	struct ipp *ip;                  /* inproc: a guest process with the kernel mapped (runtime/inproc.c), else NULL */
+	struct ipp *ip;                  /* inproc: a guest process with the kernel mapped (user/fast/inproc.c), else NULL */
 };
 static int ip_call(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int64_t *res);
 
@@ -1073,7 +1073,7 @@ static void as_kill(struct skas_as *as)
 		kill(as->pid, SIGKILL);
 }
 
-/* runtime/abort.c in the host program; libumskas is also linked without the runtime (tests/skas): then print and abort */
+/* core/abort.c in the host program; libumskas is also linked without the runtime (tests/skas): then print and abort */
 void __attribute__((noreturn, weak)) um_host_abort(const char *msg);
 static void __attribute__((noreturn)) skas_host_abort(const char *msg)
 {
@@ -2278,7 +2278,7 @@ static inline int dax_pa(uint64_t pa)
 	return (DX.size && pa - DX.pa < DX.size) || rwl_pa(pa);
 }
 
-/* the file behind a window pa: runtime/dax.c, or the patched library pages (B5) */
+/* the file behind a window pa: mem/dax.c, or the patched library pages (B5) */
 static int dx_lookup(uint64_t pa, uint64_t len, int *fd, uint64_t *foff, uint64_t *id, uint64_t *left)
 {
 	if (!rwl_pa(pa))
@@ -6207,7 +6207,7 @@ int um_skas_cpu_in_user(uint32_t cpu)
 #ifdef UM_SKAS_TEST_HOOKS
 /* TEST ONLY (um_skas.h): one batch whose op writes an extra completion byte to the done pipe before the stub's own,
    as if an earlier batch had left one. The engine must ignore it and stay exact. Compiled only into
-   libumskas-test.a (host/skas/Makefile `test`), which only tests/skas/skas_test links; never into xnu-um. */
+   libumskas-test.a (host/user/skas/Makefile `test`), which only tests/skas/skas_test links; never into xnu-um. */
 int um_skas_test_extra_byte(um_as_t h)
 {
 	struct skas_as *as = as_get(h);
@@ -6667,7 +6667,7 @@ static void *st_thread(void *arg)
 	return NULL;
 }
 
-/* ------------------------------------------------------------------ inproc (runtime/inproc.c)
+/* ------------------------------------------------------------------ inproc (user/fast/inproc.c)
    An address space whose process has the kernel and this program mapped. Its map ops are plain system calls: made by
    the caller when it runs in that process, else by the process's helper thread (same mailbox layout, but completion
    is a shared futex on MR_DONE). User code runs on the calling thread. */

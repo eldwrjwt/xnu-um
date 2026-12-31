@@ -5,7 +5,7 @@
  * on. Two kinds of thread lacked that, and a fault there killed the whole VM with the kernel's default action and no
  * report (EXIT=139 "dumped core", nothing in the log; host-verified 24 Dec with scratch/runtime/scripts/sigblk.py on
  * running VMs):
- *   - threads that block every signal: the helper supervisor (runtime/helper.c, it runs metal's callbacks), the net
+ *   - threads that block every signal: the helper supervisor (core/helper.c, it runs metal's callbacks), the net
  *     backend's threads, and threads created by in-process libraries (Mesa's llvmpipe/queue threads block SIGBUS,
  *     SIGILL, SIGFPE and SIGTRAP);
  *   - threads without an alternate signal stack, whose stack overflows: the handler has nowhere to run.
@@ -14,7 +14,7 @@
  *
  * Dynamic builds (x86_64) interpose pthread_sigmask/sigprocmask (never block SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP)
  * and pthread_create (each new thread gets a 64 KiB alternate signal stack, freed at thread exit). The executable
- * exports them (host/runtime/interpose.list), so dlopen'ed libraries such as the Vulkan driver bind to them too.
+ * exports them (host/core/interpose.list), so dlopen'ed libraries such as the Vulkan driver bind to them too.
  * Static builds (aarch64) only get the explicit fixes in the runtime's own threads.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

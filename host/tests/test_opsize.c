@@ -1,5 +1,5 @@
 /*
- * Unit test: hostops table size rules, appended ops optional on both sides (runtime/opsize.c).
+ * Unit test: hostops table size rules, appended ops optional on both sides (core/opsize.c).
  *   - old kernel, new host: the kernel knows only the prefix before the appended ops; it accepts the larger table
  *     and the prefix is the same.
  *   - new kernel, old host: a table cut to that prefix (XNU_UM_HOSTOPS_SIZE) reads every appended op as absent,

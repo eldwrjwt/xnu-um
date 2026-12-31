@@ -1,5 +1,5 @@
 /*
- * Glue between the hostfs backend (host/backends/hostfs.c) and host/runtime (UM_HOST_MODULE).
+ * Glue between the hostfs backend (host/dev/hostfs/hostfs.c) and host/core (UM_HOST_MODULE).
  *
  *   --hostfs root=<dir>[,id=<n>][,ci=1][,ro=1][,sealed=1][,xdev=1][,uid=<n>][,gid=<n>][,inline=<bytes>]
  *
@@ -126,7 +126,7 @@ ovl_real_fd(int fd)
 	return -1;
 }
 
-/* P-S4 (hostops v6): map [off, off+size) of file f read-only into the DAX window (runtime/dax.c). Any regular
+/* P-S4 (hostops v6): map [off, off+size) of file f read-only into the DAX window (mem/dax.c). Any regular
    file is eligible, writable exports too: guest truncation zaps the DAX range first (UMHostFS setattr), and a
    host-side shrink is caught as SIGBUS (dax.c fault hook in the host, um_trap.c for stubs). The handle's current
    fd (after a copy-up the upper file) or, on an overlay root, the real layer file behind it (ovl_real_fd). */

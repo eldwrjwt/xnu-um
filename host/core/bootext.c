@@ -89,7 +89,7 @@ int um_boot_ext_build(struct um_boot_ext *e, const struct um_boot_ext_src *s, un
 /* P-SB0 (shape B B0, XNU_UM_SHAPE_B=1): the slot fields after the base; off, size stays UM_BOOTEXT_BASE_SIZE */
 static struct um_boot_ext g_ext;
 
-/* host/skas/um_skas.h; weak: hosts and tests linked without the engine (aarch64 too) never set the bit */
+/* host/user/skas/um_skas.h; weak: hosts and tests linked without the engine (aarch64 too) never set the bit */
 int __attribute__((weak)) um_skas_stub_gone(void);
 
 const struct um_boot_ext *um_boot_ext_get(void) { return &g_ext; }

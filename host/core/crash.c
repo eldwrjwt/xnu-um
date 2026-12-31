@@ -611,7 +611,7 @@ void um_crash_handlers_init(void)
 		sigaction(SIGABRT, &ab, NULL);
 	}
 	{   /* P-CR1: the calling (main) thread gets an alternate stack too (vCPU threads set their own, other threads get
-	       one from runtime/hostthread.c): a stack overflow still reports */
+	       one from core/hostthread.c): a stack overflow still reports */
 		stack_t cur;
 		if (!sigaltstack(NULL, &cur) && (cur.ss_flags & SS_DISABLE)) {
 			void *p = mmap(NULL, 64 * 1024, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);

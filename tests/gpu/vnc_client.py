@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Scripted RFB 3.8 client for the xnu-um display0 viewer socket (host/backends/display/vnc.c).
+"""Scripted RFB 3.8 client for the xnu-um display0 viewer socket (host/dev/display/vnc.c).
 
   python3 -I tests/gpu/vnc_client.py SOCKET [options] [ACTION ...]
 

@@ -1,6 +1,6 @@
 /*
  * xnu-um host network backend core: the "net0" ring device (include/um/dev_net.h) on top of a libslirp user-mode
- * NAT stack. No dependency on host/runtime, so tests/net drives it with a memfd "guest RAM" and a fake guest.
+ * NAT stack. No dependency on host/core, so tests/net drives it with a memfd "guest RAM" and a fake guest.
  *
  * Network seen by the guest (libslirp defaults): 10.0.2.0/24, gateway/host 10.0.2.2, DNS forwarder 10.0.2.3 (to the
  * host's resolver from /etc/resolv.conf), DHCP pool from 10.0.2.15. IPv6 (when the host has IPv6 connectivity, or

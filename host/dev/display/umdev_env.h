@@ -1,6 +1,6 @@
 /*
  * Host-side device backend environment: what the host runtime hands to a ring backend when the
- * kernel calls ops->dev_open(). Shared by the display, input and gpu backends. Filled from host/runtime
+ * kernel calls ops->dev_open(). Shared by the display, input and gpu backends. Filled from host/core
  * (um_dev_register's prefilled um_dev_info + um_physmem_*) by umdev_env_from_info() in display_module.c,
  * and by hand in tests/gpu (memfd fake guest RAM), which keeps the backends testable without the runtime.
  *
@@ -22,7 +22,7 @@ struct umdev_env {
 	uint64_t ram_size;
 	void   (*raise_irq)(void *ctx);  /* raise this device's irq line; callable from any host thread */
 	void    *ctx;
-	/* Optional exact write tracking of guest RAM (runtime/skas: userfaultfd async write-protect on every task mapping
+	/* Optional exact write tracking of guest RAM (user/skas: userfaultfd async write-protect on every task mapping
 	   + PAGEMAP_SCAN, proposal P-G7). Reports, through cb, every guest-physical run in [pa, pa+len) written since the
 	   previous call for the same range, and re-arms it. Returns 0, or <0 if tracking is unavailable for the range (the
 	   caller then scans the pixels itself). NULL: unavailable. */

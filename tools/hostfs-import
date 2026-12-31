@@ -4,7 +4,7 @@
 """
 hostfs-import: populate an xnu-um hostfs export directory from an extracted / mounted macOS tree.
 
-The export scheme (see host/backends/hostfs.md):
+The export scheme (see host/dev/hostfs/hostfs.md):
   - file data, directories, symlinks, hard links: native host objects (data decompressed)
   - Darwin owner/mode(incl. setuid/sticky)/st_flags/btime/device type+rdev: xattr user.xnu-um.meta
     ("v1 mode=0104755 uid=0 gid=0 flags=0x80000 btime=<ns> rdev=0x..."); host perms are u+rw(x) so an

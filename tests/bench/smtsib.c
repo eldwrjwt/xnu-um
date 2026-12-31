@@ -5,7 +5,7 @@
  * host has spinning threads; the int chain and the chase are latency bound and would not care.
  *   smtsib CPU SIB [ROUNDS 7]   benchmark thread pinned to CPU, sibling thread pinned to SIB
  * Arms, interleaved per round (coordinator 12-26 12:3x): idle (no thread on SIB), pause (SIB spins on a volatile flag
- * with pause, like host/skas/x86_64/skas_x86_64.c's MR_DONE spin), busy (SIB runs a plain integer loop). In every arm:
+ * with pause, like host/user/skas/x86_64/skas_x86_64.c's MR_DONE spin), busy (SIB runs a plain integer loop). In every arm:
  *   icall16   natspeed's icall-0.06 loop: 20M indirect calls in random order to 16 one-instruction functions, one per page
  *   int       natspeed's int chain: 200M xorshift + multiply steps
  *   chase4    natspeed's anon-4 chase: 20M hops over a 4 MiB single random cycle of 64-byte nodes

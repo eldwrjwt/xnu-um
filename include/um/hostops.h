@@ -8,7 +8,7 @@
  *  - No varargs and no va_list across the boundary (Darwin and AAPCS64 Linux differ there).
  *  - Only fixed-width scalars, pointers and the plain structs below. No struct passed by value.
  *  - Return convention for int64_t results: >= 0 success, < 0 is -(DARWIN errno). The host translates
- *    Linux errno -> Darwin errno before returning (see um_errno_linux_to_darwin in host/runtime).
+ *    Linux errno -> Darwin errno before returning (see um_errno_linux_to_darwin in host/core).
  *  - Host functions may be called from any vCPU host thread with "kernel interrupts" disabled or
  *    enabled; none of them call back into the kernel except where stated (irq_entry, cpu_entry).
  *  - x18: the kernel image is built not to rely on x18 across host calls (Darwin reserves it, Linux
@@ -470,7 +470,7 @@ struct um_hostops {
 	/* --- P-H9 (hostfs owner, 2026-12-24; optional: NULL, or ops->size too small = absent). fsync with Darwin's
 	   levels (how = UM_HFS_FSYNC_*). DATA is fsync(2): the data goes to the device, no cache flush; the device is
 	   the host kernel, so the host only starts writeback (sync_file_range WRITE; directories: nothing; see
-	   host/backends/hostfs.c for the XNU_UM_HOSTFS_FSYNC_DATA override). FULL is fcntl F_FULLFSYNC: stable
+	   host/dev/hostfs/hostfs.c for the XNU_UM_HOSTFS_FSYNC_DATA override). FULL is fcntl F_FULLFSYNC: stable
 	   storage (host fsync). BARRIER is F_BARRIERFSYNC: earlier writes are stable before later ones (host
 	   fdatasync). 0 or a negative Darwin errno; -EINVAL for an unknown how. hfs_fsync stays FULL. --- */
 	int64_t (*hfs_fsync2)(um_hfd_t f, uint32_t how);

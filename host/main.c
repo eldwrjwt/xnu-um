@@ -90,7 +90,7 @@ static void op_boot_phase(uint32_t phase)
 		release_sources("boot_phase(UM_BOOT_KEXTS_COPIED)");
 }
 
-/* P-BI1: filled (runtime/bootext.c) after the kexts are linked, before the kernel runs */
+/* P-BI1: filled (core/bootext.c) after the kexts are linked, before the kernel runs */
 static const struct um_boot_ext *op_boot_ext(void) { return um_boot_ext_get(); }
 
 /* P-G8: phys_discard on GPU-window pa punches the GPU memfd, P-PERF5: on slide-window pa the RAM memfd past RAM; RAM
@@ -429,7 +429,7 @@ int main(int argc, char **argv)
 	g_as_create = g_kops.as_create;
 	if (g_as_create)
 		g_kops.as_create = as_create_release;
-	um_hstack_wrap(&g_kops); /* B17: hostops switch to a per-vCPU host stack (runtime/hstack.c) */
+	um_hstack_wrap(&g_kops); /* B17: hostops switch to a per-vCPU host stack (cpu/hstack.c) */
 	um_hstack_wrap_d(&g_kx.d);
 	int sign_ops = 0;
 #if defined(__aarch64__)

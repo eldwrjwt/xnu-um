@@ -22,7 +22,7 @@ add(exp, out, mkdir_in_out): writes into OUT (a layer or a run root clone, never
   com.apple.swipescrolldirection false (System Settings > Mouse > Natural scrolling off, the key that switch writes in
   NSGlobalDomain). A VNC viewer already sends the host's scroll direction, and natural scrolling in the guest reversed
   it a second time.
-Darwin metadata goes into user.xnu-um.meta (host/backends/hostfs.md); EXPORT's other user.* xattrs are kept.
+Darwin metadata goes into user.xnu-um.meta (host/dev/hostfs/hostfs.md); EXPORT's other user.* xattrs are kept.
 Idempotent: files are replaced (os.replace), nothing is deleted.
 """
 import os, plistlib, shutil, stat, uuid

@@ -8,7 +8,7 @@
  *   UMSMC : AppleSMC (Apple's class from com.apple.driver.AppleSMC, linked from the boot KC; AppleSMCABI.h)
  *     - IOKit personality on IOResources; start() publishes the service only if the host has an SMC
  *       (um_ops->smc_read_key != NULL), so without one nothing changes.
- *     - Reads come from the host key table (host/backends/smc). AppleSMC::start, which drives the SMC hardware,
+ *     - Reads come from the host key table (host/dev/smc). AppleSMC::start, which drives the SMC hardware,
  *       never runs; every AppleSMC entry point that would touch hardware or state made there is overridden.
  *     - No user client and no properties carrying key data: user space cannot read OSK0/OSK1 (on a Mac,
  *       AppleSMCClient can). Key values are never logged; the first read of each key *name* is.

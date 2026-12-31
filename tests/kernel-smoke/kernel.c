@@ -482,7 +482,7 @@ static void test_switch(uint64_t *pa_next)
    A kernel thread on a 1 KiB stack (the stack top is 1 KiB above the bottom of the only mapped page of a
    64 KiB reservation, so anything deeper faults) calls hostops whose host implementations need more stack
    than that (SKAS stub creation, the blocking cpu_idle). The host must run them on its own per-vCPU host
-   stack (runtime/hstack.c). XNU_UM_HSTACK=0 turns the thunks off; this test then dies with a host fault. */
+   stack (cpu/hstack.c). XNU_UM_HSTACK=0 turns the thunks off; this test then dies with a host fault. */
 static volatile int g_hs_done;
 static volatile int64_t g_hs_as_rc;
 static volatile uint64_t g_hs_sp;

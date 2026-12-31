@@ -1,5 +1,5 @@
 /*
- * Glue between the display/input backends and host/runtime (UM_HOST_MODULE, um_dev_register).
+ * Glue between the display/input backends and host/core (UM_HOST_MODULE, um_dev_register).
  *
  *   --display [sink=headless|sdl][,png=<dir>][,pngmax=<n>][,pngms=<ms>][,modes=1280x800:1920x1080[@<hz>]][,refresh=<hz>|auto][,fbs=<n>][,punch=0][,idlescan=<n>]
  *             [,input=<script file>][,share=<unix socket path>][,sharerw=1][,vnc=<unix socket path>][,vncms=<ms>][,clip=0][,resize=0][,resizemax=<w>x<h>][,resizewait=<s>][,perfms=<ms>][,off=1]

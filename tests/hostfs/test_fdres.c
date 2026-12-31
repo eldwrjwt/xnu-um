@@ -32,7 +32,7 @@
 #endif
 
 #ifdef FDRES_IP_STUB
-int um_ip_on;   /* fast tree: hostfs.c includes runtime/inproc.h; the in-process mode is off here */
+int um_ip_on;   /* fast tree: hostfs.c includes user/fast/inproc.h; the in-process mode is off here */
 #endif
 
 static int checks, fails;

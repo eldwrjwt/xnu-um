@@ -1,5 +1,5 @@
 /*
- * tests/net: unit + loopback test of the xnu-um net0 backend (host/backends/net/umnet.c) with the real libslirp.
+ * tests/net: unit + loopback test of the xnu-um net0 backend (host/dev/net/umnet.c) with the real libslirp.
  * A fake guest drives the shared-memory rings exactly as drivers/UMNet does (include/um/dev_net.h) and speaks just
  * enough DHCP, ARP, ICMP, DNS and TCP to check the NAT end to end. Every frame goes to a pcap file.
  *

@@ -1,5 +1,5 @@
 /*
- * xnu-um host: unit test of P-ML1, the per-memfd memory logger (runtime/memlog.c). Runs the real mem.c with a
+ * xnu-um host: unit test of P-ML1, the per-memfd memory logger (mem/memlog.c). Runs the real mem.c with a
  * 128 MiB RAM memfd, a 64 MiB slide window (same memfd, past the RAM) and a 64 MiB GPU window, touches known amounts
  * of each plus one extra memfd of our own, and checks the logged ram / slide / gpu / own columns.
  *

@@ -1,5 +1,5 @@
 /*
- * Glue between the virtual Apple SMC (smc.c) and host/runtime (UM_HOST_MODULE): fills the hostops slot
+ * Glue between the virtual Apple SMC (smc.c) and host/core (UM_HOST_MODULE): fills the hostops slot
  * smc_read_key (include/um/PROPOSALS.md P-SMC1).
  *
  *   XNU_UM_OSK_FILE=FILE   an SMC with the user's own OSK0/OSK1 (FILE: 64 printable bytes, OSK0 then OSK1)

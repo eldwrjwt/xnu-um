@@ -24,7 +24,7 @@ A job not selected by this invocation is moved out of the job directories into L
 nothing is deleted, AGENTS.md), and its script is replaced by a no-op, so a leftover from an earlier CMD run can
 never run again (a Disabled=true plist in the BTS directory did not stop launchd: the machine agent's real63/64
 boots ran an old CMD job and shut down at ~105 s). Leftovers of the first version under Library/LaunchDaemons too. Each object gets its Darwin metadata in
-user.xnu-um.meta (host/backends/hostfs.md); launchd only loads root:wheel plists that are not group/other-writable.
+user.xnu-um.meta (host/dev/hostfs/hostfs.md); launchd only loads root:wheel plists that are not group/other-writable.
 
 CMD splitting: the command string is cut at top-level newlines only, so each line runs as written: a ';' does not
 cut (`i=0; while ...; done; echo $i` is one piece, one shell). Quotes, backslash-newline, $(...), (...), {...} and

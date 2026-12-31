@@ -1,5 +1,5 @@
 /*
- * Unit test for P-PERF5 (b) strict: host/slidegen (cache parsing, slide info v2 page slide, run key, slide amount).
+ * Unit test for P-PERF5 (b) strict: host/tools/slidegen (cache parsing, slide info v2 page slide, run key, slide amount).
  * A synthetic x86_64 cache file exercises plain chains, NO_REBASE, extras chains, a zero value, the straddling
  * pointer at the page end, and refusals (chain off the page, bad extras index, short page starts, wrong version,
  * mapping outside the file). Expected pages are written out by hand, independent of the implementation; the key

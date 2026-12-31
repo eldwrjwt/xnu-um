@@ -1,10 +1,10 @@
 /*
  * xnu-um "net0" device protocol: Ethernet frames between the guest NIC driver (drivers/UMNet) and the host network
- * backend (host/backends/net: a user-mode NAT stack, libslirp, outbound only).
+ * backend (host/dev/net: a user-mode NAT stack, libslirp, outbound only).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *
- * Status: v2.1. Host side: host/backends/net (unit-tested by tests/net). Guest side: drivers/UMNet.
+ * Status: v2.1. Host side: host/dev/net (unit-tested by tests/net). Guest side: drivers/UMNet.
  * v2.1 (vs 2.0, compatible: a 2.0 guest acks nothing and keeps MTU 1500): a large-MTU link (mtu up to 65520, an RX
  * frame spans several pool buffers: UMNET_F_RX_MRG) and checksum offload in both directions (UMNET_F_CSUM). The guest
  * acks the features it uses in guest_features; the host uses one only once the guest has acked it.

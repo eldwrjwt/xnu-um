@@ -1,5 +1,5 @@
 /*
- * dlopen of libslirp.so.0 for host/backends/net (see slirp_abi.h). Only done when --net is given, so a host
+ * dlopen of libslirp.so.0 for host/dev/net (see slirp_abi.h). Only done when --net is given, so a host
  * without libslirp runs fine with networking off.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

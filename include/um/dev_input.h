@@ -4,7 +4,7 @@
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *
- * Status: v1.1 — host producer (host/backends/display/input.c, unit-tested; scripted injection with
+ * Status: v1.1 — host producer (host/dev/display/input.c, unit-tested; scripted injection with
  * --display input=FILE); guest consumer drivers/UMDisplay/hid/UMHIDDevice.cpp (UMHID.kext: an IOHIDDevice
  * publishing a keyboard + pointer report descriptor, so IOHIDFamily's IOHIDEventDriver delivers the events to
  * the HID event system / WindowServer unchanged).

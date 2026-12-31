@@ -1,5 +1,5 @@
 /*
- * xnu-um host: unit test of P-IRQ1 (runtime/cpu.c IRQ kicks), linked with the real cpu.c and stubs for the rest:
+ * xnu-um host: unit test of P-IRQ1 (cpu/cpu.c IRQ kicks), linked with the real cpu.c and stubs for the rest:
  *   - flood: a vCPU thread that cannot take its kick signal (UM_SIG_IRQ blocked, which queues realtime signals the
  *     same way as a vCPU thread the host does not schedule) while 5000 IRQs are raised, then takes it. Before
  *     P-IRQ1 every raise queued one more SIGRTMIN+2 and the SA_NODEFER handler nested them all on the 128 KiB

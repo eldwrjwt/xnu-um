@@ -11,7 +11,7 @@
 #include <um/hostops.h>
 
 /* ---------- module registration ----------
- * Every host module (one per directory under host/, e.g. host/skas, host/backends/hostfs) defines
+ * Every host module (one per directory under host/, e.g. host/user/skas, host/dev/hostfs) defines
  *
  *     static void my_install(struct um_hostops *ops) { ops->as_create = my_as_create; ... }
  *     UM_HOST_MODULE(skas, 100, my_install);
@@ -60,8 +60,8 @@ static inline uint64_t um_phys_fdoff(uint64_t pa) { return pa - um_physmem_base(
    For device rings/shared windows. Returns pa or 0 when exhausted. */
 uint64_t um_phys_host_alloc(uint64_t size, uint64_t align);
 
-/* ---------- P-S4 DAX window (runtime/dax.c): host files mapped read-only right above RAM ---------- */
-#define UM_HAVE_DAX 1                                    /* host/skas/skas_module.c uses the window when set */
+/* ---------- P-S4 DAX window (mem/dax.c): host files mapped read-only right above RAM ---------- */
+#define UM_HAVE_DAX 1                                    /* host/user/skas/skas_module.c uses the window when set */
 struct um_dax_ref { uint64_t id, foff, len;
 	uint64_t xoff;                  /* offset of pa in its extent */ int fd; };   /* id: unique per extent, never reused */
 int um_dax_window(uint64_t *pa, uint64_t *size);         /* 1 if there is a window */
@@ -71,7 +71,7 @@ int um_dax_lookup(uint64_t pa, uint64_t len, struct um_dax_ref *r);       /* 0: 
 /* P-DX3: the pa-adjacent extents [pa, pa+len) runs through, from one lock hold: parts (1..max), -1 gap, -2 > max */
 int um_dax_lookup_range(uint64_t pa, uint64_t len, struct um_dax_ref *r, uint32_t max);
 /* P-S9 slide window: guest-physical [pa, pa+size), RAM memfd at [memfd_off, memfd_off+size), linear in the physmap
-   after the DAX window. 1 if there is a window (XNU_UM_SLIDE=0: none). host/skas/skas_module.c passes it to skas. */
+   after the DAX window. 1 if there is a window (XNU_UM_SLIDE=0: none). host/user/skas/skas_module.c passes it to skas. */
 #define UM_HAVE_SLIDE 1
 int um_slide_window(uint64_t *pa, uint64_t *size, uint64_t *memfd_off);
 /* P-PERF5 (a): phys_discard on slide-window pa punches those RAM-memfd pages (the kernel gives back a freed run);

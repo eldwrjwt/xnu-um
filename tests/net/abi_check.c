@@ -1,5 +1,5 @@
 /*
- * tests/net: host/backends/net/slirp_abi.h against the real <slirp/libslirp.h> (xnu-um-net image, libslirp-dev):
+ * tests/net: host/dev/net/slirp_abi.h against the real <slirp/libslirp.h> (xnu-um-net image, libslirp-dev):
  * every field offset of SlirpConfig (up to version 4) and SlirpCb, and the function signatures.
  * Compile-time only; the binary prints one line.
  *

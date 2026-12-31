@@ -4,7 +4,7 @@
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *
- * Status: v1.0 — host side implemented + host-verified (host/backends/display, tests/gpu);
+ * Status: v1.0 — host side implemented + host-verified (host/dev/display, tests/gpu);
  * kernel side: drivers/UMDisplay (x86_64 IOFramebuffer subclass; arm64 IOMobileFramebuffer planned).
  *
  * Kernel drivers this serves:
@@ -189,7 +189,7 @@ _Static_assert(__builtin_offsetof(struct umdisp_shm, reserved) ==
 
 /*
  * The one detailed timing of a mode (CVT reduced-blanking shaped: 160 px / 30 line blanking). The host's EDID
- * (host/backends/display/edid.c) and UMFramebuffer::getTimingInfoForDisplayMode() both use it, so the EDID
+ * (host/dev/display/edid.c) and UMFramebuffer::getTimingInfoForDisplayMode() both use it, so the EDID
  * detailed timings and the driver's timings always agree (IODisplay/AppleDisplay validate modes against EDID).
  * 1920x1080@60 gives 138.528 MHz, the CVT-RB value.
  */

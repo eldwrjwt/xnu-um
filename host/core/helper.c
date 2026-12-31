@@ -293,7 +293,7 @@ static void *sup_main(void *arg)
 	sigset_t all;
 	sigfillset(&all);
 	/* P-CR1: never the synchronous fault signals. This thread runs the helper callbacks (metal's on_msg/on_event/
-	   on_dead); a fault in them with SIGSEGV blocked killed the VM with no crash report (runtime/hostthread.c) */
+	   on_dead); a fault in them with SIGSEGV blocked killed the VM with no crash report (core/hostthread.c) */
 	sigdelset(&all, SIGSEGV);
 	sigdelset(&all, SIGBUS);
 	sigdelset(&all, SIGILL);

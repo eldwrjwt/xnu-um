@@ -1,5 +1,5 @@
 /*
- * xnu-um host: unit test of shape B slots (runtime/cpu.c slot_claim / slot_release / slot entry; scratch nthreads,
+ * xnu-um host: unit test of shape B slots (cpu/cpu.c slot_claim / slot_release / slot entry; scratch nthreads,
  * DESIGN-B.md 4.2), linked with the real cpu.c and stubs for the rest. Each configuration runs in its own child
  * (cpu.c state is per process), confined to 2 host CPUs so that the worker threads outnumber the CPUs and Linux
  * preempts slot holders:

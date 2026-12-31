@@ -1,5 +1,5 @@
 /*
- * P-EX1 exit reports (runtime/exitrep.c): registered functions run once each, in order, however often (and from
+ * P-EX1 exit reports (core/exitrep.c): registered functions run once each, in order, however often (and from
  * however many threads) um_exit_reports_run is called; a full table refuses more.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

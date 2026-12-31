@@ -211,7 +211,7 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--shared", default="0x7ff800000000:0x800000000")
     ap.add_argument("--stub-win", default="0x7fffffe02000:0x7ffffffff000",
-                    help="stub window LO:HI (host/skas/x86_64/stub_layout.h); not counted as guest mappings")
+                    help="stub window LO:HI (host/user/skas/x86_64/stub_layout.h); not counted as guest mappings")
     args = ap.parse_args()
     b, _, n = args.shared.partition(":")
     args.shared = (int(b, 0), int(b, 0) + int(n, 0))
