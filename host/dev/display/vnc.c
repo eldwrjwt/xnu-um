@@ -1566,7 +1566,7 @@ static long parse(struct umdisp_vnc *v, const uint8_t *b, size_t n)
 						if (!v->ext_desk) v->ext_desk_sent = 0;   /* (re)announced: the layout again */
 						v->ext_desk = 1;
 					}
-					else if ((e == ENC_HEXTILE || e == ENC_RAW || (e == ENC_ZRLE && zlib_ready())) && first < 0) first = e;
+					else if (first < 0 && (e == ENC_HEXTILE || e == ENC_RAW || (e == ENC_ZRLE && zlib_ready()))) first = e;
 				}
 				v->enc = first < 0 ? ENC_RAW : first;   /* the ZRLE zlib stream lives as long as the connection */
 				if (v->ext_clip && !v->caps_sent) {
