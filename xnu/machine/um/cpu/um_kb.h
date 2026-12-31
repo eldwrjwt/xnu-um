@@ -73,7 +73,10 @@ void     um_kb_user_kick(struct thread *t);
 bool     um_kb_user_want(struct thread *th);
 void     um_kb_user_adopt(uint32_t shift);   /* shift: idle-unpair backoff (um_kb_idle) */
 void     um_kb_note_repair(void);
-#define UM_KB_MAX_PAIRS 64u         /* = UM_KB_MAX in um_w_sched_prim.c (per-pair transport buffers in um_trap.c) */
+/* the pair table grows by chunks and never shrinks; um_trap.c has the transport buffers of each chunk */
+#define UM_KB_CHUNK   32u
+#define UM_KB_NCHUNK  2048u
+bool     um_kb_trap_grow(uint32_t chunk);    /* um_trap.c: buffers for the chunk's pairs (thread context, may block) */
 
 __END_DECLS
 

@@ -318,8 +318,21 @@ um_uthr_lock_drop(boolean_t ie)
 static struct um_uregs um_cpu_uregs[UM_MAX_CPUS];
 static struct um_uevent um_cpu_uev[UM_MAX_CPUS];
 /* shape B B2 user halves (um_kb_user): per pair, the slot can change across the host call */
-static struct um_uregs um_kb_uregs[UM_KB_MAX_PAIRS];
-static struct um_uevent um_kb_uev[UM_KB_MAX_PAIRS];
+struct um_kb_xfer { struct um_uregs regs; struct um_uevent ev; };
+static struct um_kb_xfer *um_kb_xfer[UM_KB_NCHUNK];
+
+bool
+um_kb_trap_grow(uint32_t chunk)
+{
+	struct um_kb_xfer *x = kalloc_data(sizeof(*x) * UM_KB_CHUNK, Z_WAITOK | Z_ZERO);
+
+	if (x != NULL && ((uintptr_t)x & 63) != 0) {    /* the vector state in um_uregs needs it */
+		kfree_data(x, sizeof(*x) * UM_KB_CHUNK);
+		x = NULL;
+	}
+	um_kb_xfer[chunk] = x;
+	return x != NULL;
+}
 
 static inline uint32_t
 um_uthr_bucket(thread_t th)
@@ -834,8 +847,15 @@ um_user_loop(void)
 			(void)um_irq_set_enabled(false);
 		}
 		cpu = (uint32_t)cpu_number();
-		regs = kbi >= 0 ? &um_kb_uregs[kbi] : &um_cpu_uregs[cpu];
-		ev = kbi >= 0 ? &um_kb_uev[kbi] : &um_cpu_uev[cpu];
+		if (__improbable(kbi >= 0)) {
+			struct um_kb_xfer *x = &um_kb_xfer[(uint32_t)kbi / UM_KB_CHUNK][(uint32_t)kbi % UM_KB_CHUNK];
+
+			regs = &x->regs;
+			ev = &x->ev;
+		} else {
+			regs = &um_cpu_uregs[cpu];
+			ev = &um_cpu_uev[cpu];
+		}
 		pmap = e->pmap;
 		ifps = th->machine.ifps;
 

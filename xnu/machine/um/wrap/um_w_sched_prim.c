@@ -126,10 +126,7 @@ thread_allowed_for_handoff(thread_t thread)
  *     them, H leaves T's stack, makes T runnable for the stock scheduler and exits; a vCPU later switches to T, which
  *     returns from the save and finishes like thread_invoke (thread_dispatch of the previous thread).
  */
-#define UM_KB_MAX         64u
-_Static_assert(UM_KB_MAX == UM_KB_MAX_PAIRS, "um_kb.h UM_KB_MAX_PAIRS");
-#define UM_KB_HASH        256u
-#define UM_KB_TOMB        ((thread_t)(uintptr_t)1)
+#define UM_KB_BUCKETS     2048u
 #define UM_KB_EXIT_TERM   1u
 #define UM_KB_EXIT_UNPAIR 2u
 #define UM_KB_EXIT_IDLE   3u     /* um_kb_idle: T left its half while waiting at a continuation */
@@ -138,6 +135,9 @@ static uint64_t um_kb_clat_n, um_kb_clat_sum, um_kb_clat_max;   /* pair start la
 
 struct um_kb_pair {
 	thread_t          th;           /* NULL: free */
+	struct um_kb_pair *hnext;       /* the bucket's list, or the free list */
+	uint32_t          idx;          /* its place in the table, never changes */
+	uint32_t          hashed;       /* on a bucket's list */
 	volatile uint32_t word;         /* run generation: thread_setrun adds 1, the parked host thread waits for a change */
 	volatile uint32_t parked;       /* the host thread is in (or about to enter) kb_futex_wait: the waker must wake */
 	uint32_t          slot;         /* the slot while T runs */
@@ -158,9 +158,21 @@ static uint32_t um_kb_mask;
 static const struct um_slot_ops_b1 *um_kb_ops;
 extern const thread_continue_t um_kb_tc_fn;      /* um_w_thread_call.c: thread_call_thread */
 extern const thread_continue_t um_kb_mpsc_fn;    /* um_w_mpsc_queue.c: _mpsc_queue_thread_continue */
-static struct um_kb_pair um_kb_pairs[UM_KB_MAX];
-static thread_t um_kb_hkey[UM_KB_HASH];          /* open addressing by thread address; UM_KB_TOMB = removed */
-static uint8_t  um_kb_hval[UM_KB_HASH];
+static struct um_kb_pair *um_kb_ch[UM_KB_NCHUNK];
+static uint32_t um_kb_cap;                       /* pairs in the chunks so far */
+static struct um_kb_pair *um_kb_freel;           /* free pairs, by hnext */
+/* paired threads by thread address. Readers take no lock: a pair's memory is never given back, and um_kb_seq tells a
+   reader that found nothing that a list changed meanwhile (odd: it is changing) */
+static struct um_kb_pair *um_kb_hash[UM_KB_BUCKETS];
+static uint32_t um_kb_seq;
+static uint64_t um_kb_grow_fail;
+
+static inline struct um_kb_pair *
+um_kb_at(uint32_t idx)
+{
+	return &um_kb_ch[idx / UM_KB_CHUNK][idx % UM_KB_CHUNK];
+}
+
 static struct um_kb_pair *um_kb_slot_pair[UM_MAX_CPUS];
 static uint32_t um_kb_live;
 decl_simple_lock_data(static, um_kb_lock);       /* pair table writers; leaf (taken under a thread lock) */
@@ -182,52 +194,91 @@ static uint64_t um_kb_st[KB_NST];
 static inline uint32_t
 um_kb_h(thread_t t)
 {
-	return (uint32_t)((((uint64_t)(uintptr_t)t >> 4) * 0x9E3779B97F4A7C15ull) >> 56) & (UM_KB_HASH - 1);
+	return (uint32_t)((((uint64_t)(uintptr_t)t >> 4) * 0x9E3779B97F4A7C15ull) >> 53) & (UM_KB_BUCKETS - 1);
 }
 
 static struct um_kb_pair *
 um_kb_lookup(thread_t t)
 {
-	uint32_t i = um_kb_h(t);
-	for (uint32_t n = 0; n < UM_KB_HASH; n++, i = (i + 1) & (UM_KB_HASH - 1)) {
-		thread_t k = os_atomic_load(&um_kb_hkey[i], acquire);
-		if (k == t) {
-			return &um_kb_pairs[um_kb_hval[i]];
+	for (;;) {
+		uint32_t s = os_atomic_load(&um_kb_seq, acquire);
+		for (struct um_kb_pair *p = os_atomic_load(&um_kb_hash[um_kb_h(t)], acquire); p != NULL;
+		    p = os_atomic_load(&p->hnext, acquire)) {
+			if (os_atomic_load(&p->th, acquire) == t && os_atomic_load(&p->hashed, relaxed)) {
+				return p;
+			}
+			if (os_atomic_load(&um_kb_seq, relaxed) != s) {
+				break;          /* p may have moved to another list */
+			}
 		}
-		if (k == THREAD_NULL) {
-			break;
+		os_atomic_thread_fence(acquire);
+		if (!(s & 1) && os_atomic_load(&um_kb_seq, relaxed) == s) {
+			return NULL;
 		}
+		__builtin_ia32_pause();
 	}
-	return NULL;
+}
+
+/* thread context, may block: one more chunk. False: no memory, or the table has its largest size */
+static bool
+um_kb_grow(void)
+{
+	static uint32_t busy;
+	bool ok = false;
+
+	if (!os_atomic_cmpxchg(&busy, 0, 1, acquire)) {
+		/* another thread does it and may need this CPU: sleep, then the caller looks again */
+		assert_wait_timeout((event_t)&busy, THREAD_UNINT, 1, NSEC_PER_MSEC);
+		if (os_atomic_load(&busy, acquire) == 0) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+		}
+		(void)thread_block(THREAD_CONTINUE_NULL);
+		return true;
+	}
+	uint32_t n = um_kb_cap / UM_KB_CHUNK;
+	struct um_kb_pair *c = n < UM_KB_NCHUNK ? kalloc_type(struct um_kb_pair, UM_KB_CHUNK, Z_WAITOK | Z_ZERO) : NULL;
+	if (c != NULL && !um_kb_trap_grow(n)) {
+		kfree_type(struct um_kb_pair, UM_KB_CHUNK, c);
+		c = NULL;
+	}
+	if (c != NULL) {
+		boolean_t ie = ml_set_interrupts_enabled(FALSE);
+		simple_lock(&um_kb_lock, LCK_GRP_NULL);
+		um_kb_ch[n] = c;
+		for (uint32_t i = UM_KB_CHUNK; i-- != 0;) {
+			c[i].idx = n * UM_KB_CHUNK + i;
+			c[i].hnext = um_kb_freel;
+			um_kb_freel = &c[i];
+		}
+		os_atomic_store(&um_kb_cap, (n + 1) * UM_KB_CHUNK, release);
+		simple_unlock(&um_kb_lock);
+		(void)ml_set_interrupts_enabled(ie);
+		ok = true;
+		if (n > 1 && (n & (n - 1)) == 0) {
+			printf("xnu-um: B2 pair table grown to %u threads (%lu bytes each here)\n", um_kb_cap,
+			    (unsigned long)sizeof(*c));
+		}
+	} else {
+		um_kb_grow_fail++;
+	}
+	os_atomic_store(&busy, 0, release);
+	thread_wakeup((event_t)&busy);
+	return ok;
 }
 
 /* splsched, th locked */
 static struct um_kb_pair *
 um_kb_pair_new(thread_t th, uint32_t user)
 {
-	struct um_kb_pair *p = NULL;
-	uint32_t idx = 0, i, j = UM_KB_HASH;
-
 	simple_lock(&um_kb_lock, LCK_GRP_NULL);
-	for (idx = 0; idx < UM_KB_MAX; idx++) {
-		if (um_kb_pairs[idx].th == THREAD_NULL) {
-			p = &um_kb_pairs[idx];
-			break;
-		}
-	}
-	i = um_kb_h(th);
-	for (uint32_t n = 0; p != NULL && n < UM_KB_HASH; n++, i = (i + 1) & (UM_KB_HASH - 1)) {
-		if (um_kb_hkey[i] == THREAD_NULL || um_kb_hkey[i] == UM_KB_TOMB) {
-			j = i;
-			break;
-		}
-	}
-	if (p == NULL || j == UM_KB_HASH) {
+	struct um_kb_pair *p = um_kb_freel;
+	if (p == NULL) {
 		simple_unlock(&um_kb_lock);
 		KB_INC(KB_FULL);
 		return NULL;
 	}
-	p->th = th;
+	os_atomic_inc(&um_kb_seq, acq_rel);
+	um_kb_freel = p->hnext;
 	p->word = 0;
 	p->parked = 0;
 	p->exit = 0;
@@ -235,26 +286,40 @@ um_kb_pair_new(thread_t th, uint32_t user)
 	p->user = user;
 	p->in_user = 0;
 	p->ut = 0;
-	um_kb_hval[j] = (uint8_t)idx;
-	os_atomic_store(&um_kb_hkey[j], th, release);
+	struct um_kb_pair **b = &um_kb_hash[um_kb_h(th)];
+	os_atomic_store(&p->hnext, *b, release);
+	os_atomic_store(&p->hashed, 1, relaxed);
+	os_atomic_store(&p->th, th, release);
+	os_atomic_store(b, p, release);
 	um_kb_live++;
+	os_atomic_inc(&um_kb_seq, acq_rel);
 	simple_unlock(&um_kb_lock);
 	return p;
+}
+
+/* um_kb_lock held */
+static void
+um_kb_unhash_locked(struct um_kb_pair *p)
+{
+	if (!p->hashed) {
+		return;
+	}
+	os_atomic_store(&p->hashed, 0, relaxed);
+	struct um_kb_pair **b = &um_kb_hash[um_kb_h(p->th)];
+	while (*b != p) {
+		b = &(*b)->hnext;
+	}
+	os_atomic_store(b, p->hnext, release);
 }
 
 /* splsched, p->th locked: lookups (thread_setrun) stop finding p; the entry stays allocated (um_kb_pair_free) */
 static void
 um_kb_pair_unpublish(struct um_kb_pair *p)
 {
-	uint32_t i = um_kb_h(p->th);
-
 	simple_lock(&um_kb_lock, LCK_GRP_NULL);
-	for (uint32_t n = 0; n < UM_KB_HASH; n++, i = (i + 1) & (UM_KB_HASH - 1)) {
-		if (um_kb_hkey[i] == p->th) {
-			os_atomic_store(&um_kb_hkey[i], UM_KB_TOMB, release);
-			break;
-		}
-	}
+	os_atomic_inc(&um_kb_seq, acq_rel);
+	um_kb_unhash_locked(p);
+	os_atomic_inc(&um_kb_seq, acq_rel);
 	simple_unlock(&um_kb_lock);
 }
 
@@ -262,17 +327,14 @@ um_kb_pair_unpublish(struct um_kb_pair *p)
 static void
 um_kb_pair_free(struct um_kb_pair *p)
 {
-	uint32_t i = um_kb_h(p->th);
-
 	simple_lock(&um_kb_lock, LCK_GRP_NULL);
-	for (uint32_t n = 0; n < UM_KB_HASH; n++, i = (i + 1) & (UM_KB_HASH - 1)) {
-		if (um_kb_hkey[i] == p->th) {
-			os_atomic_store(&um_kb_hkey[i], UM_KB_TOMB, release);
-			break;
-		}
-	}
-	p->th = THREAD_NULL;
+	os_atomic_inc(&um_kb_seq, acq_rel);
+	um_kb_unhash_locked(p);
+	os_atomic_store(&p->th, THREAD_NULL, release);
+	p->hnext = um_kb_freel;
+	um_kb_freel = p;
 	um_kb_live--;
+	os_atomic_inc(&um_kb_seq, acq_rel);
 	simple_unlock(&um_kb_lock);
 }
 
@@ -697,8 +759,8 @@ um_kb_adopt_cont(__unused void *param, __unused wait_result_t wr)
 		/* the thread runs on vCPUs (ring path): say so at 1, 2, 4, 8 ... misses (thread context, interrupts on) */
 		uint64_t m = um_kb_st[KB_ADOPT_MISS];
 		if ((m & (m - 1)) == 0) {
-			printf("xnu-um: B2 adoption miss %llu (pair table full %llu, UM_KB_MAX %u, live %u)\n", m,
-			    um_kb_st[KB_FULL], UM_KB_MAX, um_kb_live);
+			printf("xnu-um: B2 adoption miss %llu (pair table full %llu, pairs %u, live %u)\n", m,
+			    um_kb_st[KB_FULL], um_kb_cap, um_kb_live);
 		}
 	}
 	thread_exception_return();
@@ -761,7 +823,7 @@ int
 um_kb_user_cur(void)
 {
 	struct um_kb_pair *p = um_kb_self();
-	return (p != NULL && p->user) ? (int)(p - um_kb_pairs) : -1;
+	return (p != NULL && p->user) ? (int)p->idx : -1;
 }
 
 /*
@@ -773,7 +835,7 @@ um_kb_user_cur(void)
 int64_t
 um_kb_user_run(int idx, uint64_t ut, struct um_uregs *regs, struct um_uevent *ev, uint64_t *user_ns)
 {
-	struct um_kb_pair *p = &um_kb_pairs[idx];
+	struct um_kb_pair *p = um_kb_at((uint32_t)idx);
 	thread_t th = p->th;
 
 	p->ut = ut;
@@ -991,6 +1053,8 @@ um_kb_enable(uint32_t mask, const struct um_slot_ops_b1 *ops)
 		printf("xnu-um: shape B B2 user halves on (um_kb_user=%s): new threads of those tasks run on host threads%s\n",
 		    um_kb_user_name, um_kb_urun ? "" : " (host has no uthread_run_b: the vCPU spin applies)");
 	}
+	(void)um_kb_grow();             /* 64 pairs to begin with */
+	(void)um_kb_grow();
 	os_atomic_store(&um_kb_on, true, release);
 	printf("xnu-um: shape B B1 kernel halves on (um_kb=0x%x): thread_call workers move to host threads at their "
 	    "next wakeup\n", mask);
@@ -1022,7 +1086,7 @@ um_kb_snapshot(char *buf, int len)
 	int n = snprintf(buf, len, "kb mask 0x%x live %u pairs %llu runs %llu parks %llu wakes %llu fwakes %llu stay %llu "
 	    "yields %llu unpairs %llu terms %llu cfail %llu nostack %llu full %llu intr %llu handoff %llu expired %llu "
 	    "expwork %llu LATE %llu smrstall %llu kinds %llu/%llu/%llu user %llu uruns %llu uabort %llu ukicks %llu "
-	    "uerr %llu adopt %llu/%llu/%llu/%llu idle %llu/%llu/%llu repair %llu clat_us %llu/%llu wlat",
+	    "uerr %llu adopt %llu/%llu/%llu/%llu idle %llu/%llu/%llu repair %llu cap %u growfail %llu clat_us %llu/%llu wlat",
 	    um_kb_mask, um_kb_live, um_kb_st[KB_PAIRS], um_kb_st[KB_RUNS], um_kb_st[KB_PARKS], um_kb_st[KB_WAKES],
 	    um_kb_st[KB_FWAKES], um_kb_st[KB_STAY], um_kb_st[KB_YIELDS], um_kb_st[KB_UNPAIRS], um_kb_st[KB_TERMS],
 	    um_kb_st[KB_CFAIL], um_kb_st[KB_NOSTACK], um_kb_st[KB_FULL], um_kb_st[KB_INTR], um_kb_st[KB_HANDOFF],
@@ -1030,7 +1094,7 @@ um_kb_snapshot(char *buf, int len)
 	    um_kb_st[KB_P_IOWL], um_kb_st[KB_P_MPSC], um_kb_st[KB_P_USER], um_kb_st[KB_URUNS], um_kb_st[KB_UABORT],
 	    um_kb_st[KB_UKICKS], um_kb_st[KB_UERR], um_kb_st[KB_ADOPT_TRY], um_kb_st[KB_ADOPTED], um_kb_st[KB_ADOPT_MISS],
 	    um_kb_st[KB_ADOPT_NOTC], um_kb_st[KB_IDLE], um_kb_st[KB_IDLE_KEEP], um_kb_st[KB_IDLE_RACE],
-	    um_kb_st[KB_REPAIR], um_kb_clat_n ? um_kb_clat_sum / um_kb_clat_n / 1000 : 0, um_kb_clat_max / 1000);
+	    um_kb_st[KB_REPAIR], um_kb_cap, um_kb_grow_fail, um_kb_clat_n ? um_kb_clat_sum / um_kb_clat_n / 1000 : 0, um_kb_clat_max / 1000);
 	if (n > 0 && n < len) {
 		n += um_kb_hist(buf, len);
 	}
