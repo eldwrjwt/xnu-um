@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""test_run_macos_tree.py [SCRATCH_DIR]: tests for the tree's folder name in tools/run-macos.sh. Nothing is booted.
+"""test_run_macos_tree.py [SCRATCH_DIR]: tests for the tree's folder name and XNU_UM_DUMP_ON_TERM in
+tools/run-macos.sh. Nothing is booted.
 
 For each folder name (xnu-um and another one) a throwaway work folder (a new mktemp dir under SCRATCH_DIR [$K/scratch];
 nothing is deleted) gets a copy of tools/ under that name and small stand-in files for the root, a layer, kexts, kernel
 and host. A program named docker, first in PATH, writes its arguments to a file instead of starting a container.
 1. the container works in /k/NAME, takes the tools (and with GUI=1 the kexts) from there, and no argument names
    /k/xnu-um unless NAME is xnu-um;
-2. a folder name that is not a plain name is refused before anything starts.
+2. XNU_UM_DUMP_ON_TERM unset or 1 passes -e XNU_UM_DUMP_ON_TERM=1, 0 passes no such variable, anything else is refused;
+3. a folder name that is not a plain name is refused before anything starts.
 Run: python3 -I -B tools/macos-root/test_run_macos_tree.py. Prints "test_run_macos_tree: N checks, 0 failures".
 """
 import os, shutil, subprocess, sys, tempfile
@@ -69,6 +71,10 @@ def run(K, script, **env):
         return r.returncode, r.stdout + r.stderr, f.read().split("\0")[:-1]
 
 
+def envs(a):
+    return [a[i + 1] for i in range(len(a) - 1) if a[i] == "-e"]
+
+
 for name in ("xnu-um", "um-tree.2"):
     K, script = work(name)
     rc, msg, a = run(K, script)
@@ -81,6 +87,18 @@ for name in ("xnu-um", "um-tree.2"):
     rc, msg, a = run(K, script, GUI="1", XNU_UM_LOW_MAPS="1")
     check("%s: desktop: tree's own kexts" % name, rc == 0 and a and "--kext-bundle /k/%s/build/kexts/" % name in a[-1],
           msg[-600:])
+    check("%s: dump by default" % name, envs(a).count("XNU_UM_DUMP_ON_TERM=1") == 1, envs(a))
+    rc, msg, a = run(K, script, XNU_UM_DUMP_ON_TERM="1")
+    check("%s: dump with 1" % name, rc == 0 and envs(a).count("XNU_UM_DUMP_ON_TERM=1") == 1, envs(a))
+    rc, msg, a = run(K, script, XNU_UM_DUMP_ON_TERM="0")
+    check("%s: no dump with 0" % name, rc == 0 and a and not [x for x in a if "XNU_UM_DUMP_ON_TERM" in x], a)
+    for bad in ("2", "yes", ""):
+        rc, msg, a = run(K, script, XNU_UM_DUMP_ON_TERM=bad)
+        if bad == "":   # empty is the same as unset: ${X:-1}
+            check("%s: dump with an empty value" % name, rc == 0 and envs(a).count("XNU_UM_DUMP_ON_TERM=1") == 1, a)
+        else:
+            check("%s: refuses XNU_UM_DUMP_ON_TERM=%s" % (name, bad),
+                  rc != 0 and not a and "XNU_UM_DUMP_ON_TERM must be 0 or 1" in msg, msg[-300:])
 
 K, script = work("bad name")
 rc, msg, a = run(K, script)

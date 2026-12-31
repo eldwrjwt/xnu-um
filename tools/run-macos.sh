@@ -335,7 +335,8 @@
 #                                 finds an "APFS" volume there (on hostfs it SIGSEGVs after every successful local
 #                                 auth). After that mount dslocal is only reached through
 #                                 it. A kernel or mount_hostfs without support for it leaves it unused. DSLOCAL=0 (or DATA=0) leaves it out
-#   XNU_UM_DUMP_ON_TERM=1         dump guest state when `timeout` terminates the run.
+#   XNU_UM_DUMP_ON_TERM=0|1 [1]   1: the host writes its vCPU registers and backtraces to the log when `timeout`
+#                                 terminates the run; 0: no such dump (the variable is not passed to the container).
 #   --cap-add SYS_PTRACE --security-opt seccomp=unconfined   the SKAS userspace engine uses ptrace.
 set -euo pipefail
 case "${1:-}" in -h|--help) sed -n '4,/^set -euo pipefail$/{/^#/{s/^# \{0,1\}//;p}}' "$0"; exit 0;; esac
@@ -1236,8 +1237,14 @@ echo "run-macos: prep $(awk -v a="$PREP_T0" -v b="$PREP_T1" 'BEGIN{printf "%.2f"
 # pipes it; with a file pattern 1 byte is no core either): a host core dump of a crashing xnu-um/stub process reads
 # every page of the shared memfd windows it maps (guest RAM + slide, GPU, skas mbox), and reading a shmem hole
 # allocates it, charged to this cgroup: 1-1.9 GiB more within seconds, enough for an OOM kill at the cap (core_pattern
-# pipes to systemd-coredump). Crash state still comes from XNU_UM_DUMP_ON_TERM
+# pipes to systemd-coredump). Crash state still comes from XNU_UM_DUMP_ON_TERM=1
 COREUL=1; [ "${HOST_CORE:-0}" = 1 ] && COREUL=-1
+# XNU_UM_DUMP_ON_TERM (header): the host dumps when the variable exists at all, so 0 leaves it out of the container
+case "${XNU_UM_DUMP_ON_TERM:-1}" in
+1) DOTE=(-e XNU_UM_DUMP_ON_TERM=1) ;;
+0) DOTE=() ;;
+*) echo "run-macos: XNU_UM_DUMP_ON_TERM must be 0 or 1"; exit 1 ;;
+esac
 # K_RO=1 (header): $K read-only at /k, read-write binds for this boot's own outputs, secrets masked
 KV=(-v "$K":/k); KROL=
 kmask() { # kmask HOSTFILE: an empty read-only file over it
@@ -1299,7 +1306,7 @@ run() {
 	local cnet=--network=none; [ "${NET:-0}" = 1 ] && cnet=--network=bridge
 	case " ${DXA[*]:-} " in *" --network=none "*) cnet= ;; esac    # the options file already says it
 	docker run --rm $cnet --memory=${CAPMB}m --memory-swap=${CAPMB}m --ulimit nice=20:20 --ulimit nofile=262144:262144 --ulimit core=$COREUL $CSA "${DXA[@]}" --name "${CNAME:-xnu-um-run-$RNAME-$$}" "${DI[@]}" -u "$(id -u):$(id -g)" \
-	    -e HOME=/tmp -e XNU_UM_DUMP_ON_TERM=1 -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" "${PCIE[@]}" \
+	    -e HOME=/tmp "${DOTE[@]}" -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" "${PCIE[@]}" \
 	    ${SLSE:+-e "$SLSE"} ${XNU_UM_HOSTFS_TRACE_SEALED:+-e XNU_UM_HOSTFS_TRACE_SEALED=1} ${XNU_UM_HOSTFS_TRACE_ERR:+-e XNU_UM_HOSTFS_TRACE_ERR=$XNU_UM_HOSTFS_TRACE_ERR} ${XNU_UM_HOSTFS_OPSTATS:+-e XNU_UM_HOSTFS_OPSTATS=$XNU_UM_HOSTFS_OPSTATS} ${XNU_UM_DAX_GIVEBACK:+-e XNU_UM_DAX_GIVEBACK=$XNU_UM_DAX_GIVEBACK} \
 	    ${XNU_UM_SKAS_COLOC:+-e XNU_UM_SKAS_COLOC=$XNU_UM_SKAS_COLOC} ${XNU_UM_PIN_VCPUS:+-e XNU_UM_PIN_VCPUS=$XNU_UM_PIN_VCPUS} ${XNU_UM_SKAS_ASPIN:+-e XNU_UM_SKAS_ASPIN=$XNU_UM_SKAS_ASPIN} ${XNU_UM_SKAS_FAULT_SPIN:+-e XNU_UM_SKAS_FAULT_SPIN=$XNU_UM_SKAS_FAULT_SPIN} ${XNU_UM_SKAS_ASPIN_NS:+-e XNU_UM_SKAS_ASPIN_NS=$XNU_UM_SKAS_ASPIN_NS} ${XNU_UM_CPU_HALTPOLL_NS:+-e XNU_UM_CPU_HALTPOLL_NS=$XNU_UM_CPU_HALTPOLL_NS} ${XNU_UM_SKAS_STATS:+-e XNU_UM_SKAS_STATS=$XNU_UM_SKAS_STATS} ${XNU_UM_SKAS_ALLOC:+-e XNU_UM_SKAS_ALLOC=$XNU_UM_SKAS_ALLOC} ${XNU_UM_HOSTFS_FASTLIST:+-e XNU_UM_HOSTFS_FASTLIST=$XNU_UM_HOSTFS_FASTLIST} ${XNU_UM_HOSTFS_FOLD_MAX_KB:+-e XNU_UM_HOSTFS_FOLD_MAX_KB=$XNU_UM_HOSTFS_FOLD_MAX_KB} ${XNU_UM_AS_DEFER:+-e XNU_UM_AS_DEFER=$XNU_UM_AS_DEFER} ${XNU_UM_NAT_MB:+-e XNU_UM_NAT_MB=$XNU_UM_NAT_MB} \
 	    --cap-add SYS_PTRACE --security-opt seccomp=unconfined \
