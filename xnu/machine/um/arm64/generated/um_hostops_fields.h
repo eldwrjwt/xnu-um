@@ -69,7 +69,7 @@
 	FN(boot_ext) \
 	FN(smc_read_key) \
 	FN(hfs_readdirplus) \
-	DATA(reserved) \
+	FN(set_kfault_entry_regs) \
 	FN(slide_share) \
 	FN(slide_share_commit) \
 	FN(hfs_setattr2) \
@@ -82,5 +82,10 @@
 	FN(as_batch2) \
 	FN(cpu_wake) \
 	FN(lock_park) \
+	FN(nat_resident) \
+	FN(nat_swap_state) \
+	FN(pci_slot_info) \
+	FN(pci_mmio) \
+	FN(pci_msi_take) \
 	/* end */
-#define UM_A64_HOSTOPS_NFN 77
+#define UM_A64_HOSTOPS_NFN 83

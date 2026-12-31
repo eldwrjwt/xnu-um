@@ -79,7 +79,7 @@ thread_stop(thread_t thread, boolean_t until_not_runnable)
 #include <i386/cpu_data.h>
 #include <i386/thread.h>
 #include "um_private.h"
-#include "um_hostops_b.h"
+#include <um/hostops_b.h>
 #include "um_slot.h"
 
 void

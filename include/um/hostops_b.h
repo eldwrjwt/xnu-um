@@ -24,7 +24,7 @@
 #include <um/hostops.h>
 
 #ifndef UM_HOSTOPS_SLOTS
-#error "um_hostops_b.h: include/um/hostops.h has no P-SB0 slot interface (k122y7 and later have it)"
+#error "hostops_b.h: include/um/hostops.h has no P-SB0 slot interface (k122y7 and later have it)"
 #endif
 
 #define UM_SLOT_LOCKED  2u           /* B1 (DESIGN-B 4.2 rule 4): the caller holds a kernel mutex / rw lock /
