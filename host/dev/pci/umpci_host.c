@@ -523,7 +523,8 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		    sys_class);
 	}
 	ro[nr] = NULL;
-	const struct um_helper_root root = { .ro = ro, .dev = devs, .links = g_root_links };
+	const struct um_helper_root root = { .ro = ro, .dev = devs, .links = g_root_links,
+		.rw_dir = o ? o->cache : NULL, .rw_at = o && o->cache ? "/cache" : NULL, .ro_dir = o ? o->drv : NULL };
 	struct um_helper_cfg c = {
 		.name = "xnu-um-pcidev", .path = argv[0], .argv = (const char *const *)argv + 1, .env = env,
 		.pass_host_env = 0, .watch_fd = -1, .rlimit_nofile = s->gpu ? 4096 : 64, .oom_score_adj = 500,

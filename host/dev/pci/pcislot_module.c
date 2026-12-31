@@ -4,7 +4,7 @@
  * changes (no process, no thread, no irq line, no boot layout change). The kernel side needs boot-arg um_pcislot=1.
  *
  *   --pci-slot dev=<device executable>[,arg=<one argument>][,mem32=<base>][,pref=<base>][,limit_ms=<ms>][,msi_trace=<n>]
- *              [,gpu=1[,render=/dev/dri/renderD<N>]][,proto=vfio-user[,start_ms=<ms>]]
+ *              [,gpu=1[,render=/dev/dri/renderD<N>]][,proto=vfio-user[,start_ms=<ms>]][,cache=<dir>][,drv=<dir>]
  *
  * The device program is not part of xnu-um: the user names it with dev=, there is no default. A key not in this
  * list, or an item that is not key=value, is refused with one line (slot stays empty): a typing error must not
@@ -19,6 +19,14 @@
  * Vulkan ICD directory, drirc.d and /dev/null, read-only; nothing else). gpu=1 (off by default) is the real GPU
  * device only: its render node (render=, else the lowest /dev/dri/renderD<N>) and /dev/udmabuf when the host has
  * them, RLIMIT_NOFILE 4096; the dummy device's HELLO is then refused. render= without gpu=1 is refused.
+ *
+ * cache=<dir> (off by default): the device's one writable directory, at /cache in its root (read-write, nosuid,
+ * nodev, noexec), for a device program's own cache (e.g. Mesa's shader cache). It must be ours, mode 0700, on a mount
+ * that is not read-only. drv=<dir> (off by default): one more directory, read-only, nosuid, nodev, at its own path,
+ * for a driver the device loads (e.g. a Vulkan driver and its loader file); never "/", the root of a mount, or a
+ * directory group or others can write. Both: a plain absolute path (no symlink anywhere on it, no "." or ".."
+ * component, no "//", no slash at the end); anything else refuses the start (slot stays empty). The checks and the
+ * binds are core/helper.c's (um_helper.h rw_dir, ro_dir). Without both keys the device's root is as before.
  *
  * msi_trace (default 0, at most 64): log the first n MSI messages with the host CLOCK_MONOTONIC ns at which the
  * reader thread raised the line (to measure latency; the device and the kernel stamp the same clock).
@@ -179,7 +187,7 @@ static int parse_base(const char *o, const char *key, uint64_t len, uint64_t *v)
 static int pcislot_keys_ok(const char *o)
 {
 	static const char *const known[] = { "dev", "arg", "mem32", "pref", "limit_ms", "msi_trace", "gpu", "render",
-		"proto", "start_ms" };
+		"proto", "start_ms", "cache", "drv" };
 	const size_t nk = sizeof(known) / sizeof(known[0]);
 
 	for (;;) {
@@ -196,7 +204,7 @@ static int pcislot_keys_ok(const char *o)
 			i++;
 		if (i == nk) {
 			um_log("pci-slot: unknown key \"%.*s\" refused (known: dev arg mem32 pref limit_ms msi_trace gpu render "
-			    "proto start_ms): slot stays empty", (int)(q - o), o);
+			    "proto start_ms cache drv): slot stays empty", (int)(q - o), o);
 			return 0;
 		}
 		if (e == NULL)
@@ -256,7 +264,7 @@ static void pcislot_install(struct um_hostops *ops)
 		return;
 	}
 	char gb[4], rb[256];
-	struct umpci_open_opts oo = { 0, NULL, UMPCI_PROTO_OURS, 0 };
+	struct umpci_open_opts oo = { 0, NULL, UMPCI_PROTO_OURS, 0, NULL, NULL };
 	if (um_opt_kv(o, "gpu", gb, sizeof(gb))) {
 		if (strcmp(gb, "0") && strcmp(gb, "1")) {
 			um_log("pci-slot: gpu=%s refused (0 or 1): slot stays empty", gb);
@@ -287,6 +295,21 @@ static void pcislot_install(struct um_hostops *ops)
 			return;
 		}
 		oo.start_ms = (uint32_t)x;
+	}
+	char cb[4096], db[4096];                /* a value of 4095 bytes or more may be cut (um_opt_kv): refused */
+	if (um_opt_kv(o, "cache", cb, sizeof(cb))) {
+		if (cb[0] != '/' || strlen(cb) >= sizeof(cb) - 1) {
+			um_log("pci-slot: cache=%.64s refused (an absolute path): slot stays empty", cb);
+			return;
+		}
+		oo.cache = cb;
+	}
+	if (um_opt_kv(o, "drv", db, sizeof(db))) {
+		if (db[0] != '/' || strlen(db) >= sizeof(db) - 1) {
+			um_log("pci-slot: drv=%.64s refused (an absolute path): slot stays empty", db);
+			return;
+		}
+		oo.drv = db;
 	}
 	const int has_arg = um_opt_kv(o, "arg", arg, sizeof(arg));
 	char *argv[3] = { dev, has_arg ? arg : NULL, NULL };

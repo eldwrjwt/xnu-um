@@ -42,6 +42,31 @@ launcher does not load UMPCIBridge for you, except with `OS27=1 GUI=1`; name it 
   ends, its memory BAR reads zeros, and no new mapping of it is made.
 - The device program is trusted for availability, not for memory: see [known-issues.md](known-issues.md).
 
+## A cache folder and a driver folder
+
+Two keys of `--pci-slot`, both off by default, add one folder each to the device's root. Without them the root is
+as described above.
+
+- `cache=DIR`: the device's only writable folder, seen at `/cache`, read-write, with nosuid, nodev and noexec. It is
+  meant for the device program's own cache, for example Mesa's shader cache. `DIR` must be yours, with mode 0700,
+  on a mount that is not read-only.
+- `drv=DIR`: one more folder, read-only, with nosuid and nodev, at its own path. It is meant for a driver the device
+  loads, for example a Vulkan driver and its loader file. `DIR` must not be `/`, the root of a mount, or writable
+  by group or others.
+
+Both take a plain absolute path: no symbolic link anywhere on it, no `.` or `..` part, no `//`, and no slash at the
+end. Anything else stops the device from starting. The host checks each folder once, on an open that follows no
+link. The device's side opens it again the same way, takes it only if it is the same folder, binds it from that
+open, and reads its flags back. Any difference stops the start.
+
+Two weaknesses:
+
+- The size limit is only the device program's own setting (Mesa's `MESA_SHADER_CACHE_MAX_SIZE`). A device program
+  can fill the disk through `/cache`.
+- The cache holds machine code that the device process loads later. A cache written during one boot carries that
+  boot's influence into the next boot that uses it. Give each kind of VM a cache of its own, and never put one in an
+  image or share it with another VM.
+
 ## The memory BAR
 
 The memory BAR (BAR2, at most 1 GiB) sits in a fixed window below RAM, the last window of the kernel's linear map. It is
