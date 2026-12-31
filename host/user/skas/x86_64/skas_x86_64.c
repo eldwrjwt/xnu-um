@@ -6913,10 +6913,8 @@ static int ip_call(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int
 		um_ip_bell(as->ip);
 		_Atomic uint32_t *done = (_Atomic uint32_t *)(void *)(rep + MR_DONE);
 		uint32_t d;
-		UM_SLP_BEG;
 		while ((d = atomic_load(done)) != s)
 			sys_futex(done, FUTEX_WAIT, d, NULL);
-		UM_SLP_END(0);
 		rc = *(volatile int32_t *)(rep + MR_NEXEC);
 		if (res)
 			memcpy(res, rep + MR_RES, (size_t)n * 8);

@@ -36,7 +36,6 @@ struct um_trim {
 	_Atomic uint32_t *hole;       /* NULL: leave blocks with several mappings alone */
 	uint64_t holes, files;
 	int err;
-	int bad;                      /* tests only: move the wrong page (1) or drop a page's content (2), pause between copy and move (3) */
 };
 /* the first address at or above a, below end, whose page is mapped now */
 static inline uint64_t um_trim_next(struct um_trim *t, uint64_t a, uint64_t end)
@@ -86,14 +85,11 @@ static inline int um_trim_multi(struct um_trim *t, uint64_t b, uint64_t e, unsig
 		v[n++].z = q.vma_end < e ? q.vma_end : e;
 	}
 	for (unsigned i = 0; i < n; i++) {
-		const uint64_t w = t->bad == 1 && v[i].z - v[i].a > IP_PG ? IP_PG : 0;
-		if (UM_IP_LK(LK_TMOVE, 0, syscall(SYS_mremap, v[i].a + w, 0, v[i].z - v[i].a, MREMAP_MAYMOVE | MREMAP_FIXED, t->tmp + (v[i].a - b))) != (long)(t->tmp + (v[i].a - b))) {
+		if (UM_IP_LK(LK_TMOVE, 0, syscall(SYS_mremap, v[i].a, 0, v[i].z - v[i].a, MREMAP_MAYMOVE | MREMAP_FIXED, t->tmp + (v[i].a - b))) != (long)(t->tmp + (v[i].a - b))) {
 			um_trim_undo(t, e - b);
 			t->err++;
 			return 0;
 		}
-		if (t->bad == 2)
-			madvise((void *)(uintptr_t)(t->tmp + (v[i].a - b)), IP_PG, MADV_REMOVE);
 	}
 	atomic_store(t->hole, 1);
 	if (UM_IP_LK(LK_TUNMAP, 0, syscall(SYS_munmap, b, e - b))) {
@@ -225,15 +221,10 @@ static inline uint64_t um_trim_step(struct um_trim *t, uint64_t x, uint64_t lo, 
 		a = q.vma_start > a ? q.vma_start : a;
 		z = q.vma_end < z ? q.vma_end : z;
 	}
-	const uint64_t from = t->bad == 1 && a + 2 * IP_PG <= z ? a + IP_PG : a;
-	if (UM_IP_LK(LK_TMOVE, 0, syscall(SYS_mremap, from, 0, z - a, MREMAP_MAYMOVE | MREMAP_FIXED, t->tmp)) != (long)t->tmp) {
+	if (UM_IP_LK(LK_TMOVE, 0, syscall(SYS_mremap, a, 0, z - a, MREMAP_MAYMOVE | MREMAP_FIXED, t->tmp)) != (long)t->tmp) {
 		t->err++;
 		return e;
 	}
-	if (t->bad == 3)
-		usleep(200);
-	if (t->bad == 2)
-		madvise((void *)(uintptr_t)t->tmp, IP_PG, MADV_REMOVE);
 	if (UM_IP_LK(LK_TMOVE, 0, syscall(SYS_mremap, t->tmp, z - a, z - a, MREMAP_MAYMOVE | MREMAP_FIXED, a)) != (long)a) {
 		um_trim_undo(t, z - a);
 		t->err++;

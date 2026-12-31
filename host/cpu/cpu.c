@@ -1271,8 +1271,7 @@ static int op_kb_thread_create_as(void (*fn)(void *), void *arg, um_as_t as)
 	return rc;
 }
 
-uint32_t um_ip_lose, um_ip_nocheck;           /* tests, set at startup (inproc.c) */
-_Atomic uint64_t um_ip_lost, um_ip_late;      /* wakes dropped on purpose; wakes found by the re-check */
+_Atomic uint64_t um_ip_late;                  /* wakes found by the re-check */
 static int op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t deadline)
 {
 	if (t_cpu != UINT32_MAX && t_cpu >= g_ncpus)
@@ -1288,8 +1287,8 @@ static int op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t dead
 		int late = 0;
 		for (unsigned k = 0; __atomic_load_n(word, __ATOMIC_SEQ_CST) == val; k++) {
 			const uint64_t d = um_now_ns() + (k < 10 ? 1000000000ull : 10000000000ull);
-			futex_wait_until((_Atomic uint32_t *)(uintptr_t)word, val, um_ip_nocheck ? UINT64_MAX : d);
-			late = !um_ip_nocheck && um_now_ns() >= d;
+			futex_wait_until((_Atomic uint32_t *)(uintptr_t)word, val, d);
+			late = um_now_ns() >= d;
 		}
 		um_ip_in();   /* um_ip_on here */
 		if (late)
@@ -1308,11 +1307,7 @@ static int op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t dead
 
 static void op_kb_futex_wake(volatile uint32_t *word, uint32_t n)
 {
-	const uint64_t k = atomic_fetch_add_explicit(&g_kb_wakes, 1, memory_order_relaxed);
-	if (um_ip_lose && k % um_ip_lose == um_ip_lose - 1) {
-		atomic_fetch_add_explicit(&um_ip_lost, 1, memory_order_relaxed);
-		return;
-	}
+	atomic_fetch_add_explicit(&g_kb_wakes, 1, memory_order_relaxed);
 	/* same flag rule as futex(), which the waiter (op_kb_futex_wait) uses: private unless fast mode */
 	const int op = um_ip_on ? FUTEX_WAKE : FUTEX_WAKE | FUTEX_PRIVATE_FLAG;
 	(void)syscall(SYS_futex, (uint32_t *)(uintptr_t)word, op, (int)(n > INT32_MAX ? INT32_MAX : n), NULL, NULL, 0);

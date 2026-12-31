@@ -75,9 +75,6 @@ struct ipp {
 	_Atomic uint32_t ink;             /* its threads that are in kernel code now: not in user code, not parked */
 	struct klk {
 		_Atomic uint32_t w;       /* futex: the owner's thread number, bit 31: somebody may sleep */
-#ifdef UM_KLK_DIAG
-		_Atomic uint64_t site, t;
-#endif
 	} klk;
 	_Atomic uint32_t live;            /* futex: threads that may still run kernel or host code */
 	void *as;
@@ -109,9 +106,6 @@ struct ipp {
 	int fresh;                        /* its program may not get, nor leave behind, a used process */
 	struct ipthr *h0;                 /* the helper's record */
 	_Atomic uint64_t kf_n, kf_pages;
-	_Atomic uint64_t sg_n;            /* test build: SIGSEGVs, and the figures its last address space ended with */
-	uint64_t pf0[3];
-	int byclone;
 	_Atomic uint64_t seen[NREG / 64 + 1];   /* regions where it may have a mapping made from the table */
 };
 static struct ipp g_p[NIPP];
@@ -341,33 +335,15 @@ static uint32_t self_tid(void)
 	return *(const volatile uint32_t *)(uintptr_t)(ia_tp() + (uint64_t)g_tid_off);
 }
 static int klk_mine(struct ipp *p) { return (atomic_load_explicit(&p->klk.w, memory_order_relaxed) & ~KLK_W) == self_tid(); }
-#ifdef UM_KLK_DIAG
-static void klk_bad(struct ipp *p, const char *what, void *site)
-{
-	struct klk *d = &p->klk;
-	char m[320];
-	const int l = snprintf(m, sizeof(m), "\nxnu-um: inproc: KLK process %d thread %u %s at host+%#llx; owner %u from host+%#llx %llu us ago\n",
-	                       p->pid, self_tid(), what, (unsigned long long)(uintptr_t)site - IP_HOST, atomic_load(&d->w) & ~KLK_W,
-	                       (unsigned long long)atomic_load(&d->site) - IP_HOST, (unsigned long long)(um_now_ns() - atomic_load(&d->t)) / 1000);
-	(void)!write(2, m, (size_t)l);
-	syscall(SYS_exit_group, 135);                /* the watcher stops the VM */
-}
-#endif
-static void klk_lock_at(struct ipp *p, void *site)
+static __attribute__((noinline)) void klk_lock(struct ipp *p)
 {
 	const uint32_t t = self_tid();
 	uint32_t c = 0;
-	(void)site;
-#ifdef UM_KLK_DIAG
-	if (klk_mine(p))
-		klk_bad(p, "takes its map lock again", site);
-#endif
 	for (int i = 0; i < 100; i++, c = 0) {
 		if (atomic_compare_exchange_strong_explicit(&p->klk.w, &c, t, memory_order_acquire, memory_order_relaxed))
-			goto got;
+			return;
 		ia_pause();
 	}
-	UM_SLP_BEG;
 	for (;;) {
 		c = atomic_load_explicit(&p->klk.w, memory_order_relaxed);
 		if (!c) {                             /* others may sleep: keep the bit */
@@ -377,20 +353,9 @@ static void klk_lock_at(struct ipp *p, void *site)
 			fx(&p->klk.w, FUTEX_WAIT, c | KLK_W, NULL);
 		}
 	}
-	UM_SLP_END(2);
-got:;
-#ifdef UM_KLK_DIAG
-	atomic_store(&p->klk.site, (uint64_t)(uintptr_t)site);
-	atomic_store(&p->klk.t, um_now_ns());
-#endif
 }
-static __attribute__((noinline)) void klk_lock(struct ipp *p) { klk_lock_at(p, __builtin_return_address(0)); }
 static __attribute__((noinline)) void klk_unlock(struct ipp *p)
 {
-#ifdef UM_KLK_DIAG
-	if (!klk_mine(p))
-		klk_bad(p, "releases a map lock it does not have", __builtin_return_address(0));
-#endif
 	if (atomic_exchange_explicit(&p->klk.w, 0, memory_order_release) & KLK_W)
 		fx(&p->klk.w, FUTEX_WAKE, 1, NULL);
 }
@@ -401,18 +366,8 @@ static __attribute__((noinline)) int klk_enter(struct ipp *p)
 		atomic_fetch_add_explicit(&st_nest, 1, memory_order_relaxed);
 		return 0;
 	}
-	klk_lock_at(p, __builtin_return_address(0));
+	klk_lock(p);
 	return 1;
-}
-/* this thread goes to user code or parks */
-static void klk_none(struct ipp *p, void *site)
-{
-	(void)p;
-	(void)site;
-#ifdef UM_KLK_DIAG
-	if (klk_mine(p))
-		klk_bad(p, "leaves kernel code with its map lock held", site);
-#endif
 }
 static void klk_say(const struct ipp *p)
 {
@@ -429,15 +384,11 @@ static void klk_say(const struct ipp *p)
 		um_log("inproc:   its map lock is free");
 	else
 		um_log("inproc:   its map lock: thread %u has it%s, state: %s", o, w & KLK_W ? ", others wait" : "", b);
-#ifdef UM_KLK_DIAG
-	um_log("inproc:   KLK last taken at host+%#llx %llu us ago", (unsigned long long)atomic_load(&p->klk.site) - IP_HOST,
-	       (unsigned long long)(um_now_ns() - atomic_load(&p->klk.t)) / 1000);
-#endif
 }
 
 /* ------------------------------------------------ kernel window table */
 static _Atomic uint64_t *kt(uint64_t va) { return (_Atomic uint64_t *)IP_KTAB + ((va - UM_KWIN_BASE) >> IP_PGSH); }
-void um_ip_klock(void) { klk_lock_at(me(), __builtin_return_address(0)); }
+void um_ip_klock(void) { klk_lock(me()); }
 void um_ip_kunlock(void) { klk_unlock(me()); }
 
 /* ------------------------------------------------ lazy unmaps (XNU_UM_INPROC_LAZY=0: off)
@@ -544,10 +495,8 @@ static int lz_out(const struct ipp *p)
 /* the calling thread stops / starts using kernel memory: around user code and around a park. No-ops in the server */
 void um_ip_out(void)
 {
-	if (um_ip_self) {
-		klk_none(um_ip_self, __builtin_return_address(0));
+	if (um_ip_self)
 		atomic_fetch_sub(&um_ip_self->ink, 1);
-	}
 }
 void um_ip_in(void)
 {
@@ -1535,8 +1484,8 @@ void um_ip_wait_bell(struct ipp *p, uint32_t s)
 static _Atomic uint64_t st_trim_big;
 static uint32_t g_trim_multi = 1;         /* XNU_UM_INPROC_TRIM_MULTI=0: leave blocks with several mappings and empty tables alone */
 static _Atomic uint64_t st_trim_files, st_trim_holes, st_trim_pte, st_trim_whole_ns;
-static uint32_t g_trim_s = 10, g_trim_min = 60, g_trim_old, g_trim_force, g_trim_bad, g_trim_hold, g_trim_hold_free;
-static _Atomic uint64_t st_step_cpu_max, st_step_off_max, st_step_long, st_step_long_off, st_trim_held;
+static uint32_t g_trim_s = 10, g_trim_min = 60, g_trim_old;
+static _Atomic uint64_t st_step_cpu_max, st_step_off_max, st_step_long, st_step_long_off;
 static _Atomic uint64_t st_trim, st_trim_ns, st_trim_maps, st_trim_err, st_trim_act, st_trim_ink;
 static _Atomic uint64_t st_trim_cpu, st_trim_steps, st_trim_step_ns, st_trim_step_max, st_trim_tok_ns, st_trim_cut, st_trim_busy, st_trim_shared;
 static _Atomic uint64_t st_trim_first;
@@ -1639,59 +1588,52 @@ static void light_trim(struct ipp *p)
 /* the helper's sleep. 1 = the process has been idle long enough: trim it */
 int um_ip_wait_idle(struct ipp *p, uint32_t s)
 {
-	if (!g_trim_s || (atomic_load(&p->trimmed) && !g_trim_force)) {
+	if (!g_trim_s || atomic_load(&p->trimmed)) {
 		um_ip_wait_bell(p, s);
 		return 0;
 	}
 	const uint64_t now = um_now_ns();
-	uint64_t w;
-	if (g_trim_force) {                           /* tests: at a fixed rate, whatever the program does */
-		if (now >= p->t_trim + g_trim_force * 1000000ull)
-			return 1;
-		w = p->t_trim + g_trim_force * 1000000ull - now;
-	} else {
-		const int act = (int)atomic_exchange(&p->act, 0);
-		if (act)
-			atomic_fetch_add(&st_trim_act, 1);
-		else if (atomic_load(&p->ink))
-			atomic_fetch_add(&st_trim_ink, 1);
-		if (act || atomic_load(&p->ink) || !p->t_act)
-			p->t_act = now;
-		const uint64_t light = g_light_ms * 1000000ull;
-		if (light && now >= p->t_light + light) {
-			if (p->t_light && helper_in(p, 1)) {
-				light_trim(p);
-				helper_out(p);
-			}
-			p->t_light = um_now_ns();
+	const int act = (int)atomic_exchange(&p->act, 0);
+	if (act)
+		atomic_fetch_add(&st_trim_act, 1);
+	else if (atomic_load(&p->ink))
+		atomic_fetch_add(&st_trim_ink, 1);
+	if (act || atomic_load(&p->ink) || !p->t_act)
+		p->t_act = now;
+	const uint64_t light = g_light_ms * 1000000ull;
+	if (light && now >= p->t_light + light) {
+		if (p->t_light && helper_in(p, 1)) {
+			light_trim(p);
+			helper_out(p);
 		}
-		uint64_t at = p->t_act + g_trim_s * 1000000000ull;
-		if (p->t_trim && at < p->t_trim + g_trim_min * 1000000000ull)
-			at = p->t_trim + g_trim_min * 1000000000ull;
-		if (now >= at) {
-			p->t_act = now - (g_trim_s - 1) * 1000000000ull;      /* a trim that gives up is tried again after 1 s */
-			return 1;
-		}
-		w = at - now;
-		if (light && w > light)
-			w = light;
-		if (w > 1000000000ull * g_trim_s)
-			w = 1000000000ull * g_trim_s;
+		p->t_light = um_now_ns();
 	}
+	uint64_t at = p->t_act + g_trim_s * 1000000000ull;
+	if (p->t_trim && at < p->t_trim + g_trim_min * 1000000000ull)
+		at = p->t_trim + g_trim_min * 1000000000ull;
+	if (now >= at) {
+		p->t_act = now - (g_trim_s - 1) * 1000000000ull;      /* a trim that gives up is tried again after 1 s */
+		return 1;
+	}
+	uint64_t w = at - now;
+	if (light && w > light)
+		w = light;
+	if (w > 1000000000ull * g_trim_s)
+		w = 1000000000ull * g_trim_s;
 	const struct timespec ts = { (time_t)(w / 1000000000ull), (long)(w % 1000000000ull) };
 	atomic_store(&p->idle, 1);
-	const int to = atomic_load(&p->bell) == s && fx(&p->bell, FUTEX_WAIT, s, &ts) && errno == ETIMEDOUT;
+	if (atomic_load(&p->bell) == s)
+		fx(&p->bell, FUTEX_WAIT, s, &ts);
 	atomic_store(&p->idle, 0);
-	return to && g_trim_force;
+	return 0;
 }
-extern uint32_t um_ip_lose, um_ip_nocheck;    /* cpu.c */
-extern _Atomic uint64_t um_ip_lost, um_ip_late;
+extern _Atomic uint64_t um_ip_late;           /* cpu.c */
 /* A step takes mappings away that a page fault brings back. A Linux system call does not fault: it fails when its buffer is not mapped, and
    the program sees that error. So no step runs while a thread is in the kernel. That is asked with klk held (trim_in), and a thread that enters
    waits for the step (um_ip_in): each side writes, then reads the other's word */
 static int trim_go_on(struct ipp *p, uint32_t s)
 {
-	return !atomic_load(&p->hstop) && !atomic_load(&p->ink) && (g_trim_force || (!atomic_load(&p->act) && atomic_load(&p->bell) == s));
+	return !atomic_load(&p->hstop) && !atomic_load(&p->ink) && !atomic_load(&p->act) && atomic_load(&p->bell) == s;
 }
 static int trim_in(struct ipp *p, uint32_t s)
 {
@@ -1712,9 +1654,7 @@ static void trim_steps(struct ipp *p, pthread_mutex_t *mlk, uint32_t s)
 		const struct timespec ts = { 0, 5000000 + self % 16 * 1000000 };
 		if (!trim_go_on(p, s))
 			return;
-		if (g_trim_force && um_now_ns() - q0 > 200000000ull)
-			return;
-		if (!(fx(&p->bell, FUTEX_WAIT, s, &ts) && errno == ETIMEDOUT) && !g_trim_force)
+		if (!(fx(&p->bell, FUTEX_WAIT, s, &ts) && errno == ETIMEDOUT))
 			return;
 		o = 0;
 	}
@@ -1766,10 +1706,6 @@ static void trim_steps(struct ipp *p, pthread_mutex_t *mlk, uint32_t s)
 			break;
 		}
 		const uint64_t a = um_now_ns(), ca = cpu_ns();
-		if (g_trim_hold && !g_trim_hold_free && n == 20) {        /* tests: a wake meets a trim that holds its lock */
-			atomic_fetch_add(&st_trim_held, 1);
-			usleep(g_trim_hold * 1000);
-		}
 		if (!dax) {
 			um_dax_drop();
 			dax = 1;
@@ -1795,7 +1731,6 @@ static void trim_steps(struct ipp *p, pthread_mutex_t *mlk, uint32_t s)
 			x = um_ip_hf_base + um_ip_hf_size;
 		} else {
 			const int kw = x >= UM_KWIN_BASE && x < UM_KWIN_END, img = kw && x >= UM_KIMAGE_BASE && x < ie;
-			t.bad = user ? (int)g_trim_bad : 0;
 			x = !kw ? um_trim_step(&t, x, user && x >= IP_END ? IP_END : 0, user && x < UM_KWIN_BASE ? UM_KWIN_BASE : IA_TASK_TOP, 0) :
 			    img && g_trim_multi ? um_trim_file(&t, x, UM_KIMAGE_BASE, ie, um_ip_pk) :
 			    img ? um_trim_step(&t, x, UM_KIMAGE_BASE, ie, 0) :
@@ -1816,10 +1751,6 @@ static void trim_steps(struct ipp *p, pthread_mutex_t *mlk, uint32_t s)
 			atomic_fetch_add(&st_step_long_off, off > dc);
 		}
 		n++;
-		if (g_trim_hold && g_trim_hold_free && n == 20) {         /* tests: the same between two steps, no lock held */
-			atomic_fetch_add(&st_trim_held, 1);
-			usleep(g_trim_hold * 1000);
-		}
 	}
 	close(t.maps);
 	close(t.pm);
@@ -1837,7 +1768,7 @@ static void trim_steps(struct ipp *p, pthread_mutex_t *mlk, uint32_t s)
 		const uint64_t k = atomic_fetch_add(&st_trim, 1) + 1;
 		uint64_t z = 0;
 		atomic_compare_exchange_strong(&st_trim_first, &z, t0);
-		if (k % 25 == 0 && !g_trim_force)
+		if (k % 25 == 0)
 			um_log("inproc: %llu trims done, %llu ms after the first began", (unsigned long long)k, (unsigned long long)((um_now_ns() - atomic_load(&st_trim_first)) / 1000000));
 	}
 	atomic_fetch_add(&st_trim_maps, t.moved + t.unmapped);
@@ -1860,8 +1791,6 @@ void um_ip_trim_steps(struct ipp *p, pthread_mutex_t *mlk, uint32_t s)
 	if (!helper_in(p, 2))
 		return;
 	trim_steps(p, mlk, s);
-	if (g_trim_force)                             /* tests: a trim that gave up waits for its next turn too */
-		p->t_trim = um_now_ns();
 	helper_out(p);
 }
 int um_ip_trim_old(void) { return (int)g_trim_old; }
@@ -1883,8 +1812,6 @@ void um_ip_trim(struct ipp *p)
 	if (atomic_load(&p->ink)) {
 		klk_unlock(p);
 		atomic_store(&p->trimmed, 0);
-		if (g_trim_force)
-			p->t_trim = um_now_ns();
 		free(b);
 		helper_out(p);
 		return;
@@ -2822,9 +2749,6 @@ static struct ipp *ip_new(void *as, int fresh, int own)
 			atomic_store(&p->mfd, -1);
 			p->t_new = um_now_ns();
 			atomic_store(&p->kf_n, 0);
-			atomic_store(&p->sg_n, 0);
-			memset(p->pf0, 0, sizeof(p->pf0));
-			p->byclone = own;
 			atomic_store(&p->kf_pages, 0);
 			return p;
 		}
@@ -2993,13 +2917,11 @@ long um_ip_spawn(struct ipp *p, void (*run)(void *), void *arg)
 	um_ip_bell(g_par.p);
 	const uint64_t t0 = um_now_ns();
 	uint64_t nx = t0 + 3000000000ull;
-	UM_SLP_BEG;
 	while (atomic_load(&g_par.rep) == q) {
 		const struct timespec ts = { 1, 0 };
 		if (fx(&g_par.rep, FUTEX_WAIT, q, &ts) && errno == ETIMEDOUT)
 			stall(g_par.p, "the prepared parent, to clone a process", t0, &nx);
 	}
-	UM_SLP_END(1);
 	if (g_par.pid < 0) {
 		proc_free(p);
 		return g_par.pid;
@@ -3597,9 +3519,9 @@ void um_ip_stats(void)
 	       (unsigned long long)(al ? atomic_load(&st_trim_shared) / al : 0), (unsigned long long)sn,
 	       (unsigned long long)(sn ? atomic_load(&st_trim_step_ns) / sn : 0), (unsigned long long)atomic_load(&st_trim_step_max),
 	       (unsigned long long)atomic_load(&st_trim_err));
-	um_log("inproc: trim steps: most CPU in one %llu ns, most time off the CPU in one %llu ns; longer than 1 ms: %llu, of these mostly off the CPU %llu; held for a test %llu",
+	um_log("inproc: trim steps: most CPU in one %llu ns, most time off the CPU in one %llu ns; longer than 1 ms: %llu, of these mostly off the CPU %llu",
 	       (unsigned long long)atomic_load(&st_step_cpu_max), (unsigned long long)atomic_load(&st_step_off_max), (unsigned long long)atomic_load(&st_step_long),
-	       (unsigned long long)atomic_load(&st_step_long_off), (unsigned long long)atomic_load(&st_trim_held));
+	       (unsigned long long)atomic_load(&st_step_long_off));
 	const uint64_t wk = atomic_load(&st_wk) ? atomic_load(&st_wk) : 1;
 	um_log("inproc: count of anonymous pages: %llu files opened, longest %llu us", (unsigned long long)atomic_load(&g_mf_n),
 	       (unsigned long long)atomic_load(&g_mf_max) / 1000);
@@ -3627,8 +3549,7 @@ void um_ip_stats(void)
 	       "under 10 s %llu, under 30 s %llu, under 60 s %llu, later %llu", g_trim_min, nowst[0], nowst[1], nowst[2], nowst[3], (unsigned long long)atomic_load(&st_wk_age[0]),
 	       (unsigned long long)atomic_load(&st_wk_age[1]), (unsigned long long)atomic_load(&st_wk_age[2]), (unsigned long long)atomic_load(&st_wk_age[3]),
 	       (unsigned long long)atomic_load(&st_wk_age[4]));
-	um_log("inproc: parked threads: wakes found by the host's re-check %llu, wakes dropped on purpose %llu",
-	       (unsigned long long)atomic_load(&um_ip_late), (unsigned long long)atomic_load(&um_ip_lost));
+	um_log("inproc: parked threads: wakes found by the host's re-check %llu", (unsigned long long)atomic_load(&um_ip_late));
 	const uint64_t w = atomic_load(&st_lzw);
 	um_log("inproc: lazy unmaps %llu; maps of a once unmapped address %llu, waited %llu (avg %llu ns max %llu ns), of these for a helper %llu; "
 	       "table full %llu, served at kernel entry %llu, whole window dropped %llu (with other threads in or entering %llu); entries that waited for a trim step %llu, longest %llu ns; far-behind checks %llu, forced %llu, longest %llu ns; mapped in place %llu; too large to trim %llu; faults with the map lock held %llu",

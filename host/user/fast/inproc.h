@@ -158,6 +158,4 @@ static inline void *um_ip_touch_w(void *b, size_t n)
 			__atomic_fetch_or((volatile char *)(uintptr_t)(p < a ? a : p), 0, __ATOMIC_RELAXED);
 	return b;
 }
-#define UM_SLP_BEG do { } while (0)
-#define UM_SLP_END(k) do { } while (0)
 #endif
