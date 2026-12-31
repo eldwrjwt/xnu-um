@@ -64,7 +64,7 @@ um_ip_sigentry:
 	cmpq %r8, %rax
 	jae 4f
 	ret
-4:	cmpl $0, um_ip_rw(%rip)        /* B5: in a site's own trampoline (RWL_TRAMP, RWL_TPG pages): the same */
+4:	cmpl $0, um_ip_rw(%rip)        /* in a site's own trampoline (RWL_TRAMP, RWL_TPG pages): the same */
 	je 1f
 	movabsq $0x7ff7fffe0000, %r8
 	subq %r8, %rax

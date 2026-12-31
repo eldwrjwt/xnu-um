@@ -102,7 +102,7 @@ void um_arch_dump(void *vuc)
 	write(2, buf, (size_t)n);
 }
 
-/* P-M6: emulate "call um_kfault_tramp" 128 bytes below the interrupted rsp, with the three arguments
+/* emulate "call um_kfault_tramp" 128 bytes below the interrupted rsp, with the three arguments
    stored above the return slot: [sp] = interrupted rip, [sp+8] addr, [sp+16] access, [sp+24] pc.
    The trampoline returns with "ret $152", i.e. to the faulting instruction with rsp as interrupted. */
 int um_arch_redirect_kfault(void *vuc, uint64_t addr, uint32_t access, uint64_t pc)
@@ -117,7 +117,7 @@ int um_arch_redirect_kfault(void *vuc, uint64_t addr, uint32_t access, uint64_t 
 	return 0;
 }
 
-/* P-M9: same frame shape as kfault: [sp] = interrupted rip, [sp+8] = trapno; um_ktrap_tramp returns with
+/* same frame shape as kfault: [sp] = interrupted rip, [sp+8] = trapno; um_ktrap_tramp returns with
    "ret $152" to the (possibly updated) rip with rsp as interrupted. */
 int um_arch_redirect_ktrap(void *vuc, uint32_t trapno)
 {

@@ -1,5 +1,5 @@
 /*
- * test_fdres DIR: the hostfs fd reserve (rdp/patch-res.py). Unprivileged.
+ * test_fdres DIR: the hostfs fd reserve. Unprivileged.
  *  1. exact count: lookups (hits, misses, dirhint on files and dirs), reads (the read fd replaces the
  *     O_PATH fd), listings, creates (the create fd only), write upgrades (one fd again after the op) and closes;
  *     after every phase (fds of this process) - hostfs_handle_fds() is unchanged, and after closing everything both are back where they started.

@@ -1,4 +1,4 @@
-/* B5 stage 2: the fixed table of the guest test program's own call sites (shared by the host's test hook and rwtest.c).
+/* the fixed table of the guest test program's own call sites (shared by the host's test hook and rwtest.c).
    Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent */
 #ifndef SYSRW_GUEST_H
 #define SYSRW_GUEST_H

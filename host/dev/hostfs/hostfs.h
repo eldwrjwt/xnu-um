@@ -40,7 +40,7 @@ int64_t hostfs_export_add(uint32_t id, const char *path, const struct hostfs_exp
 int64_t hostfs_export_remove(uint32_t id);
 /* Fill the hfs_* members of a hostops table. */
 void hostfs_fill_ops(struct um_hostops *ops);
-int64_t hostfs_dup_rdfd(um_hfd_t f);   /* P-S4 DAX glue (hostfs_module.c) */
+int64_t hostfs_dup_rdfd(um_hfd_t f);   /* DAX glue (hostfs_module.c) */
 /* Number of open handles (tests / leak checks). */
 uint64_t hostfs_open_handles(void);
 /* fd reserve: fds held by handles now, and handle fds refused with ENFILE at the cap (limit - max(4096, limit/8)). */
@@ -75,12 +75,12 @@ int64_t hostfs_link(um_hfd_t f, um_hfd_t todir, const char *to);
 int64_t hostfs_readlink(um_hfd_t f, char *buf, uint64_t len);
 int64_t hostfs_readdir(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len);
 #ifdef UM_HOSTOPS_HFS_READDIRPLUS
-int64_t hostfs_readdirplus(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len);   /* P-PERF7b */
-#ifdef UM_HOSTOPS_HFS_ATTR2   /* P-H6 */
+int64_t hostfs_readdirplus(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len);   /* readdir with attributes */
+#ifdef UM_HOSTOPS_HFS_ATTR2   /* setattr and write that return the attributes */
 int64_t hostfs_setattr2(um_hfd_t f, const struct um_hfs_attr *attr, uint32_t mask, struct um_hfs_attr *out);
 int64_t hostfs_write2(um_hfd_t f, uint64_t off, const void *buf, uint64_t len, struct um_hfs_attr *out);
 #endif
-#ifdef UM_HOSTOPS_HFS_READDIRPLUSX   /* P-H7 */
+#ifdef UM_HOSTOPS_HFS_READDIRPLUSX   /* readdirplus with FinderInfo and resource fork */
 int64_t hostfs_readdirplusx(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len);
 #endif
 #endif
@@ -90,7 +90,7 @@ int64_t hostfs_listxattr(um_hfd_t f, char *buf, uint64_t len);
 int64_t hostfs_removexattr(um_hfd_t f, const char *name);
 int64_t hostfs_fsync(um_hfd_t f);
 #ifdef UM_HOSTOPS_HFS_FSYNC2
-int64_t hostfs_fsync2(um_hfd_t f, uint32_t how);   /* P-H9: UM_HFS_FSYNC_DATA / FULL / BARRIER */
+int64_t hostfs_fsync2(um_hfd_t f, uint32_t how);   /* UM_HFS_FSYNC_DATA / FULL / BARRIER */
 #endif
 int64_t hostfs_statfs(um_hfd_t f, struct um_hfs_statfs *st);
 int64_t hostfs_close(um_hfd_t f);

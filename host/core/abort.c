@@ -1,10 +1,10 @@
 /*
- * xnu-um host runtime: guest kernel aborts (hostops host_abort) and the one-crash-report-per-process rule (P-CR2).
+ * xnu-um host runtime: guest kernel aborts (hostops host_abort) and the one-crash-report-per-process rule.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  *
  * Several vCPUs often abort together: a spinlock timeout and the mp_kdp_enter timeout of the vCPU that waits for it
- * expire within microseconds (ap4 and the k122u repro, 24-25 Dec). The kernel formats every panic string into one
+ * expire within microseconds. The kernel formats every panic string into one
  * shared buffer, so the string must be copied at entry, before another vCPU's panic overwrites it. The first thread
  * to claim writes the whole report (header, backtrace, kernel log dumps); every other vCPU stores its own string in
  * its slot and waits, and the reporter lists them after its own report, so frames never sit under another vCPU's
@@ -33,7 +33,7 @@ int um_crash_claim(void)
 	return exp == me ? 2 : 0;
 }
 
-/* Guest console output from other vCPUs while a report is written (the k122u repro: "mp_kdp_enter() NMI pending on
+/* Guest console output from other vCPUs while a report is written ("mp_kdp_enter() NMI pending on
    cpus: 0 3" split around the reporter's frames) is held here and written after the report. Lock-free: a writer
    reserves its range with one fetch_add; text beyond the buffer is dropped (the msgbuf dump has the kernel's copy). */
 static char g_held[8192];
@@ -165,7 +165,7 @@ void um_host_abort(const char *msg)
 			ab_print_slot(s);
 	um_crash_flush_console();
 	/* the abort string again as the last line: the dumps above end with the msgbuf replay, so the tail of a log
-	   showed guest console lines only and the EXIT=134 read as a silent host abort (24 Dec triage: 31 logs, every one
+	   showed guest console lines only and the EXIT=134 read as a silent host abort (it is
 	   a guest panic). A host SIGABRT says "HOST ABORT" instead (crash.c) */
 	ab_line(!strncmp(own, "panic(", 6) ? "xnu-um: GUEST PANIC on vCPU %d (exit 134): %.*s\n"
 	                                   : "xnu-um: GUEST KERNEL ABORT on vCPU %d (exit 134): %.*s\n",

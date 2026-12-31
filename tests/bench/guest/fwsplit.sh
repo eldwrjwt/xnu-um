@@ -1,10 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # fwsplit.sh [SETTLE 60 [NB 3 [NFE 2 [FES 6]]]]: fault split by backing and type, untimed,
-# um_ws off (not set here; the live kernel has none). NB passes of wsbuild.sh's build load (about 540 execs each), then
+# um_ws off (not set here). NB passes of wsbuild.sh's build load (about 540 execs each), then
 # NFE forkexec windows of FES s. Around each window: machdep.um.fwatch='*' (counts every process; the write clears
 # the counters), pid of a fresh sh (pid delta = processes created), machdep.um.stats (hex u64[5]) before and after,
-# then machdep.um.fwstat and machdep.um.fwtasks after ("@@FW WIN ..." lines). Analysis: scratch/perf/rl/fwsum.py.
+# then machdep.um.fwstat and machdep.um.fwtasks after ("@@FW WIN ..." lines).
 # Writes only under /private/var/tmp/xnu-um-perf/fws-*. Nothing is deleted.
 P=/Library/xnu-um/perf; SB=$P/scorebench
 SETTLE=${1:-60}; NB=${2:-3}; NFE=${3:-2}; FES=${4:-6}

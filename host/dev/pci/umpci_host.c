@@ -4,7 +4,7 @@
  * and the answer; EINTR never restarts it. Past it, or on any broken message, the slot is dead: all-ones reads,
  * dropped writes, one log line. The vCPU side never reaps: the slot's reader (standalone) or the helper's supervisor
  * thread (UMPCI_USE_HELPER) does; a vCPU at most sends SIGKILL through the pidfd.
- * Two protocols (opts proto): our own first one (umpci_wire.h, SEQPACKET on fd 3; to be taken out) and
+ * Two protocols (opts proto): our own (umpci_wire.h, SEQPACKET on fd 3; the default) and
  * vfio-user (umpci_vfu.c, included at the end: SOCK_STREAM on the device's fd 4), which uses the same turns, limits,
  * death and memory rules and builds the same HELLO for the kernel side.
  * Two transports:

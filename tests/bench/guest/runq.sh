@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # runq.sh [SETTLE 60 [SECS 8 [WSECS 900]]]: run-delay arms: short calls, cross-process wake, forkexec and
-# find-warm, each in an untraced window that the host watches (scratch/perf/gc/tgwatch.py starts its sched poller at
-# "@@PERF loopstart tgs-OP SECS" and stops it at "@@PERF tg mark OP-1"; the poller also reads the container cgroup's
+# find-warm, each in an untraced window that the host watches (a sched poller starts at
+# "@@PERF loopstart tgs-OP SECS" and stops at "@@PERF tg mark OP-1"; the poller also reads the container cgroup's
 # cpu.stat and /proc/schedstat of its CPUs at both ends, so short-lived stubs' run delay is counted). Same commands
 # as gapprof.sh / sccount.sh; each primed first. Writes no files. Nothing is deleted.
 P=/Library/xnu-um/perf; SB=$P/scorebench

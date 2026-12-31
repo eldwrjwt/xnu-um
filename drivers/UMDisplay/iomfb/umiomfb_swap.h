@@ -1,7 +1,7 @@
 /*
  * UMIOMFB swap record (selector 5's struct input): the fields a present needs, read from the record by
  * its size. The layout is another project's published reading, not our
- * measurement, and is checked on the first boot: a record of 0x830 bytes or more (27's 2096) has
+ * measurement: a record of 0x830 bytes or more (27's 2096) has
  * the swap id at 0xd8; a smaller one (26's 1416) has every field 0x40 earlier. Event values and
  * ports are not read (macOS' WindowServer sends none, by the same reading).
  * Layer 0 is the desktop; on macOS layer 1 is the hardware cursor.

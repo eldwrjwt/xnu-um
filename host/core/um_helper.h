@@ -1,5 +1,5 @@
 /*
- * xnu-um host runtime: sandboxed helper processes (P-MTL2; today only the tests' test-helper-probe). Two halves:
+ * xnu-um host runtime: sandboxed helper processes (the tests' test-helper-probe). Two halves:
  *   - runtime side (helper.c, linked into xnu-um): spawn, fd hand-over, rlimits, namespaces, supervision;
  *   - helper side (sandbox.c, linked into the helper executable): um_sandbox_early() / um_sandbox_lock().
  * The helper is a separate executable (it may contain GPL code); only these BSD files are shared with it.
@@ -26,8 +26,8 @@
 #define UM_HELPER_MAX_FDS  4
 #define UM_HELPER_MSG_MAX  65536  /* largest control message either side sends */
 
-/* Optional minimal root (the PCI slot's device process; NULL in cfg->root: the helper sees the host's files as
-   before).
+/* Optional minimal root (the PCI slot's device process; NULL in cfg->root: the helper sees the host's own
+   files).
    In the child, after the namespaces: the mounts are made private, a 1 MiB tmpfs (nosuid, nodev, noexec) becomes the
    new root (pivot_root, the old one detached), and only these exist in it:
      - the executable (cfg path, resolved), bound read-only at its resolved path;
@@ -92,7 +92,7 @@ void  um_helper_stop(struct um_helper *h);
 /* SIGKILL the helper through its pidfd, without waiting: never another process, even once it was reaped (then
    -ESRCH). on_exit follows on the supervisor thread as for any exit. 0 or -errno. Any thread, until um_helper_stop. */
 int   um_helper_kill(struct um_helper *h);
-/* P-ML1: spawned helpers not yet stopped, for the memory logger. 1 and pid/name if slot i is in use. Any thread. */
+/* spawned helpers not yet stopped, for the memory logger. 1 and pid/name if slot i is in use. Any thread. */
 #define UM_HELPER_LIVE_MAX 8
 int   um_helper_live(int i, pid_t *pid, char *name, size_t namesz);
 

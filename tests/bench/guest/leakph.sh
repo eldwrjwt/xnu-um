@@ -8,7 +8,6 @@
 #   t1..  thr    perfbench churn t 200 (pthread create + join in one process)
 #   p1..  pipe8  8 parallel 'yes | head -c 8M | wc -c' (this also spawns 24 processes + 8 subshells)
 #   f1..  file   perfbench churn f 500 (open + mmap 64 KiB + touch + munmap + close)
-# Summary: python3 -I scratch/perf/sb/memsum.py phase LABEL=RUN (slope +- SE per phase, first 3 rounds dropped).
 # Writes only under /private/var/tmp/leakph.PID; deletes nothing.
 P=/Library/xnu-um/perf
 W=${1:-12}; K=${2:-12}; SET=${3:-90}

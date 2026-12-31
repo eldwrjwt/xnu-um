@@ -58,8 +58,8 @@ for f in 0 1 2; do
 	echo "@@PERF mw vmstat$f wired=$w anon=$an file=$fb compressor=$cm free=$fr"
 done
 grep -E 'kern.num_threads|kern.num_tasks|kern.stack_size' $T/mw-sysctl-kern.txt | sed 's/^/@@PERF mw /'
-# last, because the run before this order (20261224-103704) was OOM-killed on the host (+850 MiB in 5 s) while
-# top -l 1 or faultsamp mem walked every task: each step is marked on the console and printed there directly
+# last, because top -l 1 and faultsamp mem walk every task, which takes much host memory at once (the container can be
+# killed for it): each step is marked on the console and printed there directly
 echo "@@PERF mw step faultsamp_mem start t=$(date +%s)"
 /Library/xnu-um/perf/faultsamp mem
 echo "@@PERF mw step faultsamp_mem end rc=$? t=$(date +%s)"

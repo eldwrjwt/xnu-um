@@ -31,9 +31,9 @@ void um_ip_share_self(int argc, char ***argv);
 #if defined(__x86_64__) && defined(UM_FAST)
 extern int um_ip_on;                 /* XNU_UM_INPROC=1 */
 #else
-/* joint tree: fast mode exists only in the `make fast` build (UM_FAST, x86_64 only for now). Everywhere else every
+/* Fast mode exists only in the `make fast` build (UM_FAST, x86_64 only). Everywhere else every
    um_ip_on branch is dead code the compiler drops. The normal x86_64 build still links inproc.c, ipload.c,
-   ipentry.S and inproc_arch.c, dormant (skas calls into them, um_ip_self stays NULL); arm64 links none of them yet. */
+   ipentry.S and inproc_arch.c, dormant (skas calls into them, um_ip_self stays NULL); arm64 links none of them. */
 #define um_ip_on 0
 #endif
 
@@ -120,7 +120,7 @@ int  um_ip_backing(uint64_t pa, int *fd, uint64_t *off);           /* mem.c */
 uint64_t um_ip_ram_va(uint64_t pa, uint64_t size);                 /* mem.c: its address in the RAM window, 0 = not RAM */
 void um_ip_dax_base(uint64_t va);
 void um_ip_dax_see(uint64_t va, uint64_t size);         /* klk held, before um_dax_lookup */
-/* P-DEVC: k = 0 dev_open, 1 dev_close, 2 cpu_start; counts only calls from a guest process (um_ip_self set) */
+/* k = 0 dev_open, 1 dev_close, 2 cpu_start; counts only calls from a guest process (um_ip_self set) */
 void um_ip_guest_op(unsigned k);
 void um_ip_guest_ops_say(void);                /* VM end: the three totals, also when all are 0 */
 void um_dax_drop(void);                        /* dax.c, klk held: this process unmaps every extent */

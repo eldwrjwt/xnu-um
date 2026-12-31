@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """skasprof.py RUN_DIR: per-guest-operation host cost of each `perfbench loop OP SECS` window of a PROFILE=prof boot
-that ran with XNU_UM_SKAS_STATS=<s> (periodic dumps; HOSTBIN=scratch/perf/hostwrap/xnu-um-stats).
+that ran with XNU_UM_SKAS_STATS=<s> (periodic dumps; a HOSTBIN wrapper sets it).
 
 Reads RUN_DIR/stamped.log (monitor.py). Each "skas stats" / "skas profile" dump is a cumulative counter set; for every
 loop window it subtracts the last dump before the window from the last dump inside it and divides by the number of

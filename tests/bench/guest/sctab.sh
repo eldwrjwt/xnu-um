@@ -5,7 +5,7 @@
 #   1. an untraced `scorebench phase forkexec SECS` window ("@@PERF tg mark fe-0/1", host skas stats blocks: round
 #      trips per class and their mean time; @@WSC counters on each side),
 #   2. the same op for KSECS under kdrec (MACH + BSD syscalls, traps, faults, sched, DYLD; no option) into
-#      $T/kd-fe.{raw,thr,cthr,hdr} ("@@PERF tg mark kfe-0/1"), analysed on the host by scratch/perf/st/scan.py:
+#      $T/kd-fe.{raw,thr,cthr,hdr} ("@@PERF tg mark kfe-0/1"), for an analysis on the host:
 #      per call name the count per op, kernel time per call, and the issuing phase (parent, child before exec, dyld,
 #      initializers, main + exit). Names and counts only; the trace keeps no paths or arguments.
 # bench.sh copies $T to RUN/guest/. Nothing is deleted.

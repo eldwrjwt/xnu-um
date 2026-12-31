@@ -1,5 +1,5 @@
 /*
- * B5 stage 3, part 1: the window of patched library pages (included before the as_batch encoders). A memfd of the host:
+ * the window of patched library pages (included before the as_batch encoders). A memfd of the host:
  * the trampolines, then one patched copy per libsystem_kernel page with call sites, for the whole VM. The stub opens it
  * read-only like a DAX file, so no mapping of it can ever become writable. The window's "pa" exists only between
  * sysrw_liblink.h and the encoders: XNU never sees it, and never sees a patched byte.

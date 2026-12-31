@@ -20,7 +20,7 @@
 #include <unistd.h>
 
 #define KC_MAX 2
-#define BASEMENT_LO 0xff80b71000ull  /* VM_MIN_KERNEL_AND_KEXT_ADDRESS (P-M5) */
+#define BASEMENT_LO 0xff80b71000ull  /* VM_MIN_KERNEL_AND_KEXT_ADDRESS */
 #define BASEMENT_HI 0x10000000000ull /* UM_KIMAGE_BASE */
 #define STUB_CAP    (512u << 10)     /* panic stubs + names, per collection */
 #define PG          0x1000ull
@@ -182,8 +182,8 @@ int um_kc_open(int level, const char *path, char *err, size_t errlen)
 	c->level = level;
 	c->path = strdup(path);
 	um_memacct_add("kc-file", path, c->im->file, c->im->file_size);
-	c->base = c->im->vmlo;          /* measured: with this base every boot-KC kext->kernel pointer hits a symbol start */
-	c->mh_base = c->im->mh_vmaddr;  /* measured: starts_in_segment.segment_offset = segment vmaddr - header vmaddr */
+	c->base = c->im->vmlo;          /* with this base every boot-KC kext->kernel pointer hits a symbol start */
+	c->mh_base = c->im->mh_vmaddr;  /* starts_in_segment.segment_offset = segment vmaddr - header vmaddr */
 	/* __PRELINK_INFO,__info: the per-kext dicts (Info.plist + _Prelink* keys) */
 	const struct um_seg *pi = seg_named(c->im, "__PRELINK_INFO");
 	if (!pi || !pi->filesize || pi->fileoff + pi->filesize > c->im->file_size) {
@@ -286,7 +286,7 @@ static int want(struct ent *e, int depth)
 	const struct um_pl *libs = e->dict ? um_pl_get(e->dict, "OSBundleLibraries") : NULL;
 	for (const struct um_pl *l = libs ? libs->child : NULL; l; l = l->next) {
 		if (!l->key || um_kext_is_builtin(l->key))
-			continue;   /* P-B2 builtins and kpi.* are provided by our kernel image */
+			continue;   /* builtins and kpi.* are provided by our kernel image */
 		struct ent *d = find_ent(l->key, NULL);
 		if (!d) {
 			if (want_codeless(l->key, depth + 1))
@@ -338,7 +338,7 @@ static int rebind(struct ent *x, uint64_t vm, uint64_t *out, const char **nm, ui
 	}
 	if (*nm)
 		return 0;
-	/* inside a symbol (P-R1 measured none for the boot KC): nearest preceding name + offset */
+	/* inside a symbol (none in the boot KC): nearest preceding name + offset */
 	if (i == 0)
 		return 0;
 	uint64_t at = x->syms[i - 1].vm;

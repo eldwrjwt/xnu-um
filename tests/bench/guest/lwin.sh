@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # tests/bench/guest/lwin.sh [DUR_S [STEP_S [WAIT_DOCK]]]: guest load window for a study of the overloaded run queue.
 # Pair it with a host that prints the SKAS profile periodically
-# (XNU_UM_SKAS_STATS=10: per-vCPU wall split) and scratch/perf/cgcpu.py on the host (container / host CPU).
+# (XNU_UM_SKAS_STATS=10: per-vCPU wall split) and a sampler of the container's CPU.
 # Every STEP_S [20] s for DUR_S [420] s from the Dock (+0 s; WAIT_DOCK [1] waits up to 600 s):
 #   "@@PERF lw t=<uptime s> load=<1 5 15> schedlat=<machdep.um.schedlat>", the top 5 processes by CPU (ps -r),
 #   `sbtime spin 200` (does a spinning thread get a CPU?) and `sbtime init` (sandbox_init of a small profile).

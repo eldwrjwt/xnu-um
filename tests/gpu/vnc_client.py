@@ -20,7 +20,7 @@ then runs the actions in order and writes the screen as PNG wherever asked:
   settle:MAX[,MS[,PX]]  wait until the screen settles: no MS ms (default 3000) with more than PX damaged pixels
                       (default 20000, so a blinking caret does not count), at most MAX seconds. Use it after a
                       full-screen toggle, a Space switch or an app launch: macOS drops keys typed while a Space
-                      transition animates (171: every key reached IOHIDFamily, the window server lost them)
+                      transition animates (every key reaches IOHIDFamily, the window server loses them)
   type:TEXT           type TEXT ('\\n' is Return, '\\t' Tab, '\\b' BackSpace). Each character goes as its keysym
                       (Latin-1, or Unicode 0x1000000+cp), with the modifiers a US (default) or German (--kbd de)
                       client keyboard would hold for it: e.g. --kbd de sends '/' as Shift+'/', '@' as AltGr+'@' 

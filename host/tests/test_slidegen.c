@@ -3,7 +3,7 @@
  * A synthetic x86_64 cache file exercises plain chains, NO_REBASE, extras chains, a zero value, the straddling
  * pointer at the page end, and refusals (chain off the page, bad extras index, short page starts, wrong version,
  * mapping outside the file). Expected pages are written out by hand, independent of the implementation; the key
- * golden value comes from scratch/runtime/tools/sgkey.py (Python hashlib).
+ * golden value was computed apart from this code, with Python's hashlib.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE

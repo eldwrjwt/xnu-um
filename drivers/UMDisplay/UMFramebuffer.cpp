@@ -46,7 +46,7 @@ hwCursorOn(void)
 	return v != 0;
 }
 
-/* umfb_vblmask=0: keep VSYNC in irq_mask while the VBL handler is disabled (the old behaviour, for A/B runs) */
+/* umfb_vblmask=0: keep VSYNC in irq_mask while the VBL handler is disabled (to compare) */
 static bool
 vblMaskFollowsState(void)
 {

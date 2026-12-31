@@ -73,7 +73,7 @@ $(BUILD)/fstop_blob.bin: fstop_blob_x86_64.S
 $(BUILD)/fstop_test: fstop_test.c $(BUILD)/fstop_blob.bin $(TLIB)
 	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -DFSBLOB_PATH='"$(BUILD)/fstop_blob.bin"' $< $(TLIB) -o $@
 fstop: $(BUILD)/fstop_test
-# row C test: an honest task killed while in user mode; TEST ONLY hook (fail_next), built on request
+# kill test: an honest task killed while in user mode; TEST ONLY hook (fail_next), built on request
 $(BUILD)/rowc_test: rowc_test.c $(BUILD)/fstop_blob.bin $(TLIB)
 	$(CC) $(CFLAGS) -DUM_SKAS_TEST_HOOKS -DFSBLOB_PATH='"$(BUILD)/fstop_blob.bin"' $< $(TLIB) -lpthread -o $@
 rowc: $(BUILD)/rowc_test

@@ -1,4 +1,4 @@
-/* B5 stage 1 guest code. gs base = this thread's area (sysrw_test.c, struct area). SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Guest code of sysrw_test. gs base = this thread's area (sysrw_test.c, struct area). SPDX-License-Identifier: BSD-2-Clause-Patent */
 #define IN(i)  %gs:(0x000 + 8 * (i))
 #define OUT(i) %gs:(0x100 + 8 * (i))
 	.text

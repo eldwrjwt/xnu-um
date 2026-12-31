@@ -5,7 +5,7 @@
  *
  *   umld-kextlink --kernel K [--kext-dir DIR]... [--kext-builtin ID]... [-v] [--xml FILE] [--check-start]
  *                 (X.kext | binary | bundle-id)...
- *   --xml FILE   write the combined _PrelinkInfoDictionary plist the kernel side receives (P-K1)
+ *   --xml FILE   write the combined _PrelinkInfoDictionary plist the kernel side receives
  *   exit status: 0 all linked, 1 a kext failed to link, 2 usage / kernel load error
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -43,7 +43,7 @@ int main(int argc, char **argv)
 	if (!k) { fprintf(stderr, "umld-kextlink: %s\n", err); return 2; }
 	struct um_load_opts lo = { .allow_undefined = 1, .no_protect = 1, .pac = UM_PAC_RAW, .hint = (void *)(uintptr_t)k->vmlo };
 	if (um_image_load(k, &lo, err, sizeof(err))) { fprintf(stderr, "umld-kextlink: kernel: %s\n", err); return 2; }
-	int nbk = um_kext_builtins_from_kernel(k);   /* the image's own builtin table wins (P-B2) */
+	int nbk = um_kext_builtins_from_kernel(k);   /* the image's own builtin table wins */
 	if (verbose)
 		fprintf(stderr, "umld-kextlink: %d builtin ids from the kernel image\n", nbk);
 	if (bjson && um_kext_builtin_file(bjson) < 0)

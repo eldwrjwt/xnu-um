@@ -1,5 +1,5 @@
 /*
- * Isolation tests (review): what a hostile task can do to the SKAS engine, in ptrace and in ring mode.
+ * Isolation tests: what a hostile task can do to the SKAS engine, in ptrace and in ring mode.
  *   1. raw Linux syscalls: from its own code, and by jumping onto every stub syscall instruction (exit_group(42)
  *      must never run); futex at the ring gadgets with a foreign address or another op must trap
  *   2. a corrupted ring slot (bad ucontext / siginfo / fpstate pointers, bad XSAVE magic, a fpstate running past the

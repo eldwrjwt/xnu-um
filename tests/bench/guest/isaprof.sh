@@ -1,7 +1,7 @@
 #!/bin/sh
 # isaprof.sh [START_S [SECS]]: iconservicesagent's guest CPU over Dock+START_S [60] .. +SECS [480] s on the GUI login.
 # Read-only on Apple binaries (vmmap / sample / top / ps only).
-#   - "@@PERF isa pid=P text=0xADDR": its main image's __TEXT start, so the host (scratch/perf/isaperf.py) can find
+#   - "@@PERF isa pid=P text=0xADDR": its main image's __TEXT start, so the host can find
 #     isa's stub process (same VA in the stub's maps) and run host perf on it over the window;
 #   - "@@PERF isa window start SECS": the window (host perf runs SECS-2 s from here);
 #   - vmmap -w (image ranges for the host-side image split), ps cpu time at both ends, the icon stores' file counts;

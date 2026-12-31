@@ -1,7 +1,7 @@
 #!/bin/sh
 # tests/bench/guest/cpath.sh [APP [EXE [SETTLE_S [PROF [PRE_S [KD_S [IDLE_S [TIMER_S [GATE [WTAL_S [TSPEC [KDOPT [PROBE_S [WLIM_S]]]]]]]]]]]]]]: desktop critical-path capture.
-# GUI=1 AUTOLOGIN=1 boot. Measures nothing itself; it records what the host-side analysis (scratch/perf/sb/cpath.py)
-# puts on one time axis with the host's vCPU busy series (scratch/perf/sb/busyts.py):
+# GUI=1 AUTOLOGIN=1 boot. Measures nothing itself; it records what a host-side analysis
+# puts on one time axis with the host's vCPU busy series:
 #   1. Dock: poll every 0.5 s for uid 501's Dock; "@@PERF desktop dock uptime_s=S" and "@@PERF memmark dock".
 #   2. time markers: "@@PERF memmark cpK" on the console (stamped.log offset; MEMMON puts the host time of the same line
 #      in mem.jsonl) at the same moment as a `logger` line "xnu-um-cpmark K" in the unified log: aligns guest log time

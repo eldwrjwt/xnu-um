@@ -1,5 +1,5 @@
 /*
- * xnu-um host runtime: exit reports (P-EX1). A module registers a function at install time; um_host_exit (the
+ * xnu-um host runtime: exit reports. A module registers a function at install time; um_host_exit (the
  * kernel's host_exit: platform halt, reboot, a requested exit) runs each once, in registration order, before the
  * memory report and _exit. Nothing runs them on a crash, a signal or a kill, so a missing line means "unknown".
  * A report must not block or take a lock another thread may hold (that thread may be stuck): read, print, return.

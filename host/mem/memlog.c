@@ -1,5 +1,5 @@
 /*
- * xnu-um host: per-memfd memory logger (P-ML1). The container's shmem is mostly ours and comes in a few big pieces:
+ * xnu-um host: per-memfd memory logger. The container's shmem is mostly ours and comes in a few big pieces:
  * the guest RAM memfd (with the slide window past the RAM at offset = RAM size), the GPU window memfd, small
  * runtime memfds (SKAS stub code, mailboxes) and the helpers' own memfds. An OOM kill (EXIT=137) leaves no exit
  * report, so this samples periodically and writes one
@@ -114,11 +114,11 @@ static double read_one(const char *path)
 	return !strncmp(b, "max", 3) ? -2 : b[0] ? strtod(b, NULL) / MIB : -1;
 }
 
-/* P-IDLE1: the /proc/self/fd walk (a readlink per fd; thousands with the SKAS stubs' fds) was most of the 13 ms/s
+/* the /proc/self/fd walk (a readlink per fd; thousands with the SKAS stubs' fds) was most of the 13 ms/s
    this thread used on an idle GUI boot. Their sum changes rarely: walk at most once a minute, and always for tagged
    samples (exit). Fast mode after a spike must not walk either: a login spikes all the time, and a walk a second cost
    8 to 10 CPU s of it (about 3%), in ring mode as well.
-   P-IDLE2: the once-a-minute walk (about 130 ms) was still most of this thread's 0.2% of a CPU on an idle desktop.
+   the once-a-minute walk (about 130 ms) was still most of this thread's 0.2% of a CPU on an idle desktop.
    An own memfd that grows or shrinks moves the cgroup shmem not explained by ram + slide + gpu (rest0), so the walk
    is skipped while rest0 stays within OWN_REWALK_MIB of its value at the last walk; it still runs at least every
    OWN_REWALK_MAX_NS (10 min), and every sample when rest0 is unknown (no cgroup memory.stat). */

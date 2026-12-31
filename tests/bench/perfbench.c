@@ -11,7 +11,7 @@
  *   perfbench shm   [NAME]            POSIX shm probe: does NAME [com.apple.featureflags.shm] exist (O_RDONLY), and do
  *                                     shm_open(O_CREAT|O_EXCL|O_RDWR) / ftruncate / mmap / munmap / close / shm_unlink
  *                                     of a private name work (what init_featureflags does at boot)
- *   perfbench shm NAME unlink         shm_unlink(NAME) (A/B of programs with and without the feature-flags shm)
+ *   perfbench shm NAME unlink         shm_unlink(NAME) (to compare programs with and without the feature-flags shm)
  * DIR: scratch directory for file tests [/private/var/tmp/perfbench]; SRC: root of the macOS tree [/].
  * Output: one line per result, `@@PERF b NAME MEDIAN UNIT n=N min=MIN max=MAX[ note=TEXT]`, parsed by
  * tools/bench/monitor.py. Every timed op is checked; a failing one prints `@@PERF e NAME text`.

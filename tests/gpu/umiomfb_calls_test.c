@@ -1,6 +1,6 @@
 /*
  * Host unit test of the UMIOMFB call table (drivers/UMDisplay/iomfb/umiomfb_calls.c): the shapes
- * the design read from macOS 27 (docs/iomfb.md), the verdicts, log-once and the record hash.
+ * read from macOS 27 (docs/iomfb.md), the verdicts, log-once and the record hash.
  *   cc -std=c11 -Wall -Wextra -Werror -I drivers/UMDisplay/iomfb tests/gpu/umiomfb_calls_test.c \
  *      drivers/UMDisplay/iomfb/umiomfb_calls.c -o umiomfb_calls_test && ./umiomfb_calls_test
  *

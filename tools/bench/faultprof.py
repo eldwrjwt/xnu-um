@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """faultprof.py RUN_DIR [RUN_DIR ...]: fault attribution of boots that ran tests/bench/guest/faultprof.sh
-with PROFILE=prof, HOSTBIN=scratch/perf/hostwrap/xnu-um-stats and (for the time split) PERFREC=1.
+with PROFILE=prof, a HOSTBIN wrapper that sets XNU_UM_SKAS_STATS, and (for the time split) PERFREC=1.
 
 Per run it reads:
   - console.log "@@PERF fs ..." lines (faultsamp: sampled vm faults by kind and process; counters before / after the

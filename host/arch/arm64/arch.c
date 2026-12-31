@@ -179,7 +179,7 @@ void um_arch_dump(void *vuc)
 	write(2, buf, (size_t)n);
 }
 
-/* P-M6: same frame as an IRQ (written with process_vm_writev so an unmapped kernel stack falls back
+/* same frame as an IRQ (written with process_vm_writev so an unmapped kernel stack falls back
    to the crash dump), x0..x2 = (addr, access, pc) for um_kfault_dispatch; return through UM_SIG_IRET. */
 int um_arch_redirect_kfault(void *vuc, uint64_t addr, uint32_t access, uint64_t pc)
 {
@@ -250,7 +250,7 @@ uint32_t um_arch_fault_access(void *vuc, void *si)
 	return UM_PROT_READ;
 }
 
-/* P-M9 (v5) is specified for x86_64 vectors; on arm64 the brk/udf path stays the crash dump for now. */
+/* specified for x86_64 vectors; on arm64 the brk/udf path is the crash dump. */
 int um_arch_redirect_ktrap(void *vuc, uint32_t trapno) { (void)vuc; (void)trapno; return -1; }
 void um_arch_ktrap_to_uregs(const uint64_t *save, struct um_uregs *r) { (void)save; (void)r; }
 void um_arch_ktrap_from_uregs(uint64_t *save, const struct um_uregs *r) { (void)save; (void)r; }

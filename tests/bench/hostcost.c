@@ -1,6 +1,6 @@
 /*
  * hostcost: Linux unit costs of the host operations the ring runtime uses (splits the
- * desktop's Linux kernel time by cause as counts x measured unit costs; kernel samples need root here). Linux only.
+ * desktop's Linux kernel time by cause as counts x measured unit costs; kernel samples need root). Linux only.
  *   hostcost [SECS_PER_OP 2]   prints per op: "@@PERF hc OP wall_ns= sys_ns= user_ns= n=" (per op; sys / user from
  *   getrusage of the whole process, so threads are included)
  * Ops:

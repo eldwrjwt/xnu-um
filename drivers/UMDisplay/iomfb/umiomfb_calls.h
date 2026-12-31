@@ -58,8 +58,8 @@ void umiomfb_block_out_mode(uint8_t out[UMIOMFB_BLOCK_OUT_MODE_SIZE]);
 /* Where a shape comes from. */
 enum umiomfb_mark {
 	UMIOMFB_READ  = 0,   /* seen in 27's decode (and 26's where the row says so) */
-	UMIOMFB_GUESS = 1,   /* inferred; logged on the first boot, never imitated */
-	UMIOMFB_OTHER = 2,   /* another project's published reading; checked on the first boot */
+	UMIOMFB_GUESS = 1,   /* inferred; logged on first use, never imitated */
+	UMIOMFB_OTHER = 2,   /* another project's published reading; logged on first use */
 };
 
 struct umiomfb_call {

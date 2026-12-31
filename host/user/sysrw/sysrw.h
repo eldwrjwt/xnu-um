@@ -1,5 +1,5 @@
 /*
- * B5 syscall rewrite, host side (x86_64 ring mode). Off unless XNU_UM_SYSRW=1. See stub.S / sysrw_tramp.S.
+ * syscall rewrite, host side (x86_64 ring mode). Off unless XNU_UM_SYSRW=1. See stub.S / sysrw_tramp.S.
  * A trampoline event leaves the registers in the slot's TB_ block (RS_KIND 1) instead of a signal frame; FP state stays
  * live in the thread. Everything read from the slot is task-writable and is copied once and checked. A task can forge
  * any of it (its own slots and, through fs base, a sibling thread's): that only changes what XNU is told about this
@@ -52,7 +52,7 @@ int um_skas_sysrw_build(uint8_t *out, size_t len, uint64_t lo, const uint64_t *s
 }
 
 #include "sysrw_guest.h"
-/* XNU_UM_SYSRW_TEST=1: the sites of the stage 2 guest program (it maps and fills its own trampolines; nothing else is patched) */
+/* XNU_UM_SYSRW_TEST=1: the sites of the guest test program (it maps and fills its own trampolines; nothing else is patched) */
 static void rw_guest_table(void)
 {
 	static uint8_t page[4096];

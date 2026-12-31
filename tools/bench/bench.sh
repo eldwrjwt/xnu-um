@@ -18,7 +18,7 @@
 # Env: N, MODE [ring|ptrace], PROFILE [full|net|prof], MEM [1G], CPUS [2], T1/T2 [30 120], KERNEL, HOSTBIN, EXTRA_ENV
 #   MEMMON=1 [MEMMON_EVERY 15] [MEMMON_KDETAIL=1: + kernel-process anon by mapping class]: tools/bench/memmon.py samples the container's host memory (cgroup anon/shmem, per
 #   process kind: kernel / stubs / other, threads, fds, maps) periodically and on guest "@@PERF memmark L" lines
-# ("K=V ..." passed to run-macos), BOOTARGS (extra boot-args), BENCH_CNAME_PREFIX [xnu-um-perf] (boot container name prefix; other agents set their own).
+# ("K=V ..." passed to run-macos), BOOTARGS (extra boot-args), BENCH_CNAME_PREFIX [xnu-um-perf] (boot container name prefix).
 set -euo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd); K=$(dirname "$R"); S=$K/scratch/perf; M=${M:-$K/macos26}
 N=${1:-${N:-3}}
@@ -57,7 +57,7 @@ exec {RLK}>"$S/locks/run-$RUNNAME.lock"
 if ! flock -n "$RLK"; then log "run root $RUNNAME busy (another bench.sh): waiting"; flock "$RLK"; fi
 
 # 1. build perfbench (Darwin + Linux) in the dev image
-# (under a build lock: bench.sh copies with other RUNNAMEs build into the same scratch/perf/build)
+# (under a build lock: runs with other RUNNAMEs build into the same scratch/perf/build)
 (
 	flock 9
 	mkdir -p "$S/build"
@@ -145,7 +145,7 @@ for f in "$S"/build/darwin/extra/*; do
 	[ -f "$f" ] && GUEST_FILES+=("/k${f#"$K"}" "Library/xnu-um/perf/$(basename "$f")" 755)
 done
 # never change the overlay upper under a running guest: the run-root lock (held by this invocation) already keeps
-# every other bench.sh guest off this upper, and other agents never boot this run root
+# every other bench.sh guest off this upper, and nothing else may boot this run root
 LOWERS=$(cat "$M/ovl/$RUNNAME/lowers")
 "$R/tools/drun.sh" --memory=512m --memory-swap=512m --cpuset-cpus="$GENC" --name "xnu-um-perf-inst-$$" -u "$(id -u):$(id -g)" \
     --security-opt seccomp=unconfined -e PYTHONDONTWRITEBYTECODE=1 --network=none -v "$R":"/k${R#"$K"}":ro \
@@ -170,7 +170,7 @@ for i in $(seq 1 "$N"); do
 	log "boot $i/$N: $id mem=$MEMSZ cpus=$NCPU"
 	GD="$M/ovl/$RUNNAME/upper/private/var/tmp/xnu-um-perf"
 	# name, size, mtime of every guest result file before the boot: only new or changed files are copied after it
-	# (the run root keeps /private/var/tmp between boots, so unchanged kdrec traces of earlier boots, ~330 MB, were
+	# (the run root keeps /private/var/tmp between boots, so unchanged kdrec traces of earlier boots would be
 	# copied into every run dir)
 	gpre=$(find "$GD" -type f -printf '%P\t%s\t%T@\n' 2>/dev/null | sort || true)
 	boot "$id" "$CMD" "$TMOV" "$NETV"

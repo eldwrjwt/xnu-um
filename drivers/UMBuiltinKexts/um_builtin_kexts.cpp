@@ -138,7 +138,7 @@ um_builtin_kexts_verify(void)
 			kext->release();
 		}
 	}
-	if (ours == 0) {   /* um_builtin_kexts_append() not called (yet): machine's own pseudo-kexts, or nothing */
+	if (ours == 0) {   /* um_builtin_kexts_append() not called (yet): the kernel's own pseudo-kexts, or nothing */
 		printf("xnu-um builtin kexts: not registered with OSKext; machine um_kext.cpp must call "
 		    "um_builtin_kexts_append() first\n");
 		return;

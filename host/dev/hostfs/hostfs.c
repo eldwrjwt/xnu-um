@@ -2,7 +2,7 @@
  * xnu-um hostfs: host-directory filesystem backend (Linux host side).
  *
  * - Handles are O_PATH file descriptors plus cached identity (dev, ino, host type). A regular file's handle
- *   becomes its data fd once it has one and no op holds it (P-FD2, hnode_settle): one host fd per open file.
+ *   becomes its data fd once it has one and no op holds it (hnode_settle): one host fd per open file.
  * - Every guest lookup is ONE path component resolved relative to a directory handle with
  *   openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS [| RESOLVE_NO_XDEV]) and
  *   O_NOFOLLOW, so the host never follows a guest symlink; XNU's namei resolves symlinks itself
@@ -78,12 +78,12 @@ struct hexport {
 	uint64_t mnt_id;           /* statx stx_mnt_id of the export root (mnt_ok: the host reports it) */
 	int      mnt_ok;
 	int      storefd;          /* O_PATH on <root>/.xnu-um/xattr, -1 until first use */
-	uint32_t tree_id;          /* P-H10: fixed at hostfs_export_add (hostfs_statfs reports it) */
+	uint32_t tree_id;          /* fixed at hostfs_export_add (hostfs_statfs reports it) */
 	struct hostfs_export_opts o;
 };
 
 static struct hexport g_exp[HOSTFS_MAX_EXPORTS];
-static uint32_t g_tree_next;   /* P-H10: last tree id handed out (under g_exp_lock); ids are never reused */
+static uint32_t g_tree_next;   /* last tree id handed out (under g_exp_lock); ids are never reused */
 static pthread_mutex_t g_exp_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_xattr_lock = PTHREAD_MUTEX_INITIALIZER;   /* sidecar store consistency */
 static atomic_int g_no_openat2;                                    /* 1 after openat2 returned ENOSYS */
@@ -167,7 +167,7 @@ fdtable_presize_ctor(void)
  * closed for it. The limit is the soft RLIMIT_NOFILE (hostfs_export_add raises it to the hard limit), re-read every
  * 256 handle fd attempts and on every refusal, so a runtime change (prlimit) takes effect. Not counted: fds an op opens
  * and closes itself (a few per worker thread, inside the reserve) and export root fds (HOSTFS_MAX_EXPORTS at most).
- * The guest holds at most 2 x kern.maxvnodes (cap 24576) handle fds, ~43,900 at 2G (host-verified 27 Dec).
+ * The guest holds at most 2 x kern.maxvnodes (cap 24576) handle fds.
  */
 #define HFD_RESERVE_MIN 4096
 #define HFD_BOOT_NEED   49152          /* 2 x the guest's vnode cap */
@@ -268,7 +268,7 @@ hostfs_fd_refusals(void)
 struct hnode {
 	int      refs;             /* 1 for "open" + 1 per in-flight op */
 	int      fd;               /* O_PATH (or a real fd for files we created; or fd_rd; or fd_io) */
-	int      fd_io;            /* P-FD2, regular files: fd is the data fd, 1 O_RDONLY, 2 O_RDWR (0: it is not) */
+	int      fd_io;            /* regular files: fd is the data fd, 1 O_RDONLY, 2 O_RDWR (0: it is not) */
 	int      closed;           /* hostfs_close took the "open" reference (under g_tab_lock) */
 	int      fd_rd;            /* fd is an O_RDONLY directory fd (lookup with UM_HFS_LOOKUP_DIRHINT): it is also
 	                              the listing fd (no iofd) and xattrs are read through it, not /proc/self/fd */
@@ -417,7 +417,7 @@ hget(um_hfd_t h)
 }
 
 /*
- * P-FD2: called under g_tab_lock when only the "open" reference is left, so no op holds the node and none can start
+ * called under g_tab_lock when only the "open" reference is left, so no op holds the node and none can start
  * (hget takes the same lock). A regular file's data fd becomes its handle fd and the old handle (the O_PATH fd, or
  * the read-only data fd after a write opened a read-write one) is closed, and so is a retired read-only fd: one host
  * fd per open file instead of two or three. Any fd of the file serves as the handle: for a regular file the rest of
@@ -845,7 +845,7 @@ get_iofd(struct hnode *n, int want_rw)
 		return fd;
 	}
 	if (n->fd_io && (!want_rw || n->fd_io == 2)) {
-		fd = n->fd;                 /* P-FD2: the handle is the data fd (hnode_settle) */
+		fd = n->fd;                 /* the handle is the data fd (hnode_settle) */
 		pthread_mutex_unlock(&n->lk);
 		return fd;
 	}
@@ -879,7 +879,7 @@ get_iofd(struct hnode *n, int want_rw)
 		return -EINVAL;
 	}
 	/* Reads get an O_RDONLY fd even where writes are allowed; the first write upgrades it (retired_fd). An
-	 * eager O_RDWR open is itself a write on some hosts: on an overlayfs export (tools/run-macos.sh OVL=, P-MR4)
+	 * eager O_RDWR open is itself a write on some hosts: on an overlayfs export (tools/run-macos.sh OVL=)
 	 * it copies the whole file up into the upper layer, so every binary read in a writable subtree was copied. */
 	int om = want_rw ? O_RDWR : O_RDONLY;
 	if (hfd_take() < 0) {
@@ -1135,7 +1135,7 @@ fold_build(struct hnode *n, const struct statx *dst, struct fold_dir *d)
 	uint16_t *flen = NULL;
 	uint32_t cnt = 0;
 	enum { FOLD_DENTS = 32768 };
-	char *buf;           /* heap, not stack: hostops may run on a small stack (BOOTLOG B17) */
+	char *buf;           /* heap, not stack: hostops may run on a small stack */
 	int fd, root = is_root(n);
 
 	/* reopen the O_PATH fd for reading: "." relative to it skips the /proc magic-link walk (~2 us of the ~8 us open);
@@ -1350,7 +1350,7 @@ fold_find(struct hnode *n, const char *name, char *out)
 
 /* add one name to a built table (g_fold_lock held): arrays and index grow by doubling, so a directory that gets
    many new files costs O(1) per create instead of a rebuild every so many names (a rebuild reads the whole
-   directory: 20k creates in one directory made each lookup miss 4x slower by the end). 0 or -ENOMEM. */
+   directory: 20k creates in one directory made each lookup miss much slower). 0 or -ENOMEM. */
 static int
 fold_insert(struct fold_dir *d, const char *name, size_t nl, const char *fbuf, size_t fl)
 {
@@ -1427,7 +1427,7 @@ fold_host_has(int fd, const char *name)
  * lands on a table another thread rebuilt after this call's host change (it already lists the new name, or no longer
  * lists the old one) neither adds the name twice nor keeps a removed one. A duplicate entry would outlive the
  * name's removal: a ghost, and then the next create of that name fails with EEXIST while lookups say ENOENT, which
- * XNU's open(O_CREAT) retries forever (a guest `echo > f.t; mv f.t f` loop hung that way). Every host change in a
+ * XNU's open(O_CREAT) retries forever (a guest `echo > f.t; mv f.t f` loop hangs that way). Every host change in a
  * directory is followed by its own note (or a drop), and the notes and builds are serialized by g_fold_lock, so the
  * table ends up listing exactly the names the host had at the last note. 0 or -ENOMEM.
  */
@@ -1440,13 +1440,13 @@ fold_sync(struct fold_dir *d, const char *name, const char *fbuf, size_t fl, int
 
 /*
  * After a successful create of 'name' in directory n: if n's fold table is cached, add the name to it and take the
- * directory's new mtime/ctime as the table's stamp, instead of dropping the table (P-PERF10). A concurrent change
+ * directory's new mtime/ctime as the table's stamp, instead of dropping the table. A concurrent change
  * made by another thread between the create and the statx below is covered too: every such change updates or drops
  * the table after its own host call (a create or a remove/rename, fold_note_*; a link drops it), and an update
  * whose pre-call stamp no longer matches the table drops it (fold_note_names), so a missing or stale name can only be
  * seen while that other call is still in progress. The name itself is checked on the host under the lock
  * (fold_sync): a racing rebuild may list it already, and a racing remove may have taken it again.
- * On any error the table is dropped, as before.
+ * On any error the table is dropped.
  */
 static void
 fold_note_create(struct hnode *n, const char *name)
@@ -1477,7 +1477,7 @@ fold_note_create(struct hnode *n, const char *name)
 }
 
 /*
- * P-H11: drop the entry named exactly 'name' (folded: fbuf/fl) from a built table (g_fold_lock held). 0, or -ENOENT
+ * drop the entry named exactly 'name' (folded: fbuf/fl) from a built table (g_fold_lock held). 0, or -ENOENT
  * when the table has no such entry. Backward-shift deletion keeps the linear-probing index free of tombstones, so
  * probe runs stay as short as after a build however long a directory churns; the last entry moves into the hole of
  * the arrays. A name fold_insert added is freed here, so create/remove churn does not grow the table.
@@ -1560,7 +1560,7 @@ fold_pre_get(struct hnode *n, struct fold_pre *p)
 }
 
 /*
- * P-H11: after a successful remove/rename that took 'gone' (if not NULL) out of directory n and put 'added' (if not
+ * after a successful remove/rename that took 'gone' (if not NULL) out of directory n and put 'added' (if not
  * NULL) in, replacing an entry of that exact name if there was one: update n's cached fold table in place instead
  * of dropping it, so the next miss in a churned directory (temp-write, rename over, remove) does not read and fold
  * the whole directory again. The table is kept only if its stamp is the pre-call state *pre and the stamp after the
@@ -1782,7 +1782,7 @@ hostfs_export_add(uint32_t id, const char *path, const struct hostfs_export_opts
 	g_exp[id].mnt_ok = (st.stx_mask & STATX_MNT_ID) != 0 && !getenv("XNU_UM_HOSTFS_NO_OPENAT2");
 	g_exp[id].mnt_id = st.stx_mnt_id;
 	g_exp[id].storefd = -1;
-	/* P-H10: an export with the same root and options as a live one shares its tree id; any other gets a new
+	/* an export with the same root and options as a live one shares its tree id; any other gets a new
 	   one. Fixed here, so an unexport and a later export elsewhere can never give two trees one id. */
 	g_exp[id].tree_id = 0;
 	for (uint32_t j = 0; j < HOSTFS_MAX_EXPORTS; j++) {
@@ -2037,13 +2037,13 @@ hostfs_lookup_impl(um_hfd_t dir, const char *name, uint32_t flags, um_hfd_t *out
 			/* The guest expects a directory: open it for reading now, so the listing needs no second open, one fd
 			   closes at the end and xattrs go by fd. Same containment as lookup_open (one component, O_NOFOLLOW,
 			   wrap_fd's mount check). Any failure (not a directory, a symlink, permission, gone, another mount)
-			   falls through to today's lookup, which then gives today's result and errno. */
+			   falls through to the ordinary lookup, which gives the result and errno. */
 			int dfd = openat(n->fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 			atomic_fetch_add_explicit(&g_dh_try, 1, memory_order_relaxed);
 			if (dfd >= 0) {
 				int64_t r = wrap_fd(n->exp, dfd, wr, chk, 1, out, attr);   /* closes dfd on failure */
 				if (r == -D_ENFILE) {
-					RET(n, r);       /* at the fd cap: today's lookup would be refused as well */
+					RET(n, r);       /* at the fd cap: the ordinary lookup would be refused as well */
 				}
 				if (r >= 0) {
 					atomic_fetch_add_explicit(&g_dh_hit, 1, memory_order_relaxed);
@@ -2277,7 +2277,7 @@ hostfs_read(um_hfd_t f, uint64_t off, void *buf, uint64_t len)
 				continue;
 			}
 			/* An error after some bytes is still an error. Callers take a short count for end of file and
-			   zero-fill the rest (VNOP_STRATEGY, direct reads), so returning 'done' here turned an I/O error into
+			   zero-fill the rest (VNOP_STRATEGY, direct reads), so returning 'done' here would turn an I/O error into
 			   zeros. A short count now always means pread returned 0: the host file ends there. */
 			RET(n, derr(errno));
 		}
@@ -2440,7 +2440,7 @@ hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, cons
 		}
 		rr = handle_new(fd, n->exp, st.stx_mode, makedev(st.stx_dev_major, st.stx_dev_minor), st.stx_ino, 1, 0, out);
 		if (rr == 0 && fmt == D_S_IFREG) {
-			/* the creating fd is O_RDWR: it is also the data fd (P-FD2; it was a dup of it, a second fd) */
+			/* the creating fd is O_RDWR: it is also the data fd (it was a dup of it, a second fd) */
 			struct hnode *c = hget(*out);
 			if (c) {
 				pthread_mutex_lock(&c->lk);
@@ -2489,7 +2489,7 @@ hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
 		RET(n, derr(er));
 	}
 	if (e->o.case_insensitive) {
-		fold_note_names(n, &pre, nm, NULL);     /* P-H11: drop the name from the table, no rebuild */
+		fold_note_names(n, &pre, nm, NULL);     /* drop the name from the table, no rebuild */
 	} else {
 		fold_invalidate(n->dev, n->ino);
 	}
@@ -2621,7 +2621,7 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 			fold_note_names(t, &tpre, NULL, NULL);
 		}
 	} else {
-		/* P-H11: move the name between the tables, no rebuild (fold_note_names checks both names on the host, so
+		/* move the name between the tables, no rebuild (fold_note_names checks both names on the host, so
 		   the rename(2) of two hard links of one inode, which succeeds and changes nothing, keeps both) */
 		if (same_dir(f, t)) {
 			fold_note_names(f, &fpre, fnm, to);
@@ -2704,7 +2704,7 @@ static int64_t xa_get_pp(struct hexport *e, const char *pp, const char *name, vo
 
 #ifdef UM_HOSTOPS_HFS_READDIRPLUSX
 /*
- * P-H7: the Darwin xattr facts of one hfs_readdirplusx entry (fd: its O_PATH open, hmode: its host mode): one
+ * the Darwin xattr facts of one hfs_readdirplusx entry (fd: its O_PATH open, hmode: its host mode): one
  * listxattr, then a getxattr only for the FinderInfo / ResourceFork it lists. Same names and values as
  * hostfs_listxattr / hostfs_getxattr on the entry; an unreadable list leaves *x "no xattrs".
  */
@@ -2760,7 +2760,7 @@ rdx_xattrs(struct hexport *e, int fd, uint32_t hmode, struct um_hfs_direntplusx 
 
 #ifdef UM_HOSTOPS_HFS_READDIRPLUSX
 /*
- * Fast listing (on by default since 2026-12-26: hostfs CPU -11.7% in the lane set; XNU_UM_HOSTFS_FASTLIST=0 turns it
+ * Fast listing (on by default, saves host CPU; XNU_UM_HOSTFS_FASTLIST=0 turns it
  * off): the attributes of a listed entry by its name instead of through an O_PATH fd of its own: statx, two xattr
  * calls and a second statx instead of 6 calls (no openat2, close or /proc walk). Used in directories this export
  * cannot change (sealed, no user.xnu-um.rw mark). Another export or a host process may still change them (export 2
@@ -2770,7 +2770,7 @@ rdx_xattrs(struct hexport *e, int fd, uint32_t hmode, struct um_hfs_direntplusx 
  * The names are resolved against the thread's own working directory: the first use gives the calling thread a private
  * one (unshare(CLONE_FS)), and fastlist_end puts the original directory back before the op returns. Threads this
  * thread creates later share that private one: they may see it move while a listing runs, so host code on such threads
- * must keep using absolute paths or directory fds, as it does today (runtime, 2026-12-26).
+ * must keep using absolute paths or directory fds.
  */
 static _Thread_local int tl_cwd = -1;       /* 1: private cwd; -2: not possible here */
 static _Atomic int fastlist_cwd = -1;       /* the original working directory: one fd for the process, never closed */
@@ -2871,7 +2871,7 @@ fastlist_ent(struct hexport *e, const char *name, struct um_hfs_attr *at)
 #endif
 
 /*
- * hfs_readdir, and with plus (P-PERF7b, hfs_readdirplus) the same entries as struct um_hfs_direntplus records that
+ * hfs_readdir, and with plus (hfs_readdirplus) the same entries as struct um_hfs_direntplus records that
  * also carry what hfs_lookup would return for each name: one host call per buffer instead of a guest lookup + getattr
  * round trip per entry.
  */
@@ -3079,7 +3079,7 @@ hostfs_readdirplus(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len)
 #endif
 
 #ifdef UM_HOSTOPS_HFS_READDIRPLUSX
-/* P-H7: hfs_readdirplus + each entry's FinderInfo, resource fork length and "has xattrs" (struct um_hfs_direntplusx) */
+/* hfs_readdirplus + each entry's FinderInfo, resource fork length and "has xattrs" (struct um_hfs_direntplusx) */
 int64_t
 hostfs_readdirplusx(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len)
 {
@@ -3433,15 +3433,15 @@ hostfs_fsync(um_hfd_t f)
 
 #ifdef UM_HOSTOPS_HFS_FSYNC2
 /*
- * P-H9: Darwin's three sync levels. fsync(2) on macOS moves the data to the drive without a cache flush; only
+ * Darwin's three sync levels. fsync(2) on macOS moves the data to the drive without a cache flush; only
  * F_FULLFSYNC asks for stable storage, and F_BARRIERFSYNC for ordering. Linux fsync on the export (ext4/xfs/overlay)
- * commits the journal and flushes the device cache: that is F_FULLFSYNC, and it cost ~1.4 ms per guest fsync(2).
+ * commits the journal and flushes the device cache: that is F_FULLFSYNC, and it is much too dear for fsync(2).
  * DATA: the guest's "drive" is this host kernel. hfs_write data is in the host page cache when the op returns, so it
  * survives a guest or VM crash and is lost only when the host goes down, as a drive's volatile cache. DATA therefore
  * only starts writeback of the file's dirty pages (sync_file_range WRITE, no wait), like a drive draining its cache.
- * A sync_file_range that waits for the writes costs as much as fsync on network block storage (EBS: ~0.95 ms against
- * ~1.0 ms, tests/hostfs fsync bench), so it buys nothing over FULL. XNU_UM_HOSTFS_FSYNC_DATA=wait (host env) makes
- * DATA wait (WAIT_BEFORE|WRITE|WAIT_AFTER), =full makes it fsync (the old behaviour). Directories: nothing to write.
+ * A sync_file_range that waits for the writes costs as much as fsync on network block storage (tests/hostfs has the
+ * fsync bench), so it buys nothing over FULL. XNU_UM_HOSTFS_FSYNC_DATA=wait (host env) makes
+ * DATA wait (WAIT_BEFORE|WRITE|WAIT_AFTER), =full makes it fsync (like FULL). Directories: nothing to write.
  * FULL: fsync. BARRIER: fdatasync (Linux has no userspace write barrier without a flush).
  */
 static int fsync_data_mode = -1;   /* 0 start writeback, 1 wait for it, 2 fsync */
@@ -3509,7 +3509,7 @@ hostfs_statfs(um_hfd_t f, struct um_hfs_statfs *st)
 	RET(n, 0);
 }
 
-/* P-S4 DAX: a new O_RDONLY|O_CLOEXEC fd of regular file f (the caller owns it), or -(Darwin errno) */
+/* DAX: a new O_RDONLY|O_CLOEXEC fd of regular file f (the caller owns it), or -(Darwin errno) */
 int64_t
 hostfs_dup_rdfd(um_hfd_t f)
 {
@@ -3527,7 +3527,7 @@ hostfs_dup_rdfd(um_hfd_t f)
 }
 
 /* fs_open (hostops_b.h), for reading: a newly opened fd, not a dup of the node's own. That one may be from before a copy-up, and overlayfs maps the
-   real file an fd was opened on, although it reads the new one (lockcut, F1) */
+   real file an fd was opened on, although it reads the new one */
 int64_t
 hostfs_new_rdfd(um_hfd_t f)
 {
@@ -3567,7 +3567,7 @@ hostfs_dup_rwfd(um_hfd_t f)
 
 #ifdef UM_HOSTOPS_HFS_ATTR2
 /*
- * P-H6: hfs_setattr / hfs_write and then the attributes the next hfs_getattr would return, in one host call (the
+ * hfs_setattr / hfs_write and then the attributes the next hfs_getattr would return, in one host call (the
  * guest skips that getattr). The op's result is returned unchanged; *out is zero unless the op succeeded and the
  * attributes could be read.
  */
@@ -3604,7 +3604,7 @@ hostfs_write2(um_hfd_t f, uint64_t off, const void *buf, uint64_t len, struct um
 
 
 /*
- * P-H8 step 0 (async hostops, with runtime): where each hfs op class spends its time, on-CPU (thread CPU time) or
+ * Op statistics: where each hfs op class spends its time, on-CPU (thread CPU time) or
  * waiting (wall minus CPU: I/O, page cache misses, locks). XNU_UM_HOSTFS_OPSTATS=N (host env) wraps every op of the
  * table; it prints "hostfs-opstats" lines to stderr every N seconds (N >= 1; 0 or unset: off) and at exit. Cost per
  * op when on: one CLOCK_MONOTONIC (vDSO) and one CLOCK_THREAD_CPUTIME_ID (a syscall, ~0.3 us) read on each side.

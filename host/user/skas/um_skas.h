@@ -11,7 +11,7 @@
 #include "um/hostops.h"
 
 /* This architecture's address-space layer has host-owned memory, the clone fork and the file window (um_skas_hosted_*, _fs_*, _ip_as_clone, _hand_give,
-   _mapped_present). arm64: not yet */
+   _mapped_present). arm64 has none */
 #ifdef __x86_64__
 #define UM_SKAS_HOSTED 1
 #endif
@@ -24,7 +24,7 @@
 #define UM_SKAS_SPAWN_ZYGOTE 0u     /* stubs are forked by a tiny pre-made zygote process (cost independent of host size) */
 #define UM_SKAS_SPAWN_FORK   1u     /* stubs are fork-like clones of the host itself (page tables copied per as_create) */
 #define UM_SKAS_RUN_PTRACE   0u     /* uthread_run: a tracer thread per uthread, PTRACE_SYSEMU stops */
-#define UM_SKAS_RUN_RING     1u     /* P-S7: no ptrace on the run path. seccomp traps every syscall to the stub's own
+#define UM_SKAS_RUN_RING     1u     /* no ptrace on the run path. seccomp traps every syscall to the stub's own
                                        signal handler, whose sigframe sits in a slot shared with the host; the vCPU
                                        thread reads/writes it in place (spin, then futex). Needs FSGSBASE; more than
                                        RING_NSLOTS threads in one task fall back to ptrace per thread. */
@@ -53,7 +53,7 @@ struct um_skas_config {
 	/* ring mode: the stub's handler busy-waits this long for the host's reply before FUTEX_WAIT (0 = never).
 	   The host side spin is spin_ns. */
 	uint32_t stub_spin_ns;
-	/* mailbox: the contended-batch spin of the caller and the mm thread (P-PERF17); 0 = the default
+	/* mailbox: the contended-batch spin of the caller and the mm thread; 0 = the default
 	   (CSPIN_NS_DEFAULT, or XNU_UM_SKAS_CSPIN_NS), UINT32_MAX = off. Optional. */
 	uint32_t cspin_ns;
 	/* custom EEVDF slice (sched_attr.sched_runtime, SCHED_OTHER; Linux >= 6.12 honours it, clamped to
@@ -82,11 +82,11 @@ int um_skas_stub_gone(void);
 /* Make whatever uthread is running on vCPU `cpu` return UM_UEV_INTERRUPT (or, if none is running,
    make the next uthread_run on that cpu return INTERRUPT immediately). Async-signal-safe. */
 void um_skas_kick_cpu(uint32_t cpu);
-/* B2 (shape B user halves, nthreads prototype): uthread_run for a caller that is not a vCPU (a kernel half): no
+/* shape B user halves: uthread_run for a caller that is not a vCPU (a kernel half): no
    vCPU spin while the stub runs (futex wait at once), no per-vCPU kick (the caller's cpu_self is none). */
 int64_t um_skas_uthread_run_nospin(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev);
-/* B2 bounded spin: the runtime's count of vCPUs not in cpu_idle; counters (spins, slow, busy, in bound) */
-/* A2: on-CPU ns of the uthread's stub thread (UINT64_MAX = not available); counters */
+/* bounded spin of the user halves: the runtime's count of vCPUs not in cpu_idle; counters (spins, slow, busy, in bound) */
+/* on-CPU ns of the uthread's stub thread (UINT64_MAX = not available); counters */
 uint64_t um_skas_uthread_cpu_ns(um_uthread_t t);
 void um_skas_ucpu_stats(uint64_t out[4]);
 /* 1 if vCPU `cpu` is currently inside uthread_run. Async-signal-safe. */
@@ -111,8 +111,8 @@ struct um_skas_info {
 	uint64_t check_rsp_unmapped;  /* check mode: syscall/exception events whose rsp-8 the kernel has not mapped */
 	uint64_t stale_handles;  /* calls with a destroyed or unknown um_as_t / um_uthread_t (logged, EINVAL) */
 	uint64_t busy_runs;      /* uthread_run refused because the same uthread was already in uthread_run (EBUSY) */
-	uint64_t phys_discard_calls, phys_discard_bytes, phys_discard_errors;  /* free-page reporting (P-S5) */
-	uint64_t dax_maps, dax_opens, dax_evicts, dax_errors;   /* P-S4: as_map ops on window pages, stub fd opens */
+	uint64_t phys_discard_calls, phys_discard_bytes, phys_discard_errors;  /* free-page reporting */
+	uint64_t dax_maps, dax_opens, dax_evicts, dax_errors;   /* as_map ops on window pages, stub fd opens */
 	uint64_t as_coalesced;   /* map ops merged into the previous mmap of the same batch (contiguous va + offset) */
 	uint32_t run_mode;       /* UM_SKAS_RUN_* in effect (ring falls back to ptrace without FSGSBASE) */
 	uint32_t ring_slots;     /* ring threads per task (more fall back to ptrace) */
@@ -125,19 +125,19 @@ struct um_skas_info {
 	uint64_t gadget_ring_wake, gadget_ring_wait, gadget_ring_sigret;  /* ring handler's syscall insns (security tests) */
 	uint64_t ring_base;      /* VA of ring slot 0 (RING_SLOT_SIZE each) */
 	uint32_t ring_slot_size;
-	uint64_t slide_maps;     /* P-S9: as_map ops on slide-window pages */
-	uint64_t gpu_maps;       /* P-G8: as_map ops on GPU-window pages */
-	/* P-PERF3: as ops queued while the task's only uthread was stopped, resumes that carried them (one host round
+	uint64_t slide_maps;     /* as_map ops on slide-window pages */
+	uint64_t gpu_maps;       /* as_map ops on GPU-window pages */
+	/* as ops queued while the task's only uthread was stopped, resumes that carried them (one host round
 	   trip per fault), and queues applied on their own instead (another mailbox use came first) */
 	uint64_t defer_ops, defer_chains, defer_flushes;
 	uint32_t defer;          /* queueing in effect (ring + mailbox mode; on by default, XNU_UM_SKAS_DEFER=0: off) */
-	/* P-PT1 page-table trim (XNU_UM_SKAS_PTTRIM=<idle seconds>, default 10, 0 = off): tasks trimmed, trims refused because a uthread was in
+	/* page-table trim (XNU_UM_SKAS_PTTRIM=<idle seconds>, default 10, 0 = off): tasks trimmed, trims refused because a uthread was in
 	   user mode, shadow runs remapped / kept (GPU window, DAX file without a free stub fd), bytes remapped, stub ops,
 	   time spent (host ns), failed trims */
 	uint32_t pt_on;
 	uint64_t pt_trims, pt_busy, pt_runs, pt_skipped, pt_bytes, pt_ops, pt_ns, pt_errors;
 	uint64_t pt_press_passes;  /* trim passes with the memory cgroup above 90% of its limit (then 1 idle pass suffices) */
-	/* P-PT2 VMA eviction (XNU_UM_SKAS_PTEVICT=<idle seconds>, default 60, 0 = off; needs the trim): tasks evicted
+	/* VMA eviction (XNU_UM_SKAS_PTEVICT=<idle seconds>, default 60, 0 = off; needs the trim): tasks evicted
 	   (their trimmable runs unmapped in the stub, kept in the shadow), runs unmapped, restores (before a resume or a
 	   kernel op), their total and longest time (host ns), failed restores (the task was killed) */
 	uint32_t pt_ev_on;
@@ -158,18 +158,18 @@ struct um_skas_info {
 	   calls with a uthread in user mode, and of a task dead (killed without a wait) whose stub was not gone yet */
 	uint64_t gone_waits[3];
 	uint64_t destroy_running, destroy_dead;
-	/* P-DX3 (UM_SKAS_INFO_DX3): DAX map ops split at an extent's end (one mmap per extent), and batches sent early
+	/* (UM_SKAS_INFO_DX3): DAX map ops split at an extent's end (one mmap per extent), and batches sent early
 	   because the split's extra mmaps filled the op buffer, and fresh stub opens whose extent had gone (not mapped) */
 	uint64_t dax_dx3_splits, dax_dx3_sends, dax_dx3_stale;
-	/* P-DX1 (UM_SKAS_INFO_DX1): DAX fd evictions moved off an fd the current batch still names (each one mapped the
-	   wrong file before the fix), early sends of a batch that named every fd, tasks whose 256-fd table filled, the
+	/* (UM_SKAS_INFO_DX1): DAX fd evictions moved off an fd the current batch still names (each one mapped the
+	   wrong file if it were closed), early sends of a batch that named every fd, tasks whose 256-fd table filled, the
 	   most stub file opens in one task */
 	uint64_t dax_dx1_skips, dax_dx1_sends, dax_full_stubs, dax_max_opens;
 	/* pool of ready address spaces: times it switched off (POOL_FAILS failures in a row) and back on (a retry after
 	   its pause succeeded); pool_off = 1 while off (pool_want then reads 0) */
 	uint64_t pool_offs, pool_ons;
 	uint32_t pool_off, pool_pause_ms;
-	/* P-BF1 (UM_SKAS_INFO_BF1): batches failed by the stub's completion byte (2 = an op failed) although the
+	/* (UM_SKAS_INFO_BF1): batches failed by the stub's completion byte (2 = an op failed) although the
 	   task-writable results showed no error (a forging task; must stay 0 otherwise) */
 	uint64_t mb_fbyte_only;
 };
@@ -189,7 +189,7 @@ int um_skas_test_as_lock(um_as_t as, int lock);
 void um_skas_test_trim_hold(uint32_t us);
 /* the next n stub DAX opens report a bad fd (the task is killed, as for a forged result): UM_BOOTEXT_STUB_GONE tests */
 void um_skas_test_dax_fail(uint32_t n);
-/* P-BF1: op k-1 (k >= 1) of the next as op batch posted with a resume (a queued chain) fails in the stub (EINVAL,
+/* op k-1 (k >= 1) of the next as op batch posted with a resume (a queued chain) fails in the stub (EINVAL,
    the mapping stays as it was); forge_results: the collect of the next such failed chain of that task clears the
    result words first, as a forging task could */
 void um_skas_test_fail_chain(uint32_t k);
@@ -204,10 +204,10 @@ int um_skas_test_as_run_n(um_as_t as);
 int um_skas_test_dead_exit_hold(int ms);
 int um_skas_test_dead_exit_fired(void);
 #endif
-/* P-PT1: free the host page tables of a task now (unmap and map again every run it can; see skas_x86_64.c). Runs
+/* free the host page tables of a task now (unmap and map again every run it can; see skas_x86_64.c). Runs
    remapped, -EBUSY (a uthread of it is in user mode), -ENOSYS (trim off: XNU_UM_SKAS_PTTRIM=0, ptrace mm mode or check mode), -EINVAL. */
 int um_skas_pt_trim(um_as_t as);
-/* P-PT2: evict a task now (unmap every run a trim would remap; the next resume or kernel op maps them again). Runs
+/* evict a task now (unmap every run a trim would remap; the next resume or kernel op maps them again). Runs
    unmapped (0: nothing to evict, or already evicted), -EBUSY, -ENOSYS, -EINVAL. um_skas_pt_evicted: 1 if evicted. */
 int um_skas_pt_evict(um_as_t as);
 int um_skas_pt_evicted(um_as_t as);
@@ -222,14 +222,14 @@ int um_skas_errno_l2d(int linux_errno);
 /* op validation used by as_map/unmap/protect/batch: returns 0 or -(Linux errno) */
 int um_skas_check_op(const struct um_as_op *op, uint64_t phys_base, uint64_t phys_size, uint64_t page_size);
 
-/* P-S4 DAX: guest-physical window [win_pa, win_pa + win_size) of host files mapped read-only (mem/dax.c).
+/* DAX: guest-physical window [win_pa, win_pa + win_size) of host files mapped read-only (mem/dax.c).
    lookup(pa, len) gives the host fd, file offset, extent id (unique, never reused) and the bytes left in the
    extent, or nonzero. as_map of a window pa makes the stub mmap that file (read-only, MAP_SHARED); the stub
    opens it once per extent through /proc/<host pid>/fd/<fd> and keeps the fd, so adjacent pages merge into one
    VMA. UM_PROT_WRITE on a window pa: -EACCES. Without a window (default) every pa must be RAM. */
 typedef int (*um_skas_dax_lookup_t)(uint64_t pa, uint64_t len, int *fd, uint64_t *foff, uint64_t *id, uint64_t *left);
 void um_skas_set_dax(uint64_t win_pa, uint64_t win_size, um_skas_dax_lookup_t lookup);
-/* P-DX3 (optional, after um_skas_set_dax): the extents a window range runs through, in order and pa-adjacent, all from
+/* (optional, after um_skas_set_dax): the extents a window range runs through, in order and pa-adjacent, all from
    ONE consistent look at the runtime's extent table. Returns the number of parts (1..max), -1 if a page of the range
    is in no extent, -2 if it needs more than max parts (p[] then holds the first max). Without it the engine asks
    lookup once per part. */
@@ -238,7 +238,7 @@ typedef int (*um_skas_dax_range_t)(uint64_t pa, uint64_t len, struct um_skas_dax
 void um_skas_set_dax_range(um_skas_dax_range_t range);
 #define UM_SKAS_INFO_DX3 1
 
-/* P-S9 slide window: guest-physical [win_pa, win_pa + win_size) backed by the RAM memfd at offset memfd_off (the
+/* slide window: guest-physical [win_pa, win_pa + win_size) backed by the RAM memfd at offset memfd_off (the
    runtime makes the memfd that much larger and maps the window into the physmap). The kernel puts the shared region's
    slid pages there, one contiguous run per slid mapping, so a task's slid pages coalesce into one VMA per mapping.
    as_map of a window pa mmaps the RAM memfd at memfd_off + (pa - win_pa); the pages are shared by every task, so
@@ -246,13 +246,13 @@ void um_skas_set_dax_range(um_skas_dax_range_t range);
    (or DAX). Call once, after um_skas_install, before the first as_create. */
 void um_skas_set_slide(uint64_t win_pa, uint64_t win_size, uint64_t memfd_off);
 
-/* P-G8 GPU memory window: guest-physical [win_pa, win_pa + win_size) backed by its own memfd (the runtime's
+/* GPU memory window: guest-physical [win_pa, win_pa + win_size) backed by its own memfd (the runtime's
    um_gpu_window(); never the RAM memfd), memfd offset = pa - win_pa. Every stub holds it as STUB_FD_GPU; as_map of a
    window pa mmaps it MAP_SHARED, read/write allowed, never executable (UM_PROT_EXEC: -EINVAL). Call BEFORE
    um_skas_install (the zygote takes the fd when it starts); later calls are ignored. */
 void um_skas_set_gpu(uint64_t win_pa, uint64_t win_size, int memfd);
-/* P-G1 native window: like um_skas_set_gpu (before um_skas_install), but any prot. Every stub holds the memfd as
-   STUB_FD_NAT; as_map of a window pa mmaps it MAP_SHARED at pa - win_pa. The P-PT1/PT2 trim rebuilds these runs. */
+/* native window: like um_skas_set_gpu (before um_skas_install), but any prot. Every stub holds the memfd as
+   STUB_FD_NAT; as_map of a window pa mmaps it MAP_SHARED at pa - win_pa. The page-table trim rebuilds these runs. */
 #define UM_SKAS_HAVE_NATIVE 1
 void um_skas_set_native(uint64_t win_pa, uint64_t win_size, int memfd);
 /* PCI slot memory window (x86_64): like um_skas_set_gpu (before um_skas_install; read/write, never
@@ -262,7 +262,7 @@ void um_skas_set_native(uint64_t win_pa, uint64_t win_size, int memfd);
 #define UM_SKAS_HAVE_PCIMEM 1
 void um_skas_set_pcimem(uint64_t win_pa, uint64_t win_size, int memfd);
 
-/* P-G7 write tracking of one guest-physical window (the display's VRAM), x86_64 only. um_phys_track: once, before
+/* write tracking of one guest-physical window (the display's VRAM), x86_64 only. um_phys_track: once, before
    any task maps it (-EBUSY after). um_phys_dirty_pages: the window's byte runs tasks wrote since the last call,
    through cb; 0 = exact, < 0 = not exact now and the caller scans itself (-ENOENT: no task maps it, -E2BIG: too
    many runs in a task, -EOPNOTSUPP: a task without a userfaultfd, -ENODEV: off). Writes by the host process itself are not seen. Each stub creates one
@@ -272,7 +272,7 @@ int um_phys_track(uint64_t pa, uint64_t len);
 int um_phys_dirty_pages(uint64_t pa, uint64_t len, void (*cb)(void *arg, uint64_t pa, uint64_t len), void *arg);
 void um_phys_track_stats(uint64_t out[8]);
 
-/* B5 (x86_64/sysrw.h), only with XNU_UM_SYSRW=1: write the trampolines of n sites (sysc = VA of each syscall
+/* x86_64/sysrw.h, only with XNU_UM_SYSRW=1: write the trampolines of n sites (sysc = VA of each syscall
    instruction, nr = its number, r10set = its mov %rcx,%r10 comes before the patched mov) for VA lo into out; before the first uthread_create. 0 or -errno */
 int um_skas_sysrw_build(uint8_t *out, size_t len, uint64_t lo, const uint64_t *sysc, const uint32_t *nr,
 			const uint8_t *r10set, uint32_t n);
@@ -284,7 +284,7 @@ int64_t um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], 
 int64_t um_skas_hosted_unshared(um_as_t h, const uint64_t (*r)[2], uint32_t n);
 int64_t um_skas_hosted_give(um_as_t as, uint64_t va, uint64_t size, uint32_t prot, const uint64_t *pa);   /* hostops_b.h */
 int64_t um_skas_hosted_take(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present);   /* hostops_b.h */
-int64_t um_skas_hand_give(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa);                        /* hostops_b.h, stage 7 */
+int64_t um_skas_hand_give(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa);                        /* hostops_b.h */
 int um_skas_ip_self(um_as_t as);
 int um_skas_ip_as_own(um_as_t as);
 int64_t um_skas_hosted_advise(um_as_t as, uint64_t va, uint64_t size, uint32_t how);

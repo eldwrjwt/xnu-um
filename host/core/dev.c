@@ -33,7 +33,7 @@ int um_dev_register(const struct um_dev_backend *be)
 	return 0;
 }
 
-/* P-PERF20: bytes of host-reserved RAM the registered backends need for one open each. A backend whose shm goes to the
+/* bytes of host-reserved RAM the registered backends need for one open each. A backend whose shm goes to the
    GPU window's host part counts only if it would not fit there (dev_open then falls back to RAM). */
 uint64_t um_dev_shm_need(void)
 {
@@ -61,7 +61,7 @@ uint64_t um_dev_shm_need(void)
 static int64_t op_dev_open(const char *name, struct um_dev_info *info)
 {
 	if (um_ip_on)
-		um_ip_guest_op(0);   /* P-DEVC: counts only */
+		um_ip_guest_op(0);   /* counts only */
 	if (!name || !info)
 		return -UM_DARWIN_EINVAL;
 	pthread_mutex_lock(&g_lock);
@@ -89,7 +89,7 @@ static int64_t op_dev_open(const char *name, struct um_dev_info *info)
 	if (g_be[b].shm_size) {
 		info->shm_size = g_be[b].shm_size;
 		info->shm_pa = 0;
-		if (g_be[b].shm_where == UM_DEV_SHM_GPU) { /* P-G8 */
+		if (g_be[b].shm_where == UM_DEV_SHM_GPU) { /* in the GPU window */
 			info->shm_pa = um_gpu_host_alloc(g_be[b].shm_size, 0x4000);
 			if (!info->shm_pa)
 				um_log("%s: no room in the GPU window's host part (XNU_UM_GPU_HOST_MB); shm in guest RAM", name);
@@ -139,7 +139,7 @@ static void op_dev_notify(uint32_t id, uint32_t q)
 static int64_t op_dev_close(uint32_t id)
 {
 	if (um_ip_on)
-		um_ip_guest_op(1);   /* P-DEVC: counts only */
+		um_ip_guest_op(1);   /* counts only */
 	if (id >= MAX_OPEN || !g_open[id].used || g_open[id].reserved)
 		return -9; /* EBADF */
 	int64_t r = g_be[g_open[id].be].close ? g_be[g_open[id].be].close(g_be[g_open[id].be].ctx) : 0;

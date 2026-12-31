@@ -8,7 +8,7 @@
  * IOSurface.kext (26's, com.apple.iokit.IOSurface) exports these member functions but no header
  * declares them. They are declared below by their exported names, as C functions whose first
  * argument is the object; the names are from nm of the kext, the 32-bit returns as another
- * project's guest notes measured them (facts only; no code of theirs). The object is never touched otherwise.
+ * project's guest notes give them (facts only; no code of theirs). The object is never touched otherwise.
  *
  * A swap's surface is retained and its memory prepared (wired) while the scanout may read it: until
  * the swap after the next one has latched, so that the host never reads a page that was let go.

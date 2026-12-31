@@ -6,7 +6,7 @@
 #      b. N [200] fork+execve(/usr/bin/true)+exit+wait from /bin/sh (`scorebench time forkexec /bin/sh -c LOOP`),
 #      each followed by 12 s of quiet so the host's 10 s XNU_UM_SKAS_STATS dumps fall between the loops;
 #   2. the same two loops again (spawn 3 s, N/4 forks) under kdrec (option vm) into $T/kd-sp.{raw,thr,cthr,hdr} for the
-#      host-side phase split (scratch/perf/dpan/spph.py). "@@PERF memmark sp-*" marks each loop.
+#      host-side phase split. "@@PERF memmark sp-*" marks each loop.
 SETTLE=${1:-90}; N=${2:-200}
 P=/Library/xnu-um/perf; T=/private/var/tmp/xnu-um-perf; mkdir -p $T
 B=$(/usr/sbin/sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\),.*/\1/')

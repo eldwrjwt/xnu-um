@@ -11,8 +11,8 @@
  * start a device with other settings than asked.
  *
  * proto=vfio-user (umpci_vfu.c): the device speaks vfio-user (public spec) on its fd 4, a SOCK_STREAM socketpair end;
- * the slot reads its config space, regions and interrupts and shows the kernel the same info as for our own first
- * protocol (the default for now, to be taken out). start_ms (default 2000, at most 30000): the whole start's deadline
+ * the slot reads its config space, regions and interrupts and shows the kernel the same info as for our own
+ * message protocol (the default). start_ms (default 2000, at most 30000): the whole start's deadline
  * (a device's own start-up, e.g. Vulkan, may take longer than one access).
  *
  * Every device runs in a minimal root (umpci_host.h: its executable, the library directories, /etc/ld.so.cache, the
@@ -21,7 +21,7 @@
  * them, RLIMIT_NOFILE 4096; the dummy device's HELLO is then refused. render= without gpu=1 is refused.
  *
  * msi_trace (default 0, at most 64): log the first n MSI messages with the host CLOCK_MONOTONIC ns at which the
- * reader thread raised the line (latency triage; the device and the kernel stamp the same clock).
+ * reader thread raised the line (to measure latency; the device and the kernel stamp the same clock).
  *
  * limit_ms (default UMPCI_ACCESS_LIMIT_MS, 250; fixed for the boot): one access's limit from its turn, send to answer;
  * past it the slot is dead. The slot is refused when vCPUs x limit_ms > UMPCI_TURNS_MAX_MS (2000: the worst sum of
