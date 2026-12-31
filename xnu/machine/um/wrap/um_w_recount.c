@@ -73,3 +73,54 @@ um_recount_slot_off(thread_t th)
 	recount_snapshot(&snap);
 	recount_switch_thread(&snap, th, get_threadtask(th));
 }
+
+/* light bind (um_kb.h). Interrupts disabled, on the slot */
+void
+um_recount_light_keep(struct recount_snap *last, struct recount_snap *at)
+{
+	memcpy(last, recount_get_snap(current_processor()), sizeof(*last));
+	recount_snapshot(at);
+}
+
+void
+um_recount_light_shift(const struct recount_snap *at)
+{
+	struct recount_snap now = { 0 }, *l = recount_get_snap(current_processor());
+
+	recount_snapshot(&now);
+	if (now.rsn_time_mach > at->rsn_time_mach) {
+		l->rsn_time_mach += now.rsn_time_mach - at->rsn_time_mach;
+	}
+#if CONFIG_PERVASIVE_CPI
+	if (now.rsn_cpu_counts.cycles > at->rsn_cpu_counts.cycles) {
+		l->rsn_cpu_counts.cycles += now.rsn_cpu_counts.cycles - at->rsn_cpu_counts.cycles;
+	}
+	if (now.rsn_cpu_counts.instrs > at->rsn_cpu_counts.instrs) {
+		l->rsn_cpu_counts.instrs += now.rsn_cpu_counts.instrs - at->rsn_cpu_counts.instrs;
+	}
+#endif // CONFIG_PERVASIVE_CPI
+}
+
+void
+um_recount_light_settle(thread_t th, const struct recount_snap *last, const struct recount_snap *at)
+{
+	struct recount_snap d = { 0 };
+
+	if (__improbable(!_recount_started) || at->rsn_time_mach < last->rsn_time_mach) {
+		return;
+	}
+	d.rsn_time_mach = at->rsn_time_mach - last->rsn_time_mach;
+#if CONFIG_PERVASIVE_CPI
+	if (at->rsn_cpu_counts.cycles >= last->rsn_cpu_counts.cycles && at->rsn_cpu_counts.instrs >= last->rsn_cpu_counts.instrs) {
+		d.rsn_cpu_counts.cycles = at->rsn_cpu_counts.cycles - last->rsn_cpu_counts.cycles;
+		d.rsn_cpu_counts.instrs = at->rsn_cpu_counts.instrs - last->rsn_cpu_counts.instrs;
+	}
+#endif // CONFIG_PERVASIVE_CPI
+	recount_absorb_snap(&d, th, get_threadtask(th), current_processor(),
+#if RECOUNT_THREAD_BASED_LEVEL
+	    th->th_recount.rth_current_level
+#else // RECOUNT_THREAD_BASED_LEVEL
+	    RCT_LVL_KERNEL
+#endif // !RECOUNT_THREAD_BASED_LEVEL
+	    );
+}

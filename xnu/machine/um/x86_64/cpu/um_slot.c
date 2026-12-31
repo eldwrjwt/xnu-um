@@ -575,6 +575,53 @@ um_slot_kb_release(uint32_t slot)
 	um_slot_ops->slot_release(slot);
 }
 
+/*
+ * um_kb_keep: keep instead of release. What a release closes is closed here too (checks, SMR release check and ack, local page
+ * queue note, timer rescan, %gs, busy). cpu_data's active thread and pending ASTs stay: a reclaim that succeeds proves that
+ * nobody had the slot since, and whoever takes it writes its own over them.
+ */
+void
+um_slot_kb_keep(uint32_t slot, bool checks)
+{
+	cpu_data_t *cdp = cpu_datap((int)slot);
+
+	if (checks) {
+		if (cdp->cpu_preemption_level != 0 || cdp->cpu_interrupt_level != 0 || cdp->cpu_signals != 0 ||
+		    um_irq_enabled() || smr_entered(&um_slot_smr)) {
+			os_atomic_inc(&um_slot_kb_relbad, relaxed);
+		}
+		if (um_smr_slot_release_check()) {
+			os_atomic_inc(&um_slot_kb_smrbad, relaxed);
+		}
+	} else {
+		smr_ack_ipi();          /* the IPI of a section waiter to this slot was dropped */
+	}
+	um_slot_lq_note(slot);
+	um_slot_tnote_rescan(cdp);
+	um_x86_set_gsbase(0);
+	os_atomic_store(&um_slot_busy[slot], 0, release);
+	um_slot_ops->slot_keep(slot);
+}
+
+bool
+um_slot_kb_reclaim(uint32_t slot, bool count)
+{
+	if (!um_slot_ops->slot_reclaim(slot)) {
+		return false;
+	}
+	if (!os_atomic_cmpxchg(&um_slot_busy[slot], 0, 1, acquire)) {
+		os_atomic_inc(&um_slot_conflicts, relaxed);
+	}
+	if (__improbable(os_atomic_load(&um_slot_dbg_want, seq_cst) != 0)) {
+		um_slot_dbg_wait(slot);
+	}
+	if (count) {                    /* a light bind counts in its pair: one shared line less */
+		os_atomic_inc(&um_slot_kb_claims, relaxed);
+	}
+	um_x86_set_gsbase((uint64_t)(uintptr_t)cpu_datap((int)slot));
+	return true;
+}
+
 /* um_w_smr.c debug check: slot cpu is claimed and the calling thread is its active thread (vCPUs: always) */
 bool
 um_slot_owned(uint32_t cpu)
