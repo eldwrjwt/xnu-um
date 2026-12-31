@@ -160,7 +160,8 @@ part of `MEM`: that is the memory XNU itself manages, and this comes on top, up 
 has. XNU does not compress it, and memory pressure in the guest does not see it. It goes back to Linux when the program
 frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. When less than
 384 MiB is left, XNU ends the program that holds the most of it, as macOS does when memory runs out, and logs its name
-and size. `launchd` and programs with less than 64 MiB are never chosen.
+and size. If memory gets less still while that program's comes back, the next one is the program that has grown the most
+since then. `launchd` and programs with less than 64 MiB are never chosen.
 
 Files and pages with a code signature always stay with XNU. `um_ip_reuse=1` belongs to the same work: a finished host
 process is cleaned, checked and used again for the next program. A program whose rights changed at its start always gets

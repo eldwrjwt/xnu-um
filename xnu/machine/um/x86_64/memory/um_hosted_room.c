@@ -7,10 +7,12 @@
  * in the middle of the kernel if one of its threads is there, and the VM with it. So a thread here reads how much Linux
  * can still give (hostop mem_room).
  * One rule: with less than UM_HR_MARGIN left, the program that holds the most anonymous memory at the host gets
- * SIGKILL, with the reason and in the way of XNU's own memory killer. launchd and the kernel are never chosen. One at a
- * time: the next one only when the first has not given back half of what it had within UM_HR_WAIT_MS, also if there is
- * enough for a moment in between. A program with less than UM_HR_LEAST is never ended: then something else uses up the
- * memory, and the log says so, once for each shortage.
+ * SIGKILL, with the reason and in the way of XNU's own memory killer. launchd and the kernel are never chosen. Then its
+ * memory is waited for, until half of it is back or for UM_HR_WAIT_MS, and nobody else is ended while the room does not
+ * get smaller. If it does, somebody takes memory faster than it comes back: the next one is the program that has grown
+ * the most since the last one was ended, so a large program that takes nothing stays. A program with less than
+ * UM_HR_LEAST, or that has grown by less, is never ended: then something else uses up the memory, and the log says so,
+ * once for each shortage.
  *
  * The margin is what all CPUs can write between two looks and until the program's threads have stopped. A look comes
  * the sooner the less is left: UM_HR_RATE is more than the CPUs of a host can touch for the first time in a second. A
@@ -32,6 +34,7 @@
 #define UM_HR_LEAST     (64ull << 20)
 #define UM_HR_RATE      (32ull << 30)           /* bytes in a second */
 #define UM_HR_MIN_MS    4u
+#define UM_HR_LOW_MS    2u                      /* in a shortage */
 #define UM_HR_MAX_MS    500u
 #define UM_HR_WAIT_MS   1000u
 
@@ -60,12 +63,22 @@ um_hr_sleep(uint32_t ms)
 	(void)thread_block(THREAD_CONTINUE_NULL);
 }
 
-/* The program that holds the most, but not the one with the id last; its bytes, 0: none has UM_HR_LEAST. In the middle
-   of an exec the task's id is not the process's: um_hosted_kill then finds no match, and the next look decides. */
-static uint64_t
-um_hr_largest(uint64_t last, int *pid, uint64_t *uid)
+#define UM_HR_ENDED     UINT64_MAX      /* um_pmap_hosted_seen: it has been ended, its memory comes back */
+
+struct um_hr_pick {
+	uint64_t uid, size;                     /* size: what it holds; 0: no program was found */
+	int pid;
+};
+
+/* Looks at every program but launchd. ended == NULL: finds the one that holds the most, or with grown the one that has
+   grown the most since the last one was ended. Else ended has just been ended: marks it, and keeps for all others what
+   they hold now. In the middle of an exec the task's id is not the process's: um_hosted_kill then finds no match, and
+   the next look decides. */
+static struct um_hr_pick
+um_hr_walk(bool grown, const struct um_hr_pick *ended)
 {
 	const uint64_t t0 = mach_absolute_time();
+	struct um_hr_pick r = { 0 };
 	uint64_t best = UM_HR_LEAST - 1;
 	task_t t;
 
@@ -76,26 +89,36 @@ um_hr_largest(uint64_t last, int *pid, uint64_t *uid)
 		}
 		task_lock(t);                   /* its map and its process stay while it is looked at */
 		struct proc *const p = t->active && t->map != VM_MAP_NULL ? get_bsdtask_info(t) : NULL;
-		if (p != NULL && proc_pid(p) > 1 && get_task_uniqueid(t) != last) {
-			const int64_t v = um_pmap_hosted_anon(vm_map_pmap(t->map));
-			if (v > 0 && (uint64_t)v > best) {
-				best = (uint64_t)v;
-				*pid = proc_pid(p);
-				*uid = get_task_uniqueid(t);
+		if (p != NULL && proc_pid(p) > 1) {
+			uint64_t *const seen = um_pmap_hosted_seen(vm_map_pmap(t->map));
+			const int64_t a = um_pmap_hosted_anon(vm_map_pmap(t->map));
+			const uint64_t v = a > 0 ? (uint64_t)a : 0, uid = get_task_uniqueid(t);
+			if (*seen == UM_HR_ENDED) {
+				/* nothing more to do with it */
+			} else if (ended != NULL) {
+				*seen = uid == ended->uid ? UM_HR_ENDED : v;
+			} else {
+				const uint64_t n = !grown ? v : v > *seen ? v - *seen : 0;
+				if (n > best) {
+					best = n;
+					r = (struct um_hr_pick){ .uid = uid, .size = v, .pid = proc_pid(p) };
+				}
 			}
 		}
 		task_unlock(t);
 	}
 	lck_mtx_unlock(&tasks_threads_lock);
 	um_hr_st[6] = MAX(um_hr_st[6], um_hr_ns(t0));
-	return best >= UM_HR_LEAST ? best : 0;
+	return r;
 }
 
 __attribute__((noreturn))
 static void
 um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 {
-	uint64_t t_kill = 0, t_low = 0, low = 0, size = 0, last = 0;
+	/* the last ending, 0: its memory is not waited for any more; the room then, and what the program held */
+	uint64_t t_kill = 0, at = 0, size = 0;
+	uint64_t t_low = 0;
 	bool told = false;
 
 	for (;;) {
@@ -109,47 +132,44 @@ um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 		}
 		const uint64_t room = (uint64_t)v;
 		um_hr_st[2] = MIN(um_hr_st[2], room);
+		if (t_kill != 0 && (room >= at + size / 2 ||
+		    um_hr_ns(t_kill) >= (uint64_t)UM_HR_WAIT_MS * NSEC_PER_MSEC)) {
+			t_kill = 0;
+		}
 		if (room >= UM_HR_MARGIN) {
 			if (t_low != 0) {
 				um_hr_st[5] = MAX(um_hr_st[5], um_hr_ns(t_low) / NSEC_PER_MSEC);
 			}
 			t_low = 0;
 			told = told && room < 2 * UM_HR_MARGIN;
-			if (t_kill != 0 && (room >= low + size / 2 ||
-			    um_hr_ns(t_kill) >= (uint64_t)UM_HR_WAIT_MS * NSEC_PER_MSEC)) {
-				t_kill = last = 0;      /* over; if that program is still there, it may be chosen again */
-			}
 			const uint64_t ms = (room - UM_HR_MARGIN) / (UM_HR_RATE / 1000);
 			um_hr_sleep((uint32_t)MAX(MIN(ms, UM_HR_MAX_MS), UM_HR_MIN_MS));
 			continue;
 		}
 		t_low = t_low != 0 ? t_low : t0;
 		um_hr_st[7] = MIN(um_hr_st[7], room);
-		if (t_kill != 0 && um_hr_ns(t_kill) < (uint64_t)UM_HR_WAIT_MS * NSEC_PER_MSEC &&
-		    room < low + size / 2) {
-			low = MIN(low, room);
-			um_hr_sleep(UM_HR_MIN_MS);
+		if (t_kill != 0 && room >= at) {
+			um_hr_sleep(UM_HR_LOW_MS);
 			continue;
 		}
-		int pid = 0;
-		uint64_t uid = 0;
-		size = um_hr_largest(last, &pid, &uid);
-		if (size != 0 && um_hosted_kill(pid, uid, size, room)) {
+		const struct um_hr_pick n = um_hr_walk(t_kill != 0, NULL);
+		if (n.size != 0 && um_hosted_kill(n.pid, n.uid, n.size, room)) {
+			(void)um_hr_walk(false, &n);
 			um_hr_st[3]++;
-			last = uid;
-			low = room;
+			at = room;
+			size = n.size;
 			t_kill = mach_absolute_time();
-			um_hr_sleep(UM_HR_MIN_MS);
-		} else {
+		} else if (n.size == 0 && t_kill == 0) {
 			um_hr_st[4]++;
-			if (size == 0 && last == 0 && !told) {
+			if (!told) {
 				printf("xnu-um hosted: %llu MiB left at the host, but no program holds %llu MiB: none is ended\n",
 				    room >> 20, UM_HR_LEAST >> 20);
 				told = true;
 			}
-			last = size != 0 ? last : 0;
-			um_hr_sleep(size != 0 ? UM_HR_MIN_MS : 100);
+			um_hr_sleep(100);
+			continue;
 		}
+		um_hr_sleep(UM_HR_LOW_MS);
 	}
 }
 

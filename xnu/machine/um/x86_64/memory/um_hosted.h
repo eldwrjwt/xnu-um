@@ -96,6 +96,7 @@ uint64_t um_pmap_hosted_bytes(pmap_t pmap);
 int um_pmap_hosted_advise(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, uint32_t how);
 int64_t um_pmap_hosted_lazy(pmap_t pmap);
 int64_t um_pmap_hosted_anon(pmap_t pmap);
+uint64_t *um_pmap_hosted_seen(pmap_t pmap);
 bool um_hosted_advice_ok(vm_map_t map);        /* free and reuse advice for this map needs no conversion */
 void um_hosted_free(vm_object_t object, uint64_t start, uint64_t size, bool reusable);
 int um_pmap_hosted_present(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t *sum, bool unshared, uint64_t base, uint64_t *bits);

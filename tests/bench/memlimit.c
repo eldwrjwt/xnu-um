@@ -8,18 +8,22 @@
  *                      (SIGKILL); a second program works on meanwhile, with memory of its own, and must neither end nor
  *                      see a wrong byte; "used" must fall back.
  *   twice THREADS ROUNDS     endless, and at the moment XNU ends the first child another one starts to take memory as
- *                      fast, while XNU still waits for the first one's. Both must be ended, and nothing else.
+ *                      fast, while the first one's comes back. Both must be ended, and nothing else: a third program
+ *                      with 1 GiB that only waits must find its memory whole at the end.
+ * In endless and twice the room at the host must never fall below half of the margin at which XNU acts.
  * Run it in a container whose limit is above MB plus what the guest needs, and below what the machine has free.
  * Lines: "@@ML ..."; the last one of a case has PASS or FAIL. Needs a test kernel for "used" (machdep.um.hosted).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include "darwin.h"
 #define PG 512u                         /* words of a page */
+#define LEAST_MB 192                    /* half of UM_HR_MARGIN (um_hosted_room.c) */
 int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 static char g_buf[8192];
 struct shared {
 	volatile uint64_t pages, stop, turns, bad, late;        /* late: longest turn of the second program, us */
 	volatile uint64_t go;                                   /* twice: the other child starts */
+	volatile uint64_t ready;                                /* twice: the third program has its memory */
 };
 static struct shared *g;
 
@@ -144,6 +148,43 @@ static void second(void)
 	_exit(0);
 }
 
+/* the third program: 1 GiB, written once and read again at the end */
+static void quiet(void)
+{
+	const size_t n = ((size_t)1 << 30) / 8;
+	uint64_t *const p = mem(n * 8);
+
+	for (size_t i = 0; i < n; i += PG)
+		p[i] = ~i;
+	g->ready = 1;
+	while (g->stop == 0)
+		usleep(1000);
+	for (size_t i = 0; i < n; i += PG)
+		if (p[i] != ~i)
+			_exit(21);
+	_exit(0);
+}
+
+/* right after the start of the guest other programs still grow: wait until used stays within 8 MiB for 3 s */
+static void settle(void)
+{
+	long u = used_mb();
+	const long u0 = u;
+	int k = 0, s = 0;
+
+	for (; k < 3 && s < 20; s++) {
+		usleep(1000000);
+		const long v = used_mb();
+		if (v > u + 8 || v < u - 8) {
+			u = v;
+			k = 0;
+		} else {
+			k++;
+		}
+	}
+	dprintf(1, "@@ML settled after %d s: used_mb %ld then %ld\n", s, u0, used_mb());
+}
+
 /* the threads of a child that takes memory without end */
 static void take(long threads)
 {
@@ -159,12 +200,13 @@ static int endless(long threads, long rounds, int twice)
 {
 	int bad = 0;
 
+	settle();
 	for (long r = 0; r < rounds; r++) {
-		int st = -1, s2 = -1, s3 = 9;
-		pid_t d = 0, w = 0;
+		int st = -1, s2 = -1, s3 = 9, s4 = 0;
+		pid_t d = 0, w = 0, q = 0;
 		uint64_t tg = 0;
 
-		g->pages = g->stop = g->turns = g->bad = g->late = g->go = 0;
+		g->pages = g->stop = g->turns = g->bad = g->late = g->go = g->ready = 0;
 		const long u0 = used_mb();
 		const pid_t b = fork();
 		if (b == 0)
@@ -174,6 +216,12 @@ static int endless(long threads, long rounds, int twice)
 				usleep(100);
 			take(threads);
 		}
+		if (twice && (q = fork()) == 0)
+			quiet();
+		if (q < 0)
+			return bad + 1;
+		while (q != 0 && g->ready == 0)
+			usleep(1000);
 		usleep(200000);
 		const long e0 = figure("machdep.um.hosted_room", " ended:");
 		const uint64_t t0 = now_us();
@@ -182,12 +230,11 @@ static int endless(long threads, long rounds, int twice)
 			take(threads);
 		if (b < 0 || c < 0 || d < 0)
 			return bad + 1;
-		if (twice) {
-			while (figure("machdep.um.hosted_room", " ended:") <= e0 && (w = waitpid(c, &st, WNOHANG)) == 0)
-				usleep(200);
-			g->go = 1;
-			tg = now_us();
-		}
+		while (figure("machdep.um.hosted_room", " ended:") <= e0 && (w = waitpid(c, &st, WNOHANG)) == 0)
+			usleep(200);
+		const uint64_t p0 = g->pages;
+		tg = now_us();
+		g->go = 1;
 		if (w == 0)
 			w = waitpid(c, &st, 0);
 		const uint64_t t1 = now_us();
@@ -198,19 +245,26 @@ static int endless(long threads, long rounds, int twice)
 		usleep(500000);
 		const uint64_t after = g->turns;
 		g->stop = 1;
-		if (waitpid(b, &s2, 0) != b)
+		if (waitpid(b, &s2, 0) != b || (q != 0 && waitpid(q, &s4, 0) != q))
 			return bad + 1;
 		const long u1 = used_mb(), e1 = figure("machdep.um.hosted_room", " ended:");
+		const long least = figure("machdep.um.hosted_room", " shortlow_mb:");
 		const int f = (st & 0177) != 9 || (s3 & 0177) != 9 || s2 != 0 || g->bad != 0 || before == 0 ||
-		    after == before || u1 > u0 + 32 || (e0 >= 0 && e1 - e0 != 1 + twice);
+		    after == before || u1 > u0 + 32 || (e0 >= 0 && e1 - e0 != 1 + twice) || s4 != 0 ||
+		    (least >= 0 && least < LEAST_MB);
 
 		if (twice)
 			dprintf(1, "@@ML twice round %ld: the other one started %ld us before the first had gone, status %d, "
-			    "gone %lu ms later\n", r, (long)(t1 - tg), s3, (t2 - tg) / 1000);
+			    "gone %lu ms later; the quiet one: status %d\n", r, (long)(t1 - tg), s3, (t2 - tg) / 1000,
+			    s4);
+		else
+			dprintf(1, "@@ML endless round %ld: %lu MiB more after it was ended, gone %lu us later\n", r,
+			    (g->pages - p0) / 256, t1 - tg);
 		dprintf(1, "@@ML endless round %ld threads %ld: status %d after %lu ms, %lu MiB in all, ended %ld; second "
-		    "program: status %d, turns %lu then %lu, wrong %lu, longest turn %lu us; used_mb %ld then %ld: %s\n",
+		    "program: status %d, turns %lu then %lu, wrong %lu, longest turn %lu us; "
+		    "used_mb %ld then %ld, least room %ld: %s\n",
 		    r, threads, st, (t1 - t0) / 1000, g->pages / 256, e1 - e0, s2, before, after - before, g->bad,
-		    g->late, u0, u1, f ? "FAIL" : "ok");
+		    g->late, u0, u1, least, f ? "FAIL" : "ok");
 		bad += f;
 	}
 	return bad;

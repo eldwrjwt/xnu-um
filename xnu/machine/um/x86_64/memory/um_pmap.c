@@ -203,6 +203,7 @@ struct um_pmap_ext {
 	uint64_t              ho_due_t;            /* mach time of the last one */
 	uint64_t              ho_spur_va;          /* the last fault on a host-owned piece that had the rights (racy, as spur_va) */
 	void                 *ho_spur_thr;
+	uint64_t              ho_seen;             /* um_hosted_room.c's alone */
 	/* changes of host-owned memory under way without the lock (um_ho_apply) */
 	uint32_t              ho_out;
 	/* file mappings that belong to Linux (um_fs_pmap.h) */
@@ -4038,6 +4039,13 @@ um_pmap_hosted_anon(pmap_t pmap)
 	const um_as_t as = um_pmap_ip(pmap);
 
 	return um_hosted_anon_op != NULL && as != 0 ? um_hosted_anon_op(as) : -1;
+}
+
+/* what um_hosted_room.c keeps for each program */
+uint64_t *
+um_pmap_hosted_seen(pmap_t pmap)
+{
+	return &um_ext(pmap)->ho_seen;
 }
 
 int64_t
