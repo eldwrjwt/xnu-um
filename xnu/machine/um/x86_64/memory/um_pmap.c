@@ -4028,6 +4028,30 @@ um_pmap_hosted_raise(pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, vm_
 	return done;
 }
 
+/* the last case of um_pmap_hosted_raise without the map entry: a look, so that the threads behind the one that opened a range do not queue for it */
+bool
+um_pmap_hosted_there(pmap_t pmap, uint64_t va, vm_prot_t prot)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	const uint32_t hw = um_vmprot_to_ump(prot) & (UMP_R | UMP_W);
+	bool there = false;
+
+	UM_LOCK_SH(x);
+	const uint32_t i = umnr_first(&x->nr, va);
+	if (x->as_valid && !x->destroying && i < x->nr.n && x->nr.r[i].va <= va && (x->nr.r[i].flags & (UMNR_HOSTED | UMNR_ZERO)) == UMNR_HOSTED &&
+	    (x->nr.r[i].hw & hw) == hw) {
+		void *const t = (void *)current_thread();
+		there = !(x->ho_spur_va == va && x->ho_spur_thr == t);  /* if so um_pmap_hosted_raise is to see it too: the mark stays */
+		if (there) {
+			x->ho_spur_va = va;
+			x->ho_spur_thr = t;
+			os_atomic_inc(&um_ha_n[UM_HA_N_SPUR], relaxed);
+		}
+	}
+	UM_UNLOCK_SH(x);
+	return there;
+}
+
 void
 um_pmap_ho_due_set(pmap_t pmap)
 {

@@ -268,6 +268,8 @@ static TUNABLE(uint32_t, um_hosted_ahead_mb, "um_hosted_ahead_mb", 32);  /* it h
    [9] callbacks refused, [10] single pages filled, [11] short passes, [12] rounds that asked all tasks to fold, [13] zero pieces mapped, [14] longest fold (ns), [15] pages that could not be filled (0), [16] callbacks put off as the count failed, [17] waits left out after one that gave up */
 static uint64_t um_ho_ex[18];
 /* A first touch waits this long for the balloon, then XNU brings an ordinary page in and the sweep moves it later. A fork: um_ho_wait */
+/* 0: a first touch opens its step alone, 1: the rest of its range too (um_ho_opening), 2: a range is open from its creation on (um_ho_by_use) */
+static TUNABLE(uint32_t, um_hosted_whole, "um_hosted_whole", 2);
 static TUNABLE(uint32_t, um_hosted_wait_ms, "um_hosted_wait_ms", 0);
 static TUNABLE(uint32_t, um_hosted_grow_kb, "um_hosted_grow_kb", 0);
 /* openings by log2 of the block (12..23, larger in the last); [12] stock faults that met a hole, [13] pages these moved to XNU, [14] holes left to stock:
@@ -283,11 +285,24 @@ um_ho_open_all(void)
 	return um_ho_m1[0] + (__improbable(um_hand_on) ? um_hand_bytes() : 0);
 }
 
+/*
+ * Open from the creation on: Linux alone manages this memory. A range that a program makes can be written at once, and no first touch comes here. There
+ * is no balloon and no check for room: MEM is what XNU itself manages, and this comes on top, up to what the host or the container has. The ledger has
+ * what is open; whoever reads a figure gets what the host holds (um_ho_count). A task near its limit opens by steps, so its limit is seen in time.
+ */
+static uint64_t um_ho_us[4];            /* [0] ranges opened when made, [1] their bytes, [2] left to steps: a limit, [3] most open */
+
+static inline bool
+um_ho_by_use(void)
+{
+	return um_hosted_whole == 2 && um_hosted_exact != 0;
+}
+
 static bool
 um_ho_covered(uint64_t size)
 {
 	/* 1 MiB to spare, also for pages handed over by threads that asked at the same time (um_hand.c counts them without this lock) */
-	return um_hosted_exact == 0 || um_ho_open_all() + size + (1ull << 20) <= um_ho_cover;
+	return um_hosted_exact == 0 || um_ho_by_use() || um_ho_open_all() + size + (1ull << 20) <= um_ho_cover;
 }
 
 bool
@@ -302,7 +317,8 @@ um_ho_cover_note(void)
 {
 	const uint64_t ahead = (uint64_t)um_hosted_ahead_mb << 20;
 
-	if (um_hosted_exact != 0 && (um_ho_open_all() + ahead / 2 > um_ho_cover || um_ho_open_all() + 2 * ahead + os_atomic_load(&um_nb_reserve, relaxed) < um_ho_cover)) {
+	if (um_hosted_exact != 0 && !um_ho_by_use() &&
+	    (um_ho_open_all() + ahead / 2 > um_ho_cover || um_ho_open_all() + 2 * ahead + os_atomic_load(&um_nb_reserve, relaxed) < um_ho_cover)) {
 		um_nb_wake();
 	}
 }
@@ -341,6 +357,7 @@ um_ho_charge(struct um_nobj *h, uint64_t size, uint64_t fresh)
 	}
 	h->charge += size;
 	um_ho_m1[0] += size;
+	um_ho_us[3] = MAX(um_ho_us[3], um_ho_m1[0]);
 	um_ho_cover_note();
 	um_ho_m1[1] += size;
 	a->gen++;
@@ -1710,7 +1727,7 @@ um_ho_wait(uint64_t size, uint32_t cause)
 	uint64_t ns = 0;
 	int r = 0;
 
-	if (um_hosted_exact == 0 || (th->options & TH_OPT_VMPRIV) != 0 || size > MAX(64ull << 20, ptoa_64(vm_page_free_count) + os_atomic_load(&um_nb_reserve, relaxed))) {
+	if (um_hosted_exact == 0 || um_ho_by_use() || (th->options & TH_OPT_VMPRIV) != 0 || size > MAX(64ull << 20, ptoa_64(vm_page_free_count) + os_atomic_load(&um_nb_reserve, relaxed))) {
 		return 0;                       /* a thread that makes memory free never waits here; and a large old range stays with XNU until there is room */
 	}
 	const bool touch = cause != UM_HO_W_FORK;
@@ -1800,7 +1817,7 @@ um_hosted_nb_want(void)
 	static uint64_t keep, t_keep;
 	uint64_t ns = 0;
 
-	if (um_hosted_exact == 0 || !um_hosted_on) {
+	if (um_hosted_exact == 0 || !um_hosted_on || um_ho_by_use()) {
 		return 0;
 	}
 	um_nreg_take();
@@ -1820,7 +1837,7 @@ um_hosted_nb_want(void)
 bool
 um_hosted_nb_cover(uint64_t pages)
 {
-	if (um_hosted_exact == 0) {
+	if (um_hosted_exact == 0 || um_ho_by_use()) {
 		return true;                    /* the balloon is for the window alone */
 	}
 	um_nreg_take();
@@ -2139,14 +2156,24 @@ um_ho_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_
 	if (!um_hosted_on || pmap == PMAP_NULL || map == VM_MAP_NULL || current_map() != map || vm_map_pmap(map) != pmap || pmap == kernel_pmap ||
 	    size == 0 || (size & PAGE_MASK) != 0 || (prot & VM_PROT_ALL) != rw || (maxprot & rw) != rw ||
 	    map->mapped_in_other_pmaps ||
-	    (alias != 0 && !um_hosted_zone_ok(alias, size, prot, maxprot)) ||
+	    (alias != 0 && !um_ho_by_use() && !um_hosted_zone_ok(alias, size, prot, maxprot)) ||
 	    !um_ho_name_in(um_hosted_name)) {
 		return VM_OBJECT_NULL;
 	}
-	if (um_hosted_exact != 0 && um_hosted_all != 0) {
+	const bool made = um_ho_by_use() && um_hosted_all != 0;
+	if (made) {                         /* near a limit first touches open it (um_hosted_touch) */
+		struct um_ho_need n = { .last = true };
+		bool near = false;
+		if (!um_ho_can_adopt(map)) {
+			return VM_OBJECT_NULL;
+		}
+		if (um_ho_quantum(size, &n, &near) != size || near) {
+			os_atomic_inc(&um_ho_us[2], relaxed);
+			return VM_OBJECT_NULL;
+		}
+	} else if (um_hosted_exact != 0 && um_hosted_all != 0) {
 		return VM_OBJECT_NULL;      /* nothing is open before the first touch (um_hosted_touch) */
-	}
-	if (!um_ho_vm_room(size)) {
+	} else if (!um_ho_vm_room(size)) {
 		os_atomic_inc(&um_ho_st[1], relaxed);
 		return VM_OBJECT_NULL;
 	}
@@ -2198,6 +2225,8 @@ um_ho_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_
 	}
 	vm_object_unlock(object);
 	os_atomic_inc(&um_ho_st[0], relaxed);
+	os_atomic_add(&um_ho_us[0], made, relaxed);
+	os_atomic_add(&um_ho_us[1], made ? size : 0, relaxed);
 	return object;
 }
 
@@ -2531,6 +2560,9 @@ um_hosted_begin(vm_map_t map, uint64_t start, uint64_t end, int why, uint32_t ne
 		return 0;
 	}
 	const pmap_t pmap = vm_map_pmap(map);
+	if (why == UM_HO_FORK && um_ho_by_use()) {
+		um_ho_slim(map);                /* what was never touched is not looked at page by page */
+	}
 	um_nreg_take();
 	for (struct um_nobj *h = um_nreg_of_pmap(pmap); h != NULL && !any; h = h->pnext) {
 		any = h->kind == &um_kind_hosted && h->pmap == pmap && h->va < end && start < h->va + h->size;
@@ -3382,6 +3414,27 @@ um_ho_unmake(struct um_nobj *h, vm_object_t object)
 	vm_object_deallocate(object);
 }
 
+/*
+ * A first touch opens the untouched rest of its range, not only its step, so that the threads that fill a new buffer do not queue for the entry once per
+ * step. At most a quarter of the balloon's lead: a large range of which little is used must not take what the next ones need.
+ */
+uint64_t
+um_ho_opening(void)
+{
+	const uint64_t most = ((uint64_t)um_hosted_ahead_mb << 20) / 4;
+
+	return most == 0 || um_hosted_exact == 0 || um_hosted_whole == 0 ? 0 : 1ull << (63 - __builtin_clzll(most));
+}
+
+bool
+um_ho_opening_ok(uint64_t bytes)
+{
+	struct um_ho_need n = { .last = true };
+	bool near = false;
+
+	return um_ho_quantum(bytes, &n, &near) == bytes && !near && um_ho_vm_room(bytes);
+}
+
 bool
 um_ho_open(vm_object_t object, pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, uint64_t off, vm_prot_t prot, struct um_ho_need *need)
 {
@@ -3460,6 +3513,22 @@ um_ho_open(vm_object_t object, pmap_t pmap, uint64_t va, uint64_t start, uint64_
 		os_atomic_add(&um_ha_n[UM_HA_N_ZKIB], done ? (e - s) >> 10 : 0, relaxed);
 		goto out;
 	}
+	const uint64_t most = um_ho_opening();
+	if (he == 0 && !grow && h->fvp == NULL && h->sh != 0 && most > 1ull << h->sh) {
+		const uint64_t w = h->va + (va - h->va) / most * most, lo = MAX(w, start), hi = MIN(MIN(w + most, h->va + h->size), end);
+		uint64_t a = k, b = k + 1;      /* steps [a, b): whole ones, inside the entry, and nothing of them was ever opened */
+		while (a > 0 && h->va + ((a - 1) << h->sh) >= lo && (h->seen[(a - 1) / 64] & (1ull << ((a - 1) & 63))) == 0) {
+			a--;
+		}
+		while (h->va + (b << h->sh) < hi && MIN(h->va + ((b + 1) << h->sh), h->va + h->size) <= hi && (h->seen[b / 64] & (1ull << (b & 63))) == 0) {
+			b++;
+		}
+		const uint64_t s1 = MIN(s, h->va + (a << h->sh)), e1 = MAX(e, MIN(h->va + (b << h->sh), h->va + h->size));
+		if (b - a > 1 && h->va + (k << h->sh) >= start && um_ho_opening_ok(MIN(e1, end) - s1)) {
+			s = s1;
+			e = MIN(e1, end);
+		}
+	}
 	const uint64_t q = g != 0 ? e - s : um_ho_quantum(e - s, need, &near);
 	if (q == 0) {
 		goto out;
@@ -3497,8 +3566,8 @@ um_ho_open(vm_object_t object, pmap_t pmap, uint64_t va, uint64_t start, uint64_
 		um_nreg_drop();
 		goto out;
 	}
-	if (h->sh != 0) {
-		h->seen[k / 64] |= 1ull << (k & 63);
+	for (uint64_t i = (s - h->va) >> h->sh; h->sh != 0 && i <= (e - 1 - h->va) >> h->sh; i++) {
+		h->seen[i / 64] |= 1ull << (i & 63);
 	}
 	UM_HA_INC(UM_HA_N_STEP);
 	if (g != 0) {
@@ -4308,6 +4377,15 @@ um_hosted_report(char *buf, size_t len)
 	for (uint32_t i = 0; i < 18; i++) {
 		n += scnprintf(buf + n, len - (size_t)n, " %s:%llu", en[i], um_ho_ex[i]);
 	}
+	uint64_t used = 0;
+	um_nreg_take();
+	for (uint32_t i = 0; i < UM_HO_AC; i++) {
+		const struct um_ho_acct *a = um_ho_ac[i].bound != 0 ? um_ho_count(um_ho_ac[i].ledger, UM_HO_C_ALL) : NULL;
+		used += a != NULL ? a->bound - MIN(a->bound, a->untouched) : 0;
+	}
+	um_nreg_drop();
+	n += scnprintf(buf + n, len - (size_t)n, " @@US used:%llu made:%llu madebytes:%llu bylimit:%llu openmax:%llu", used, um_ho_us[0], um_ho_us[1],
+	    um_ho_us[2], um_ho_us[3]);
 	n += scnprintf(buf + n, len - (size_t)n, " @@CF small:%llu", um_hofk_small);
 	for (uint32_t i = 0; i < UM_HOFK_ST; i++) {
 		n += scnprintf(buf + n, len - (size_t)n, " %s:%llu", fn[i], um_hofk_st[i]);

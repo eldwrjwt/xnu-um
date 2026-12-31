@@ -71,7 +71,7 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 	const uint64_t size = end - start;
 	const uint8_t sh = um_ho_shift(size);
 	vm_object_t ch[UM_HO_CHAIN], old = VM_OBJECT_NULL, fresh = VM_OBJECT_NULL;
-	uint64_t at[UM_HO_CHAIN], open[UM_HO_STEPS / 64] = { 0 };
+	uint64_t at[UM_HO_CHAIN], open[UM_HO_STEPS / 64] = { 0 }, had[UM_HO_STEPS / 64];       /* had: steps with pages of XNU */
 	uint32_t n = 0, refs = 0;
 	uint64_t oldoff = 0;
 	bool done = false, any = want != ~0ull, ours = false;
@@ -144,6 +144,8 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 	if (!any) {
 		goto unlock;
 	}
+	memcpy(had, open, sizeof(had));
+	const uint64_t most = want != ~0ull ? um_ho_opening() : 0;
 	bool near = false, in = false;          /* the page of the fault: must it be there at the end, is it */
 	uint64_t opened = 0;                    /* bytes given that nobody has touched */
 	uint64_t bs = 0, be = 0, less = 0;      /* the first block, offsets, when nothing of its step is XNU's: open still says what is there */
@@ -172,6 +174,21 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 			}
 		}
 		open[k / 64] |= 1ull << (k & 63);
+		if (!ro && !near && be == 0 && most > 1ull << sh && (had[k / 64] & (1ull << (k & 63))) == 0) {
+			const uint64_t w = (want - start) / most * most, lim = (MIN(w + most, size) + (1ull << sh) - 1) >> sh;
+			uint64_t a = k, b = k + 1;
+			while (a > w >> sh && (had[(a - 1) / 64] & (1ull << ((a - 1) & 63))) == 0) {
+				a--;
+			}
+			while (b < lim && (had[b / 64] & (1ull << (b & 63))) == 0) {
+				b++;
+			}
+			if (b - a > 1 && um_ho_opening_ok(MIN(b << sh, size) - (a << sh))) {
+				for (uint64_t i = a; i < b; i++) {
+					open[i / 64] |= 1ull << (i & 63);
+				}
+			}
+		}
 	}
 	if (ro) {
 		uint64_t runs = 1;
@@ -198,7 +215,7 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 		goto unlock;
 	}
 	const uint64_t cookie = um_ho_cookie(h), stp = 1ull << sh;
-	const uint32_t np = (uint32_t)(MIN(stp, size) >> PAGE_SHIFT);
+	const uint32_t np = (uint32_t)(MIN(MAX(stp, most), size) >> PAGE_SHIFT);
 	uint64_t *pa = kalloc_data(np * sizeof(*pa), Z_WAITOK);         /* a step of an entry over 4 GiB is large: not Z_NOFAIL */
 	bool given = false, bad = false;
 	if (pa == NULL) {
@@ -207,12 +224,21 @@ um_ha_adopt(vm_map_t map0, uint64_t start, uint64_t end, uint64_t want, vm_prot_
 	}
 	/* from here no thread of the program gets at the pages: a new fault waits for the entry. What was mapped leaves the ledgers */
 	pmap_remove_options(pmap, start, end, PMAP_OPTIONS_REMOVE);
-	for (uint64_t s = 0; s < size && !bad; s += stp) {
+	for (uint64_t s = 0, run; s < size && !bad; s += run) {
+		run = stp;
 		if ((open[(s >> sh) / 64] & (1ull << ((s >> sh) & 63))) == 0) {
 			continue;
 		}
 		const bool block = be != 0 && s >> sh == bs >> sh;
-		const uint64_t p = block ? bs : s, len = block ? be - bs : MIN(stp, size - s);
+		/* neighbours without a page of XNU go in one piece; one with pages alone, because the host copies them with a lock held */
+		while (!block && (had[(s >> sh) / 64] & (1ull << ((s >> sh) & 63))) == 0 && run + stp <= most && s + run < size) {
+			const uint64_t i = (s + run) >> sh;
+			if ((open[i / 64] & ~had[i / 64] & (1ull << (i & 63))) == 0 || (be != 0 && i == bs >> sh)) {
+				break;
+			}
+			run += stp;
+		}
+		const uint64_t p = block ? bs : s, len = block ? be - bs : MIN(run, size - s);
 		for (uint64_t o = 0; o < len; o += PAGE_SIZE) {
 			pa[o >> PAGE_SHIFT] = um_ha_pa(ch, at, n, p + o);
 			os_atomic_add(&um_ha_n[UM_HA_N_PAGES], pa[o >> PAGE_SHIFT] != 0, relaxed);
@@ -279,6 +305,7 @@ um_hosted_touch(vm_map_t map, uint64_t va, vm_prot_t prot)
 	struct um_ho_need need = { 0 };
 	uint32_t folds = 0;
 	uint64_t s, t;
+	bool nat;
 
 	if (__probable(um_hosted_all == 0) || !um_hosted_on || (prot & VM_PROT_ALLEXEC) != 0 || map == VM_MAP_NULL || map != current_map() ||
 	    !um_ho_can_adopt(map)) {
@@ -287,6 +314,7 @@ um_hosted_touch(vm_map_t map, uint64_t va, vm_prot_t prot)
 	va = trunc_page_64(va);
 again:
 	s = t = 0;
+	nat = false;
 	vm_map_ilk_lock_shared(map);
 	const vm_map_entry_t e = vm_map_is_sealed(map) ? VM_MAP_ENTRY_NULL : vm_map_lookup(map, va);
 	if (e != VM_MAP_ENTRY_NULL && um_ha_entry_ok(e) && (prot & ~e->protection & VM_PROT_ALL) == 0) {
@@ -294,11 +322,15 @@ again:
 		if (o == VM_OBJECT_NULL || o->internal) {
 			s = e->vme_start;
 			t = e->vme_end;
+			nat = o != VM_OBJECT_NULL && o->um_native;
 		}
 	}
 	vm_map_ilk_unlock_shared(map);
 	if (t == 0) {
 		return false;
+	}
+	if (nat && um_pmap_hosted_there(vm_map_pmap(map), va, prot)) {
+		return true;                    /* touch it again */
 	}
 	need.why = UM_HO_NEED_NONE;
 	if (um_ha_adopt(map, s, t, va, prot, &need)) {

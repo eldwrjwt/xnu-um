@@ -51,6 +51,10 @@ void um_hosted_sweep(vm_map_t map);
 void um_hosted_sweep_now(vm_map_t map);         /* before a fork by clone, due or not */
 /* um_hosted.c */
 bool um_ho_can_adopt(vm_map_t map);
+uint64_t um_ho_opening(void);                           /* the most one first touch opens, a power of 2 */
+bool um_ho_opening_ok(uint64_t bytes);                  /* may it be that much: no limit near, and the balloon covers it now */
+/* um_pmap.c. A host-owned piece with the rights prot is at va already: another thread opened it. True only once in a row for a thread and an address */
+bool um_pmap_hosted_there(pmap_t pmap, uint64_t va, vm_prot_t prot);
 /* entry locked exclusively, object is its object: open the step at va, or give a piece there the rights of the entry. false: stock's fault */
 bool um_ho_open(vm_object_t object, pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, uint64_t off, vm_prot_t prot, struct um_ho_need *need);
 /* a record and an object for [va, va + size), of which the steps in open are charged; the object comes back locked, with the copy marks of like
