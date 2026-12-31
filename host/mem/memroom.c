@@ -1,8 +1,8 @@
 /*
  * xnu-um host runtime: how much more memory Linux can still give (hostop mem_room), in bytes. The smaller of
- *   - the container: memory.max less memory.current, and what of it can go or be moved: inactive file pages, half of the active
- *     ones and of the slab that can be freed (Linux keeps some of both in use), and swap (memory.swap.max less
- *     memory.swap.current, at most SwapFree). No limit, or cgroup v1: this part does not count;
+ *   - the container: memory.max less memory.current, and what of it can go or be moved: inactive file pages, half of
+ *     the active ones and of the slab that can be freed (Linux keeps some of both in use), and swap (memory.swap.max
+ *     less memory.swap.current, at most SwapFree). No limit, or cgroup v1: this part does not count;
  *   - the machine: MemAvailable and SwapFree in /proc/meminfo.
  * um_mem_room_eval is pure (fixture text in tests/test_memroom.c).
  *
@@ -50,7 +50,8 @@ static int64_t value(const char *s, const char *key)
 static int64_t pos(int64_t v) { return v > 0 ? v : 0; }
 static int64_t min64(int64_t a, int64_t b) { return a < b ? a : b; }
 
-int64_t um_mem_room_eval(const char *max, const char *cur, const char *stat, const char *swmax, const char *swcur, const char *meminfo)
+int64_t um_mem_room_eval(const char *max, const char *cur, const char *stat, const char *swmax, const char *swcur,
+                         const char *meminfo)
 {
 	const int64_t avail = value(meminfo, "MemAvailable:"), swap = pos(value(meminfo, "SwapFree:")) << 10;
 	const int64_t lim = number(max), use = number(cur), smax = number(swmax);
@@ -60,7 +61,8 @@ int64_t um_mem_room_eval(const char *max, const char *cur, const char *stat, con
 	const int64_t host = (avail << 10) + swap;
 	if (lim < 0 || lim == NO_LIMIT || use < 0)
 		return host;
-	const int64_t file = pos(value(stat, "inactive_file ")) + (pos(value(stat, "active_file ")) + pos(value(stat, "slab_reclaimable "))) / 2;
+	const int64_t some = pos(value(stat, "active_file ")) + pos(value(stat, "slab_reclaimable "));
+	const int64_t file = pos(value(stat, "inactive_file ")) + some / 2;
 	const int64_t sw = smax < 0 ? 0 : min64(swap, pos(smax - pos(number(swcur))));
 	return min64(host, pos(lim - use) + file + sw);
 }
@@ -83,7 +85,7 @@ int64_t um_mem_room(void)
 {
 	static char st[8192], mi[4096], n[4][32];
 #define CG "/sys/fs/cgroup/memory."
-	return um_mem_room_eval(slurp(CG "max", n[0], sizeof(n[0])), slurp(CG "current", n[1], sizeof(n[1])), slurp(CG "stat", st, sizeof(st)),
-	                        slurp(CG "swap.max", n[2], sizeof(n[2])), slurp(CG "swap.current", n[3], sizeof(n[3])),
-	                        slurp("/proc/meminfo", mi, sizeof(mi)));
+	return um_mem_room_eval(slurp(CG "max", n[0], sizeof(n[0])), slurp(CG "current", n[1], sizeof(n[1])),
+	                        slurp(CG "stat", st, sizeof(st)), slurp(CG "swap.max", n[2], sizeof(n[2])),
+	                        slurp(CG "swap.current", n[3], sizeof(n[3])), slurp("/proc/meminfo", mi, sizeof(mi)));
 }

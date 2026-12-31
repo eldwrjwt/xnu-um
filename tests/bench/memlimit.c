@@ -1,9 +1,14 @@
 /*
- * memlimit CASE: private memory that belongs to Linux (um_hosted=1), at and beyond what the guest and the container have.
- *   over MB ROUNDS     more than XNU has, less than the container: each round a child writes MB, checks it, gives half back by munmap and the
- *                      rest by its exit. It must not be ended, and "used" (what Linux holds for all programs) must fall back each time.
- *   endless THREADS ROUNDS   each round a child takes memory without end with THREADS threads. XNU must end it (SIGKILL); a second program
- *                      works on meanwhile, with memory of its own, and must neither end nor see a wrong byte; "used" must fall back.
+ * memlimit CASE: private memory that belongs to Linux (um_hosted=1), at and beyond what the guest and the container
+ * have.
+ *   over MB ROUNDS     more than XNU has, less than the container: each round a child writes MB, checks it, gives half
+ *                      back by munmap and the rest by its exit. It must not be ended, and "used" (what Linux holds for
+ *                      all programs) must fall back each time.
+ *   endless THREADS ROUNDS   each round a child takes memory without end with THREADS threads. XNU must end it
+ *                      (SIGKILL); a second program works on meanwhile, with memory of its own, and must neither end nor
+ *                      see a wrong byte; "used" must fall back.
+ *   twice THREADS ROUNDS     endless, and at the moment XNU ends the first child another one starts to take memory as
+ *                      fast, while XNU still waits for the first one's. Both must be ended, and nothing else.
  * Run it in a container whose limit is above MB plus what the guest needs, and below what the machine has free.
  * Lines: "@@ML ..."; the last one of a case has PASS or FAIL. Needs a test kernel for "used" (machdep.um.hosted).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -14,6 +19,7 @@ int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 static char g_buf[8192];
 struct shared {
 	volatile uint64_t pages, stop, turns, bad, late;        /* late: longest turn of the second program, us */
+	volatile uint64_t go;                                   /* twice: the other child starts */
 };
 static struct shared *g;
 
@@ -33,12 +39,12 @@ static uint64_t *mem(size_t sz)
 	return p;
 }
 
-static long used_mb(void)
+/* the number after tag in the text of a sysctl; -1: not there */
+static long figure(const char *name, const char *tag)
 {
-	static const char tag[] = "@@US used:";
 	size_t n = sizeof(g_buf) - 1;
 
-	if (sysctlbyname("machdep.um.hosted", g_buf, &n, NULL, 0) != 0)
+	if (sysctlbyname(name, g_buf, &n, NULL, 0) != 0)
 		return -1;
 	g_buf[n] = 0;
 	for (const char *p = g_buf; *p != 0; p++) {
@@ -46,9 +52,15 @@ static long used_mb(void)
 		while (tag[k] != 0 && p[k] == tag[k])
 			k++;
 		if (tag[k] == 0)
-			return strtol(p + k, NULL, 10) >> 20;
+			return strtol(p + k, NULL, 10);
 	}
 	return -1;
+}
+
+static long used_mb(void)
+{
+	const long v = figure("machdep.um.hosted", "@@US used:");
+	return v < 0 ? -1 : v >> 20;
 }
 
 static void room(void)
@@ -132,40 +144,72 @@ static void second(void)
 	_exit(0);
 }
 
-static int endless(long threads, long rounds)
+/* the threads of a child that takes memory without end */
+static void take(long threads)
+{
+	pthread_t th;
+
+	for (long i = 1; i < threads; i++)
+		if (pthread_create(&th, NULL, taker, NULL) != 0)
+			_exit(22);
+	(void)taker(NULL);
+}
+
+static int endless(long threads, long rounds, int twice)
 {
 	int bad = 0;
 
 	for (long r = 0; r < rounds; r++) {
-		int st = -1, s2 = -1;
-		g->pages = g->stop = g->turns = g->bad = g->late = 0;
+		int st = -1, s2 = -1, s3 = 9;
+		pid_t d = 0, w = 0;
+		uint64_t tg = 0;
+
+		g->pages = g->stop = g->turns = g->bad = g->late = g->go = 0;
 		const long u0 = used_mb();
 		const pid_t b = fork();
 		if (b == 0)
 			second();
+		if (twice && (d = fork()) == 0) {
+			while (g->go == 0)
+				usleep(100);
+			take(threads);
+		}
 		usleep(200000);
+		const long e0 = figure("machdep.um.hosted_room", " ended:");
 		const uint64_t t0 = now_us();
 		const pid_t c = fork();
-		if (c == 0) {
-			pthread_t th;
-			for (long i = 1; i < threads; i++)
-				if (pthread_create(&th, NULL, taker, NULL) != 0)
-					_exit(22);
-			(void)taker(NULL);
-		}
-		if (b < 0 || c < 0 || waitpid(c, &st, 0) != c)
+		if (c == 0)
+			take(threads);
+		if (b < 0 || c < 0 || d < 0)
 			return bad + 1;
+		if (twice) {
+			while (figure("machdep.um.hosted_room", " ended:") <= e0 && (w = waitpid(c, &st, WNOHANG)) == 0)
+				usleep(200);
+			g->go = 1;
+			tg = now_us();
+		}
+		if (w == 0)
+			w = waitpid(c, &st, 0);
 		const uint64_t t1 = now_us();
+		if (w != c || (twice && waitpid(d, &s3, 0) != d))
+			return bad + 1;
+		const uint64_t t2 = now_us();
 		const uint64_t before = g->turns;
 		usleep(500000);
 		const uint64_t after = g->turns;
 		g->stop = 1;
 		if (waitpid(b, &s2, 0) != b)
 			return bad + 1;
-		const long u1 = used_mb();
-		const int f = (st & 0177) != 9 || s2 != 0 || g->bad != 0 || before == 0 || after == before || u1 > u0 + 32;
-		dprintf(1, "@@ML endless round %ld threads %ld: status %d after %lu MiB and %lu ms; second program: status %d, turns %lu then %lu, wrong %lu, "
-		    "longest turn %lu us; used_mb %ld then %ld: %s\n", r, threads, st, g->pages / 256, (t1 - t0) / 1000, s2, before, after - before, g->bad,
+		const long u1 = used_mb(), e1 = figure("machdep.um.hosted_room", " ended:");
+		const int f = (st & 0177) != 9 || (s3 & 0177) != 9 || s2 != 0 || g->bad != 0 || before == 0 ||
+		    after == before || u1 > u0 + 32 || (e0 >= 0 && e1 - e0 != 1 + twice);
+
+		if (twice)
+			dprintf(1, "@@ML twice round %ld: the other one started %ld us before the first had gone, status %d, "
+			    "gone %lu ms later\n", r, (long)(t1 - tg), s3, (t2 - tg) / 1000);
+		dprintf(1, "@@ML endless round %ld threads %ld: status %d after %lu ms, %lu MiB in all, ended %ld; second "
+		    "program: status %d, turns %lu then %lu, wrong %lu, longest turn %lu us; used_mb %ld then %ld: %s\n",
+		    r, threads, st, (t1 - t0) / 1000, g->pages / 256, e1 - e0, s2, before, after - before, g->bad,
 		    g->late, u0, u1, f ? "FAIL" : "ok");
 		bad += f;
 	}
@@ -175,16 +219,16 @@ static int endless(long threads, long rounds)
 int main(int argc, char **argv)
 {
 	const long a = argc == 4 ? strtol(argv[2], NULL, 10) : 0, n = argc == 4 ? strtol(argv[3], NULL, 10) : 0;
-	const int ov = argc == 4 && strcmp(argv[1], "over") == 0;
+	const int ov = argc == 4 && strcmp(argv[1], "over") == 0, tw = argc == 4 && strcmp(argv[1], "twice") == 0;
 
-	if (a < 1 || n < 1 || (!ov && (strcmp(argv[1], "endless") != 0 || a > 256))) {
-		dprintf(2, "usage: memlimit over MB ROUNDS | endless THREADS ROUNDS\n");
+	if (a < 1 || n < 1 || (!ov && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
+		dprintf(2, "usage: memlimit over MB ROUNDS | endless THREADS ROUNDS | twice THREADS ROUNDS\n");
 		return 2;
 	}
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
 	if (g == MAP_FAILED)
 		return 3;
-	const int bad = ov ? over(a, n) : endless(a, n);
+	const int bad = ov ? over(a, n) : endless(a, n, tw);
 	room();
 	dprintf(1, "@@ML %s %ld %ld: %s\n", argv[1], a, n, bad ? "FAIL" : "PASS");
 	return bad != 0;
