@@ -1,10 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Build the kext form of the xnu-um display/GPU drivers (P-G3): x86_64 MH_KEXT_BUNDLEs for the host's kxld-style
+# Build the kext form of the xnu-um display drivers (P-G3): x86_64 MH_KEXT_BUNDLEs for the host's kxld-style
 # binder (`xnu-um --kext-dir $OUT --kext org.xnu-um.UMDisplay`, host/loader/kext.c), linked against Apple's
-# binary com.apple.iokit.IOGraphicsFamily (IOFramebuffer, IOAccelerator) at load time.
+# binary com.apple.iokit.IOGraphicsFamily (IOFramebuffer) at load time.
 #   $OUT/UMDisplay.kext/Contents/{Info.plist,MacOS/UMDisplay}   UMFramebuffer.cpp + umdisplay_kext.c
-#   $OUT/UMGPU.kext/Contents/{Info.plist,MacOS/UMGPU}           UMGPU.cpp + umgpu_kext.c
 #   $OUT/UMHID.kext/Contents/{Info.plist,MacOS/UMHID}           hid/UMHIDDevice.cpp + hid/umhid_kext.c (IOHIDFamily)
 #   $OUT/UMPlatform.kext/Contents/{Info.plist,MacOS/UMPlatform} ../UMPlatform/KextAudit.cpp (KextAudit stand-in)
 # The *_personalities.cpp / *_startup.c files are the builtin form only (personalities come from Info.plist here).

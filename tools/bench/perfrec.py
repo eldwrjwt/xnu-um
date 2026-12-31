@@ -84,7 +84,7 @@ def threads(pid):
 
 
 def others(cg):
-    """host helper processes of the VM that are not xnu-um: metald and its shader translator"""
+    """host helper processes of the VM that are not xnu-um (none since metald and m2v ended)"""
     out = {}
     for p in (readf(os.path.join(cg, "cgroup.procs")) or "").split():
         st = readf(f"/proc/{p}/status") or ""
@@ -326,7 +326,7 @@ def cont_start(a, cg):
     if not ns:
         return None
     # PERFREC_STUBS (default 1), by uid (perf record -u): every process of the VM's pid namespace, which the recorder
-    # container joins (XNU kernel process, stubs, metald, m2v, wrappers), and only those. A pid list (-p) fails with
+    # container joins (XNU kernel process, stubs, wrappers), and only those. A pid list (-p) fails with
     # 244 whenever one listed stub has exited before perf builds its thread map, which on a desktop boot is every
     # time; -u skips vanished threads. The perf image has no passwd entry for this uid: a one-line file is mounted.
     stubs = os.environ.get("PERFREC_STUBS", "0") == "1"

@@ -50,16 +50,9 @@
 #            1G reaches the root shell as fast as 2G and caps guest RAM at ~950 MiB; interactive/GUI work keeps 2G.
 #            The docker cap is MEM + 1024 MiB (GUI=1 AUTOLOGIN=1: + 2048, + 2560 at CPUS>=3). Start boots via tools/bootslot.sh)
 #   HOST_PIN [1] GUI=1 overlay boots compare the host files listed in the xnu-um and autologin layers' .host (name sha256,
-#            next to HOSTBIN; e.g. xnu-um-metald for UMMetal.bundle) and warn on a mismatch; strict refuses; 0 skips
-#   GPU_PAIR [off since 29 Dec 2026: macOS's own software drawing, no Metal device; the UMMetal line has ended]
-#            1: AUTOLOGIN=1 overlay boots use the autologin layer's UMMetal.bundle only with a metald listed in that
-#            layer's .gpu manifest (bundle and metald sha256, written by mkroot.sh autologin); otherwise the boot mounts
-#            the layer's -nogpu whiteout over it (no bundle). strict refuses; 0 skips; off always mounts the -nogpu
-#            whiteout (no Metal device: the software path, for A/Bs). GPU_PAIR_METALD=FILE: the
-#            metald a wrapper-script HOSTBIN uses (a wrapper is not checked otherwise). A metald not listed there but
-#            with `--compat` (metal h23+) pairs when it serves the bundle's UMTLWireVersion (Info.plist, else the
-#            manifest's `umtl X.Y` line); sha = only
-#            the listed shas
+#            next to HOSTBIN) and warn on a mismatch; strict refuses; 0 skips
+#   (GPU_PAIR is gone: an autologin layer made before 29 Dec that carries UMMetal.bundle always boots with its
+#            -nogpu whiteout over it, as GPU_PAIR=off did. macOS draws in software; there is no Metal device)
 #   GLASS    [0] AUTOLOGIN=1: 1 = macOS's default glass and blur materials. The autologin layer (mkroot.sh autologin
 #            builds from 25 Dec 00:21 on, e.g. autologin-20261225-002141) sets the user's Accessibility "Reduce
 #            transparency"; GLASS=1 mounts the layer's -glass whiteout over it, so the preference is unset. Only on
@@ -80,20 +73,7 @@
 #   XNU_UM_HOSTFS_OPSTATS=N       passed to the host unchanged (hostfs per-op statistics; see host/hostfs.c for the
 #                                 values); default unset
 #   XNU_UM_DAX_GIVEBACK=1         passed to the host: drop mappings of released DAX windows (P-DX2; off by default)
-#   XNU_UM_METALD_PSO_CAP_MB=N    passed to metald unchanged (runtime's rc9c knob; the host validates the value);
-#                                 default unset
-#   XNU_UM_METALD_PIPE_WAKE=V     passed to metald unchanged (runtime's rc9c knob; the host validates the value);
-#                                 default unset
-#   XNU_UM_METALD_JITWARM_KIB=N   passed to metald unchanged (metal's h29 JIT warm-up threshold, 0 = off; needs a
-#                                 host whose umtl_launch forwards it, rc9d+); default unset
-#   XNU_UM_METALD_DATA_MB=N       passed to the host unchanged: metald's RLIMIT_DATA in MiB (runtime's umtl_launch);
-#                                 default unset = the host's built-in 1152+64*threads (prom10+; the interim GUI
-#                                 default of 1344 was dropped 25 Dec 05:05 when prom10 went live). 0 = unset
-#   XNU_UM_METALD_MALLOC_ARENA_MAX=N  passed to the host unchanged: MALLOC_ARENA_MAX for metald (1..64, 0 = none;
-#                                 rc9d+); default unset = the host's built-in default
-#   XNU_UM_METALD_RESPAWN=0       passed to the host unchanged: 0 = don't respawn metald after it dies (P-MTL-RESTART,
-#                                 rc10+); default unset = respawn
-#   XNU_UM_METALD_KILL_AFTER_S=N, XNU_UM_SKAS_COLOC=1 (pins the vCPUs; use with SKAS_SPIN=0 SKAS_SSPIN=0), XNU_UM_PIN_VCPUS=1, XNU_UM_SKAS_ASPIN=1, XNU_UM_SKAS_ASPIN_NS=N, XNU_UM_SKAS_FAULT_SPIN=0|1 (prom17+: default 1), XNU_UM_CPU_HALTPOLL_NS=N, XNU_UM_SKAS_STATS=1, XNU_UM_SKAS_ALLOC=SEC (host memory census), XNU_UM_HOSTFS_FASTLIST=1, XNU_UM_HOSTFS_FOLD_MAX_KB=N,
+#   XNU_UM_SKAS_COLOC=1 (pins the vCPUs; use with SKAS_SPIN=0 SKAS_SSPIN=0), XNU_UM_PIN_VCPUS=1, XNU_UM_SKAS_ASPIN=1, XNU_UM_SKAS_ASPIN_NS=N, XNU_UM_SKAS_FAULT_SPIN=0|1 (prom17+: default 1), XNU_UM_CPU_HALTPOLL_NS=N, XNU_UM_SKAS_STATS=1, XNU_UM_SKAS_ALLOC=SEC (host memory census), XNU_UM_HOSTFS_FASTLIST=1, XNU_UM_HOSTFS_FOLD_MAX_KB=N,
 #   XNU_UM_SYSRW=0|1|auto         [auto, since 26 Dec: 1 with the ring engine (not coloc) and a HOSTBIN that supports it; 0 with
 #                                 a wrapper HOSTBIN]: libsystem_kernel's system calls jump to the ring instead of trapping (SIGSYS).
 #                                 Patched copies live only in host memory; anything not recognised, and a kernel without
@@ -116,8 +96,8 @@
 #            (no "." or ".." component, no "//": an export is never $K itself)
 #   K_RO=1   [0] $K is mounted read-only at /k in the guest's container (isolation: a host process cannot change the
 #            sources, kernels, layers or seeds other guests use). Read-write over it only what this boot writes: its
-#            run root (OVL: $M/ovl/<run> = upper/ work/ metalcache/; RUNROOT: that directory), SCREEN_PNG, VIEW_SOCK's
-#            directory, a caller's XNU_UM_METAL_CACHE, NET_OPTS pcap='s directory, XNU_UM_HOST_ARGS exports without
+#            run root (OVL: $M/ovl/<run> = upper/ work/; RUNROOT: that directory), SCREEN_PNG, VIEW_SOCK's
+#            directory, NET_OPTS pcap='s directory, XNU_UM_HOST_ARGS exports without
 #            ro=1, and $K/scratch/imgcache (the host's image snapshots, shared by all VMs; K_RO_IMGCACHE=ro mounts it
 #            read-only: existing snapshots are used, new ones are not made and those images map from their files).
 #            Masked (empty): $K/osk.txt unless this boot's OSK=1 uses it (then read-only, for the host's SMC only;
@@ -180,14 +160,6 @@
 #            over the warm/xnu-um versions it was made on (lean-<stamp>.base; otherwise it is left out, with a note).
 #            LEAN_LAYER=0 leaves it out. Like the other layers it is part of an upper's pinned stack: OVL_FRESH=1 to
 #            add or drop it on an existing run
-#   METAL_SEED [auto] GUI=1: the metal agent's read-only seed packs for metald. auto = $K/scratch/metal/seed/packs2 when
-#            this boot's metald reads seed packs (h11+; h10 does not), packs4 (packs3's pack + a mesa/ base with CA's uber-shader variants; llvmpipe entries match 4-CPU cpusets) when its
-#            --compat line has mesabase=1 (h24+), else none; 1 = packs2 regardless; DIR; 0 = none. The seed dir is
-#            also mounted read-only at its /k path, so the container (same uid as the owner) cannot chmod it
-#   M2V_DIR  [unset] GUI=1: the shader translator directory metald uses (XNU_UM_M2V_DIR; holds metal2vulkan +
-#            profile.json; under $K). Unset: m2v/ next to the metald, as the host resolves it. For a translator the
-#            shared host/build has not been given yet, e.g. M2V_DIR=$K/scratch/metal/m2v-stitch (dev33 needs --link)
-#            A GPU boot with neither is refused (metald would refuse every render pipeline); NO_M2V=1 allows it
 #   HOST_CORE [0] 1: allow host core dumps of the xnu-um processes (docker --ulimit core); 0 = core=1 (with a pipe
 #            core_pattern only 1 stops a dump; 0 still pipes it), because a dump reads every page of the shared memory windows and OOM-kills the container at its cap
 #   SLIDE_SHARE [0] 1: shared-cache slide sharing (runtime P-PERF5 b, strict: host-made pages only): boot-arg
@@ -214,13 +186,12 @@
 #            run root's ByHost file of user `user`, at every boot; needs a stable PLATFORM_UUID). 0 leaves it alone
 #   GUI=1    display stack: KC_SYS=1 (so MEM 2G), LEAN stays 1 (LEAN=0 opts out), dk=0x1001 (GUI_DK), KEXTS_ADD += IOGraphicsFamily IOSurface
 #            AppleGraphicsDeviceControl AppleGPUWrangler, KEXT_BUNDLES += every published $R/build/kexts/UM*.kext
-#            (tools/kext-publish.sh; UMPlatform, UMDisplay and UMHID must exist, then the rest by name, e.g. UMGPU; each
+#            (tools/kext-publish.sh; UMPlatform, UMDisplay and UMHID must exist, then the rest by name; each
 #            resolved once at start). Not the ones another switch owns: UMNet (NET=1), UMSMC (OSK=1).
 #            GUI_KEXT_DIR=DIR (a directory under $K) [$R/build/kexts]: take the GUI UM*.kext bundles from DIR instead,
 #            e.g. a private UMDisplay/UMHID while build/kexts stays frozen for an A/B. UMNet and UMSMC keep their own.
-#            GUI_KEXTS_SKIP="UMx UMy" leaves more out. An explicit KC_SYS wins. IOSurface is always in KEXTS_ADD
-#            (UMGPU links against it). With UMGPU loaded the host gets `--gpu device=$GPU_DEVICE` [llvmpipe: lavapipe in
-#            xnu-um-dev; GPU agent], without it `--gpu off=1` (no idle Vulkan device).
+#            GUI_KEXTS_SKIP="UMx UMy" leaves more out. An explicit KC_SYS wins. IOSurface is always in KEXTS_ADD.
+#            The host gets `--gpu off=1` (a host built before the tidy-up still has the gpu0 backend: no idle Vulkan device).
 #            GUI_DK [0x1001] boot-arg dk= (kIODKEnable|kIODKDisableDextLaunch): no DriverKit dext is launched. The only
 #            dext that matches here, IOUserDockChannelSerial (DockChannel serial: hardware this VM lacks), hangs in about
 #            2 of 3 boots without checking in, and IOKit then stays busy 120 s while WindowServer waits for quiet (GPU
@@ -253,7 +224,7 @@
 #   SETUP_DONE [1] seed the empty private/var/db/.AppleSetupDone and .AppleDiagnosticsSetupDone into a run that
 #            lacks them (Setup Assistant finished; otherwise WindowServer runs in MacBuddy mode, no loginwindow)
 #   XNU_UM_NAT_MB  size in MiB of the sparse window for native anonymous memory [the host's default: guest RAM size]
-#   KEXT_PIN="UMGPU=<sha> UMHID=<sha>"  the boot is refused unless each named kext of ours is loaded with that sha256
+#   KEXT_PIN="UMDisplay=<sha> UMHID=<sha>"  the boot is refused unless each named kext of ours is loaded with that sha256
 #            (12 or more hex digits, of Info.plist + executable: the suffix kext-publish.sh gives). Every boot log starts
 #            with "run-macos: id ..." lines: sha256 of the kernel, the host (and what a wrapper execs) and each such kext
 #   KEXT_BUNDLES="a.kext b.kext"  our own kexts (host paths under $K, e.g. drivers/UMNet/.../UMNet.kext), each as
@@ -371,7 +342,7 @@ if [ "${GUI:-0}" = 1 ]; then
 	KC_SYS=${KC_SYS:-1}
 	KEXTS_ADD="${KEXTS_ADD:+$KEXTS_ADD }com.apple.iokit.IOGraphicsFamily com.apple.iokit.IOSurface com.apple.AppleGraphicsDeviceControl com.apple.AppleGPUWrangler"
 	# every published UM*.kext (P-B4 tools/kext-publish.sh): the three the display stack needs first, then the rest
-	# by name (UMGPU, ...). UMNet and UMSMC belong to NET=1 and OSK=1
+	# by name. UMNet and UMSMC belong to NET=1 and OSK=1
 	GKD=$(realpath -e "${GUI_KEXT_DIR:-$R/build/kexts}") && [ -d "$GKD" ] ||
 		{ echo "run-macos: GUI_KEXT_DIR ${GUI_KEXT_DIR:-}: not a directory"; exit 1; }
 	case "$GKD" in "$K"/*) ;; *) echo "run-macos: GUI_KEXT_DIR must be under $K"; exit 1 ;; esac
@@ -659,13 +630,12 @@ else
 	RNAME=$(basename "$RUNROOT")
 fi
 # Host pin: $LAYERD.host (written when the layer is made) lists host files next to HOSTBIN and the sha256 the layer
-# was built and checked against (UMMetal.bundle needs metald h9, runtime's 22:50 promotion: older ones misdraw the Dock
-# icons). GUI=1 overlay boots check it and warn on a mismatch (a private host build is allowed); HOST_PIN=strict
+# was built and checked against. GUI=1 overlay boots check it and warn on a mismatch (a private host build is allowed); HOST_PIN=strict
 # refuses, HOST_PIN=0 skips. A wrapper script as HOSTBIN picks its own host and is not checked
 if [ -n "${OVL:-}" ] && [ "${GUI:-0}" = 1 ] && [ "${HOST_PIN:-1}" != 0 ]; then
 	HB=$HOSTBIN; case "$HB" in /*) ;; *) HB=$R/$HB ;; esac
 	if [ "$(head -c 2 "$HB" 2>/dev/null)" != "#!" ]; then
-		for PINF in "$LAYERD.host" ${ALD:+"$ALD.host"}; do     # the autologin layer carries UMMetal.bundle (mkroot)
+		for PINF in "$LAYERD.host" ${ALD:+"$ALD.host"}; do
 			[ -f "$PINF" ] || continue
 			while read -r hn hs _; do
 				case "$hn" in ''|'#'*) continue ;; esac
@@ -883,7 +853,7 @@ case "$KERNEL" in
 "$K"/*) KERNEL=/k${KERNEL#"$K"} ;;
 /*) KMNT=(-v "$(dirname "$KERNEL")":/kimg:ro); KERNEL=/kimg/$(basename "$KERNEL") ;;
 esac
-HOSTBIN_H=$HOSTBIN   # host-side path, kept before the container rewrite below (METAL_SEED auto reads metald through it)
+HOSTBIN_H=$HOSTBIN   # host-side path, kept before the container rewrite below (the id lines read it)
 case "$HOSTBIN" in
 /k/*) ;;
 "$K"/*) HOSTBIN=/k${HOSTBIN#"$K"} ;;

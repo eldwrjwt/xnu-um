@@ -3,8 +3,8 @@
  * UMDisplay: boot hook for the statically linked UMFramebuffer (pattern of drivers/UMStorageFamily/umsf_startup.c).
  * The class registers through its static OSMetaClass constructor; this STARTUP(EARLY_BOOT) hook (after
  * PE_init_iokit()) hands its IOKitPersonality to gIOCatalogue so it matches on IOResources.
- * Linking it needs IOGraphicsFamily (IOFramebuffer) in the same image or kernel collection: see
- * host/backends/gpu/STATUS.md. Not in link.sh's default UM_DRIVERS.
+ * Linking it needs IOGraphicsFamily (IOFramebuffer) in the same image or kernel collection. Not in link.sh's
+ * default UM_DRIVERS.
  * UM-COMPONENT: osfmk
  */
 #include <kern/startup.h>

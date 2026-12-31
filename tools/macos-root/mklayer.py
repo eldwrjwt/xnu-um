@@ -3,7 +3,7 @@
 # Copyright (c) 2026 xnu-um contributors.
 """mklayer.py: the xnu-um additions to a macOS root export as a thin overlayfs layer (P-MR4).
 
-usage: mklayer.py EXPORT LAYER --mount-hostfs BIN --info-plist PLIST [--gpu-bundle UMMetal.bundle]
+usage: mklayer.py EXPORT LAYER --mount-hostfs BIN --info-plist PLIST
 
 Writes into LAYER (a new or existing directory, never into EXPORT) what mklayout.py puts into a full reflink clone:
 System/Library/dyld (symlink into the OS cryptex), the P-CS3 symlinks (DriverKit shared cache, cryptex-only files),
@@ -11,8 +11,6 @@ Library/Filesystems/hostfs.fs (Info.plist + ad-hoc signed
 mount_hostfs), System/Volumes/Data as an empty directory (the Data mount point; in EXPORT it is a symlink to the
 root), and the user.xnu-um.rw marks of the sealed=1 writable subtrees (plus
 System/Volumes/Preboot/com.apple.security.cryptexd, created as one).
-With --gpu-bundle, drivers/UMMetal's UMMetal.bundle (our code, built by its build.sh, ad-hoc signed by the linker)
-as /Library/GPUBundles/UMMetal.bundle, root:wheel, where Metal loads UMGPU's MetalPluginName from.
 Also the keyboard type of UMHID's keyboard (/Library/Preferences/com.apple.keyboardtype.plist, ANSI) and one standard local user (guiuser.py: user, uid 501, staff, /Users/user, no password; GUI_USER=0 leaves it out). tools/run-macos.sh OVL=<name> then mounts
   lowerdir=LAYER:EXPORT, upperdir=<per-run>, workdir=<per-run>   (tools/macos-root/ovl-exec.sh)
 so every run shares EXPORT's inodes (one host page cache for the dyld cache, frameworks and executables across all

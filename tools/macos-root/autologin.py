@@ -28,9 +28,6 @@ usage: autologin.py record LAYER LOWER...          user's record with an empty p
                                                    (everything but secrets, security policy, identity / per-device
                                                    state and per-run files: USER_EXCLUDE), hard-linked; LAYER's own
                                                    files win; REPORT = the paths left out (rootfs us0/us1, 25 Dec)
-       autologin.py gpubundle LAYER BUNDLE EXPORT  drivers/UMMetal's UMMetal.bundle at /Library/GPUBundles (desktop
-                                                   only: in the xnu-um layer SecurityAgent loads it and the login
-                                                   window restarts every ~10 s; mklayer.gpu_bundle)
 
 macOS's own auto-login, nothing patched: loginwindow logs in `autoLoginUser` (/Library/Preferences/
 com.apple.loginwindow.plist) with the password in /etc/kcpassword. guiuser.py's `user` has no password at all

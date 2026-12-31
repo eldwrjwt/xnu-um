@@ -1,6 +1,6 @@
 /*
- * xnu-um helper-side sandbox (P-MTL2; interface in um_helper.h). Linked into helper executables such as
- * xnu-um-metald, not into xnu-um. The runtime has already set the fd layout, rlimits, PDEATHSIG and the
+ * xnu-um helper-side sandbox (P-MTL2; interface in um_helper.h). Linked into helper executables (today only
+ * the tests' test-helper-probe), not into xnu-um. The runtime has already set the fd layout, rlimits, PDEATHSIG and the
  * user+net+ipc+mount namespaces before execve (helper.c); this file adds what must happen inside the helper:
  *
  *   um_sandbox_early()  single-threaded, first in main(): fd 0-2 open and fd 3 the SEQPACKET control socket,

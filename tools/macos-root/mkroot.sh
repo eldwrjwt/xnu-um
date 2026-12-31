@@ -10,8 +10,7 @@
 #        linkcheck [root|run/NAME]: hard-link metadata vs the payload (also run by import and layout)
 #        layout   writable run root $M/run/$RUN for tools/run-macos.sh (RUN=default, DYLD=symlink|copy, FRESH=1 moves the old one aside)
 #        layer    P-MR4 overlay layer for tools/run-macos.sh OVL=<name>: no clone at all. Includes mount_hostfs, built
-#                 from the live tree (GPU_BUNDLE=1 also puts UMMetal.bundle here: then the login window's SecurityAgent
-#                 loads it and loginwindow restarts every ~10 s; the autologin step ships it instead). Versioned: each build goes
+#                 from the live tree. Versioned: each build goes
 #                 into a new $M/layer/$LAYER-<stamp> (LAYER=xnu-um), then the symlink $M/layer/$LAYER is switched to
 #                 it (`ln -sfn` on a temp name, then `mv -T`: one rename(2)); LAYER_SWITCH=0 builds only.
 #                 run-macos.sh resolves the symlink once at boot start and pins it in $M/ovl/NAME/lowers, so running
@@ -33,9 +32,6 @@
 #                 LoginWindow-session agent in that run only, as it needs the login window's SessionAgent) and checked with
 #                 stock `dscl . -authonly`; the user's wallpaper store set to a still picture (AL_WALLPAPER [Solid Colors/Electric Blue.png],
 #                 a file in /System/Library/Desktop Pictures; the 26 MB HEICs miss WallpaperAgent's ~30 s limit here;
-#                 AL_GPU_BUNDLE [1]: UMMetal.bundle in this layer (desktops only; AL_GPU_BUNDLE_SRC=a built bundle),
-#                 paired in autologin-<stamp>.gpu with AL_GPU_METALD="FILE:LABEL ..." + autologin-<stamp>-nogpu (whiteout);
-#                 its wire version (`umtl`) from Info.plist UMTLWireVersion, else AL_GPU_UMTL=X.Y (older bundles);
 #                 AL_WEBKIT_SEED [1]: WebKit CompiledSandbox caches from a Safari seed boot (perf P-PERF18);
 #                 AL_REDUCE_TRANSPARENCY [1]: the user's Accessibility "Reduce transparency" on (+ autologin-<stamp>-glass,
 #                 the whiteout run-macos.sh GLASS=1 mounts to boot with the default glass);
@@ -395,15 +391,11 @@ EOF2
 	#   stops growing (3 equal samples 20 s apart, at most AL_ICON_WAIT [300] s: with Finder windows open it never
 	#   settles, 5-8 min of CPU in 10 min on h10 and h14); then the Dock and Finder have drawn. Before that it opens
 #   Terminal, TextEdit, System Settings and the home folder (their first windows block on isa: Terminal 240 s);
-#   M2V_DIR passes through to this boot (perf P-PERF21: with translator fallbacks isa clears its own store);
 	# - WebKit: opens Safari until the GPU, WebContent and Networking caches exist (at most AL_WEBKIT_TRIES [4]).
 	# Then autologin.py iconseed copies the store records (named by a UUID of the icon descriptor; NOT stable across
 	# boots for every request, see the correction in autologin.py iconseed, 28 Dec) and the user's index (keyed to ProductBuildVersion + language) and Dock icon
 	# cache (after AL_SEED_BOOTS, below, plus the LaunchServices csstores); webkitseed copies the caches, the ones the boot lacks from AL_WEBKIT_FROM ("/m/ovl/RUN/upper,...": the GPU
 	# process is often killed before it writes its cache; the files hold no per-boot state). Disk only (~7 MB icons)
-	# Both seed boots run with GPU_PAIR=strict (AL_SEED_GPU_PAIR): without a paired metald next to HOSTBIN, run-macos.sh
-	# silently boots the -nogpu whiteout, and isa then renders on the CPU (27 Dec relayer build, pinned HOSTBIN without
-	# xnu-um-metald: seed1 0 records at the count, seed2 isa 42:35 CPU for 253 records; with the GPU 0:39 for 1265)
 	if [ "${AL_WEBKIT_SEED:-1}" = 1 ] || [ "${AL_ICON_SEED:-1}" = 1 ]; then
 		local ws=$M/build/$v.seed.cmd
 		{

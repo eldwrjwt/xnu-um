@@ -1,5 +1,5 @@
 /*
- * Kernel-side helpers shared by the xnu-um ring device drivers (UMDisplay, UMGPU, UMHID):
+ * Kernel-side helpers shared by the xnu-um ring device drivers (UMDisplay, UMHID):
  * the host-ops table and the machine layer's device-irq / physmap services
  * (xnu/machine/um/um_private.h, declared here so drivers can be built "like a kext").
  *

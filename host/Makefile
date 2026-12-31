@@ -131,7 +131,7 @@ $(B)/test-opsize: $(call obj,tests/test_opsize.c runtime/opsize.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 # P-MTL2 helper spawn (runtime/helper.c) and the helper-side sandbox (runtime/sandbox.c, linked into helper programs
-# such as xnu-um-metald, never into xnu-um); the probe must sit next to test-helper
+# (today only test-helper-probe), never into xnu-um); the probe must sit next to test-helper
 $(B)/test-helper: $(call obj,tests/test_helper.c runtime/helper.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 $(B)/test-helper-probe: $(call obj,tests/helper_probe.c runtime/sandbox.c)
