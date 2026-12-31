@@ -20,6 +20,7 @@
 #pragma clang diagnostic ignored "-Wsign-conversion"
 #define ledger_tab_open                 um_ledger_tab_open_stock
 #if defined(__x86_64__)
+#define ledger_ast                      um_ledger_ast_stock
 #define ledger_get_balance              um_st_ledger_get_balance
 #define ledger_get_lifetime_max         um_st_ledger_get_lifetime_max
 #define ledger_get_interval_max         um_st_ledger_get_interval_max
@@ -28,6 +29,7 @@
 #include <kern/ledger.c>
 #undef ledger_tab_open
 #if defined(__x86_64__)
+#undef ledger_ast
 #undef ledger_get_balance
 #undef ledger_get_lifetime_max
 #undef ledger_get_interval_max
@@ -60,7 +62,20 @@ um_ledger_slot_close_count(void)
 
 #if defined(__x86_64__)
 #include "um_shm.h"
-/* um_shm=1: what a task has of memory that Linux owns is counted when somebody asks for it. With um_shm=0 stock's functions and one compare each */
+#include "um_hosted.h"
+
+/*
+ * um_shm=1: what a task has of memory that Linux owns is counted when somebody asks for it. Host-owned private memory (um_hosted=1)
+ * is in the footprint with its whole size and not at all in resident and internal memory: every reader outside this file gets the
+ * true figure here; the checks inside it see the bound. With both off stock's functions and two compares each.
+ */
+static inline bool
+um_ledger_task_mem(ledger_t l, ledger_entry_id_t entry)
+{
+	return __improbable(um_hosted_on) && l != LEDGER_NULL && l->l_template == &task_ledger_template &&
+	       (entry == task_ledgers.phys_footprint || entry == task_ledgers.phys_mem || entry == task_ledgers.internal);
+}
+
 kern_return_t ledger_get_balance(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *balance);
 kern_return_t
 ledger_get_balance(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *balance)
@@ -68,7 +83,16 @@ ledger_get_balance(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_
 	if (__improbable(um_shm_on)) {
 		um_shm_ledger_settle(ledger, entry);
 	}
-	return um_st_ledger_get_balance(ledger, entry, options, balance);
+	if (__probable(!um_ledger_task_mem(ledger, entry))) {
+		return um_st_ledger_get_balance(ledger, entry, options, balance);
+	}
+	const ledger_amount_t c = um_hosted_correct(ledger, entry);
+	const kern_return_t kr = um_st_ledger_get_balance(ledger, entry, options, balance);
+
+	if (kr == KERN_SUCCESS && c != 0) {
+		*balance = MAX(*balance + c, 0);
+	}
+	return kr;
 }
 
 kern_return_t ledger_get_lifetime_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *max);
@@ -77,6 +101,9 @@ ledger_get_lifetime_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_opt
 {
 	if (__improbable(um_shm_on)) {
 		um_shm_ledger_settle(ledger, entry);
+	}
+	if (um_ledger_task_mem(ledger, entry)) {
+		um_hosted_peak(ledger, false);
 	}
 	return um_st_ledger_get_lifetime_max(ledger, entry, options, max);
 }
@@ -88,6 +115,9 @@ ledger_get_interval_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_opt
 	if (__improbable(um_shm_on)) {
 		um_shm_ledger_settle(ledger, entry);
 	}
+	if (um_ledger_task_mem(ledger, entry)) {
+		um_hosted_peak(ledger, (options & LEO_RESET_INTERVAL_MAX) != 0);
+	}
 	return um_st_ledger_get_interval_max(ledger, entry, options, max);
 }
 
@@ -95,11 +125,39 @@ int ledger_get_task_entry_info_multiple(task_t task, void **buf, int *len, bool 
 int
 ledger_get_task_entry_info_multiple(task_t task, void **buf, int *len, bool v2)
 {
+	const ledger_t l = task->ledger;
+
 	if (__improbable(um_shm_on)) {
-		um_shm_ledger_settle(task->ledger, task_ledgers.phys_footprint);
+		um_shm_ledger_settle(l, task_ledgers.phys_footprint);
 	}
-	return um_st_ledger_get_task_entry_info_multiple(task, buf, len, v2);
+	if (um_ledger_task_mem(l, task_ledgers.phys_footprint)) {
+		um_hosted_peak(l, false);
+	}
+	const int r = um_st_ledger_get_task_entry_info_multiple(task, buf, len, v2);
+	for (int i = 0; __improbable(um_hosted_on) && r == 0 && l != LEDGER_NULL && i < *len; i++) {
+		const ledger_entry_id_t id = l->l_template->lt_entries[i].et_id;
+		if (um_ledger_task_mem(l, id)) {
+			struct ledger_entry_info *e = (void *)((uintptr_t)*buf +
+			    (size_t)i * (v2 ? sizeof(struct ledger_entry_info_v2) : sizeof(struct ledger_entry_info)));
+			const ledger_amount_t c = MAX(um_hosted_correct(l, id), -e->lei_balance);
+			e->lei_balance += c;
+			e->lei_credit += c;
+		}
+	}
+	return r;
 }
+
+/* a footprint limit acts on real pages only: um_hosted_ast first takes host-owned memory back. false: it could not, ask again */
+void ledger_ast(thread_t thread);
+void
+ledger_ast(thread_t thread)
+{
+	if (__improbable(um_hosted_on) && !um_hosted_ast()) {
+		return;
+	}
+	um_ledger_ast_stock(thread);
+}
+
 /*
  * For host-owned private memory (um_hosted.c): the figures of a ledger as stock keeps them, without what the readers above
  * add. Nothing else calls these.
