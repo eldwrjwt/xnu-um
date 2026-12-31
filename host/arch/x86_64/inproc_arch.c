@@ -7,6 +7,7 @@
 #endif
 #include "runtime_int.h"
 #include "inproc_arch.h"
+#include "x86_64/inproc_pkey.h"
 #include "um/hostops_b.h"
 #include <linux/filter.h>
 #include <linux/futex.h>
@@ -28,6 +29,15 @@ int ia_key_alloc(void)
 	const int k = (int)syscall(SYS_pkey_alloc, 0, 0);
 	if (k <= 0)
 		return -1;
+	const int st = um_pkey_try(k, k);
+	if (st) {
+		if (WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV)
+			um_log("inproc: this Linux cannot deliver a signal while a protection key is closed: no keys");
+		else
+			um_log("inproc: the trial of a signal with a closed protection key failed (status %#x): no keys", st);
+		syscall(SYS_pkey_free, k);
+		return -1;
+	}
 	um_ip_upkru = 1u << (2 * k);
 	return k;
 }

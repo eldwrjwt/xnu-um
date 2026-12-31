@@ -180,8 +180,9 @@ The host program itself runs as your user in a container without network. The la
 party has reviewed this design. Do not run untrusted programs in this mode either.
 
 **Fast mode.** Isolation is weak. Guest code shares its address space with the kernel and the host program. It can read
-their memory. With protection keys in the CPU, accidental writes are stopped, but a program made for it can get around
-that; without keys it can write too. Do not run untrusted programs in it.
+their memory. With protection keys in the CPU, accidental writes are stopped (the log says whether keys are on; the host
+tries at the start whether Linux can deliver a signal while a key is closed, and does without them if not), but a program made
+for it can get around that; without keys it can write too. Do not run untrusted programs in it.
 
 Between macOS programs, XNU's own rules hold (users, code signing, sandbox), with the limits listed in
 [known-issues.md](known-issues.md).
