@@ -100,4 +100,46 @@ ledger_get_task_entry_info_multiple(task_t task, void **buf, int *len, bool v2)
 	}
 	return um_st_ledger_get_task_entry_info_multiple(task, buf, len, v2);
 }
+/*
+ * For host-owned private memory (um_hosted.c): the figures of a ledger as stock keeps them, without what the readers above
+ * add. Nothing else calls these.
+ */
+kern_return_t um_ledger_balance_raw(ledger_t l, ledger_entry_id_t entry, bool settle, ledger_amount_t *v);
+ledger_amount_t um_ledger_max_raw(ledger_t l, ledger_entry_id_t entry, bool interval);
+void um_ledger_max_set(ledger_t l, ledger_entry_id_t entry, bool interval, ledger_amount_t v);
+void um_ledger_callback_again(ledger_t l);
+
+kern_return_t
+um_ledger_balance_raw(ledger_t l, ledger_entry_id_t entry, bool settle, ledger_amount_t *v)
+{
+	return um_st_ledger_get_balance(l, entry, settle ? LEO_SETTLE : LEO_NO_SETTLE, v);
+}
+
+ledger_amount_t
+um_ledger_max_raw(ledger_t l, ledger_entry_id_t entry, bool interval)
+{
+	const struct ledger_entry *le = le_get(l, entry);
+
+	return interval ? le->le_interval_max : le->le_lifetime_max;
+}
+
+/* as le_update_maximum, no lock: a credit at the same moment may win, and its figure is put right by the next count */
+void
+um_ledger_max_set(ledger_t l, ledger_entry_id_t entry, bool interval, ledger_amount_t v)
+{
+	struct ledger_entry *le = le_get(l, entry);
+
+	if (interval) {
+		le->le_interval_max = v;
+	} else {
+		le->le_lifetime_max = v;
+	}
+}
+
+/* the footprint callback was refused (um_hosted_exceeded): stock has marked it as made. Not made, then: the next check calls again when it is true */
+void
+um_ledger_callback_again(ledger_t l)
+{
+	flag_clear(&le_get(l, task_ledgers.phys_footprint)->le_flags, LF_CALLED_BACK | LF_WARNED);
+}
 #endif /* __x86_64__ */
