@@ -190,3 +190,53 @@ um_pmap_fs_around_wait(pmap_t pmap)
 		mutex_pause(n > 8 ? 8 : n);
 	}
 }
+
+/*
+ * May [va, va + len), inside one page, be copied on the program's own address (um_fs_copyio.h)? Yes for a file range with the rights for it, when
+ * this host thread runs in the program's process and the kernel side is there and wired. The caller has preemption off from before this until its
+ * copy is done, so it stays on this host thread. No lock is held during the copy: what the address is by then is up to Linux, as for the program's
+ * own threads, and by the same rule: the vCPU is counted in nrun from before the look to the end of the copy, so who takes the address away sends
+ * that to Linux before it lets go of the lock (um_q_sync_locked), and nothing older waits in the queue. Another thread may have unmapped it,
+ * lowered its rights, or put something else there: then the copy does what a store by that program would do, or faults, and a fault ends the copy.
+ * True: um_pmap_fs_copy_end must follow the copy.
+ */
+bool
+um_pmap_fs_copy_begin(pmap_t pmap, uint64_t va, uint64_t len, uint32_t access, const void *kbuf, uint64_t klen, bool kwrite)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	const uint64_t k = (uint64_t)(uintptr_t)kbuf;
+	const uint32_t kneed = UMP_R | (kwrite ? UMP_W : 0);
+
+	if (__atomic_load_n(&x->nr.n, __ATOMIC_RELAXED) == 0 || !um_pmap_fs_inside(pmap)) {
+		return false;
+	}
+	for (uint64_t p = trunc_page_64(k); kbuf != NULL && p < k + klen; p += PAGE_SIZE) {
+		if (!(p - um_kheap_base < um_kheap_size) && !(p - um_kbasement_base < um_kbasement_size)) {
+			continue;
+		}
+		const umpt_entry_t *ks = umpt_slot(&um_kernel_ext.pt, p, false);
+		const umpt_entry_t ke = ks != NULL ? __atomic_load_n(ks, __ATOMIC_RELAXED) : 0;
+		if ((ke & (UMPT_VALID | UMPT_WIRED)) != (UMPT_VALID | UMPT_WIRED) || (umpt_hwprot(ke) & kneed) != kneed) {
+			return false;
+		}
+	}
+	__atomic_fetch_add(&x->nrun, 1, __ATOMIC_SEQ_CST);      /* as um_pmap_user_enter */
+	UM_LOCK_SH(x);
+	const uint32_t i = umnr_first(&x->nr, va);
+	const bool ok = i < x->nr.n && x->nr.r[i].va <= va && va + len <= x->nr.r[i].end && (x->nr.r[i].flags & UMNR_FILE) &&
+	    (access & ~x->nr.r[i].hw & UMP_RWX) == 0;
+	if (ok) {
+		um_q_flush_locked(x);
+	}
+	UM_UNLOCK_SH(x);
+	if (!ok) {
+		um_pmap_fs_copy_end(pmap);
+	}
+	return ok;
+}
+
+void
+um_pmap_fs_copy_end(pmap_t pmap)
+{
+	__atomic_fetch_sub(&um_ext(pmap)->nrun, 1, __ATOMIC_RELEASE);
+}

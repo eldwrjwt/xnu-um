@@ -79,6 +79,8 @@ bool um_pmap_fs_inside(pmap_t pmap);
 void um_pmap_fs_around(pmap_t pmap, int d);
 bool um_pmap_fs_around_busy(pmap_t pmap);
 void um_pmap_fs_around_wait(pmap_t pmap);
+bool um_pmap_fs_copy_begin(pmap_t pmap, uint64_t va, uint64_t len, uint32_t access, const void *kbuf, uint64_t klen, bool kwrite);
+void um_pmap_fs_copy_end(pmap_t pmap);
 
 /* um_fs_hosted.h (in um_hosted.c): e's object becomes host-owned, its memory a private mapping of the file range fpa. The entry is locked exclusive */
 bool um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa);
@@ -99,6 +101,9 @@ int um_fs_fault(vm_map_t map, uint64_t va, uint32_t access);
 int um_fs_sigbus(vm_map_t map, uint64_t va);
 /* a kernel copy to or from a file range did not finish: 1: past the end of the file, EFAULT; 2: try again; 0: vm_fault decides */
 int um_fs_copy_failed(vm_map_t map, uint64_t va);
+/* um_fs_copyio.h (in um_copyio.c): a fault on a user address between lo and hi goes on at fix (hostops_b.h ucopy_range) */
+extern const char um_uc_lo[], um_uc_hi[], um_uc_fix[];
+extern uint64_t um_fs_copies[4];
 /* um_faultaround.c: may it run at va? Then end must follow */
 bool um_fs_around_begin(vm_map_t map, pmap_t pmap, uint64_t va);
 void um_fs_around_end(pmap_t pmap);

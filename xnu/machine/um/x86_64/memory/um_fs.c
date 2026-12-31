@@ -892,7 +892,8 @@ void
 um_fs_enable(const struct um_slot_ops_b1 *ops)
 {
 	/* fs_maps is a test op: only the checker asks for it */
-	const bool host = ops != NULL && UM_SLOT_OPS_HAS(ops, fs_open) && UM_SLOT_OPS_HAS(ops, fs_close) && UM_SLOT_OPS_HAS(ops, ip_self);
+	const bool host = ops != NULL && UM_SLOT_OPS_HAS(ops, fs_open) && UM_SLOT_OPS_HAS(ops, fs_close) && UM_SLOT_OPS_HAS(ops, ip_self) &&
+	    UM_SLOT_OPS_HAS(ops, ucopy_range);
 
 	if (um_fs_arg == 0 && um_fs_ro_arg == 0 && um_fs_priv_arg == 0) {
 		return;
@@ -910,6 +911,7 @@ um_fs_enable(const struct um_slot_ops_b1 *ops)
 		printf("xnu-um: um_fs: no memory: off\n");
 		return;
 	}
+	ops->ucopy_range(um_uc_lo, um_uc_hi, um_uc_fix);
 	um_fs_ops = ops;
 	um_fs_wr = um_fs_arg != 0;
 	um_fs_rd = um_fs_ro_arg != 0;
