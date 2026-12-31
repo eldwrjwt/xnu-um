@@ -20,11 +20,11 @@ writable because mklayout.py marks them user.xnu-um.rw); no sealed system path i
     through Background Task Management, which does not happen here yet.
   Library/xnu-um/cmd.sh       runner: BEGIN marker, each command under a watchdog, END marker, shutdown   0755
   Library/xnu-um/shell.sh     getty-style: opens /dev/console as stdin/out/err, execs BIN -i              0755
-A job not selected by this invocation is moved out of the job directories into Library/xnu-um/off/ (a rename,
-nothing is deleted, AGENTS.md), and its script is replaced by a no-op, so a leftover from an earlier CMD run can
-never run again (a Disabled=true plist in the BTS directory did not stop launchd: the machine agent's real63/64
-boots ran an old CMD job and shut down at ~105 s). Leftovers of the first version under Library/LaunchDaemons too. Each object gets its Darwin metadata in
-user.xnu-um.meta (docs/hostfs.md); launchd only loads root:wheel plists that are not group/other-writable.
+A job not selected by this invocation is moved out of the job directories into Library/xnu-um/off/ (a rename, nothing
+is deleted, AGENTS.md), and its script is replaced by a no-op, so a leftover from an earlier CMD run can never run
+again (a Disabled=true plist in the BTS directory does not stop launchd). Leftovers under Library/LaunchDaemons too.
+Each object gets its Darwin metadata in user.xnu-um.meta (docs/hostfs.md); launchd only loads root:wheel plists that
+are not group/other-writable.
 
 CMD splitting: the command string is cut at top-level newlines only, so each line runs as written: a ';' does not
 cut (`i=0; while ...; done; echo $i` is one piece, one shell). Quotes, backslash-newline, $(...), (...), {...} and
@@ -124,8 +124,8 @@ CLOSE_KW = {"fi", "done", "esac"}
 def split_cmds(s):
     """cut a shell command string into lines: at top-level newlines only, keeping quoting, backslash-newline,
     (...), {...}, $(...) and if/for/while/until/case ... fi/done/esac blocks that span lines intact. A ';' never
-    cuts: `i=0; while [ $i -lt 3 ]; do ...; done; echo $i` is one piece and runs as written in one shell (cutting
-    at ';' ran `i=0` in a shell of its own, so such loops silently did nothing; GPU agent, 23 Dec)"""
+    cuts: `i=0; while [ $i -lt 3 ]; do ...; done; echo $i` is one piece and runs as written in one shell (cut at ';',
+    `i=0` would run in a shell of its own and the loop would do nothing)"""
     out, cur, stack, i, q = [], [], [], 0, None
     while i < len(s):
         c = s[i]

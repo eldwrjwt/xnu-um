@@ -56,7 +56,7 @@ int um_arch_redirect_kfault(void *uc, uint64_t addr, uint32_t access, uint64_t p
 	return -1;
 }
 int um_arch_redirect_ktrap(void *uc, uint32_t trapno) { (void)uc; (void)trapno; return -1; }
-/* P-M12 stand-ins: the fake frame is { pc, first GPR, sp }; like x86_64, a changed sp is refused */
+/* stand-ins: the fake frame is { pc, first GPR, sp }; like x86_64, a changed sp is refused */
 #if defined(__x86_64__)
 #define KF_PC(r) ((r)->rip)
 #define KF_G0(r) ((r)->rax)
@@ -546,9 +546,9 @@ static int child_status(pid_t p)
 	return WEXITSTATUS(st);
 }
 
-/* kb_futex_wait / kb_futex_wake must use the same futex flags (lockcut, 29 Dec: a shared wake never reached the private
-   waiter in the normal build, so every kernel-half wake waited for the 1 s deadline). The waiter parks with a 1 s
-   deadline; 10 ms later the waker changes the word and wakes once. It must return 0 well before the deadline. */
+/* kb_futex_wait / kb_futex_wake must use the same futex flags: a shared wake never reaches a private waiter, so every
+   kernel-half wake would wait for the 1 s deadline. The waiter parks with a 1 s deadline; 10 ms later the waker
+   changes the word and wakes once. It must return 0 well before the deadline. */
 static volatile uint32_t g_kbw_word;
 static _Atomic int g_kbw_ready, g_kbw_rc = -1;
 static _Atomic uint64_t g_kbw_ns;

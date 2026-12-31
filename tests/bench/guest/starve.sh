@@ -1,5 +1,5 @@
 #!/bin/sh
-# starve.sh [SECS]: background-QoS (pri 4) progress under default-QoS spinners (perf agent, 2026-12-25), with the
+# starve.sh [SECS]: background-QoS (pri 4) progress under default-QoS spinners, with the
 # scheduler's view: `ps -M` thread priorities of the nulltrap process sampled at 1/4, 1/2 and 3/4 of each run, so we see
 # whether the busy threads' timeshare priority decays (natively it should fall with usage and load) and where the
 # pri-4 thread sits. NBUSY = ncpu-1, ncpu, 2*ncpu.

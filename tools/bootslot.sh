@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Global admission control for heavy xnu-um jobs on this host (coordinator-owned).
+# Global admission control for heavy xnu-um jobs on this host.
 #
 #   tools/bootslot.sh <command...>                 guest boot (default estimate 1536 MiB, MEM=1G)
 #   XNU_UM_JOB_MB=4000 tools/bootslot.sh <cmd>     any heavy job (kernel link, big build, ...)
@@ -13,7 +13,7 @@
 set -u
 SLOTS=${XNU_UM_BOOT_SLOTS:-3}
 # Default estimate = the container cap run-macos.sh will apply: MEM + 1024; GUI=1 AUTOLOGIN=1: MEM + 2048, or
-# MEM + 2560 when CPUS is unset (GUI default 3) or >= 3 (rootfs, 2026-12-24). MEM/GUI/AUTOLOGIN/CPUS are taken from
+# MEM + 2560 when CPUS is unset (GUI default 3) or >= 3. MEM/GUI/AUTOLOGIN/CPUS are taken from
 # the environment or from `env K=V` args.
 est_mb() {
 	local mem=${MEM:-1G} gui=${GUI:-0} al=${AUTOLOGIN:-0} cpus=${CPUS:-} a
@@ -35,10 +35,10 @@ LOCKDIR=${XNU_UM_LOCKDIR:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)/
 [ -d "$LOCKDIR" ] || { echo "bootslot: no lock folder $LOCKDIR (create it once, or set XNU_UM_LOCKDIR)" >&2; exit 2; }
 
 mem() { awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {print int(t/1024), int((t-a)/1024)}' /proc/meminfo; }
-# Growth still to come (coordinator 2026-12-25: guests admitted while others were still booting pushed the host to 85%).
+# Growth still to come (guests admitted while others are still booting could push the host over the limit).
 # grow_mb: for every running container, what it is expected to add: 55% of its cap (memory a guest cannot give back at
-# its peak; measured on 1G and 2G GUI guests) minus what it holds now (anon + shmem). resv_mb: jobs admitted in the
-# last 30 s, whose container may not exist yet. Both are added to "used"; the check and the note are one atomic step.
+# its peak) minus what it holds now (anon + shmem). resv_mb: jobs admitted in the last 30 s, whose container may not
+# exist yet. Both are added to "used"; the check and the note are one atomic step.
 RSV="$LOCKDIR/resv"; mkdir -p "$RSV"
 CGD=${XNU_UM_CGROUP_DIR:-/sys/fs/cgroup/system.slice}
 grow_mb() {
@@ -78,8 +78,8 @@ waitfit() {
 	until fits; do sleep 5; done
 }
 
-# Per-lane ticket FIFO (2026-12-24: flock wakes waiters in no particular order; pinned lane-1 waiters sat 12-25 min
-# while newer jobs took the lane). lane_take <lane> draws a ticket; lane_turn <lane> blocks until it is served;
+# Per-lane ticket FIFO (flock wakes waiters in no particular order, so newer jobs could take the lane first).
+# lane_take <lane> draws a ticket; lane_turn <lane> blocks until it is served;
 # lane_served <lane> (call once the lane flock is held) lets the next ticket in. A ticket whose owner died before its
 # turn is skipped. Counters only ever grow; per-ticket pid files are reused mod 256, nothing is deleted.
 LQ="$LOCKDIR/laneq"
@@ -123,13 +123,12 @@ lane_served() {
 # lane_idle <lane>: no ticket is waiting for or holding the lane (the unpinned FIFO only takes idle lanes).
 lane_idle() { [ "$(lq_read "$LQ/$1.next")" -le "$(lq_read "$LQ/$1.serving")" ]; }
 
-# CPU lanes (2026-12-23). 8 cores x 2 SMT threads (cpu n and n+8 are siblings). Timing runs
-# (XNU_UM_BOOT_TIMED=1, or the older XNU_UM_BOOT_EXCLUSIVE=1) get a timing lane: two whole cores that nothing else
-# may use, one timing job per lane, FIFO across lanes. Lane 0 = cores 0-1, lane 1 = cores 2-3. They don't wait for
-# the general slots. Everything else runs pinned to the general cores 4-7. Pinning: taskset for direct children,
+# CPU lanes. 8 cores x 2 SMT threads (cpu n and n+8 are siblings). Timing runs (XNU_UM_BOOT_TIMED=1, or the older
+# XNU_UM_BOOT_EXCLUSIVE=1) get a timing lane: two whole cores that nothing else may use, one timing job per lane, FIFO
+# across lanes. Lane 0 = cores 0-1, lane 1 = cores 2-3. They don't wait for the general slots. Everything else runs
+# pinned to the general cores. Pinning: taskset for direct children,
 # and XNU_UM_CPUSET, which run-macos.sh passes to docker --cpuset-cpus. The memory rule applies to both.
-# Lane 2 = cores 4-5 (coordinator 2026-12-24: timing runs queued for hours while the general cores sat mostly idle);
-# general jobs now get cores 6-7. Wide still means lanes 0+1.
+# Lane 2 = cores 4-5, also for timing runs; general jobs get cores 6-7. Wide means lanes 0+1.
 LANES=("${XNU_UM_LANE0_CPUS:-0,1,8,9}" "${XNU_UM_LANE1_CPUS:-2,3,10,11}" "${XNU_UM_LANE2_CPUS:-4,5,12,13}")
 GEN_CPUS=${XNU_UM_GEN_CPUS:-6,7,14,15}
 TIMED=${XNU_UM_BOOT_TIMED:-${XNU_UM_BOOT_EXCLUSIVE:-0}}
@@ -139,8 +138,8 @@ if [ "$TIMED" = wide ]; then
 	echo "bootslot: wide timing lane: queued" >&2
 	exec {tq}>"$LOCKDIR/timing-queue"
 	flock "$tq"
-	# The lane taken first idles until the second is ours, so take the one with the longer queue first (coordinator
-	# 2026-12-25: a wide job held lane 0 idle for ~50 min behind lane 1's queue). One wide job at a time ($tq).
+	# The lane taken first idles until the second is ours, so take the one with the longer queue first. One wide job
+	# at a time ($tq).
 	q0=$(($(lq_read "$LQ/0.next") - $(lq_read "$LQ/0.serving"))); q1=$(($(lq_read "$LQ/1.next") - $(lq_read "$LQ/1.serving")))
 	if [ "$q1" -ge "$q0" ]; then WORD="1 0"; else WORD="0 1"; fi
 	for wl in $WORD; do
@@ -212,14 +211,14 @@ fi
 export XNU_UM_CPUSET=$GEN_CPUS
 # FIFO: only the head of the queue polls for a slot and memory; everyone else blocks here in arrival order,
 # so a big job (kernel link) is not starved by a stream of small boots.
-# Small jobs (kernel links, unit tests, small CLI boots: estimate <= 1600 MiB) have their own FIFO (coordinator
-# 2026-12-27: a 4.6 GB desktop boot at the head waited 18 min for memory while 3 slots and 14 small jobs sat idle).
-# They overflow onto idle lane 1 only (since 04:46 UTC), and take slot 2 only while no big job waits in `queue`.
-# XNU_UM_URGENT=1 (coordinator's go only): own FIFO, slot 2 first, then 1 and 0.
+# Small jobs (kernel links, unit tests, small CLI boots: estimate <= 1600 MiB) have their own FIFO, so a big desktop
+# boot that waits for memory at the head of `queue` does not hold them up. They overflow onto idle lane 1 only, and
+# take slot 2 only while no big job waits in `queue`.
+# XNU_UM_URGENT=1 (only when agreed with the other users of the host): own FIFO, slot 2 first, then 1 and 0.
 # XNU_UM_SOAK=1: untimed runs longer than 20 min that are mostly idle (leak soaks). Own FIFO and own two slots, so
-# they don't hold the general ones (coordinator 2026-12-27: a 67 min pair starved the small queue). Memory rule applies.
-# Kernel links (container name contains klink or flink, or XNU_UM_LINK=1) have their own FIFO and one own slot
-# (coordinator 2026-12-27: links sat 40 min behind small boots while every later test waited for them).
+# they don't hold the general ones. Memory rule applies.
+# Kernel links (container name contains klink or flink, or XNU_UM_LINK=1) have their own FIFO and one own slot, as
+# later tests wait for them.
 LINK=${XNU_UM_LINK:-0}
 for a in "$@"; do case $a in xnu-um-*klink*|xnu-um-*flink*) LINK=1 ;; esac; done
 Q=queue; GSLOTS=$(seq 0 $((SLOTS - 1))); OVF_LANES="1 0"
@@ -233,8 +232,8 @@ big_waits() {
 	exec {b}>"$LOCKDIR/queue"; if flock -n "$b"; then rc=1; flock -u "$b"; fi; exec {b}>&-
 	return $rc
 }
-# Real arrival order (coordinator 2026-12-27: flock does not wake waiters in order, a 05:42 job was overtaken by newer
-# ones for 35 min). Same tickets as the lanes, under names that are not lane numbers.
+# Real arrival order (flock does not wake waiters in order). Same tickets as the lanes, under names that are not lane
+# numbers.
 QT=gq_${Q//-/_}
 lane_take "$QT"; lane_turn "$QT"
 exec {qfd}>"$LOCKDIR/$Q"
@@ -260,7 +259,7 @@ while :; do
 		fi
 		exec {fd}>&-
 	done
-	# Overflow (coordinator 2026-12-26, "build fast, small tests"): with all general slots taken, the head of the queue
+	# Overflow: with all general slots taken, the head of the queue
 	# may use timing lane 1 or 0 while no timing job holds or waits for it. Lane 2 is never used this way. A timing job
 	# that arrives later waits for this one job only. XNU_UM_NO_OVERFLOW=1 opts out.
 	for i in $OVF_LANES; do

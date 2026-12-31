@@ -75,7 +75,7 @@ int main(void)
 	      um_hostops_trim(&t, "12x") == -1 && !memcmp(&t, &ops, sizeof(ops)), "bad sizes refused, table unchanged");
 	CHECK(um_hostops_trim(&t, NULL) == 0 && um_hostops_trim(&t, "") == 0, "unset: no change");
 #ifdef UM_HOSTOPS_NATIVE
-	/* P-G1 header diff: three ops appended right after hfs_fsync2, table ends with them; boot_ext keeps its
+	/* header diff: three ops appended right after hfs_fsync2, table ends with them; boot_ext keeps its
 	   layout (nat_base/nat_size taken from reserved[], 8 -> 6, tunables at the same offset). */
 	const size_t o_fs2 = offsetof(struct um_hostops, hfs_fsync2);
 	CHECK(offsetof(struct um_hostops, nat_alloc) == o_fs2 + 8 && offsetof(struct um_hostops, nat_free) == o_fs2 + 16 &&
@@ -107,7 +107,7 @@ int main(void)
 	o_last = offsetof(struct um_hostops, pci_msi_take);
 #endif
 #ifdef UM_HOSTOPS_KFAULT_REGS
-	/* P-M12: in the last reserved slot, right before the first appended op; the table does not grow for it */
+	/* in the last reserved slot, right before the first appended op; the table does not grow for it */
 	CHECK(offsetof(struct um_hostops, set_kfault_entry_regs) == offsetof(struct um_hostops, hfs_readdirplus) + 8,
 	      "set_kfault_entry_regs (P-M12) in the former reserved slot after hfs_readdirplus");
 #endif
@@ -119,14 +119,14 @@ int main(void)
 	CHECK((UM_BOOTEXT_HAVE_NATIVE & UM_BOOTEXT_HAVE_GPU) == 0, "boot_ext flag bits distinct");
 #endif
 #ifdef UM_HOSTOPS_SLOTS
-	/* P-SB0 shape B: slot fields appended after the 1152-byte base; um_slot_ops is size + reserved + 3 pointers */
+	/* shape B: slot fields appended after the 1152-byte base; um_slot_ops is size + reserved + 3 pointers */
 	CHECK(UM_BOOTEXT_BASE_SIZE == 1152 && offsetof(struct um_boot_ext, nslots) == 1152 &&
 	      offsetof(struct um_boot_ext, allow_cpus) == 1156 && offsetof(struct um_boot_ext, slot_ops) == 1160 &&
 	      UM_BOOTEXT_SLOTS_SIZE == 1168 && sizeof(struct um_boot_ext) == 1168, "boot_ext slot fields appended");
 	CHECK(offsetof(struct um_slot_ops, slot_claim) == 8 && offsetof(struct um_slot_ops, slot_release) == 16 &&
 	      offsetof(struct um_slot_ops, set_slot_entry) == 24 && sizeof(struct um_slot_ops) == 32, "um_slot_ops layout");
 #endif
-	/* P-D1: the shape D ops sit at the fixed UM_HOSTOPS_D_OFF, past every base slot, and a table without the D area
+	/* the shape D ops sit at the fixed UM_HOSTOPS_D_OFF, past every base slot, and a table without the D area
 	   (size = sizeof(struct um_hostops)) covers none of them */
 	CHECK(offsetof(struct um_hostops_x, d) == UM_HOSTOPS_D_OFF && sizeof(struct um_hostops) <= UM_HOSTOPS_D_OFF &&
 	      !UM_HOSTOPS_D_COVERS(sizeof(struct um_hostops), uevq_open) &&

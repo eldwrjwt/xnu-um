@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Copyright (c) 2026 xnu-um contributors.
-"""mklean.py: the LEAN=1 overlay layer, which hides the paths in a list with overlayfs whiteouts (P-PERF12).
+"""mklean.py: the LEAN=1 overlay layer, which hides the paths in a list with overlayfs whiteouts.
 
 usage: mklean.py [--empty FILES] LIST LAYER LOWER...   (LOWER: the layers it goes over, topmost first, ending with
                                                          the export)

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/faultprof.sh SECS [GAP_MS] [WAIT] [DUMP]: fault attribution for P-PERF14 (tools/bench/faultprof.py).
+# tests/bench/guest/faultprof.sh SECS [GAP_MS] [WAIT] [DUMP]: fault attribution (tools/bench/faultprof.py).
 #   Counters before and after (machdep.um.stats, fast-fault causes, uchunk, slide, DAX, kfaults, vm_stat), per-process
 #   proc_taskinfo fault/COW/pagein counts before and after, and SECS seconds of machdep.um.fault_log sampling
 #   (faultsamp run, which also prints "@@PERF loopstart faultsamp SECS" for perfrec.py). Then bootinfo.sh WAIT.

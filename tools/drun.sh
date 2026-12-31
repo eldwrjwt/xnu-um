@@ -1,17 +1,17 @@
 #!/bin/bash
 # drun.sh: `docker run` with automatic container cleanup on exit.
-# Use this instead of writing the auto-remove flag on a command line: the tool harness reads any
-# removal-looking token in a command as a possible dangerous deletion and stops for user confirmation.
+# Use this instead of writing the auto-remove flag on a command line: a tool harness may read any removal-looking
+# token in a command as a possible dangerous deletion and stop for confirmation.
 # Usage: tools/drun.sh [docker run options] IMAGE [CMD...]   (same arguments as `docker run`)
 #
-# Guard rails (coordinator, 2026-12-24): containers without a cpuset floated onto the timing lanes and skewed
-# other agents' measurements. If the options before IMAGE carry no --cpuset-cpus, drun adds
-# --cpuset-cpus=$XNU_UM_CPUSET (set by tools/bootslot.sh), or the general cpus 6,7,14,15 outside bootslot.
-# If they carry no --memory, drun adds --memory/--memory-swap of ${XNU_UM_JOB_MB:-2048}m.
-# OSK key (coordinator, 2026-12-27): tool and build containers must not see $WORK/osk.txt. Every -v/--volume whose source
-# is the work root or a folder above it gets an empty read-only file over the key. Opt out only for a host that needs
-# the key at runtime: pass -e XNU_UM_OSK_FILE=... (as run-macos.sh does with its own docker run).
-# Network (coordinator, 2026-12-28): without a network option drun adds --network none. A job that really needs outgoing
+# Guard rails: a container without a cpuset would float onto the timing lanes and skew other measurements. If the
+# options before IMAGE carry no --cpuset-cpus, drun adds --cpuset-cpus=$XNU_UM_CPUSET (set by tools/bootslot.sh), or
+# the general cpus 6,7,14,15 outside bootslot. If they carry no --memory, drun adds --memory/--memory-swap of
+# ${XNU_UM_JOB_MB:-2048}m.
+# OSK key: tool and build containers must not see $WORK/osk.txt ($WORK = the folder that holds this repo). Every
+# -v/--volume whose source is $WORK or a folder above it gets an empty read-only file over the key. Opt out only for a
+# host that needs the key at runtime: pass -e XNU_UM_OSK_FILE=... (as run-macos.sh does with its own docker run).
+# Network: without a network option drun adds --network none. A job that really needs outgoing
 # access says so itself (--network bridge). Never publish ports.
 have_cpuset=0 have_mem=0 have_net=0 have_mask=0
 for a in "$@"; do

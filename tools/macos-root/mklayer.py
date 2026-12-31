@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Copyright (c) 2026 xnu-um contributors.
-"""mklayer.py: the xnu-um additions to a macOS root export as a thin overlayfs layer (P-MR4).
+"""mklayer.py: the xnu-um additions to a macOS root export as a thin overlayfs layer.
 
 usage: mklayer.py EXPORT LAYER --mount-hostfs BIN --info-plist PLIST
 
 Writes into LAYER (a new or existing directory, never into EXPORT) what mklayout.py puts into a full reflink clone:
-System/Library/dyld (symlink into the OS cryptex), the P-CS3 symlinks (DriverKit shared cache, cryptex-only files),
+System/Library/dyld (symlink into the OS cryptex), the symlinks (DriverKit shared cache, cryptex-only files),
 Library/Filesystems/hostfs.fs (Info.plist + ad-hoc signed
 mount_hostfs), System/Volumes/Data as an empty directory (the Data mount point; in EXPORT it is a symlink to the
 root), and the user.xnu-um.rw marks of the sealed=1 writable subtrees (plus
@@ -101,7 +101,7 @@ def main():
         sys.exit("mklayer: %s has no x86_64h shared cache in %s" % (exp, mklayout.CRYPTEX_DYLD))
     os.symlink(mklayout.DYLD_TARGET, d + ".xnu-um-new")
     os.replace(d + ".xnu-um-new", d)
-    # 1b. P-CS3: DriverKit shared cache + the OS cryptex's files that the root lacks (mklayout.cryptex_only)
+    # 1b. DriverKit shared cache + the OS cryptex's files that the root lacks (mklayout.cryptex_only)
     if not os.path.isdir(os.path.join(exp, mklayout.CRYPTEX_OS, mklayout.DK_DYLD_REL)):
         sys.exit("mklayer: %s has no DriverKit shared cache in the OS cryptex" % exp)
     links = [(mklayout.DK_DYLD_REL, mklayout.DK_DYLD_TARGET)] + \

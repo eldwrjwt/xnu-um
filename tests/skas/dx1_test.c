@@ -1,5 +1,5 @@
 /*
- * P-DX1: a stub has at most SKAS_DAX_FDS (256) DAX file fds; a new file evicts one (close + open). Inside one
+ * a stub has at most SKAS_DAX_FDS (256) DAX file fds; a new file evicts one (close + open). Inside one
  * as_batch the ops are encoded first and sent at the end, so an eviction must never close an fd that an earlier,
  * still unsent op of the same batch names: the open would get the same fd number, and that op would map the wrong
  * file. Every case checks the bytes each mapping really shows in the stub (one page per file, a distinct tag each).

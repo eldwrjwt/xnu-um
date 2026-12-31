@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/lt.sh [SETTLE_S [APPS]]: warm app-launch timelines (perf agent, coordinator 2026-12-25: critical
-# path of one warm Terminal and one warm Safari launch, from open(1) to the first on-screen window).
-# After the Dock and SETTLE_S [600] s (the sk A/B launches came about 600 s after the Dock), per app in APPS ["Terminal Safari"]:
+# tests/bench/guest/lt.sh [SETTLE_S [APPS]]: warm app-launch timelines (critical path of one warm Terminal and one
+# warm Safari launch, from open(1) to the first on-screen window). After the Dock and SETTLE_S [600] s, per app in
+# APPS ["Terminal Safari"]:
 #   cold (untraced), w1 (untraced), w2 (traced), w3 (untraced: tracing overhead check), w4 (traced)
 # with appwin launch (60 s timeout, 3 s hold, then quit + 8 s gap). A traced launch is bracketed by a perfrec window
 # ("@@PERF loopstart lt-APP-wN 20": host CPU, schedstat run-queue delay per host thread, perf if on) and by kdrec

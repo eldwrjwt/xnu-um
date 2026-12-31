@@ -8,7 +8,7 @@
 # Run inside xnu-um-xnubuild (needs xnu/out/x86_64 from `xnu/build/build.sh compile`):
 #   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k -w /k/xnu-um \
 #       xnu-um-xnubuild:latest drivers/UMNet/build-kext.sh
-# OUT defaults to the net agent's scratch dir (on disk, not /tmp).
+# OUT defaults to a scratch folder (on disk, not /tmp).
 set -u
 R=$(cd "$(dirname "$0")/../.." && pwd)
 OBJDIR=${XNU_OBJDIR:-$R/xnu/out/x86_64/obj/DEVELOPMENT_X86_64}

@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Build the tty agent's guest tests: x86_64 Mach-O for macOS 26, clang-19 + ld64.lld-19, linked against stub dylibs
+# Build the guest tests: x86_64 Mach-O for macOS 26, clang-19 + ld64.lld-19, linked against stub dylibs
 # with the real install names (src/stubs.c; there is no SDK in the images), so at run time dyld binds them to the
 # run root's libSystem in the shared cache. Run in xnu-um-dev:   tests/tty/build.sh OUTDIR
 set -euo pipefail

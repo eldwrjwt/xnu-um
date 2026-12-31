@@ -1,5 +1,5 @@
 /*
- * perfbench: xnu-um runtime microbenchmarks and throughput tests (performance agent).
+ * perfbench: xnu-um runtime microbenchmarks and throughput tests.
  * One source for two targets:
  *   - macOS 26 x86_64 guest (clang-19 -target x86_64-apple-macos26.0, linked against a stub libSystem; dyld binds the
  *     real one at run time; build.sh);
@@ -708,8 +708,8 @@ static void loop(const char *op, double secs)
 			munmap((void *)p, len);
 			n += len / 4096;
 		} else if (strcmp(op, "pass2") == 0) {
-			/* fresh mapping, first write pass, then a second write pass right away; only pass 2 is counted
-			 * (the batched pagefault_anon/page_retouch pair measured 8 us/page for it on k59) */
+			/* fresh mapping, first write pass, then a second write pass right away; only pass 2 is
+			 * counted */
 			volatile char *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 			if (p == MAP_FAILED)
 				break;
@@ -752,7 +752,7 @@ static void tput(void)
 	char cmd[1024], out[512], note[96];
 	double s;
 	/* untar a 40 MB / ~3k file tree (man pages) from the system volume into a fresh mktemp dir under DIR. Nothing is
-	 * ever deleted (user rule, 2026-12-23): each run leaves its tree.XXXXXX in place for the coordinator to clean up */
+	 * ever deleted: each run leaves its tree.XXXXXX in place */
 	snprintf(out, sizeof out, "%s/count.out", g_dir);
 	snprintf(cmd, sizeof cmd, "d=$(mktemp -d %s/tree.XXXXXX) && "
 	    "tar -cf - -C %s/usr/share man | tar -xf - -C \"$d\"", g_dir, g_src);

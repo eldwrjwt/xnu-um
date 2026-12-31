@@ -1,5 +1,5 @@
 /*
- * Row C test (26 Dec): an honest task (no forged slot) with a uthread really in user mode, reading a victim page in
+ * Test: an honest task (no forged slot) with a uthread really in user mode, reading a victim page in
  * a loop (fstop_blob entry 0x0c0), on its own vCPU thread. Then, on another thread, the host kills the task and the
  * kernel frees the page:
  *   fail    [rounds]  a batch fails in the stub (um_skas_test_fail_next + as_unmap of the page): the stub is killed,
@@ -23,7 +23,7 @@
 #include <unistd.h>
 
 #include "um_skas.h"
-/* weak: the unfixed prom13 tree (baseline) has no such hook; its fail mode is then n/a */
+/* weak: an engine without this hook links too; its fail mode is then n/a */
 extern void um_skas_test_fail_next(um_as_t as) __attribute__((weak));
 
 #define PHYS_BASE 0x800000000ull

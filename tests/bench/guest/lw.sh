@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # tests/bench/guest/lw.sh [SETTLE_S [NWARM [AXNEXT [APPS]]]]: untraced warm app-launch timing with a process census
-# (perf agent, coordinator 2026-12-25: MEM, Reduce Motion / Transparency and background-helper A/Bs).
+# (MEM, Reduce Motion / Transparency and background-helper A/Bs).
 # - Waits for the Dock ("@@PERF lw dock_up S"), prints the accessibility state this boot started with
 #   ("@@PERF lw ax ..." from defaults and from AppKit's NSWorkspace, as the GUI user), then SETTLE_S [540] s, then a
 #   60 s idle census window (ps snapshots at both ends), so the first launch comes ~600 s after the Dock (as sk).
@@ -12,7 +12,7 @@
 #   (com.apple.universalaccess reduceMotion / reduceTransparency, as the GUI user, then read back); probe writes
 #   reduceMotion true then false and reads each back (leaves it false); default = motion false, transparency true.
 # Snapshots: /private/var/tmp/lw.STAMP/ps-*.txt (pid ppid cputime etime comm); "@@PERF mem 1/2/3" for the cgroup peak.
-# Guest VM state (added 16:15 for the MEM size pair): "@@PERF lw vm pre|post ..." right before the first launch and
+# Guest VM state: "@@PERF lw vm pre|post ..." right before the first launch and
 # after the last: vm_stat counters (pages; free, compressor-occupied, pageins/outs, compressions, swapins/outs) and
 # sysctl vm.swapusage. Taken outside every launch window.
 P=/Library/xnu-um/perf
@@ -70,7 +70,7 @@ echo "@@PERF"" mem 3"
 vmst post
 case $AXN in
 on | off | default)
-	# default = the image's own state (2026-12-25 C1: reduceMotion unset, reduceTransparency 1)
+	# default = the image's own state (reduceMotion unset, reduceTransparency 1)
 	case $AXN in on) v=true; vt=true ;; off) v=false; vt=false ;; *) v=false; vt=true ;; esac
 	asu /usr/bin/defaults write com.apple.universalaccess reduceMotion -bool $v 2>&1 | head -2 | sed "s/^/@@PERF lw ax write /"
 	asu /usr/bin/defaults write com.apple.universalaccess reduceTransparency -bool $vt 2>&1 | head -2 | sed "s/^/@@PERF lw ax write /"

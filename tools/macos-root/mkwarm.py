@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Copyright (c) 2026 xnu-um contributors.
-"""mkwarm.py: freeze the upper directory of one booted overlay run as the shared "warm" lower layer (P-MR5).
+"""mkwarm.py: freeze the upper directory of one booted overlay run as the shared "warm" lower layer.
 
 usage: mkwarm.py UPPER WARM [LINK]
 
@@ -31,10 +31,10 @@ EXCLUDE = (
     "private/var/db/ManagedConfigurationFiles/BackgroundTaskServices/LaunchDaemons/org.xnu-um.shell.plist",
     "Library/LaunchDaemons/org.xnu-um.cmd.plist",
     "Library/LaunchDaemons/org.xnu-um.shell.plist",
-    "Library/Preferences/SystemConfiguration/preferences.plist",    # NET=1 seed (P-N4) or configd's set: per run
+    "Library/Preferences/SystemConfiguration/preferences.plist",    # NET=1 seed or configd's set: per run
     "private/var/db/com.apple.xpc.launchd/disabled.plist",          # LEAN seed: per run (LEAN=0 must mean defaults)
-    # uid 501's LEAN user list (run-macos merges lean-disabled-user.plist into it every LEAN=1 boot): per run too, so the
-    # layer bakes in no LEAN state (coordinator, 28 Dec: warm-20261224-041338 had the 24 Dec list, -20261228-* the 27 Dec one)
+    # uid 501's LEAN user list (run-macos merges lean-disabled-user.plist into it every LEAN=1 boot): per run too, so
+    # the layer bakes in no LEAN state
     "private/var/db/com.apple.xpc.launchd/disabled.501.plist",
     "private/var/db/diagnostics/Persist",
     "private/var/db/diagnostics/Special",
@@ -51,16 +51,16 @@ EXCLUDE = (
     "private/var/db/.AppleSetupDone",                               # SETUP_DONE seed: per run (run-macos.sh)
     "private/var/db/.AppleDiagnosticsSetupDone",
     # the seed boot's AuxKC (warm-20261224-041338 shipped one, 917504 bytes): kernelmanagerd rejects it on every fresh
-    # root's first boot ("Kexts in auxKC not all approved") and removes it (rootfs AppleMobileDevice A/B, 26 Dec)
+    # root's first boot ("Kexts in auxKC not all approved") and removes it (rootfs AppleMobileDevice A/B)
     "Library/KernelCollections/AuxiliaryKernelExtensions.kc",
     # coresymbolicationd's symbol cache, written when ReportCrash symbolicates a crash in the warm boot
     # (warm-20261227-110622: 122 MB after logind's SOStartSessionWithOptions crash); per run, never shared
     "System/Library/Caches/com.apple.coresymbolicationd",
     "Library/Caches/com.apple.coresymbolicationd",
-    # standing rule: layers never contain keychains. The whole directory, as autologin.py USER_EXCLUDE does, so stock
-    # macOS creates the login keychain at the user's first login (warm-20261224-041338 and -20261227-110622 had 5 files)
+    # layers never contain keychains. The whole directory, as autologin.py USER_EXCLUDE does, so stock
+    # macOS creates the login keychain at the user's first login
     "Users/*/Library/Keychains",
-    # coordinator, 27 Dec: the other security / per-machine classes stay out of the shared layer too, whole paths,
+    # the other security / per-machine classes stay out of the shared layer too, whole paths,
     # moved unopened. Stock macOS creates each at first boot; we never create, seed or edit them
     "Library/Keychains",                                            # system keychains
     "Library/Application Support/com.apple.TCC",                    # tccd's database

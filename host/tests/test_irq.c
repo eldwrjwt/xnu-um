@@ -1,15 +1,15 @@
 /*
- * xnu-um host: unit test of P-IRQ1 (cpu/cpu.c IRQ kicks), linked with the real cpu.c and stubs for the rest:
+ * xnu-um host: unit test of the IRQ kicks (cpu/cpu.c), linked with the real cpu.c and stubs for the rest:
  *   - flood: a vCPU thread that cannot take its kick signal (UM_SIG_IRQ blocked, which queues realtime signals the
- *     same way as a vCPU thread the host does not schedule) while 5000 IRQs are raised, then takes it. Before
- *     P-IRQ1 every raise queued one more SIGRTMIN+2 and the SA_NODEFER handler nested them all on the 128 KiB
- *     altstack: the process died of SIGSEGV (the sa-p8 core). Now at most one kick is on its way: the child lives,
+ * same way as a vCPU thread the host does not schedule) while 5000 IRQs are raised, then takes it. One SIGRTMIN+2 per
+ * raise would nest them all in the SA_NODEFER handler on the 128 KiB altstack, and the process would die of SIGSEGV. At
+ * most one kick is on its way: the child lives,
  *     the handler runs at most twice, every raised line is seen, and the stats line shows the coalesced raises;
  *   - no lost wakeup: 4 raiser threads each raise their own lines one at a time on a vCPU that spins with IRQs
  *     enabled and wait until the handler has seen that line (2 s limit), racing the handler's clear of kicked.
- *   - P-IDLE1 timer: timer_arm wakes the timer thread only for an earlier time; near-after-far, later re-arm, and
+ *   - timer: timer_arm wakes the timer thread only for an earlier time; near-after-far, later re-arm, and
  *     2000 random rounds against a thread re-arming another vCPU's timer as fast as it can: none lost or early;
- *   - P-PVL M2: kick signals that find the soft mask on are counted; H1: cpu_wake ends a parked cpu_idle (and a
+ *   - kick signals that find the soft mask on are counted; cpu_wake ends a parked cpu_idle (and a
  *     cpu_idle right after a wake) with no pending bit and no signal.
  * The stubbed um_arch_redirect_irq stands in for the trampoline: it takes the pending bits.
  *
@@ -48,8 +48,8 @@ static _Atomic uint64_t g_seen;        /* lines taken by the handler */
 static _Atomic uint64_t g_runs;        /* handler runs that found something pending */
 static _Atomic int g_blocked, g_raised, g_unblocked;
 static unsigned long long g_kicks = ~0ull, g_coalesced = ~0ull;
-static unsigned long long g_tarms = ~0ull, g_tpokes = ~0ull;   /* P-IDLE1 stats line */
-static unsigned long long g_sigs = ~0ull, g_masked = ~0ull;    /* P-PVL M2 */
+static unsigned long long g_tarms = ~0ull, g_tpokes = ~0ull;   /* stats line */
+static unsigned long long g_sigs = ~0ull, g_masked = ~0ull;    /* signals that found the soft mask on */
 
 /* ---- stubs for what cpu.c needs from the rest of the runtime ---- */
 int um_addr_is_host_text(uint64_t pc) { (void)pc; return 0; }   /* every kick "delivers" */
@@ -119,7 +119,7 @@ static _Atomic uint64_t g_idle_ns, g_idle_dl_ns;
 /* end of the last cpu_idle and the time the waker sent its cpu_wake (idle_round wake_after), both um_now_ns: the
    parked-wake check compares these two, not the idle length, which shrinks by however late the vCPU entered cpu_idle */
 static _Atomic uint64_t g_idle_end, g_wake_at;
-static _Atomic int g_park, g_park_rc;   /* P-PVL H2: 1 = the next request parks in lock_park, masked, with a line pending */
+static _Atomic int g_park, g_park_rc;   /* 1 = the next request parks in lock_park, masked, with a line pending */
 
 static void vcpu_entry(uint32_t cpu, void *arg)
 {
@@ -133,12 +133,12 @@ static void vcpu_entry(uint32_t cpu, void *arg)
 	atomic_store(&g_blocked, 1);
 	while (!atomic_load(&g_raised))
 		;
-	pthread_sigmask(SIG_UNBLOCK, &s, NULL);   /* before P-IRQ1: NFLOOD nested frames, SIGSEGV here */
+	pthread_sigmask(SIG_UNBLOCK, &s, NULL);   /* without the limit: NFLOOD nested frames, SIGSEGV here */
 	atomic_store(&g_unblocked, 1);
 	for (;;) {  /* ping: spin with IRQs enabled, the handler takes what is raised */
 		__atomic_signal_fence(__ATOMIC_SEQ_CST);
 		const int req = atomic_load(&g_idle_req);
-		if (req > atomic_load(&g_idle_done)) {   /* P-PVL H1 phase: one cpu_idle per request */
+		if (req > atomic_load(&g_idle_done)) {   /* one cpu_idle per request */
 			const uint64_t t0 = um_now_ns();
 #ifdef UM_HOSTOPS_LOCK_PARK
 			if (atomic_load(&g_park)) {
@@ -177,7 +177,7 @@ static void *raiser(void *a)
 	return (void *)(uintptr_t)lost;
 }
 
-/* ---- P-IDLE1: timer_arm wakes the timer thread only for an earlier time ---- */
+/* ---- timer_arm wakes the timer thread only for an earlier time ---- */
 static _Atomic int g_tstop;
 static uint64_t g_tstale;   /* timer fires left over from the previous round */
 
@@ -283,7 +283,7 @@ static void timer_phase(struct um_hostops *ops)
 	       "wakes\n", rounds, worst, (unsigned long long)g_tstale, g_tarms, g_tpokes);
 }
 
-/* ---- P-PVL M2: kick signals that find the soft mask on are counted (and leave pending for the unmask) ---- */
+/* ---- kick signals that find the soft mask on are counted (and leave pending for the unmask) ---- */
 static void m2_phase(void)
 {
 	struct um_cpu_shared *c = um_cpu_shared(1);
@@ -311,7 +311,7 @@ static void m2_phase(void)
 	printf("  M2: 20 raises while masked: %llu signals, all counted masked\n", s1 - s0);
 }
 
-/* ---- P-PVL H1: cpu_wake ends cpu_idle without an IRQ ---- */
+/* ---- cpu_wake ends cpu_idle without an IRQ ---- */
 static int idle_round(int req, uint64_t dl_ns, int wake_before, int wake_after, uint64_t *ns)
 {
 	atomic_store(&g_idle_dl_ns, dl_ns);
@@ -364,7 +364,7 @@ static void wake_phase(struct um_hostops *ops)
 #endif
 }
 
-/* ---- P-PVL H2: lock_park ends on its own wake or the deadline, whatever is pending ---- */
+/* ---- lock_park ends on its own wake or the deadline, whatever is pending ---- */
 static void park_phase(struct um_hostops *ops)
 {
 #ifdef UM_HOSTOPS_LOCK_PARK

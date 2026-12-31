@@ -1,5 +1,5 @@
 /*
- * UMFramebuffer scanout hook (F1 step 4; its only caller, UMGPU, is removed): another kext points the
+ * UMFramebuffer scanout hook (nothing in this tree calls it): another kext points the
  * primary plane at guest pages it holds wired (an IOSurface flipped by the IOAcceleratorFamily2 display pipe), with
  * no link dependency, through IOService::callPlatformFunction on the UMFramebuffer:
  *

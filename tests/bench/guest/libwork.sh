@@ -1,5 +1,5 @@
 #!/bin/sh
-# tests/bench/guest/libwork.sh [REPS 3 [CHUNKS 400]]: fixed library work per mode (coordinator 27 Dec 04:2x): is the fast-mode
+# tests/bench/guest/libwork.sh [REPS 3 [CHUNKS 400]]: fixed library work per mode: is a fast-mode
 # rise in ordinary library code a cache/TLB effect of kernel work on the guest's own CPU? `scorebench libwork` with working
 # sets 256 KiB and 2 MiB, and between timed chunks (i) nothing, (ii) getppid, (iii) open+close plus a page fault; REPS
 # passes in alternating order (forward, backward, ...), each case 3 rounds. CPU time is measured only around the library

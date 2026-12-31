@@ -1,5 +1,5 @@
 /*
- * Unit test for P-MTL2 helper spawn (core/helper.c) and the helper-side sandbox (core/sandbox.c):
+ * Unit test for helper spawn (core/helper.c) and the helper-side sandbox (core/sandbox.c):
  * spawns test-helper-probe (next to this binary) with a small "guest RAM" memfd as fd 4, sends it {irq, doorbell}
  * eventfds over the control socket (a CONFIG message) and collects its in-sandbox checks.
  * Needs user namespaces (docker: --security-opt seccomp=unconfined); XNU_UM_TEST_REQUIRE_NS=0 tolerates their absence.

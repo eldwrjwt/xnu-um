@@ -7,7 +7,7 @@ before the overlay is mounted).
 The sealed hostfs export allows writes only below a directory with the host xattr user.xnu-um.rw (docs/hostfs.md,
 "writable mark"). In a merged overlay a directory's xattrs come from the topmost layer that has it, so an upper
 directory made by hand (not by overlayfs copy-up, which copies the xattrs) without the mark makes the whole subtree
-read-only, e.g. an upper/Library: /Library read-only, iconservicesd's store writes fail (metal agent, 23 Dec).
+read-only, e.g. an upper/Library: /Library read-only, iconservicesd's store writes fail.
 For each upper directory without user.xnu-um.rw whose topmost lower directory has it, the mark is added, and the
 lower's user.xnu-um.meta too if the upper's has none. Nothing else is changed; nothing is deleted. Prints one line
 per repair, or nothing. -n: report only.

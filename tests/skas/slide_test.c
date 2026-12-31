@@ -1,5 +1,5 @@
 /*
- * P-S9 slide window, engine side: guest-physical window pages backed by the RAM memfd past guest RAM.
+ * slide window, engine side: guest-physical window pages backed by the RAM memfd past guest RAM.
  *   - 8 per-page maps of a window run, in shuffled order (separate as_map calls), become ONE memfd VMA; a batch of
  *     contiguous window ops is one mmap
  *   - the stub sees the bytes the host (the kernel's physmap) wrote at the window's memfd offset, and later writes

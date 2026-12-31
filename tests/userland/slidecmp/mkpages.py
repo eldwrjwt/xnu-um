@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# mkpages.py OUTDIR CACHEDIR TABLE: the host half of slidecmp (P-PERF5 b strict, test 2). For each run in an
+# mkpages.py OUTDIR CACHEDIR TABLE: the host half of slidecmp. For each run in an
 # um-slidegen dir's MANIFEST: slid VA (the mapping's unslid address from the cache header + the slide), page count,
 # a label, and slidecmp's 64-bit hash of every 4 KiB page of the run file. The cache files are untrusted input:
 # offsets are bounds-checked. Format: "SGPAGES1", le64 nruns, then per run le64 va, le64 npages, char label[32]

@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/mmb.sh [ITER [THREADS [SETTLE_LOAD [MAXWAIT_S]]]]: offscreen-surface churn (perf agent, coordinator
-# 2026-12-24: CoreAnimation's software renderer maps, fills and unmaps an N MB surface per render). Waits until the
+# tests/bench/guest/mmb.sh [ITER [THREADS [SETTLE_LOAD [MAXWAIT_S]]]]: offscreen-surface churn (CoreAnimation's
+# software renderer maps, fills and unmaps an N MB surface per render). Waits until the
 # 1-minute load is below SETTLE_LOAD [0.5] (at most MAXWAIT_S [300] s), then runs `mmapb ITER THREADS` twice
 # (N = 0.25 1 4 8 MB; single-threaded, then with THREADS [4] idle sibling threads).
 P=/Library/xnu-um/perf

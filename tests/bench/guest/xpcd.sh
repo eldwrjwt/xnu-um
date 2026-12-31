@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/xpcd.sh [N [WAIT_DOCK]]: XPC error delivery after a look-up that fails (rootfs tt3: iconservicesagent's
-# libTCC waited 31.35 s for XPC_ERROR_CONNECTION_INVALID after its sandbox denied com.apple.tccd). Runs `xpcdelay`
+# tests/bench/guest/xpcd.sh [N [WAIT_DOCK]]: XPC error delivery after a look-up that fails (libTCC can wait half a
+# minute for XPC_ERROR_CONNECTION_INVALID after its sandbox denied com.apple.tccd). Runs `xpcdelay`
 # (tests/bench/xpcdelay.c) N [20] times per arm:
 #   root (system domain):  plain   com.apple.xnu-um.nonexistent  sync / async
 #                          sandbox com.apple.tccd.system (PRIV)  sync / async   (profile denies the look-up)

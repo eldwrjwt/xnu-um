@@ -1,7 +1,7 @@
 /*
  * swprice: Linux price of one voluntary context switch (futex sleep / wake hand-off) as the ring runtime pays it,
- * one ingredient added per step (coordinator 2026-12-26 20:0x: the desktop's unpriced stub system time; hostcost's
- * futex2x price, 3.6-4.0 us, was taken with a private futex in one process on free cpus). Linux only, host only.
+ * one ingredient added per step (hostcost's futex2x price is taken with a private futex in one process on free cpus).
+ * Linux only, host only.
  *   swprice [SECS_PER_RUN 1] [REPS 5]
  * Steps (each adds one ingredient to the one before):
  *   1 priv    two threads of one process, FUTEX_WAIT/WAKE_PRIVATE (keyed by mm + address, no page lookup; hostcost futex2x)

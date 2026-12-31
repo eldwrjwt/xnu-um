@@ -199,7 +199,7 @@ static void wait_until(uint32_t cpu, volatile uint64_t *ctr, uint64_t target, in
 	}
 }
 
-/* ---------------- P-M6 kernel page faults (set_kfault_entry) ----------------
+/* ---------------- kernel page faults (set_kfault_entry) ----------------
  * Pages of one kmem_reserve region, all left unmapped; kfault maps page i to g_kf_pa + i*KF_PG.
  * Special pages: KF_EXEC (instruction fetch, mapped RX with generated code), KF_REC (kfault touches
  * KF_REC2 first: a nested kernel fault inside kfault), KF_BLOCK (kfault blocks in cpu_idle), KF_IRQ
@@ -502,7 +502,7 @@ static void thread_hs(void *arg)
 	smoke_switch(&g_ctx_a, &g_ctx_main);
 }
 
-/* ---------------- P-M9: kernel-mode exception upcall (x86_64) ---------------- */
+/* ---------------- kernel-mode exception upcall (x86_64) ---------------- */
 #if defined(__x86_64__)
 static volatile uint32_t g_kt_n, g_kt_last_trap, g_kt_refuse, g_kt_nest;
 static int ktrap(uint32_t cpu, uint32_t trapno, void *vr)
@@ -807,7 +807,7 @@ void um_kernel_entry(const struct um_hostops *o, const struct um_boot_info *b)
 	if (b->kernel_slide == 0)
 		kprintf("  image mapped at its link address %p (slide 0)\n", smoke_image_base());
 	{
-		/* P-M5: like pmap_bootstrap, the first reservation takes the whole kext basement
+		/* like pmap_bootstrap, the first reservation takes the whole kext basement
 		   [UM_KWIN_BASE, UM_KIMAGE_BASE) (kmem_reserve is first-fit from UM_KWIN_BASE) */
 		void *bm = ops->kmem_reserve(UM_KIMAGE_BASE - UM_KWIN_BASE, 0x4000);
 		check(bm == (void *)(uintptr_t)UM_KWIN_BASE, "first kmem_reserve takes the kext basement at UM_KWIN_BASE");

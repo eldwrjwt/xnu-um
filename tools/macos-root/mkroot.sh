@@ -9,7 +9,7 @@
 # Steps: image catalog download pkg dmg zip system cryptex apfs mtree verify import   (the default set)
 #        linkcheck [root|run/NAME]: hard-link metadata vs the payload (also run by import and layout)
 #        layout   writable run root $M/run/$RUN for tools/run-macos.sh (RUN=default, DYLD=symlink|copy, FRESH=1 moves the old one aside)
-#        layer    P-MR4 overlay layer for tools/run-macos.sh OVL=<name>: no clone at all. Includes mount_hostfs, built
+#        layer    overlay layer for tools/run-macos.sh OVL=<name>: no clone at all. Includes mount_hostfs, built
 #                 from the live tree. Versioned: each build goes
 #                 into a new $M/layer/$LAYER-<stamp> (LAYER=xnu-um), then the symlink $M/layer/$LAYER is switched to
 #                 it (`ln -sfn` on a temp name, then `mv -T`: one rename(2)); LAYER_SWITCH=0 builds only.
@@ -18,7 +18,7 @@
 #        switch   LAYER=NAME [xnu-um] TO=NAME-<stamp>: point $M/layer/NAME at an existing version (switch or roll back)
 #        layermigrate  one-time: a pre-versioning $M/layer/xnu-um directory -> xnu-um-<stamp> + symlink, and
 #                 the uppers in $M/ovl/*/lowers re-pinned to it (tools/macos-root/layerv.py)
-#        warm     P-MR5: boot one fresh overlay run (OVL=$WARM_FROM [warm-build]; the CMD waits up to $WARM_SECS [600]
+#        warm     boot one fresh overlay run (OVL=$WARM_FROM [warm-build]; the CMD waits up to $WARM_SECS [600]
 #                 for root's saved LaunchServices database, then $WARM_SETTLE [90] s; KERNEL,
 #                 HOSTBIN as for run-macos.sh) through tools/bootslot.sh on the xnu-um layer version current at
 #                 start, freeze its upper as $M/layer/warm-<stamp> (+ warm-<stamp>.base: that xnu-um version, which
@@ -32,18 +32,18 @@
 #                 LoginWindow-session agent in that run only, as it needs the login window's SessionAgent) and checked with
 #                 stock `dscl . -authonly`; the user's wallpaper store set to a still picture (AL_WALLPAPER [Solid Colors/Electric Blue.png],
 #                 a file in /System/Library/Desktop Pictures; the 26 MB HEICs miss WallpaperAgent's ~30 s limit here;
-#                 AL_WEBKIT_SEED [1]: WebKit CompiledSandbox caches from a Safari seed boot (perf P-PERF18);
+#                 AL_WEBKIT_SEED [1]: WebKit CompiledSandbox caches from a Safari seed boot;
 #                 AL_REDUCE_TRANSPARENCY [1]: the user's Accessibility "Reduce transparency" on (+ autologin-<stamp>-glass,
 #                 the whiteout run-macos.sh GLASS=1 mounts to boot with the default glass);
-#                 AL_PERF [1]: perf's guest tools (tests/bench, as tools/bench/bench.sh installs) in /Library/xnu-um/perf;
+#                 AL_PERF [1]: the benchmark guest tools (tests/bench, as tools/bench/bench.sh installs) in /Library/xnu-um/perf;
 #                 AL_ICON_SEED [1]: iconservices' icon store + the user's icon caches from the same seed boot
-#                 (a Finder pass over the app folders; metal agent: 0.4-0.7 s isa CPU per new icon record);
+#                 (a Finder pass over the app folders);
 #                 AL_USER_SEED [1]: the seed run's user state after the first-login wave (autologin.py userseed;
 #                 secrets, security policy, identity / per-device and per-run state left out: autologin-<stamp>.excluded.txt);
-#                 AL_AGENTS [1]: the GPU agent's umclipd + umresize LaunchAgents and the agentkick daemon (sha256-pinned list, AL_AGENTS_DIR); empty: macOS's default aerial); + autologin-<stamp>.base (the warm and xnu-um versions it is made on,
+#                 AL_AGENTS [1]: the umclipd + umresize LaunchAgents and the agentkick daemon (sha256-pinned list, AL_AGENTS_DIR); empty: macOS's default aerial); + autologin-<stamp>.base (the warm and xnu-um versions it is made on,
 #                 which run-macos.sh requires), then $M/layer/autologin is switched to it (LAYER_SWITCH=0: not).
 #                 Calls bootslot itself.
-#        lean     the LEAN=1 layer (P-PERF12; tools/macos-root/mklean.py): overlayfs whiteouts that hide the paths of
+#        lean     the LEAN=1 layer (tools/macos-root/mklean.py): overlayfs whiteouts that hide the paths of
 #                 tools/macos-root/lean-hide.txt, plus the empty cookie files of lean-empty.txt (third-party kexts, dexts for hardware the VM lacks) on the current
 #                 warm stack: $M/layer/lean-<stamp> + lean-<stamp>.base (its warm and xnu-um versions), then
 #                 $M/layer/lean is switched to it. No boot. Rerun it after the warm step
@@ -67,22 +67,22 @@ J=${J:-16}
 T=/k/xnu-um/tools/macos-root
 # MKROOT_BOOTARGS [um_flush_defer=0]: boot-args for every boot of the warm and autologin steps, passed to run-macos.sh
 # and logged in the layer's .base (line 2, "# boot-args: ..."; readers use line 1) and at the top of each .cmd file
-# (a comment: mkcmd.py drops it). um_flush_defer=0 because kernels until 27 Dec could lose writes made through shared
-# mappings with the deferred unmap send (run-macos.sh header). MKROOT_BOOTARGS= (empty): the launcher's defaults only
+# (a comment: mkcmd.py drops it). um_flush_defer=0 because older kernels can lose writes made through shared mappings
+# with the deferred unmap send (run-macos.sh header). MKROOT_BOOTARGS= (empty): the launcher's defaults only
 MKBA=${MKROOT_BOOTARGS-um_flush_defer=0}
 bline() { printf '# boot-args: %s\n' "${MKBA:-(none: run-macos.sh defaults)}"; }
 # LAYER_SWITCH=0 for warm and lean too: a run `warm lean autologin` builds the three without moving any pointer; lean
 # and autologin are made on the warm this run built (BUILT_WARM; WARM_VERSION= names another), and the autologin build
 # boots use the lean this run built (BUILT_LEAN; LEAN_VERSION= names another). Switch later with mkroot.sh switch
 BUILT_WARM= BUILT_LEAN=
-# The boots pass OVL= after tools/bootslot.sh (env OVL=...): bootslot.sh (27 Dec) has its own variable OVL (overflow
-# slots), which replaced an OVL set before it and named the overlay "1 0"
+# The boots pass OVL= after tools/bootslot.sh (env OVL=...): bootslot.sh has its own variable OVL (overflow
+# slots), which would replace an OVL set before it
 mkdir -p "$M" "$M/.stamps"
 
 CAP="--memory=${XNU_UM_JOB_MB:-2500}m --memory-swap=${XNU_UM_JOB_MB:-2500}m"   # AGENTS.md "Host resources"
 NDK=0
 dk() {  # run a shell command in the rootfs image; /k = parent of $R and $M (both live under it)
-	# tools/drun.sh (28 Dec): masks /k/osk.txt, adds --network none and a cpuset (bootslot's, or the general cpus)
+	# tools/drun.sh: masks /k/osk.txt, adds --network none and a cpuset (bootslot's, or the general cpus)
 	NDK=$((NDK + 1))
 	"$R/tools/drun.sh" $CAP --name "xnu-um-rootfs-$$-$NDK" -u "$(id -u):$(id -g)" -e PYTHONDONTWRITEBYTECODE=1 \
 	    -v "$(dirname "$R")":/k -v "$M":/m xnu-um-rootfs sh -c "$1"
@@ -218,7 +218,7 @@ vcheck() {  # $M/layer/$1 must be a symlink (or absent): a pre-versioning direct
 		echo "  tools/macos-root/mkroot.sh layermigrate"; exit 1
 	fi
 }
-s_layer() {  # P-MR4: the xnu-um additions as a thin overlayfs layer over root/, for run-macos.sh OVL=. Versioned: built
+s_layer() {  # the xnu-um additions as a thin overlayfs layer over root/, for run-macos.sh OVL=. Versioned: built
 	# into a new $M/layer/$LAYER-<stamp> (LAYER=xnu-um), then $M/layer/$LAYER is switched to it (vswap)
 	local name=${LAYER:-xnu-um} v
 	case "$name" in */*|.*|"") echo "mkroot: LAYER must be a plain name"; exit 1 ;; esac
@@ -246,7 +246,7 @@ s_layermigrate() {  # one-time: rename a pre-versioning $M/layer/xnu-um director
 	[ -L "$M/layer/xnu-um" ] && { echo "mkroot: $M/layer/xnu-um is already versioned"; return 0; }
 	dk "python3 -I -B $T/layerv.py migrate /k${M#"$(dirname "$R")"} xnu-um"
 }
-s_warm() {  # P-MR5: freeze one booted fresh run's upper as the shared warm layer (tools/macos-root/mkwarm.py)
+s_warm() {  # freeze one booted fresh run's upper as the shared warm layer (tools/macos-root/mkwarm.py)
 	local n=${WARM_FROM:-warm-build} st base wu wc
 	st=$(date +%Y%m%d-%H%M%S)
 	[ -e "$M/layer/xnu-um/Library/Filesystems/hostfs.fs" ] || { echo "mkroot: no $M/layer/xnu-um; run the layer step first"; exit 1; }
@@ -310,16 +310,16 @@ s_autologin() {  # the AUTOLOGIN=1 layer: an empty password for `user` + macOS's
 	{ printf '%s\n' "$warm $base"; bline; } > "$M/layer/$v.base.xnu-um-new" && mv "$M/layer/$v.base.xnu-um-new" "$M/layer/$v.base"
 	dk "python3 -I -B $T/autologin.py record /m/layer/$v /m/layer/$warm /m/layer/$base /m/root"
 	# AL_WALLPAPER [Solid Colors/Electric Blue.png]: the user's desktop picture, a stock still image instead of the aerial
-	# video. A 128x128 PNG: the image extension decodes the 26 MB HEICs through VideoToolbox (UMMetal refuses its
-	# VTMTSComputeFunction1x1, -45 TgLength) for longer than WallpaperAgent's ~30 s makeWallpaper limit
+	# video. A 128x128 PNG: the image extension decodes the 26 MB HEICs for longer than WallpaperAgent's ~30 s
+	# makeWallpaper limit
 	# (WallpaperAgent's own store format, autologin.py wallpaper); AL_WALLPAPER= (empty) keeps macOS's default
 	if [ -n "${AL_WALLPAPER-Solid Colors/Electric Blue.png}" ]; then
 		dk "python3 -I -B $T/autologin.py wallpaper /m/layer/$v '/System/Library/Desktop Pictures/${AL_WALLPAPER-Solid Colors/Electric Blue.png}' /m/layer/$warm /m/layer/$base /m/root"
 	fi
-	# AL_REDUCE_TRANSPARENCY [1] (coordinator, 24 Dec): the user's Accessibility "Reduce transparency" on (autologin.py
-	# uaprefs; the GPU agent's boot 254: WindowServer 575 -> 120 ms/s while typing in Terminal, faults 690 -> 42/s, as
-	# glass and blur materials drive our software compositor's per-render mmap/munmap). $v-glass (a whiteout of that
-	# file, glass-hide.txt) is what run-macos.sh GLASS=1 mounts over this layer to boot with macOS's default glass
+	# AL_REDUCE_TRANSPARENCY [1]: the user's Accessibility "Reduce transparency" on (autologin.py uaprefs), as glass
+	# and blur materials drive the software compositor's per-render mmap/munmap and cost much CPU. $v-glass (a
+	# whiteout of that file, glass-hide.txt) is what run-macos.sh GLASS=1 mounts over this layer to boot with macOS's
+	# default glass
 	if [ "${AL_REDUCE_TRANSPARENCY:-1}" = 1 ]; then
 		dk "python3 -I -B $T/autologin.py uaprefs /m/layer/$v /m/layer/$warm /m/layer/$base /m/root"
 		dk "python3 -I -B $T/mklean.py $T/glass-hide.txt /m/layer/$v-glass /m/layer/$v /m/layer/$warm /m/layer/$base /m/root"
@@ -360,13 +360,13 @@ EOF
 	grep -a -q '^autologin: /etc/kcpassword written' "$M/build/$v.log" ||
 		{ echo "mkroot: sysadminctl wrote no /etc/kcpassword (log $M/build/$v.log); not switched"; exit 1; }
 	dk "python3 -I -B $T/autologin.py collect /m/layer/$v /m/ovl/$n/upper /m/layer/$v /m/layer/$warm /m/layer/$base /m/root"
-	# AL_AGENTS [1]: the GPU agent's guest agents (drivers/UMDisplay/clip, our code; build.sh OUTDIR gives the same
+	# AL_AGENTS [1]: our guest agents (drivers/UMDisplay/clip, our code; build.sh OUTDIR gives the same
 	# shas): umclipd (clipboard) and umresize (viewer-resize follower) LaunchAgents for Aqua sessions, and agentkick, a
 	# run-once root daemon that kickstarts both as soon as a console user exists (launchd's speculative RunAtLoad
 	# launch of Aqua agents comes 35-90 s after Finder here). Its plist goes in the BTS LaunchDaemons directory launchd
 	# bootstraps with the system domain, like mkcmd.py's jobs (/Library/LaunchDaemons waits for Background Task
 	# Management, which does not run here). Each file is pinned by sha256; AL_AGENTS_DIR holds them under these names.
-	# With no UMClipboard / resize off (today's published kext) both agents exit 0
+	# With no UMClipboard / resize off both agents exit 0
 	if [ "${AL_AGENTS:-1}" = 1 ]; then
 		local ab=${AL_AGENTS_DIR:-$(dirname "$R")/scratch/rootfs/agents} an am ar ah al=
 		case "$ab" in "$(dirname "$R")"/*) ;; *) echo "mkroot: AL_AGENTS_DIR must be under $(dirname "$R")"; exit 1 ;; esac
@@ -383,21 +383,24 @@ org.xnu-um.agentkick.plist 644 private/var/db/ManagedConfigurationFiles/Backgrou
 EOF2
 		dk "${al% &&}" || { echo "mkroot: AL_AGENTS: agents not added; not switched"; exit 1; }
 	fi
-	# AL_WEBKIT_SEED [1] (perf P-PERF18): WebKit's compiled sandbox profiles, so a first Safari does not compile them
-	# (1.3-2.7 s on a busy guest, and Safari kills a GPU process that is not up after 3 s). AL_ICON_SEED [1] (metal agent,
-	# coordinator): iconservicesagent spends 0.4-0.7 s of CPU per new icon record (CoreUI + LZFSE), 40-68 s per first
-	# login, rebuilding a store the image ships empty. One seed boot of this layer (AUTOLOGIN, run $n-seed) does both:
-	# - icons: opens /Applications, /System/Applications and its Utilities in Finder and waits until isa's CPU time
-	#   stops growing (3 equal samples 20 s apart, at most AL_ICON_WAIT [300] s: with Finder windows open it never
-	#   settles, 5-8 min of CPU in 10 min on h10 and h14); then the Dock and Finder have drawn. Before that it opens
-#   Terminal, TextEdit, System Settings and the home folder (their first windows block on isa: Terminal 240 s);
+	# AL_WEBKIT_SEED [1]: WebKit's compiled sandbox profiles, so a first Safari does not compile them (seconds on
+	# a busy guest, and Safari kills a GPU process that is not up after 3 s). AL_ICON_SEED [1]: iconservicesagent
+	# (isa) spends about half a second of CPU per new icon record (CoreUI + LZFSE), most of a minute per first
+	# login, rebuilding a store the image ships empty. One seed boot of this layer (AUTOLOGIN, run $n-seed) does
+	# both:
+	# - icons: opens /Applications, /System/Applications and its Utilities in Finder and waits until isa's CPU
+	# time stops growing (3 equal samples 20 s apart, at most AL_ICON_WAIT [300] s: with Finder windows open it
+	# never settles); then the Dock and Finder have drawn. Before that it opens Terminal, TextEdit, System
+	# Settings and the home folder (their first windows block on isa);
 	# - WebKit: opens Safari until the GPU, WebContent and Networking caches exist (at most AL_WEBKIT_TRIES [4]).
-	# Then autologin.py iconseed copies the store records (named by a UUID of the icon descriptor; NOT stable across
-	# boots for every request, see the correction in autologin.py iconseed, 28 Dec) and the user's index (keyed to ProductBuildVersion + language) and Dock icon
-	# cache (after AL_SEED_BOOTS, below, plus the LaunchServices csstores); webkitseed copies the caches, the ones the boot lacks from AL_WEBKIT_FROM ("/m/ovl/RUN/upper,...": the GPU
-	# process is often killed before it writes its cache; the files hold no per-boot state). Disk only (~7 MB icons)
-	# The seed boots and their limits (AL_SEED_TMO 2700 s, AL_SEED2_TMO 3000 s) were set on the GPU path (isa drew
-	# the icons in 0:39 CPU with it, 42:35 without): not tried since that path was removed (29 Dec)
+	# Then autologin.py iconseed copies the store records (named by a UUID of the icon descriptor; NOT stable
+	# across boots for every request, see autologin.py iconseed) and the user's index (keyed to
+	# ProductBuildVersion + language) and Dock icon cache (after AL_SEED_BOOTS, below, plus the LaunchServices
+	# csstores); webkitseed copies the caches, the ones the boot lacks from AL_WEBKIT_FROM
+	# ("/m/ovl/RUN/upper,...": the GPU process is often killed before it writes its cache; the files hold no
+	# per-boot state). Disk only (~7 MB icons).
+	# The limits of the seed boots (AL_SEED_TMO 2700 s, AL_SEED2_TMO 3000 s) were chosen for drawing with a GPU;
+	# whether they are long enough with software drawing is not tested
 	if [ "${AL_WEBKIT_SEED:-1}" = 1 ] || [ "${AL_ICON_SEED:-1}" = 1 ]; then
 		local ws=$M/build/$v.seed.cmd
 		{
@@ -436,10 +439,9 @@ EOF2
 		    tools/bootslot.sh env OVL="$n-seed" tools/run-macos.sh --log "$M/build/$v.seed.log" $MKBA) ||
 			{ echo "mkroot: seed boot failed (log $M/build/$v.seed.log); not switched"; exit 1; }
 		grep -a -E '^(seed|iconseed|webkitseed):' "$M/build/$v.seed.log"
-		# AL_SEED1_MIN [100] (coordinator, 28 Dec): a seed boot that ends with fewer icon records had its store wiped
-		# (P-PERF19; relayer run A, autologin-20261228-102504: 11 records, then seed2 rendered 1069 in 14:20 of isa CPU,
-		# a different mix from the builds whose seed boot kept 758-773). Repeat it once on a fresh seed root (the first
-		# log stays as .seed.try1.log); if the repeat also ends below the floor, stop with an error.
+		# AL_SEED1_MIN [100]: a seed boot that ends with fewer icon records had its store wiped. Repeat it
+		# once on a fresh seed root (the first log stays as .seed.try1.log); if the repeat also ends below
+		# the floor, stop with an error.
 		if [ "${AL_ICON_SEED:-1}" = 1 ]; then
 			local r1 tries=1
 			r1=$(sed -n 's/^iconseed: isa CPU .* settled after [0-9]* s; \([0-9]*\) records$/\1/p' "$M/build/$v.seed.log" | tail -n 1)
@@ -456,14 +458,13 @@ EOF2
 				r1=$(sed -n 's/^iconseed: isa CPU .* settled after [0-9]* s; \([0-9]*\) records$/\1/p' "$M/build/$v.seed.log" | tail -n 1)
 			done
 		fi
-		# AL_SEED_BOOTS [2] (coordinator, 25 Dec): one boot does not converge (rt1: isa still rendering, 100 records
-		# rewritten, Terminal 156 s), so the capture upper boots once more: no app opened, it waits until isa's CPU time
-		# stays flat for 60 s (AL_SEED2_CAP [900] s) and shuts down cleanly; iconseed then captures the store, the
-		# user's index and the LaunchServices csstores from the end of this boot, all from one upper.
-		# Past the first-login wave (rootfs cv1, 25 Dec): the UserAccountUpdater plugins (FontBookUAU, SettingsUAUPlugin's
-		# IndexSettings) start at uptime ~300 s and isa fills the store until ~1000 s (+701 records, 488 CPU-s), so a
-		# 60 s flat window can close before or inside the wave. seed2 now waits until uptime AL_SEED2_MIN [1200] s and
-		# then until isa's CPU time and the record count stay flat for AL_SEED2_FLAT [300] s (cap AL_SEED2_CAP [2400] s)
+		# AL_SEED_BOOTS [2]: one boot does not converge, so the capture upper boots once more: no app is
+		# opened, and it shuts down cleanly; iconseed then captures the store, the user's index and the
+		# LaunchServices csstores from the end of this boot, all from one upper. The first-login wave: the
+		# UserAccountUpdater plugins (FontBookUAU, SettingsUAUPlugin's IndexSettings) start at uptime ~300 s
+		# and isa fills the store until ~1000 s, so a short flat window can close before or inside the wave.
+		# seed2 waits until uptime AL_SEED2_MIN [1200] s and then until isa's CPU time and the record count
+		# stay flat for AL_SEED2_FLAT [300] s (cap AL_SEED2_CAP [2400] s)
 		if [ "${AL_ICON_SEED:-1}" = 1 ] && [ "${AL_SEED_BOOTS:-2}" -ge 2 ]; then
 			local ws2=$M/build/$v.seed2.cmd
 			bline > "$ws2"
@@ -493,19 +494,19 @@ EOF2
 			dk "python3 -I -B $T/autologin.py webkitseed /m/layer/$v /m/ovl/$n-seed/upper${AL_WEBKIT_FROM:+,$AL_WEBKIT_FROM} /m/layer/$v /m/layer/$warm /m/layer/$base /m/root" ||
 				{ echo "mkroot: AL_WEBKIT_SEED: no caches copied; not switched"; exit 1; }
 		fi
-		# AL_USER_SEED [1] (coordinator, 25 Dec; rootfs us0/us1 on timing lane 1: Dock +0..15 min host 2.64 -> 0.57 CPUs,
-		# iconservicesagent 395 -> 1 CPU-s, memory.peak 4096 (cap, 110k swapouts) -> 2824 MiB): the rest of the seed
-		# run's user state, after the first-login wave (2nd seed boot past uptime AL_SEED2_MIN), so a fresh overlay is a
-		# returning login. autologin.py userseed: hard links, the layer's own files win; secrets, security policy,
-		# identity / per-device state (ByHost, keychains, TCC, ...) and per-run files stay out, listed in $v.excluded.txt
+		# AL_USER_SEED [1]: the rest of the seed run's user state, after the first-login wave (2nd seed boot
+		# past uptime AL_SEED2_MIN), so a fresh overlay is a returning login and does not run the wave
+		# again. autologin.py userseed: hard links, the layer's own files win; secrets, security policy,
+		# identity / per-device state (ByHost, keychains, TCC, ...) and per-run files stay out, listed in
+		# $v.excluded.txt
 		if [ "${AL_ICON_SEED:-1}" = 1 ] && [ "${AL_SEED_BOOTS:-2}" -ge 2 ] && [ "${AL_USER_SEED:-1}" = 1 ]; then
 			dk "python3 -I -B $T/autologin.py userseed /m/layer/$v /m/ovl/$n-seed/upper /m/layer/$v.excluded.txt" ||
 				{ echo "mkroot: AL_USER_SEED: userseed failed; not switched"; exit 1; }
 		fi
 	fi
-	# AL_PERF [1] (coordinator, 24 Dec): perf's guest tools in /Library/xnu-um/perf, the set tools/bench/bench.sh installs
-	# (tests/bench: perfbench faultsamp appwin xpcdelay sbtime + tests/bench/guest/*.sh), built from the tree into
-	# $M/build/$v.perf, so a fresh AUTOLOGIN overlay has them (runtime's gate13 runs desktop.sh) without a bench.sh install
+	# AL_PERF [1]: the benchmark guest tools in /Library/xnu-um/perf, the set tools/bench/bench.sh installs
+	# (tests/bench: perfbench faultsamp appwin xpcdelay sbtime + tests/bench/guest/*.sh), built from the tree
+	# into $M/build/$v.perf, so a fresh AUTOLOGIN overlay has them without a bench.sh install
 	if [ "${AL_PERF:-1}" = 1 ]; then
 		local pa=() pf
 		"$R/tools/drun.sh" --network=none --memory=1024m --memory-swap=1024m --name "xnu-um-rootfs-$$-perf" -u "$(id -u):$(id -g)" \
@@ -521,7 +522,7 @@ EOF2
 	if [ "${LAYER_SWITCH:-1}" = 1 ]; then vswap autologin "$v"; else echo "mkroot: built $M/layer/$v"; echo "mkroot: pointer unchanged (LAYER_SWITCH=0): $M/layer/autologin -> $(readlink "$M/layer/autologin")"; fi
 	echo "mkroot: the build runs $M/ovl/$n and $M/ovl/$n-seed are not needed any more: tools/trash.sh $M/ovl/$n $M/ovl/$n-seed (root-owned work/: coordinator)"
 }
-s_lean() {  # the LEAN=1 layer (P-PERF12): overlayfs whiteouts for tools/macos-root/lean-hide.txt (mklean.py) on the
+s_lean() {  # the LEAN=1 layer: overlayfs whiteouts for tools/macos-root/lean-hide.txt (mklean.py) on the
 	# current warm stack: $M/layer/lean-<stamp> + lean-<stamp>.base (the warm and xnu-um versions, which run-macos.sh
 	# requires), then $M/layer/lean is switched to it. No boot; changes no file in any other layer
 	local st v warm base

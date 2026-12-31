@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/cliwl.sh [REPS 3 [SETTLE_S 90 [WIN_S 20]]] (perf agent, 2026-12-25, for nthreads' shape B2 vs ring):
+# tests/bench/guest/cliwl.sh [REPS 3 [SETTLE_S 90 [WIN_S 20]]]:
 # a fixed CLI workload, read-only on the root (nothing is written outside /private/var/tmp, nothing is deleted).
 # After SETTLE_S, one idle window, then REPS rounds of six phases. Each phase runs inside its own host perfrec window
 # ("@@PERF loopstart cliwl-PHASE-rREP WIN_S": host CPU per thread and container CPU per second) and prints

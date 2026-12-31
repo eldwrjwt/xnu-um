@@ -21,20 +21,20 @@
  *           (UMHostFS read/write bypass UBC: hostfs_dio, umhostfs_vnops.c)
  *   cache   stat/getxattr right after each change made through the guest (create, write, truncate, chmod, utimes,
  *           link/unlink, rename, mkdir/rmdir, setxattr/removexattr) must show the change at once: UMHostFS caches
- *           attributes and xattr names per node (P-PERF4/7) and must drop them on every such change. Works in /t/cache,
+ *           attributes and xattr names per node and must drop them on every such change. Works in /t/cache,
  *           which the host verdict does not look at
  *   bulk    getattrlistbulk(2) on a 41-entry directory with a small buffer: every entry exactly once, names, types and
  *           file ids equal to stat(2), "." and ".." never listed (the native UMHostFS path when the host has
- *           hfs_readdirplus, P-PERF7b; the VFS emulation otherwise)
+ *           hfs_readdirplus; the VFS emulation otherwise)
  *   bulkx   getattrlistbulk with Finder's attributes (FinderInfo, CMNEXT, GEN_COUNT, ...), the resource fork and the
  *           size attributes, entry by entry equal to getattrlist(2) on the path, for files with FinderInfo, a resource
- *           fork (sidecar), other or no xattrs, a directory with FinderInfo, a symlink and a fifo (P-H7)
- *   fileid  the root of a hostfs mount is file ID 2 with parent 1, as on APFS (P-PERF11, CarbonCore's FileIDTree): stat
+ *           fork (sidecar), other or no xattrs, a directory with FinderInfo, a symlink and a fifo
+ *   fileid  the root of a hostfs mount is file ID 2 with parent 1, as on APFS (CarbonCore's FileIDTree): stat
  *           st_ino of "/" and of the dslocal mount's root, readdir of "/" ("." 2, ".." 1), getattrlist ATTR_CMN_FILEID /
  *           ATTR_CMN_PARENTID of "/" and of a top-level directory (parent 2), and fsgetpath(fsid, 2) = "/"
  *   dslocal /sbin/mount_hostfs -o update / (what launchd's mount -P 2 runs): it must exit 0, mount host export 1 at
  *           /System/Volumes/Data (apfs, from-name "hostfs1", unchanged) and, when the host has export 2, export 2 at
- *           /private/var/db/dslocal with f_fstypename "apfs" and f_mntfromname "/dev/hostfs2" (P-H5: opendirectoryd takes
+ *           /private/var/db/dslocal with f_fstypename "apfs" and f_mntfromname "/dev/hostfs2" (opendirectoryd takes
  *           strrchr(from, '/') + 1 as an IOKit BSD name); reads and a write go to export 2. Without export 2 (run.sh
  *           NODSL=1, which leaves /t/nodsl) dslocal stays a plain directory of /. Then both are unmounted
  * After that, three more syncs must leave the mtime of write.bin and mshared.bin unchanged: a page that was
@@ -192,7 +192,7 @@ static void step_coh(void)
 	sys1(SYS_close, fd);
 }
 
-/* P-PERF4/7: attribute and xattr-name caches must follow every change made through the guest */
+/* attribute and xattr-name caches must follow every change made through the guest */
 #define SYS_link 9
 #define SYS_chmod 15
 #define SYS_rename 128
@@ -258,10 +258,10 @@ static void step_cache(void)
 }
 
 /*
- * A listxattr result larger than KHEAP_MAX_SIZE (16 KiB): UMHostFS sizes that buffer by the host's reply, and
- * an allocation of it with Z_NOFAIL panicked the guest ("kalloc(Z_NOFAIL) with a large size"). 300 names of
- * 64 bytes = 19.5 KiB of names; the size query and the full read must both work.
- * Runs unless ROFS_XLIST=0 (run.sh then leaves no /t/xlist.on): kernels before the fix (k122u) panic here.
+ * A listxattr result larger than KHEAP_MAX_SIZE (16 KiB): UMHostFS sizes that buffer by the host's reply, and must
+ * not allocate it with Z_NOFAIL (panic "kalloc(Z_NOFAIL) with a large size"). 300 names of 64 bytes = 19.5 KiB of
+ * names; the size query and the full read must both work. Runs unless ROFS_XLIST=0 (run.sh then leaves no
+ * /t/xlist.on).
  */
 #define SYS_listxattr 240
 static void step_xlist(void)
@@ -383,7 +383,7 @@ static void step_bulk(void)
 }
 
 /*
- * P-H7: getattrlistbulk with what Finder and init_featureflags ask for (FinderInfo, GEN_COUNT/DOCUMENT_ID/ADDEDTIME,
+ * getattrlistbulk with what Finder and init_featureflags ask for (FinderInfo, GEN_COUNT/DOCUMENT_ID/ADDEDTIME,
  * CMNEXT link id/real dev/clone id/ext flags) plus the resource fork and size attributes must return, entry by entry,
  * the same bytes as getattrlist(2) on the entry's path (the VFS's per-vnode path, which the emulation also uses).
  * Fixtures in /t/bulkx: FinderInfo on a file and a directory, a 2 KiB resource fork (the host's sidecar store), an
@@ -494,10 +494,10 @@ static void step_bulkx(void)
 	/* init_featureflags (no FinderInfo) */
 	r = bulkx_cmp("iff", 0xd01f9e0du, 0x1, 0x5, 0x240, 0, &ents);
 	say("bulkx", r == 0 && ents == 8, "init_featureflags attributes: bulk == getattrlist", r);
-	/* the basic mask (native before P-H7) with the sizes: TOTALSIZE / ALLOCSIZE include the resource fork */
+	/* the basic mask with the sizes: TOTALSIZE / ALLOCSIZE include the resource fork */
 	r = bulkx_cmp("basic", 0x82008c0bu, 0x207, 0, 0, 0, &ents);
 	say("bulkx", r == 0 && ents == 8, "basic + TOTALSIZE/ALLOCSIZE: bulk == getattrlist", r);
-	/* the kext's listing cache (P-H7) must not serve what changed since: a chmod, a write, an xattr, a new entry */
+	/* the kext's listing cache must not serve what changed since: a chmod, a write, an xattr, a new entry */
 	r = bulkx_cmp("warm", 0xd61fde0du, 0x3607, 0x5, 0x350, 0, &ents);
 	say("bulkx", r == 0 && ents == 8, "again (from the listing cache): bulk == getattrlist", r);
 	sys2(SYS_chmod, "/t/bulkx/none", 0640);
@@ -576,7 +576,7 @@ static void step_getpath(void)
 	if (fd >= 0) sys1(SYS_close, fd);
 }
 
-/* P-PERF11: root file ID 2, parent 1 */
+/* root file ID 2, parent 1 */
 #define SYS_getattrlist 220
 #define ATTR_CMN_PARENTID 0x04000000u
 struct attrlist_ {
@@ -632,14 +632,14 @@ static void step_fileid(void)
 	if (fd >= 0) sys1(SYS_close, fd);
 }
 
-/* P-H5: the dslocal mount made by mount_hostfs (struct statfs64: f_fstypename at 72, f_mntonname 88, f_mntfromname 1112) */
+/* the dslocal mount made by mount_hostfs (struct statfs64: f_fstypename at 72, f_mntonname 88, f_mntfromname 1112) */
 #define SYS_statfs64 345
 #define SYS_unmount 159
 #define SYS_mount 167
 static const char *sfs_type(const unsigned char *b) { return (const char *)b + 72; }
 static const char *sfs_on(const unsigned char *b) { return (const char *)b + 88; }
 static const char *sfs_from(const unsigned char *b) { return (const char *)b + 1112; }
-/* P-PERF11: mount_hostfs mounts the root's export again at /System/Volumes/Preboot, rooted at that directory
+/* mount_hostfs mounts the root's export again at /System/Volumes/Preboot, rooted at that directory
    (struct umhostfs_args2, UMHOSTFS_ARGS_F_ROOTEXPORT), so statfs("/") and statfs(Preboot) differ as on macOS */
 struct hfs_args2 { unsigned int version, export_id, flags, reserved; char subdir[256]; };
 static long mount_subdir(const char *node, const char *subdir)
@@ -719,7 +719,7 @@ static void step_preboot(void)
 }
 
 /*
- * P-H10: export 1 is the root's tree again. With a host and kext that have statfs tree_id, one vnode per file
+ * export 1 is the root's tree again. With a host and kext that have statfs tree_id, one vnode per file
  * across / and /System/Volumes/Data (whichever opened it first); without, a vnode per mount. Either way rename and
  * unlink through the other mount work, and the Data mount still unmounts once the fds are closed.
  */

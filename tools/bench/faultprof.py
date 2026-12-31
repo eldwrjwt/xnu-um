@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""faultprof.py RUN_DIR [RUN_DIR ...]: fault attribution (P-PERF14) of boots that ran tests/bench/guest/faultprof.sh
+"""faultprof.py RUN_DIR [RUN_DIR ...]: fault attribution of boots that ran tests/bench/guest/faultprof.sh
 with PROFILE=prof, HOSTBIN=scratch/perf/hostwrap/xnu-um-stats and (for the time split) PERFREC=1.
 
 Per run it reads:

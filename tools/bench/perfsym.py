@@ -38,7 +38,7 @@ def kernel_syms(rec):
             lines = f.read().splitlines()
     else:
         # The nm container sees only the folder holding the kernel image, read-only, with no network, a read-only
-        # root, no capabilities (coordinator 12-27: never all of $WORK, whose root holds the OSK key file).
+        # root, no capabilities (never all of $WORK, whose root holds the OSK key file).
         # record.json gives the image as a container path under /k (= K) or as a host path.
         hp = os.path.join(K, kp[3:]) if kp and kp.startswith("/k/") else (kp or "")
         hp = os.path.realpath(hp)

@@ -1,5 +1,5 @@
 /*
- * P-PT1 page-table trim, engine side (XNU_UM_SKAS_PTTRIM; set here to an hour so only the explicit trims run):
+ * page-table trim, engine side (XNU_UM_SKAS_PTTRIM; set here to an hour so only the explicit trims run):
  *   - a task with RAM pages in 64 separate 2 MiB regions, a DAX run over two extents, slide-window pages, a GPU-window
  *     page and a PROT_NONE page, all touched (page tables filled): um_skas_pt_trim frees its page tables (VmPTE drops)
  *     and keeps the GPU run
@@ -9,7 +9,7 @@
  *   - a page the kernel unmaps after a trim stays unmapped through the next trim
  *   - race: a thread trims the task in a loop while the task loops (load/store in two regions, syscall) 20000 times:
  *     trims both happen and back off (-EBUSY), the task never sees a fault, its counter is exact
- *   - P-PT2 eviction (XNU_UM_SKAS_PTEVICT set to two hours here): um_skas_pt_evict unmaps every run but the GPU one;
+ *   - eviction (XNU_UM_SKAS_PTEVICT set to two hours here): um_skas_pt_evict unmaps every run but the GPU one;
  *     a resume maps them all again first (same maps, the task's store lands), so does a kernel op (which then
  *     applies), and the same race with evictions instead of trims
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -298,7 +298,7 @@ int main(void)
 	      rd_stub(pid, RAM_VA + 4 * (2ull << 20), b, 8) == 0 && b[0] == 0x10 + 16 + 4,
 	      "a page unmapped after a trim stays unmapped through the next one, its neighbour maps");
 
-	/* P-PT2: eviction */
+	/* eviction */
 	l0 = maps_sig(pid, STACK_TOP, sig0, sizeof(sig0));
 	n = um_skas_pt_evict(as);
 	l1 = maps_sig(pid, STACK_TOP, sig1, sizeof(sig1));
@@ -320,7 +320,7 @@ int main(void)
 	n = um_skas_pt_evict(as);
 	r = ops.as_unmap(as, RAM_VA + 5 * (2ull << 20), PG);
 	int ev1 = um_skas_pt_evicted(as);
-	um_skas_pt_trim(as);   /* ring mode queues the op for the resume (P-PERF3): a trim applies the queue first */
+	um_skas_pt_trim(as);   /* ring mode queues the op for the resume: a trim applies the queue first */
 	CHECK(n > 0 && r == 0 && ev1 == 0 && rd_stub(pid, RAM_VA + 5 * (2ull << 20), b, 8) == -EFAULT &&
 	      rd_stub(pid, RAM_VA + 6 * (2ull << 20), b, 8) == 0 && b[0] == 0x10 + 16 + 6 &&
 	      rd_stub(pid, DAX_VA + 3 * PG, b, 8) == 0 && b[0] == 0xa3,

@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# idlemem.sh [END 300]: instrumented idle desktop for machine's native A/B (12-26 09:3x: where the n1 memory gap of the
-# s6c desktop pair goes). GUI + AUTOLOGIN boot, run as root by mkcmd's runner. No app launches. Apps that login
+# idlemem.sh [END 300]: instrumented idle desktop: where a memory gap between two kernels goes. GUI + AUTOLOGIN boot,
+# run as root by mkcmd's runner. No app launches. Apps that login
 # relaunched (Terminal, Calculator, TextEdit, Safari) are quit first, as g1ab.sh does. Snapshots at Dock, +120, +240
 # and +END s after the Dock ("dock", "t120", "t240", "t300"): memmark (memmon: host memory from mem.jsonl), g1ab.sh's
 # snapshot lines ("@@PERF g1 snap LABEL ..."), per-process CPU ("@@PERF g1 ps LABEL ..."), plus

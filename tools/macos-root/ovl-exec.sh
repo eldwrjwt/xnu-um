@@ -11,7 +11,7 @@
 #   stage 0: unshare -r -m (uid 0 inside a new user namespace, own mount namespace), re-exec self
 #   stage 1: mount -t overlay ... MNT; unshare -U --map-user=UID --map-group=GID (a nested user namespace that
 #            maps the original ids back, same mount namespace), exec CMD
-# Used by tools/run-macos.sh OVL=<name> (P-MR4): the lower layers are shared read-only by every run, the guest's
+# Used by tools/run-macos.sh OVL=<name>: the lower layers are shared read-only by every run, the guest's
 # writes land in UPPER (copy-up on first write), and an empty UPPER is a fresh run.
 set -eu
 [ $# -ge 5 ] || { echo "usage: ovl-exec.sh LOWERDIRS UPPER WORK MNT CMD [ARG...]" >&2; exit 64; }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""monitor.py: the host side of one tools/bench/bench.sh run (performance agent).
+"""monitor.py: the host side of one tools/bench/bench.sh run.
 
   python3 -I tools/bench/monitor.py guest --log LOG --container NAME --run-dir DIR --results FILE [--meta K=V ...]
   python3 -I tools/bench/monitor.py native --log LOG --results FILE [--meta K=V ...]
@@ -18,8 +18,8 @@ Boot markers (seconds from the start of the host xnu-um process, /proc/PID/stat 
   launchd       "hello, launchd UUID"                           launchd's first log line
   shell         "=== xnu-um-cmd BEGIN ==="                      root shell: the CMD job runs (launchd job, as root)
   quiet         "@@PERF mark quiet"                             IOKit platform expert device busy 0 (guest poll, 2 s)
-  iokit_daemon  "IOKit: iokit daemon launched"                  kernel console, printed once (P-PERF6, k86+)
-  iokit_quiet   "IOKit: registry quiet"                         kernel console, first of possibly several (P-PERF6)
+  iokit_daemon  "IOKit: iokit daemon launched"                  kernel console, printed once
+  iokit_quiet   "IOKit: registry quiet"                         kernel console, first of possibly several
   en0           "@@PERF mark en0"                               NET=1: en0 has an IPv4 address (guest poll, 2 s)
   cmd_end       "=== xnu-um-cmd END"                            host_exit  "EXIT="
 Read-only on /proc and the cgroup; never signals or touches the VM.
@@ -148,7 +148,7 @@ def mib_of(v):
 
 
 def memfd_split(pid, split):
-    """allocated kB of the RAM memfd below split (guest RAM) and from split on (P-S9 slide window etc.), by walking
+    """allocated kB of the RAM memfd below split (guest RAM) and from split on (slide window etc.), by walking
     SEEK_DATA/SEEK_HOLE on /proc/pid/fd/N (read-only; nothing is changed)"""
     try:
         fds = os.listdir(f"/proc/{pid}/fd")
@@ -380,7 +380,7 @@ def guest(a):
             ev = dict(l.partition(" ")[::2] for l in (readf(os.path.join(cg, "memory.events")) or "").splitlines())
             if v.isdigit():   # [t, MiB, oom_kill count]: tells a cap kill from an outside SIGKILL
                 memser.append([now, int(v) >> 20, int(ev.get("oom_kill", "-1").strip() or -1)])
-            # P-PERF20 follow-up (SMC): what the cgroup holds at each sample, MiB (cap kills leave nothing after)
+            # follow-up (SMC): what the cgroup holds at each sample, MiB (cap kills leave nothing after)
             ms = {}
             for line in (readf(os.path.join(cg, "memory.stat")) or "").splitlines():
                 k, _, x = line.partition(" ")

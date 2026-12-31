@@ -10,8 +10,8 @@
 #   tests/hostfs/guest/run.sh [--log FILE] [EXTRA BOOT-ARGS...]
 #
 # Env: KERNEL (absolute, default $R/xnu/out/xnu-um.kernel), HOSTBIN (absolute, default $R/host/build/x86_64/xnu-um),
-#      NODSL=1 (no host export 2: the default macOS boot's case for the P-H5 dslocal mount),
-#      ROFS_XLIST=0 (skip step_xlist, a > 16 KiB listxattr; on by default since k122u has the fix),
+#      NODSL=1 (no host export 2: the default macOS boot's case for the dslocal mount),
+#      ROFS_XLIST=0 (skip step_xlist, a > 16 KiB listxattr; on by default),
 #      MOUNT_HOSTFS (absolute: a prebuilt mount_hostfs instead of the tree's),
 #      TMO (seconds, default 120), W (scratch dir; default: a new mktemp -d under $K/scratch/hostfs, kept for inspection).
 # Builds rofs inside xnu-um-dev and runs the guest there too (docker -u). Writes nothing in the repo.
@@ -27,13 +27,13 @@ if [ "${1:-}" = "--log" ]; then LOG=$2; shift 2; fi
 mkdir -p "$K/scratch/hostfs"
 W=${W:-$(mktemp -d "$K/scratch/hostfs/guest.XXXXXX")}   # not /tmp: it is RAM (AGENTS.md)
 mkdir -p "$W/build" "$W/root/sbin" "$W/root/dev" "$W/root/t" "$W/root/private/tmp"
-# P-H5: mount_hostfs mounts export 1 (the root again, as on macOS boots) at /System/Volumes/Data and export 2 ($W/dsl) at
+# mount_hostfs mounts export 1 (the root again, as on macOS boots) at /System/Volumes/Data and export 2 ($W/dsl) at
 # /private/var/db/dslocal
 mkdir -p "$W/root/System/Volumes/Data" "$W/root/private/var/db/dslocal" "$W/dsl"
-# P-PERF11: and the root's export again at /System/Volumes/Preboot (rooted at that directory)
+# and the root's export again at /System/Volumes/Preboot (rooted at that directory)
 mkdir -p "$W/root/System/Volumes/Preboot"; printf 'preboot\n' > "$W/root/System/Volumes/Preboot/probe.txt"
 printf 'preboot2\n' > "$W/root/System/Volumes/Preboot/probe2.txt"
-printf 'ds1\n' > "$W/root/t/ds1.txt"; printf 'ds2\n' > "$W/root/t/ds2.txt"   # P-H10 datashare step
+printf 'ds1\n' > "$W/root/t/ds1.txt"; printf 'ds2\n' > "$W/root/t/ds2.txt"   # datashare step
 LOG=${LOG:-$W/boot.log}
 DK=("$R/tools/drun.sh" --memory=1024m --memory-swap=1024m --name "xnu-um-hostfs-guest-cc-$$" -u "$(id -u):$(id -g)" -e HOME=/tmp
     -v "$K":/k:ro -v "$W":/w)
@@ -115,7 +115,7 @@ else
 		    && echo 1 || echo 0)" "dslocal: an export-2 mmap is served by the DAX pager"
 	fi
 fi
-# P-H10: the guest's vnode sharing across / and Data matches what the kext said at the Data mount
+# the guest's vnode sharing across / and Data matches what the kext said at the Data mount
 dsx=0; grep -a -q "mounted export 1 .*host tree's other mounts" "$LOG" && dsx=1
 ck "$(grep -a -q "^rofs: datashare info shared=$dsx " "$LOG" && echo 1 || echo 0)" \
     "datashare: one vnode across / and Data iff the kext shares the tree (expected shared=$dsx)"

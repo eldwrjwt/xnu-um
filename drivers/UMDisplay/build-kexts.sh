@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Build the kext form of the xnu-um display drivers (P-G3): x86_64 MH_KEXT_BUNDLEs for the host's kxld-style
+# Build the kext form of the xnu-um display drivers: x86_64 MH_KEXT_BUNDLEs for the host's kxld-style
 # binder (`xnu-um --kext-dir $OUT --kext org.xnu-um.UMDisplay`, host/loader/kext.c), linked against Apple's
 # binary com.apple.iokit.IOGraphicsFamily (IOFramebuffer) at load time.
 #   $OUT/UMDisplay.kext/Contents/{Info.plist,MacOS/UMDisplay}   UMFramebuffer.cpp + umdisplay_kext.c
@@ -9,7 +9,7 @@
 # The *_personalities.cpp / *_startup.c files are the builtin form only (personalities come from Info.plist here).
 # Objects use the flags of XNU's own kext-mode TUs (xnu/build/um-cc.py, UM-COMPONENT: kext: -mkernel
 # -fapple-kext); the link is cctools `ld -kext` as for tests/kernel-smoke's bundle kexts. Info.plist is also embedded
-# as __TEXT,__info_plist (the P-M7 interim plist source of the kernel side).
+# as __TEXT,__info_plist (the interim plist source of the kernel side).
 # Run inside xnu-um-xnubuild (needs xnu/out/x86_64 from `xnu/build/build.sh compile`):
 #   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $WORK:/k \
 #       -w /k/xnu-um xnu-um-xnubuild:latest drivers/UMDisplay/build-kexts.sh   (output: $WORK/scratch/gpu/kexts)
@@ -51,7 +51,7 @@ build() {   # name plist-dir include-dirs ("A -isystem B", no spaces in paths) s
 	ft=$("$OTOOL" -hv "$b/Contents/MacOS/$name" | awk 'NR==4 {print $5}')
 	"$NM" -u "$b/Contents/MacOS/$name" | sort -u > "$OUT/obj/$name/undefined.txt"
 	und=$(wc -l < "$OUT/obj/$name/undefined.txt")
-	# expected owners: IOGraphicsFamily classes; the xnu-um driver KPI (P-G2, um_kdev.h); everything else must be a
+	# expected owners: IOGraphicsFamily classes; the xnu-um driver KPI (um_kdev.h); everything else must be a
 	# kernel KPI symbol (libkern/IOKit/mach/bsd), which the binder resolves from the kernel image
 	other=$(grep -vE '^(__ZN13IOFramebuffer|__ZNK13IOFramebuffer|__ZTV13IOFramebuffer|__ZN13IOAccelerator|__ZNK13IOAccelerator|__ZTV13IOAccelerator|__ZN11IOHIDDevice|__ZNK11IOHIDDevice|__ZTV11IOHIDDevice|_um_ops$|_um_irq_register$|_um_irq_unregister$|_um_phystokv$|_um_bootfb_device$)' \
 		"$OUT/obj/$name/undefined.txt" | grep -cvE '^(__Z|_IO|_OS|_kern_|_kmod|_ml_|_bzero|___bzero|_bcopy|_memcpy|_memset|_mem|_str|_snprintf|_printf|_panic|_lck_|_thread_|_proc_|_clock_|_absolutetime|_nanoseconds|_assert|_os_|_kalloc|_kfree|_gIO|___cxa|___stack_chk|_vm_|_copy|_current_task|_task_|_atomic)')

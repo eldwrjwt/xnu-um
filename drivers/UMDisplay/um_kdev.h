@@ -22,7 +22,7 @@ typedef void (*um_irq_handler_t)(void *refcon, uint32_t line);
 int   um_irq_register(uint32_t line, um_irq_handler_t handler, void *refcon);
 void  um_irq_unregister(uint32_t line);
 void *um_phystokv(uint64_t pa);
-/* P-G1: the display0 instance the boot console already uses (x86_64 machine layer, um_bootfb.c). Weak so the
+/* the display0 instance the boot console already uses (x86_64 machine layer, um_bootfb.c). Weak so the
    drivers also load on a kernel without it; then they open display0 themselves. */
 bool  um_bootfb_device(struct um_dev_info *out) __attribute__((weak_import));
 

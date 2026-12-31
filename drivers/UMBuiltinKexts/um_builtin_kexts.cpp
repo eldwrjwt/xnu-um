@@ -119,7 +119,7 @@ um_builtin_kexts_append(OSArray *arr)
  * Boot check (umbk_startup.c, STARTUP EARLY_BOOT, after StartIOKit() recorded the startup extensions): every builtin
  * ID must be a loaded builtin interface OSKext with the table's version. Loads the ones nobody loaded yet (IOStorageFamily
  * is otherwise loaded only when a dependent kext loads; com.apple.kpi.* and com.apple.kec.* are loaded by
- * bootstrap.cpp). Before um_kext.cpp calls um_builtin_kexts_append() (P-B2) nothing is registered: reported, not fatal.
+ * bootstrap.cpp). Before um_kext.cpp calls um_builtin_kexts_append() nothing is registered: reported, not fatal.
  */
 static bool
 um_bk_is_ours(OSKext *kext)

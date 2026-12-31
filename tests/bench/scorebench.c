@@ -1,5 +1,5 @@
 /*
- * scorebench: the scheme scorecard's micro workloads (coordinator 2026-12-26: one script every mode runs unchanged).
+ * scorebench: the scheme scorecard's micro workloads (one script every mode runs unchanged).
  * One source for the macOS 26 x86_64 guest (built by build.sh against the stub libSystem) and for native Linux (the
  * host reference, same code and compiler flags).
  *
@@ -262,7 +262,7 @@ static long op_openclose(long n)
 	return n;
 }
 
-/* small-file rows (coordinator 27 Dec 18:0x; xops, so the listed scorecard rows stay as they were): open, one 4 KiB
+/* small-file rows (xops, so the listed scorecard rows stay as they were): open, one 4 KiB
    read (or the file's size if smaller), close; and open (create), one 4 KiB write at offset 0 (no truncate: XFS flushes on truncate), close. fwr4k writes ARG
    (default below); the file is left in place. */
 static long op_frd4k(long n)
@@ -433,7 +433,7 @@ static double wall_s(void)
 
 /* timer lateness: usleep(ARG us, default 1000) back to back, records actual - requested. ARG "US:SPIKE_US" also
  * prints every lateness above SPIKE_US as "@@PERF sc timer spike i=I late_us=L wall=EPOCH_S" (wall clock at the
- * wake, for lining up with host series; coordinator 21:4x) */
+ * wake, for lining up with host series) */
 static long op_timer(long n)
 {
 	long us = 1000, spike = 0;
@@ -555,7 +555,7 @@ static long op_spawn(long n)
 	return n;
 }
 
-/* profile-only ops (perf 2026-12-27 10:1x, fast-mode gap question), not in `scorebench list`, so not scorecard rows:
+/* profile-only ops, not in `scorebench list`, so not scorecard rows:
  *   orcstat   one small file: stat, open, read up to 4 KiB, close (unit "file"; latency per file)
  *   forkexec  fork, the child execs /usr/bin/true (ARG: another path), the parent waits (unit "proc") */
 static long op_orcstat(long n)
@@ -601,7 +601,7 @@ static long op_forkexec(long n)
 	return n;
 }
 
-/* process-start rows with the same program on both sides (coordinator 28 Dec 08:1x; xops, run by score.sh FILES=1):
+/* process-start rows with the same program on both sides (xops, run by score.sh FILES=1):
  *   thrcj      pthread_create of a thread that returns at once + pthread_join (unit "thread")
  *   forkexit   fork, the child _exit(0)s at once, the parent waits (unit "proc"; no exec)
  *   spawnself  posix_spawn of this scorebench itself with "noop" (main returns 0 first thing) + waitpid (unit "spawn":
@@ -709,7 +709,7 @@ static long run_threads(double secs, int nthr)
 }
 
 /*
- * Scenario jobs (coordinator 2026-12-27: the same source on both sides), not in `list`, timed from outside with
+ * Scenario jobs (the same source on both sides), not in `list`, timed from outside with
  * `scorebench time TAG scorebench scen ...` (score.sh SCEN=1). Each prints "@@PERF scen OP ..." with a checksum.
  *   scen compute ITERS [THREADS 1]   integer xorshift + floating-point chain, ITERS steps per thread
  *   scen compress LIST               compress every file named in LIST (one path per line, files up to 1 MiB) with a
@@ -801,7 +801,7 @@ static ssize_t read_all(const char *path, unsigned char *buf, size_t cap)
 	return (ssize_t)n;
 }
 
-/* libwork CHUNKS WS_KB SYS [ROUNDS 3]: fixed library work, timed only around the library part (coordinator 27 Dec: is
+/* libwork CHUNKS WS_KB SYS [ROUNDS 3]: fixed library work, timed only around the library part (is
  * the fast-mode rise in ordinary library code a cache/TLB effect of the kernel running on the guest's CPU?). macOS only.
  * Setup: N CFStrings (N from WS_KB, ~128 bytes each with their dictionary entry) in a CFMutableDictionary (CF type
  * callbacks) and a CFMutableArray, plus a malloc slot table of WS_KB/2 bytes. One chunk: N dictionary lookups in a
@@ -952,7 +952,7 @@ static int run_libwork(int argc, char **argv)
 }
 #endif
 
-/* probe SECS [EVERY_MS 100] [REPORT_S 5]: a fixed-work speed probe at low duty (perf, coordinator 27 Dec: separate lane
+/* probe SECS [EVERY_MS 100] [REPORT_S 5]: a fixed-work speed probe at low duty (separate lane
  * load / SMT and TLB / cache effects from more guest work). Every EVERY_MS ms one ALU slice (a dependent multiply-add
  * chain of PROBE_ALU steps: core speed, SMT sibling, frequency) and one walk slice (one load per page over a pre-touched
  * 32 MiB buffer in a fixed shuffled order: TLB and cache refill cost), each timed; then sleep. Every REPORT_S s:

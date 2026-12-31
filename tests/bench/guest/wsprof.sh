@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# wsprof.sh [SETTLE 60 [SECS 8 [WSECS 40]]]: shares after um_ws (coordinator 12-27 14:3x): machdep.um.ws=3 (start-up
-# working sets on exec + fork; shimstudy's ws7 kernel), warm-up, then one forkexec and one getppid window for the host's
+# wsprof.sh [SETTLE 60 [SECS 8 [WSECS 40]]]: shares after um_ws: machdep.um.ws=3 (start-up
+# working sets on exec + fork), warm-up, then one forkexec and one getppid window for the host's
 # perf record (perfrec PERFREC_CONT, stubs included; "@@PERF tg mark OP-0/1" bound the cut) and gc/thrcsw4.py. Ends
 # with "@@PERF profstop" while the VM is up, so perf finalizes its data. Writes no files. Nothing is deleted.
 P=/Library/xnu-um/perf; SB=$P/scorebench

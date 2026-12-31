@@ -1,14 +1,14 @@
 /*
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  *
- * test_fdovl MERGED UPPER: P-FD2 on an overlayfs export (lockcut's request, 29 Dec). MERGED is an overlay mount whose
+ * test_fdovl MERGED UPPER: one host fd per open file, on an overlayfs export. MERGED is an overlay mount whose
  * lower layer holds o1 = "lower1", o2 = "lower2", o3 = "lower3" (made by the caller, fdovl-in.sh); UPPER is its upper dir.
  * The write reopen copies the file up while the node's handle is still the old read fd of the lower file.
  *  1. o1: read (read fd = handle), write (copy-up through /proc/self/fd), read again through hostfs: new data; the
  *     upper file has it; one fd; a fresh fs_open read fd (hostfs_new_rdfd) sees it; a DAX dup taken before the write
- *     is printed (INFO, not checked: it is the same open file as before P-FD2)
- *  2. o2: two handles of one lower file: h_a reads (read fd handle), h_b writes (copy-up), h_a reads again (INFO line
- *     and checked against what the same sequence gave before P-FD2: run this test on both builds and compare)
+ *     is printed (INFO, not checked: it is the same open file)
+ * 2. o2: two handles of one lower file: h_a reads (read fd handle), h_b writes (copy-up), h_a reads again (INFO line:
+ * to compare two builds, run this test on both)
  *  3. o3: write before any read (O_PATH handle), then read: new data, one fd
  */
 #define _GNU_SOURCE

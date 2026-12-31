@@ -150,8 +150,8 @@ static int op_msg_self(long n)
 }
 
 /*
- * WindowServer / daemon hot calls (coordinator 2026-12-24 21:5x: GPU boots 264/265, runtime's shutdown samples), all
- * looked up with dlsym so the stub libSystem needs no change:
+ * WindowServer / daemon hot calls, all looked up with dlsym so the stub libSystem needs no
+ * change:
  *   qos_self   pthread_set_qos_class_self_np alternating UTILITY / DEFAULT: one __bsdthread_ctl(SET_SELF) each
  *   ovr_pair   on a dispatch worker: __bsdthread_ctl(QOS_OVERRIDE_DISPATCH, self, UI) + (QOS_OVERRIDE_RESET): two calls
  *   mkt_pair   mk_timer_arm (1000 s ahead) + mk_timer_cancel of one timer: two Mach traps
@@ -385,7 +385,7 @@ static int op_wq_req(long n)
 }
 
 /*
- * IORegistry RPCs (coordinator 23:0x: WindowServer's IOHIDEventServicePlugin CopyProperty ->
+ * IORegistry RPCs (WindowServer's IOHIDEventServicePlugin CopyProperty ->
  * IORegistryEntrySearchCFProperty while typing). Target: the first IOHIDEventService, else IOHIDDevice, else
  * IOHIDSystem, else the registry root (text boots have no HID); its class is printed by `nulltrap list`.
  *   io_get     IORegistryEntryCreateCFProperty(IOClass): one MIG RPC, small OSString serialized
@@ -481,7 +481,7 @@ static int op_io_all(long n)
 }
 
 /*
- * nulltrap starve SECS NBUSY (runtime relay 22:0x: akd's pri-4 thread RUN but not running for a whole sample):
+ * nulltrap starve SECS NBUSY (a pri-4 thread that is in state RUN but never runs):
  * does a runnable background-QoS (base pri 4) thread make progress while NBUSY default-QoS threads spin? A solo
  * calibration of the bg loop first (1 s), then the bg thread and NBUSY spinners for SECS s. Native XNU timeshare
  * decays busy threads' sched_pri with usage (and a runnable BG thread adds 1 to the FG/DF load), so the bg thread

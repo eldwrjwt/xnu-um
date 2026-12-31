@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Move files or dirs into the shared trash instead of deleting them (coordinator-owned).
+# Move files or dirs into the shared trash instead of deleting them.
 #   tools/trash.sh <path>...
-# Agents never delete anything: they mv it here, and the coordinator empties the trash with one
-# standalone command. Only paths under $WORK/ are accepted. Root-owned paths (overlay work/ dirs)
-# still need the coordinator.
+# Scripts and helpers never delete anything: they mv it here, and the owner of the host empties the trash with one
+# standalone command. Only paths under the folder that holds this repo are accepted. Root-owned paths (overlay work/
+# dirs) need the owner too.
 set -eu
 BASE=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 [ -d "$BASE/scratch/.trash" ] || { echo "trash: no $BASE/scratch/.trash: run the main repo's tools/trash.sh" >&2; exit 2; }

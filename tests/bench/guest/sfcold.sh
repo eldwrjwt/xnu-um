@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/sfcold.sh [SETTLE_S [STUCK_S [APP]]] (perf agent, 2026-12-25; coordinator + machine spec): one cold
+# tests/bench/guest/sfcold.sh [SETTLE_S [STUCK_S [APP]]]: one cold
 # launch of APP [Safari] per boot, SETTLE_S [60] s after the Dock, with a watchdog. Prints "@@PERF sfcold ..." lines.
 # - Launch: appwin launch APP APP 60 3 in the background ("@@PERF sfcold launch ..." = appwin's line).
 # - Exit trigger (no timeout): APP's pid disappears before appwin reports a window -> log show (last 2 min: APP,
@@ -30,8 +30,8 @@ logs() {   # exit trigger evidence
 		[ -d "$d" ] && /bin/ls -la "$d" 2>&1 | tail -8 | sed "s|^|@@PERF sfcold reports$1 $d |"
 	done
 }
-# login relaunch (2026-12-25 boots 1 and 5: APP was already running, relaunched at login near Dock-up, so the "cold
-# launch" only activated it): record it, quit it (appwin quit, then KILL after 15 s), so the launch below is cold.
+# login relaunch (APP may be running already, relaunched at login near Dock-up, so the "cold
+# launch" would only activate it): record it, quit it (appwin quit, then KILL after 15 s), so the launch below is cold.
 pp=$(/usr/bin/pgrep -x "$APP" | tr '\n' ' ')
 if [ -n "$pp" ]; then
 	echo "@@PERF sfcold prelaunched $APP pids $pp etime $(/bin/ps -o etime= -p $(echo $pp | cut -d' ' -f1) | tr -d ' ')"
@@ -70,9 +70,8 @@ while kill -0 $aw 2>/dev/null; do
 	sleep 0.25
 done
 grep -a "@@PERF app launch " "$O/appwin.txt" | sed "s/@@PERF app launch /@@PERF sfcold launch /"
-# every boot (coordinator 19:05): the whole unified log of the launch window, so a normal launch shows the same events
-# as a crashed one: launchd exits of APP/WebContent, and who/what precedes spindump's on-demand spawn (in Db it was
-# spawned by ipc 1.6 s before Safari's SIGSEGV; in the other D boots it first appeared during the Terminal cold launch)
+# every boot: the whole unified log of the launch window, so a normal launch shows the same events as a crashed one:
+# launchd exits of APP/WebContent, and who/what precedes spindump's on-demand spawn
 /usr/bin/log show --style compact --info --debug --start "$ts0" > "$O/launch-log.txt" 2>&1
 echo "@@PERF sfcold launchlog start $ts0 lines=$(wc -l < "$O/launch-log.txt" | tr -d ' ')"
 grep -a -E "launchd\[1.*(exited due to|termination)" "$O/launch-log.txt" | grep -a -E "$APP|WebKit|spindump|ReportCrash" | head -20 | cut -c1-240 | sed "s/^/@@PERF sfcold lexit /"

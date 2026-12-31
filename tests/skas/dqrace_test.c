@@ -1,5 +1,5 @@
 /*
- * P-DQ1 test (26 Dec): ops queued for a task with no uthread in user mode (P-AS1 / P-PERF3) are applied by a later
+ * test: ops queued for a task with no uthread in user mode are applied by a later
  * flush (dq_flush_locked). XNU counts them as done when as_batch returns, so an unmapped page may already belong to
  * someone else and a write-protected page must not change. A uthread resumed on another vCPU while the flush is
  * still applying them must not run user code until they are applied.

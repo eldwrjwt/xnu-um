@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # objcpre.sh [SETTLE 90]: are the dyld shared cache's objc / Swift pre-optimizations in effect, and is the icon cache
-# reused across boots (coordinator 12-26 10:3x, after P-PERF29)? GUI + AUTOLOGIN boot, untimed, run as root by mkcmd's
+# reused across boots? GUI + AUTOLOGIN boot, untimed, run as root by mkcmd's
 # runner. Read-only apart from launching / quitting Calculator.
 #   1. objcpre dyld: dyld's SPI view (cache optimized, some image overridden, Swift optimizations version, ...).
 #   2. objcpre run x6, alternating default / OBJC_DISABLE_PREOPTIMIZATION=YES, then once with

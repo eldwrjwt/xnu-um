@@ -1,5 +1,5 @@
 /*
- * P-G7 write tracking of a guest-physical window (um_phys_track / um_phys_dirty_pages), and the stub's userfaultfd:
+ * write tracking of a guest-physical window (um_phys_track / um_phys_dirty_pages), and the stub's userfaultfd:
  *   - before any task maps the window: -ENOENT; a second um_phys_track: -EBUSY
  *   - the first call after a task maps the window reports all of it (the arm); then nothing until the task writes
  *   - task stores to two pages: exactly those two pages, then nothing again

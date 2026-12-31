@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tools/bench/bench.sh: the standard xnu-um benchmark (performance agent). Repeatable: N boots, one JSON line per boot
+# tools/bench/bench.sh: the standard xnu-um benchmark. Repeatable: N boots, one JSON line per boot
 # appended to scratch/perf/results.jsonl; tools/bench/trends.py turns that file into scratch/perf/TRENDS.md.
 #
 #   tools/bench/bench.sh [N]                      N boots [3] of the full profile in the default SKAS mode
@@ -23,9 +23,9 @@ set -euo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd); K=$(dirname "$R"); S=$K/scratch/perf; M=${M:-$K/macos26}
 N=${1:-${N:-3}}
 MODE=${MODE:-ring}; PROFILE=${PROFILE:-full}; MEMSZ=${MEM:-1G}; NCPU=${CPUS:-2}
-# P-PERF27 (2026-12-25): bench passes MEM explicitly, so a GUI=1 bench boot without MEM= runs at 1G, not at
-# run-macos's GUI default 2G; at 1G a desktop session is short of memory (warm launches 10-21% slower than 2G).
-# Behaviour unchanged for now (callers' running series); this only says so.
+# bench passes MEM explicitly, so a GUI=1 bench boot without MEM= runs at 1G, not at
+# run-macos's GUI default 2G; at 1G a desktop session is short of memory and slower.
+# The size stays as it is; this only says so.
 if [ -z "${MEM:-}" ]; then
 	case " ${EXTRA_ENV:-} " in *" GUI=1 "*) echo "bench: note: GUI=1 with MEM unset runs at MEM=1G (bench default), not run-macos's GUI default 2G (PROPOSALS P-PERF27); set MEM= explicitly" >&2 ;; esac
 fi
@@ -33,13 +33,13 @@ T1=${T1:-30}; T2=${T2:-120}
 RUNNAME=${RUNNAME:-perf}
 # timing runs go on a timing lane (AGENTS.md): bootslot.sh runs each boot alone on one lane's pinned cores (lane 0 =
 # cpus 0,1,8,9, lane 1 = 2,3,10,11; same shape) and run-macos.sh passes XNU_UM_CPUSET to docker ("timing lane N
-# acquired" in the run's driver.log). XNU_UM_BOOT_TIMED=0 for a boot whose times are not used. Lane numbers are not comparable with
-# the unpinned ones from before 2026-12-23 ~17:00 (TRENDS.md keeps them in separate "lane" rows).
+# acquired" in the run's driver.log). XNU_UM_BOOT_TIMED=0 for a boot whose times are not used. Lane numbers are not
+# comparable with unpinned ones (TRENDS.md keeps them in separate "lane" rows).
 export XNU_UM_BOOT_TIMED=${XNU_UM_BOOT_TIMED:-${XNU_UM_BOOT_EXCLUSIVE:-1}}
 # XNU_UM_BOOT_TIMED=wide: bootslot's wide lane (both timing lanes, cpus 0-3,8-11) for CPUS=3/4 runs; lane=wide in the meta
 LANEV=; case $XNU_UM_BOOT_TIMED in 1) LANEV=timed ;; wide) LANEV=wide ;; esac   # which lane: driver.log
 # this script's own containers and host helpers (build, install, monitor, perfrec) stay off the lane
-GENC=${XNU_UM_GEN_CPUS:-6,7,14,15}   # bootslot's general cpus (cores 6-7; lane 2 is cores 4-5 since 2026-12-24)
+GENC=${XNU_UM_GEN_CPUS:-6,7,14,15}   # bootslot's general cpus (cores 6-7; lane 2 is cores 4-5)
 mkdir -p "$S/runs"
 case "$PROFILE" in
 full) NETV=0; CMD="/Library/xnu-um/perf/idle.sh 0 $T1 $T2; /Library/xnu-um/perf/perfbench all"; TMOV=1500 ;;
@@ -72,8 +72,8 @@ boot() {   # boot ID CMD TMO NET -> run-macos through bootslot, monitor alongsid
 	mkdir -p "$d"
 	cname=${BENCH_CNAME_PREFIX:-xnu-um-perf}-$id
 	# isolation comes from bootslot: a timed boot (the default) gets a pinned timing lane to itself, so bench.sh takes
-	# no global lock for it (2026-12-23: the old global guest.lock serialised every caller on one lane of two).
-	# Untimed boots (warm-up, XNU_UM_BOOT_TIMED=0) don't need one either. The run-root lock above is kept.
+	# no global lock for it. Untimed boots (warm-up, XNU_UM_BOOT_TIMED=0) don't need one either. The run-root lock
+	# above is kept.
 	local envs=(RUN="$RUNNAME" CNAME="$cname" SKAS_RUN="$MODE" NET="$net" MEM="$MEMSZ" CPUS="$NCPU" CMD="$cmd"
 	    CMD_TIMEOUT=$((tmo > 1260 ? tmo - 60 : 1200)) TMO="$tmo")
 	[ -n "${KERNEL:-}" ] && envs+=(KERNEL="$KERNEL")
@@ -117,10 +117,10 @@ boot() {   # boot ID CMD TMO NET -> run-macos through bootslot, monitor alongsid
 	[ -n "$ppid" ] && { wait "$ppid" || log "$id: perfrec rc=$?"; }
 	[ -n "$mmpid" ] && { wait "$mmpid" || log "$id: memmon rc=$?"; }
 	cat "$d/monitor.out" >&2
-	# dead-vCPU checks for every boot. host/tests/vcpuexit.py (irq-batch ratio) is kept as a printed hint only: it
-	# flags a vCPU that merely sleeps (faster arm, 1-2 thread workload). Validity is tools/bench/vcpucheck.py (since
-	# 2026-12-26 14:3x, coordinator): kicks taken = sent on every vCPU, scorecard coverage >= 0.9, busy >= N-0.5 with
-	# >= N runnable threads; "UNKNOWN" (no guest CPU-time lines) is not a pass.
+	# dead-vCPU checks for every boot. host/tests/vcpuexit.py (irq-batch ratio) is a printed hint only: it flags a
+	# vCPU that merely sleeps (1-2 thread workload). Validity is tools/bench/vcpucheck.py: kicks taken = sent on every
+	# vCPU, scorecard coverage >= 0.9, busy >= N-0.5 with >= N runnable threads; "UNKNOWN" (no guest CPU-time lines)
+	# is not a pass.
 	if python3 -I "$R/host/tests/vcpuexit.py" "$d/console.log" > "$d/vcpuexit.out" 2>&1; then
 		log "$id: vcpuexit $(cut -d' ' -f2 "$d/vcpuexit.out" | head -1) (ratio hint)"
 	else
@@ -140,7 +140,7 @@ GUEST_FILES=()
 for f in "$R"/tests/bench/guest/*.sh; do
 	GUEST_FILES+=("/k${f#"$K"}" "Library/xnu-um/perf/$(basename "$f")" 755)
 done
-# extra guest binaries (perf scratch/perf/build/darwin/extra/*, e.g. a copy of nthreads' dbench), same destination
+# extra guest binaries (scratch/perf/build/darwin/extra/*, e.g. dbench), same destination
 for f in "$S"/build/darwin/extra/*; do
 	[ -f "$f" ] && GUEST_FILES+=("/k${f#"$K"}" "Library/xnu-um/perf/$(basename "$f")" 755)
 done

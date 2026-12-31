@@ -7,7 +7,7 @@
  * page through UBC (cluster_pagein/cluster_pageout; VNOP_BLOCKMAP maps a file offset to a "block number" that
  * IS the byte offset, and VNOP_STRATEGY moves the data with hfs_read/hfs_write directly into the buffer's
  * kernel mapping: in xnu-um kernel VAs are host VAs, so the host copies straight into the UPL pages).
- * Coherence with those pages (P-C1): read() and write() go to the host directly only for a range that has no
+ * Coherence with those pages: read() and write() go to the host directly only for a range that has no
  * UBC page; a range that has one uses cluster_read/cluster_write, as stock HFS/APFS do, so a store through a
  * mapping and a write() always meet in the same page (see "Coherence with UBC pages" below). Read-ahead is off
  * (speculative_reads_disabled, set at boot): fault clustering would only fill guest RAM with a second copy of
@@ -63,7 +63,7 @@ int umhfs_attr_ms = 1000;        /* boot-arg hostfs_attr_ms: attribute cache TTL
 int umhfs_xattr_cache = 1;       /* boot-arg hostfs_xattr_cache: per-node xattr name list */
 int umhfs_fsync_all;             /* boot-arg hostfs_fsync_all: host fsync even for clean nodes */
 int umhfs_bulk = 1;              /* boot-arg hostfs_bulk: native getattrlistbulk (needs hfs_readdirplus) */
-int umhfs_rdc_kb = 1024;         /* boot-arg hostfs_rdc_kb: P-H7 listing cache per mount (KiB; 0: off) */
+int umhfs_rdc_kb = 1024;         /* boot-arg hostfs_rdc_kb: listing cache per mount (KiB; 0: off) */
 int umhfs_bulk_log;              /* boot-arg hostfs_bulk_log: log each new attribute mask getattrlistbulk sends to the
                                     VFS emulation (first 32), with the caller */
 static uint64_t umhfs_attr_ttl;  /* umhfs_attr_ms in mach_absolute_time units */
@@ -71,7 +71,7 @@ static uint64_t umhfs_attr_ttl;  /* umhfs_attr_ms in mach_absolute_time units */
 #define UMHFS_DIO_CHUNK  (128 * 1024)         /* largest bounce buffer per read/write call */
 
 /*
- * P-KM2: dio bounce buffers. A buffer above UMHFS_DIO_ZONE_MAX would be a kalloc_large (a kernel_map entry, a
+ * dio bounce buffers. A buffer above UMHFS_DIO_ZONE_MAX would be a kalloc_large (a kernel_map entry, a
  * populate and a pmap enter per page, then a remove at kfree). On xnu-um each page cycle is also host work, and
  * under memory pressure it is a foreign enter plus a relazy. So buffers above that size are always a full
  * UMHFS_DIO_CHUNK, taken from a small lock-free cache. A miss (more than UMHFS_DIO_CACHE calls in flight) allocates,
@@ -126,7 +126,7 @@ umhfs_dio_cache_drain(void)
 	}
 }
 
-const struct umhfs_dax_hooks *umhfs_dax;   /* P-S4 DAX pager hooks (umhostfs.h); NULL: no DAX */
+const struct umhfs_dax_hooks *umhfs_dax;   /* DAX pager hooks (umhostfs.h); NULL: no DAX */
 
 static void
 umhfs_dax_zap(vnode_t vp, off_t start, off_t end)
@@ -136,7 +136,7 @@ umhfs_dax_zap(vnode_t vp, off_t start, off_t end)
 	}
 }
 
-/* ------------------------------------------------------------------ P-PERF4/7 node caches */
+/* ------------------------------------------------------------------ node caches */
 
 void
 umhfs_cache_init(void)
@@ -168,13 +168,13 @@ umhfs_cache_gen(struct umhfs_mount *um)
  * um_lock (umhfs_inval of the directory) before it takes the name-cache lock to purge, and this enter compares
  * t_mutgen with gen while holding the name-cache lock (cache_enter_if_gen): either it sees the bump and skips, or
  * it lands before the purge, which then removes it. No window shows a stale entry (enter-then-check would).
- * Unguarded, a lookup that got its host reply before a concurrent unlink re-entered the old name after the unlink's
- * cache_purge, and the next symlink / O_EXCL create of that name got EEXIST from namei without reaching the host
- * (launchd tzinit, chain95 k4c1); a negative enter racing a create gave a false ENOENT. A skipped enter also clears
+ * Unguarded, a lookup that got its host reply before a concurrent unlink re-enters the old name after the unlink's
+ * cache_purge, and the next symlink / O_EXCL create of that name gets EEXIST from namei without reaching the host; a
+ * negative enter racing a create gives a false ENOENT. A skipped enter also clears
  * MAKEENTRY, so lookup_consider_update_cache (vfs_lookup.c) does not enter the name either: its v_nc_generation
  * guard misses purges of a vnode without v_parent, and cache_purge_negatives bumps no generation.
- * Called without um_lock: k126b entered under um_lock, which put every um_lock user behind the global name-cache
- * lock (find4 +4%). Mutators purge vnodes through umhfs_nc_purge (below).
+ * Called without um_lock: entering under um_lock would put every um_lock user behind the global name-cache lock.
+ * Mutators purge vnodes through umhfs_nc_purge (below).
  * The generation is tree-wide: a mutation anywhere in the export during the host call skips the enter (one later
  * miss). debug.umhfs_nc counts host lookups (misses), enters and skips by kind.
  */
@@ -387,7 +387,7 @@ umhfs_mutated(vnode_t vp)
 
 #ifdef UM_HOSTOPS_HFS_ATTR2
 /*
- * P-H6: umhfs_mutated() after a host mutation that also returned the object's new attributes a (hfs_setattr2 /
+ * umhfs_mutated() after a host mutation that also returned the object's new attributes a (hfs_setattr2 /
  * hfs_write2; gen = umhfs_cache_gen() taken before the host call). a becomes the cached attributes when the one
  * generation bump is ours, i.e. no other mutation went through the mount since gen; a later one bumps again and drops
  * it. a->ino == 0 (the host could not read them): plain umhfs_mutated().
@@ -507,7 +507,7 @@ umhfs_setattr_note(struct umhfs_node *np, const struct um_hfs_attr *a, uint32_t 
 
 /*
  * Set ownership / flags / rdev / times of a freshly created object from the VFS-prepared vap. cur is what hfs_create
- * returned: an owner, group or flags value the new object already has is not sent again (P-PERF10: the common
+ * returned: an owner, group or flags value the new object already has is not sent again (the common
  * create needs no host setattr, and then no host getattr either). *setp says whether a host setattr was made;
  * 2: it was hfs_setattr2 and out holds the attributes right after it (no host getattr needed).
  */
@@ -565,7 +565,7 @@ umhfs_apply_new_attrs(um_hfd_t h, struct vnode_attr *vap, uint32_t vtype, const 
 	*setp = 1;
 #ifdef UM_HOSTOPS_HFS_ATTR2
 	{
-		/* P-H6: hfs_setattr2 also returns what hfs_getattr would give right after the change (*setp = 2: out is
+		/* hfs_setattr2 also returns what hfs_getattr would give right after the change (*setp = 2: out is
 		   valid), so the caller needs no host getattr. ino 0 = the host could not read them: getattr as before */
 		int64_t (*sa2)(um_hfd_t, const struct um_hfs_attr *, uint32_t, struct um_hfs_attr *) =
 		    UMHFS_HOSTOP_SZ(hfs_setattr2);
@@ -913,7 +913,7 @@ umhfs_vnop_readlink(struct vnop_readlink_args *ap)
 	return error;
 }
 
-/* d_ino of a host dirent as the guest sees it (P-PERF11): file IDs mapped; ".." of the root is 1 */
+/* d_ino of a host dirent as the guest sees it: file IDs mapped; ".." of the root is 1 */
 static uint64_t
 umhfs_dirent_fileid(vnode_t dvp, const struct um_hfs_dirent *he)
 {
@@ -1061,7 +1061,7 @@ umhfs_fill_vattr(struct vnode_attr *vap, const struct um_hfs_attr *a, enum vtype
 		VATTR_RETURN(vap, va_change_time, ts);
 	}
 	if (isroot) {
-		VATTR_RETURN(vap, va_parentid, UMHFS_ROOT_PARENTID);   /* P-PERF11: the root is 2, its parent 1 */
+		VATTR_RETURN(vap, va_parentid, UMHFS_ROOT_PARENTID);   /* the root is 2, its parent 1 */
 	}
 	/*
 	 * No content protection on hostfs: class 0, like a Mac volume without it. Without this, getattrlist() with
@@ -1099,17 +1099,17 @@ umhfs_vnop_getattr(struct vnop_getattr_args *ap)
 
 #ifdef UM_HOSTOPS_HFS_READDIRPLUS
 /*
- * P-PERF7b: getattrlistbulk(2) natively, from hfs_readdirplus: one host call per 16 KiB of entries, and no vnode per
+ * getattrlistbulk(2) natively, from hfs_readdirplus: one host call per 16 KiB of entries, and no vnode per
  * entry. The VFS's emulation (readdirattr) does a namei + getattr per entry instead: a host lookup (open + close of a
  * handle) and a host getattr each, plus a vnode that is soon reclaimed again. Entries that already have a vnode are
  * packed with it (so a covered directory reports its mount status) and with its node's size and in-memory atime.
  * Requests for attributes outside the lists below go to the emulation (ENOTSUP), as do older hosts.
- * P-H7: also what Finder, init_featureflags, nsurlsessiond and amsaccountsd ask for. GEN_COUNT, DOCUMENT_ID,
+ * also what Finder, init_featureflags, nsurlsessiond and amsaccountsd ask for. GEN_COUNT, DOCUMENT_ID,
  * ADDEDTIME and the CMNEXT attributes other than the two paths are ones hostfs does not support (or the VFS fills from
  * the mount), the same through both paths. FinderInfo and the resource fork come from hfs_readdirplusx, which also
- * makes TOTALSIZE / ALLOCSIZE include the resource fork as the emulation does (without it they are emulated: the
- * native path used to leave the fork out). USERACCESS (Dock) stays emulated: it is
- * vnode_authorize's answer, which a file system should not re-derive.
+ * makes TOTALSIZE / ALLOCSIZE include the resource fork as the emulation does (without it they are emulated, as the
+ * native path cannot count the fork). USERACCESS (Dock) stays emulated: it is vnode_authorize's answer, which a file
+ * system should not re-derive.
  */
 #define UMHFS_BULK_CMN (ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_FSID | ATTR_CMN_OBJTYPE | \
 	ATTR_CMN_OBJID | ATTR_CMN_OBJPERMANENTID | ATTR_CMN_PAROBJID | ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | \
@@ -1189,7 +1189,7 @@ umhfs_rdp_parse(const char *rbuf, int64_t off, int64_t r, int x, struct umhfs_rd
 }
 
 /*
- * P-H7 listing cache: the hfs_readdirplus(x) chunks a native getattrlistbulk read, per directory node, so that a
+ * listing cache: the hfs_readdirplus(x) chunks a native getattrlistbulk read, per directory node, so that a
  * repeated listing (Finder redrawing a window, a second `ls`, an app scanning a bundle again) needs no host call.
  * A chunk read from cookie c serves a later call that starts at c again, while all of these hold:
  *   - no host mutation through the directory itself since the chunk's host call started (n_lastmut <= gen):
@@ -1637,7 +1637,7 @@ umhfs_vnop_setattr(struct vnop_setattr_args *ap)
 		osize = np->n_size;
 		if ((off_t)a.size < osize) {
 			/*
-			 * P-C1, shrink as stock HFS: first the guest's view (n_size, which VNOP_STRATEGY clamps host writes to,
+			 * Shrink as stock HFS: first the guest's view (n_size, which VNOP_STRATEGY clamps host writes to,
 			 * and UBC, which drops the pages past the new EOF and waits for busy or cleaning ones), then every page
 			 * write already started has finished (one that read the old n_size could otherwise land past the new
 			 * EOF after the host truncate and grow the file back with old bytes), then the host.
@@ -1745,7 +1745,7 @@ umhfs_vnop_setattr(struct vnop_setattr_args *ap)
 			lck_rw_unlock_exclusive(np->n_rwlock);   /* after n_attr has the new mode (the write path reads it) */
 		}
 	}
-	/* P-PERF10: no host getattr here. umhfs_inval() dropped the cached attributes, so the next getattr asks the
+	/* no host getattr here. umhfs_inval() dropped the cached attributes, so the next getattr asks the
 	 * host (ctime, and the host's view of what was set); n_attr keeps what was set for the write path's setuid
 	 * check in the meantime. */
 	return error;
@@ -1772,11 +1772,11 @@ umhfs_vnop_close(struct vnop_close_args *ap)
 }
 
 /*
- * Coherence with UBC pages (P-C1, hostfs owner 27 Dec). A file can have UBC pages (a MAP_SHARED writable mapping,
- * exec, a cluster-path write) next to the host copy that direct read/write use. Pushing them around each direct
- * call (the earlier scheme) had holes: a failed push fell through to the host read, msync can report success while
- * skipping a page another thread is cleaning, and a store through a mapping into a page while write() ran was
- * pushed after the host write, over it. Instead:
+ * Coherence with UBC pages. A file can have UBC pages (a MAP_SHARED writable mapping, exec, a cluster-path
+ * write) next to the host copy that direct read/write use. Pushing them around each direct call has holes: a
+ * failed push falls through to the host read, msync can report success while skipping a page another thread is
+ * cleaning, and a store through a mapping into a page while write() runs is pushed after the host write, over
+ * it. Instead:
  *  - read(): a range with any UBC page (resident, busy, being paged in or written back) is read with cluster_read,
  *    from the pages, like stock HFS/APFS; a range without one is read from the host. Nothing is pushed, so no
  *    push result can be lost or wrong.
@@ -2036,7 +2036,7 @@ umhfs_ubc_kwrite(vnode_t vp, char *buf, off_t off, size_t n, off_t *sizep, int i
 }
 
 /*
- * read(2) without UBC: host -> bounce buffer -> uio. Caller holds n_rwlock shared. With P-C1 the caller has seen
+ * read(2) without UBC: host -> bounce buffer -> uio. Caller holds n_rwlock shared. The caller has seen
  * no UBC page in the range (umhfs_vnop_read); one that appears meanwhile is a concurrent change, either answer is
  * right.
  */
@@ -2077,7 +2077,7 @@ umhfs_dio_read(struct umhfs_node *np, uio_t uio)
 }
 
 /*
- * P-C1: the rest of a write(2) through UBC, from the chunk [off, off + n) already copied into buf (bsz bytes; the
+ * the rest of a write(2) through UBC, from the chunk [off, off + n) already copied into buf (bsz bytes; the
  * caller's uio is past it) and then the caller's uio, chunk by chunk through buf as well: the copy from user
  * memory never runs while cluster_write holds pages of this file busy, so a source buffer that maps the same file
  * (even the same pages) faults them in like any other. On error the call fails; the caller's uio may already be
@@ -2112,7 +2112,7 @@ umhfs_ubc_write_rest(vnode_t vp, char *buf, size_t bsz, off_t off, size_t n, uio
 
 /*
  * write(2) without UBC: uio -> bounce buffer -> host. Caller holds n_rwlock exclusive; *sizep is n_size and
- * grows with each host write. P-C1 (see "Coherence with UBC pages"): each chunk is copied from the caller, then
+ * grows with each host write. See "Coherence with UBC pages": each chunk is copied from the caller, then
  * its page range is guarded and checked; a chunk whose range has a UBC page goes, with the rest of the call,
  * through cluster_write into those pages (umhfs_ubc_write_rest).
  */
@@ -2214,7 +2214,7 @@ umhfs_vnop_read(struct vnop_read_args *ap)
 	lck_rw_lock_shared(np->n_rwlock);
 	off = uio_offset(ap->a_uio);
 	len = off < np->n_size ? MIN((off_t)uio_resid(ap->a_uio), np->n_size - off) : 0;
-	/* P-C1: the host only for a range without UBC pages; one with any goes through them (cluster_read) */
+	/* the host only for a range without UBC pages; one with any goes through them (cluster_read) */
 	if (umhfs_dio && (len == 0 || umhfs_range_absent(vp, off, len))) {
 		if (len > 0) {
 			umhfs_wait_writes(vp);   /* no page write of the file still running: see umhfs_wait_writes */
@@ -2222,7 +2222,7 @@ umhfs_vnop_read(struct vnop_read_args *ap)
 		error = umhfs_dio_read(np, ap->a_uio);
 	} else {
 		if (umhfs_dio) {
-			UMHFS_COH_ST(1);        /* P-C1: the range has UBC pages: read them, as stock HFS/APFS */
+			UMHFS_COH_ST(1);        /* the range has UBC pages: read them, as stock HFS/APFS */
 		}
 		error = cluster_read(vp, ap->a_uio, np->n_size, ap->a_ioflag | (umhfs_ra ? 0 : IO_RAOFF));
 	}
@@ -2330,10 +2330,10 @@ umhfs_vnop_write(struct vnop_write_args *ap)
 }
 
 /*
- * P-PERF7 (a): host sync only for a node changed on the host since its last host sync (UMHFS_C_DIRTY: data,
- * metadata, or for a directory its entries). vclean fsyncs every vnode it reclaims, and a read-only walk used to
- * pay one host fsync per file for nothing. The caller has pushed dirty UBC pages first (that sets the bit).
- * P-H9: Darwin's levels. fsync(2) and the VFS syncs are UM_HFS_FSYNC_DATA (data to the device, no cache flush; the
+ * Host sync only for a node changed on the host since its last host sync (UMHFS_C_DIRTY: data, metadata, or for a
+ * directory its entries). vclean fsyncs every vnode it reclaims, so without the bit a read-only walk pays one host
+ * fsync per file for nothing. The caller has pushed dirty UBC pages first (that sets the bit).
+ * Darwin's levels. fsync(2) and the VFS syncs are UM_HFS_FSYNC_DATA (data to the device, no cache flush; the
  * host only starts writeback), fcntl F_FULLFSYNC is FULL (stable storage) and F_BARRIERFSYNC is BARRIER. A DATA sync
  * clears DIRTY but keeps UMHFS_C_UNSTABLE, so a later FULL/BARRIER still reaches the host. Without hfs_fsync2
  * (an older host) every level is hfs_fsync, which is FULL.
@@ -2499,7 +2499,7 @@ extern void *um_phystokv(uint64_t pa);   /* xnu/machine/um/um_hostops.c: all of 
 #endif
 
 /*
- * P-C1: the buffer's pages through the physmap, one host call per physically contiguous run: no kernel mapping is
+ * the buffer's pages through the physmap, one host call per physically contiguous run: no kernel mapping is
  * made, so nothing here can fail for lack of kernel map space. Used when buf_map_range_with_prot fails (or always
  * with hostfs_strat_phys=1). Physmap stores are not pv-tracked, so a pagein through it dirties nothing.
  */
@@ -2555,7 +2555,7 @@ umhfs_vnop_strategy(struct vnop_strategy_args *ap)
 	int rd = (buf_flags(bp) & B_READ) != 0, wrote = 0, error;
 
 	if (rd) {
-		umhfs_dio_wait(np, (off_t)off, (off_t)count);   /* P-C1: no fill from the host while a direct write runs */
+		umhfs_dio_wait(np, (off_t)off, (off_t)count);   /* no fill from the host while a direct write runs */
 	} else {
 		umhfs_tr(vp, "strategy-write", off, count, (uint64_t)buf_flags(bp));
 	}
@@ -2565,7 +2565,7 @@ umhfs_vnop_strategy(struct vnop_strategy_args *ap)
 	 * (xnu/machine/um/x86_64/um_pmap.c um_kernel_refmod). buf_map() maps the whole UPL read-write: a pageout
 	 * left its pages dirty again (rewritten on every sync), and a read through a UPL that also held valid
 	 * pages dirtied those (e.g. the code-signature tail F_ADDFILESIGS reads). See tests/hostfs/guest.
-	 * P-C1: if the mapping cannot be made, the physmap path moves the data instead of failing the I/O.
+	 * if the mapping cannot be made, the physmap path moves the data instead of failing the I/O.
 	 */
 	error = umhfs_strat_phys ? ENOMEM : buf_map_range_with_prot(bp, &va, rd ? (VM_PROT_READ | VM_PROT_WRITE) : VM_PROT_READ);
 	if (error && !umhfs_strat_phys) {
@@ -2654,10 +2654,10 @@ umhfs_vnop_ioctl(struct vnop_ioctl_args *ap)
 		return 0;
 	}
 	/*
-	 * P-H9: F_FULLFSYNC (stable storage) and F_BARRIERFSYNC (ordering), sent by fcntl(2) as VNOP_IOCTL without a
+	 * F_FULLFSYNC (stable storage) and F_BARRIERFSYNC (ordering), sent by fcntl(2) as VNOP_IOCTL without a
 	 * VNOP_FSYNC first: push dirty UBC pages, then the host sync at that level. SQLite, CoreData and launchd's
-	 * plist writes use them. They used to get ENOTTY (then the caller's plain fsync(2), or for BARRIER the kernel's
-	 * promotion to F_FULLFSYNC and a second ENOTTY).
+	 * plist writes use them. ENOTTY here would give the caller's plain fsync(2), or for BARRIER the kernel's promotion
+	 * to F_FULLFSYNC and a second ENOTTY.
 	 */
 	if (ap->a_command == F_FULLFSYNC || ap->a_command == F_BARRIERFSYNC) {
 		vnode_t vp = ap->a_vp;
@@ -2669,7 +2669,7 @@ umhfs_vnop_ioctl(struct vnop_ioctl_args *ap)
 			umhfs_tr(vp, ap->a_command == F_FULLFSYNC ? "fullfsync" : "barrierfsync", 0, 0, 0);
 			error = ubc_msync(vp, 0, ubc_getsize(vp), NULL, UBC_PUSHDIRTY | UBC_SYNC);
 			if (!error) {
-				error = umhfs_msync_settle(vp);   /* P-C1: as in umhfs_vnop_fsync */
+				error = umhfs_msync_settle(vp);   /* as in umhfs_vnop_fsync */
 			}
 		}
 		if (!error) {
@@ -2684,7 +2684,7 @@ umhfs_vnop_ioctl(struct vnop_ioctl_args *ap)
 /* ------------------------------------------------------------------ xattrs */
 
 /*
- * P-PERF7 (c): the node's xattr name list, from one host listxattr per node, kept until a setxattr/removexattr through
+ * the node's xattr name list, from one host listxattr per node, kept until a setxattr/removexattr through
  * the node; the host lists exactly the names its getxattr finds (hostfs.c). 1 if the list is cached (um_lock not
  * held on return), 0 if not (cache off, too long, or a mutation raced with the fill: ask the host).
  */
@@ -2871,7 +2871,7 @@ umhfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 }
 
 /*
- * P-H7: listxattr from the node's cached name list when there is one (ls -l asks for every entry's list; most have
+ * listxattr from the node's cached name list when there is one (ls -l asks for every entry's list; most have
  * none). The list is what hfs_listxattr returned, so the answer is the same.
  */
 static int
@@ -3034,7 +3034,7 @@ umhfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 	}
 	umhfs_node_unhash(np);
 	if (umhfs_dax != NULL && umhfs_dax->reclaim != NULL && vnode_isreg(vp)) {
-		umhfs_dax->reclaim(vp);     /* P-S4: before the host handle (and its DAX extents) goes */
+		umhfs_dax->reclaim(vp);     /* before the host handle (and its DAX extents) goes */
 	}
 	(void)um_ops->hfs_close(np->n_hfd);
 	umhfs_node_cache_free(np);
@@ -3165,7 +3165,7 @@ const struct vnodeopv_desc umhfs_fifoop_opv_desc = {
 };
 
 /*
- * P-S4 DAX: the DAX pager (xnu/machine/um/x86_64/um_dax.c) asks whether vp is a regular UMHostFS file whose read-only
+ * DAX: the DAX pager (xnu/machine/um/x86_64/um_dax.c) asks whether vp is a regular UMHostFS file whose read-only
  * and private mappings may come from the DAX window, and gets the node's host handle and EOF. The handle is the
  * node's current one (after a copy-up the backend reopens it on the upper inode); the pager maps it with hfs_dax_map.
  */
@@ -3177,7 +3177,7 @@ umhfs_dax_info(vnode_t vp, um_hfd_t *hfd, uint64_t *size)
 	char vfc[MFSNAMELEN];
 
 	/*
-	 * The VFS type name, not f_fstypename: an export mounted with UMHOSTFS_ARGS_F_FSTYPE_APFS (dslocal, P-H5)
+	 * The VFS type name, not f_fstypename: an export mounted with UMHOSTFS_ARGS_F_FSTYPE_APFS (dslocal)
 	 * reports "apfs" there but is still a UMHostFS mount whose files may come from the DAX window.
 	 */
 	if (mp == NULL || !vnode_isreg(vp) || vnode_isswap(vp)) {

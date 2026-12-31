@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/ctxw.sh [DUR_S [STEP_S]]: name the post-login ContextStoreAgent + launchd CPU loop (perf agent, dw1
-# 20261224-180740: from about t=500 s ContextStoreAgent 0.80 CPU and launchd 0.59 CPU, not decaying). After the Dock:
+# tests/bench/guest/ctxw.sh [DUR_S [STEP_S]]: name the CPU loop of ContextStoreAgent + launchd some minutes after
+# login. After the Dock:
 #  - every STEP_S [15] s for DUR_S [1080] s: uptime, load, pid / start time / cumulative CPU of every ContextStoreAgent
 #    and of launchd (pid 1), and the top 6 by CPU ("@@PERF cx t=..", "@@PERF cx proc ..", "@@PERF cx top ..");
 #  - at dock+700 s and dock+1000 s: `sample PID 10` of ContextStoreAgent and of launchd (call tree, first 150 lines);

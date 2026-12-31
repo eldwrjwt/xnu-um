@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/wpcli.sh [SECS 8 [SETTLE 30]] (perf agent, 2026-12-28, for the ring wait policy XNU_UM_SKAS_WPOL):
+# tests/bench/guest/wpcli.sh [SECS 8 [SETTLE 30]] (for the ring wait policy XNU_UM_SKAS_WPOL):
 # a small CLI set, idle and with 4 busy loops. Read-only on the root; nothing is written outside the console, nothing
 # is deleted. Each row prints "@@WP mark ROW start|end EPOCH" around it (host cgroup CPU per row from those marks).
 #   getppid / wakethr / wakeproc / spawn: `scorebench phase OP SECS-1 - LOAD`, LOAD 0 then 4 spinning threads

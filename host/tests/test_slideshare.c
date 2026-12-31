@@ -1,5 +1,5 @@
 /*
- * Unit test for P-PERF5 (b) shared slid pages, strict variant (mem/slideshare.c): read-only lookups in an
+ * Unit test for shared slid pages, strict variant (mem/slideshare.c): read-only lookups in an
  * XNU_UM_SLIDE_DIR written as um-slidegen writes it, over the real mem.c (RAM memfd with the slide window) and
  * dax.c (DAX window), in this process; the commit op refuses. The dir is a fresh mkdtemp under $TMPDIR (left in
  * place: a few KiB).

@@ -3,7 +3,7 @@
      network set configd itself writes on a fresh macOS once IOKit is quiet (one "Ethernet" service on en0, IPv4 DHCP,
      IPv6 Automatic). On xnu-um IOKit never goes quiet (kernelmanagerd), so configd
      would wait for its 240 s WaitQuietTimeout. tools/run-macos.sh NET=1 copies this file to
-     /Library/Preferences/SystemConfiguration/preferences.plist when the run's copy has no CurrentSet (P-N4). -->
+     /Library/Preferences/SystemConfiguration/preferences.plist when the run's copy has no CurrentSet. -->
 <plist version="1.0">
 <dict>
 	<key>CurrentSet</key>

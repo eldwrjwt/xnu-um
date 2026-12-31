@@ -163,7 +163,7 @@ test_basic(void)
 	CHECKEQ(a.size, 5);
 	CHECKEQ(hostfs_fsync(f), 0);
 #ifdef UM_HOSTOPS_HFS_FSYNC2
-	/* P-H9: Darwin fsync levels; files and directories, unknown level */
+	/* Darwin fsync levels; files and directories, unknown level */
 	CHECKEQ(hostfs_fsync2(f, UM_HFS_FSYNC_DATA), 0);
 	CHECKEQ(hostfs_fsync2(f, UM_HFS_FSYNC_FULL), 0);
 	CHECKEQ(hostfs_fsync2(f, UM_HFS_FSYNC_BARRIER), 0);
@@ -508,7 +508,7 @@ test_basic(void)
 		hostfs_close(nx);
 	}
 #ifdef UM_HOSTOPS_HFS_READDIRPLUS
-	/* P-PERF7b readdirplus: the same entries and cookies as readdir, each with what lookup returns */
+	/* readdirplus: the same entries and cookies as readdir, each with what lookup returns */
 	{
 		um_hfd_t pd = mk(root, "plus", 0755, D_VDIR, NULL), x;
 		struct um_hfs_attr la;
@@ -575,7 +575,7 @@ test_basic(void)
 	}
 #endif
 #ifdef UM_HOSTOPS_HFS_READDIRPLUSX
-	/* P-H7 readdirplusx: readdirplus's entries, cookies and attributes, plus FinderInfo / resource fork / "has xattrs",
+	/* readdirplusx: readdirplus's entries, cookies and attributes, plus FinderInfo / resource fork / "has xattrs",
 	   as listxattr and getxattr see them (a 2 KiB resource fork goes to the sidecar store) */
 	{
 		um_hfd_t pd = mk(root, "plusx", 0755, D_VDIR, NULL), x;
@@ -687,7 +687,7 @@ test_basic(void)
 	printf("  statfs: bsize=%" PRIu64 " blocks=%" PRIu64 " bfree=%" PRIu64 " files=%" PRIu64 " case_sensitive=%u\n",
 	    sf.bsize, sf.blocks, sf.bfree, sf.files, sf.case_sensitive);
 #ifdef UM_HOSTOPS_HFS_TREE_ID
-	/* P-H10: the same root with the same options is one tree; other options or another root are not; ids are
+	/* the same root with the same options is one tree; other options or another root are not; ids are
 	   fixed at export time and never reused (an unexport changes no live export's id) */
 	CHECK(sf.tree_id != 0);
 	{
@@ -712,7 +712,7 @@ test_basic(void)
 		TID(9, t_base);
 		CHECK(t_base != 0 && t_base != sf.tree_id && t_base != t_ro);
 		CHECKEQ(hostfs_export_remove(9), 0);
-		/* runtime's case: 9 and 10 both on exp; unexport 9, export base at 9: new id, 10 keeps its id */
+		/* 9 and 10 both on exp; unexport 9, export base at 9: new id, 10 keeps its id */
 		CHECKEQ(hostfs_export_add(9, exp, &o), 0);
 		CHECKEQ(hostfs_export_add(10, exp, &o), 0);
 		TID(10, t10);
@@ -828,7 +828,7 @@ test_case_insensitive(void)
 	hostfs_close(h);
 	CHECKEQ(hostfs_remove(root, "LIBRARY", 1), 0);
 	CHECKEQ(lk(root, "Library", NULL), -D_ENOENT);
-	/* P-PERF10: creates add their name to the cached fold table (no rebuild per create), past FOLD_PEND (128) too:
+	/* creates add their name to the cached fold table (no rebuild per create), past FOLD_PEND (128) too:
 	 * every created name is found by a case variant and blocks a case-variant create; a removed one is gone */
 	{
 		um_hfd_t dd = mk(root, "Many", 0755, D_VDIR, NULL), x;
@@ -899,7 +899,7 @@ upcase(char *dst, const char *src, size_t n)
 }
 
 /*
- * P-H11: renames and removes update the cached fold table in place. Case collisions (rename A -> a, remove then
+ * renames and removes update the cached fold table in place. Case collisions (rename A -> a, remove then
  * create in another case, rename over, across directories, exchange, the hard-link no-op rename) and a long
  * temp-write / rename-over / remove churn in one flat directory, checked against a model of the directory through
  * case-variant lookups (they consult the table) and case-variant creates (EEXIST).
@@ -1552,7 +1552,7 @@ test_fold_cap(void)
 }
 
 #ifdef UM_HOSTOPS_HFS_ATTR2
-/* P-H6: hfs_setattr2 / hfs_write2 return what hfs_getattr says right after the change */
+/* hfs_setattr2 / hfs_write2 return what hfs_getattr says right after the change */
 static void
 test_attr2(void)
 {

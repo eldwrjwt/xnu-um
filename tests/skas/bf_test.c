@@ -1,11 +1,11 @@
 /*
- * P-BF1: a queued as op batch (sent with a resume, ring mode) that fails in the stub must not let any thread of the
+ * a queued as op batch (sent with a resume, ring mode) that fails in the stub must not let any thread of the
  * task run user code again: the stub keeps the mapping XNU believes gone (or its old permissions), and XNU may hand
  * the frame to another task at once. Each case runs user code that writes a marker through the page the batch was to
  * unmap or write-protect; the marker must never appear in the frame (read through the host's physmap), and the
  * task must end UM_UEV_DEAD with its stub gone and one more stub op kill.
  *   A. sole uthread, munmap fails          B. sole uthread, mprotect downgrade (RW -> R) fails
- *   C. two stopped uthreads (P-AS1), munmap fails; the one resumed second (a sibling, after the batch) dies too
+ *   C. two stopped uthreads, munmap fails; the one resumed second (a sibling, after the batch) dies too
  *   D. as C with both uthreads resumed at the same time (either may carry the batch)
  *   E. as A with the result words cleared (a forging task): the host decides from the completion byte
  *   F. control: the same munmap succeeds: the write faults at the page (no marker), the task lives

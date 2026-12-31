@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""bootprof.py RUN_DIR [RUN_DIR...]: boot-phase breakdown of bench.sh boots (performance agent).
+"""bootprof.py RUN_DIR [RUN_DIR...]: boot-phase breakdown of bench.sh boots.
 
 Reads RUN_DIR/stamped.log (tools/bench/monitor.py: every console line with its host time, s from the host xnu-um
 start). Prints, and writes RUN_DIR/bootprof.json:
@@ -64,7 +64,7 @@ def analyse(d):
     off = min(offs) if offs else None
     ms = []          # (host t, name, source)
     b = rec.get("boot", {})
-    for k in ("kernel_entry", "init_done", "launchd", "iokit_daemon", "iokit_quiet"):   # iokit_*: P-PERF6, k86+
+    for k in ("kernel_entry", "init_done", "launchd", "iokit_daemon", "iokit_quiet"):   # iokit_*: only kernels that print them
         if k in b:
             ms.append((b[k], k, "console"))
     seen_task = set()
@@ -147,10 +147,10 @@ def analyse(d):
                         # "kern after FAULT" is XNU's fault handling (uthread_run return to the next uthread_run of the
                         # same uthread; it contains the as_batch host calls it makes). "-> FAULT" is the whole
                         # uthread_run of runs that ended in a fault: guest user code before the fault + stub signal +
-                        # ring back, so it is NOT fault cost (2026-12-23 correction: fault_ms used to add it)
+                        # ring back, so it is NOT fault cost and fault_ms leaves it out
                         "fault_ms": round(rows.get("kern after FAULT", (0, 0))[1]),
                         "fault_run_ms": round(rows.get("-> FAULT", (0, 0))[1]),
-                        "syscall_ms": round(rows.get("kern after SYSCALL", (0, 0))[1]),       # same correction
+                        "syscall_ms": round(rows.get("kern after SYSCALL", (0, 0))[1]),       # without the run, as above
                         "syscall_run_ms": round(rows.get("-> SYSCALL", (0, 0))[1]),
                         "as_batch_ms": round(rows.get("as_batch", (0, 0))[1]),
                         "hfs_lookup": rows.get("hfs_lookup", (0, 0))[0], "hfs_getattr": rows.get("hfs_getattr", (0, 0))[0]})

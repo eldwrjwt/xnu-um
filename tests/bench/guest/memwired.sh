@@ -1,8 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# tests/bench/guest/memwired.sh [SETTLE_S [OPEN_WAIT_S]]: where a GUI guest's wired and anonymous memory goes
-# (coordinator, 2026-12-24: hostfs saw 404 MiB wired, 572 MiB anon at MEM=1G with Finder, TextEdit, Calculator and
-# System Settings open). GUI=1 AUTOLOGIN=1.
+# tests/bench/guest/memwired.sh [SETTLE_S [OPEN_WAIT_S]]: where a GUI guest's wired and anonymous memory goes with
+# Finder, TextEdit, Calculator and System Settings open. GUI=1 AUTOLOGIN=1.
 #   1. wait for the Dock (uid 501), then SETTLE_S [60] s; open TextEdit, Calculator and System Settings (Finder runs
 #      already) as uid 501, then OPEN_WAIT_S [90] s;
 #   2. snapshots: vm_stat, sysctl vm / kern / named machdep.um nodes (never the whole subtree), zprint -s -w (zones and wired memory by tag and site,
@@ -38,7 +37,7 @@ done
 /usr/sbin/sysctl hw.memsize hw.pagesize kern.num_threads kern.num_tasks kern.num_taskthreads kern.stack_size \
     kern.stack_depth_max kern.maxproc > $T/mw-sysctl-kern.txt 2>&1
 # named machdep.um nodes only: reading the whole subtree (or sysctl -a) runs the machdep.um.osser_timing self-test on
-# current kernels (20 x 1 MB serializations, ~725k pages wired/unwired, buffer growth until reboot; slimxnu 12-27)
+# some kernels (20 x 1 MB serializations, ~725k pages wired/unwired, buffer growth until reboot)
 for s in pool uchunk memsplit native freerep kfaults pmlock slide_runs slide_fallback slide_pages slide_inuse \
     dax_pages dax_maps dax_validated klazy; do
 	/usr/sbin/sysctl machdep.um.$s 2>&1

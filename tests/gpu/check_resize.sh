@@ -6,7 +6,7 @@
 #   - a burst settles: only the last of three requests is offered; sizes are clamped to 640x480 .. resizemax and
 #     rounded (1001x601 -> 1000x600); a size the guest does not take, or takes and leaves within 2 s
 #     (1104x700, like CoreDisplay without a display pipe), times out with status 2 and the guest's layout
-#   - a size the host already has in a mode is offered as that mode, never added twice (boot199: 1600x900 twice)
+#   - a size the host already has in a mode is offered as that mode, never added twice
 #   - a request for the current size is answered at once; no screens is status 3; resize off (resize=0)
 #     is status 1, with no offer and the framebuffer at the configured modes
 #   - a client without ExtendedDesktopSize is counted and refused (it gets no answer)

@@ -445,7 +445,7 @@ int main(int argc, char **argv)
 		      si0.run_mode ? "ring" : "ptrace", si0.stub_spin_iters);
 	}
 	{
-		/* free-page reporting (P-S5): phys_discard punches a hole, the pages read zero, neighbours keep their data */
+		/* free-page reporting: phys_discard punches a hole, the pages read zero, neighbours keep their data */
 		int64_t (*pd)(uint64_t, uint64_t) = ops.phys_discard;
 		uint64_t tpa = PHYS_BASE + PHYS_SIZE - 4 * PG;
 		uint8_t *t = physmap + (tpa - PHYS_BASE);
@@ -749,7 +749,7 @@ int main(int argc, char **argv)
 				ops.uthread_destroy(u);
 			}
 		}
-		/* the free FIFO threaded through the slots (prom13): FIFO order, the quarantine length to the create, and
+		/* the free FIFO threaded through the slots: FIFO order, the quarantine length to the create, and
 		   no slot handed out twice over more frees than there are slots (the old ring's wrap-around point) */
 		{
 			enum { QUAR = 4096, NS = 65536, K = 8, W = 64 };
@@ -857,7 +857,7 @@ int main(int argc, char **argv)
 		pool_settle();
 	}
 
-	/* mailbox completion sequence (prom13): a batch is complete only when its own completion arrives. An extra
+	/* mailbox completion sequence: a batch is complete only when its own completion arrives. An extra
 	   completion byte (as an earlier batch could have left one) must not let as_map / as_protect / as_unmap return
 	   before the stub has applied them: else the stub keeps a mapping the kernel believes is gone or read-only,
 	   and the page's next owner (another task) shares it. One extra byte is injected before the first op and
@@ -892,12 +892,12 @@ int main(int argc, char **argv)
 				memcpy(pg, &v, 8);
 				struct iovec l = { &got, 8 }, rv = { (void *)(uintptr_t)va, 8 };
 				/* Each op meets the byte left by the injection before it. In ring mode the op is queued for the
-				   pool uthread's resume (P-PERF3); the next injection's batch applies the queue first (as any
+				   pool uthread's resume; the next injection's batch applies the queue first (as any
 				   resume would), so each check follows one injection. */
 				/* map: readable through the stub */
 				errs += ops.as_map(AS, va, pa, PG, UM_PROT_READ | UM_PROT_WRITE) != 0;
 				inj &= um_skas_test_extra_byte(AS) == 0;
-				/* P-PT2 (XNU_UM_SKAS_PTEVICT): an idle task's maps go to the shadow only until it runs again */
+				/* (XNU_UM_SKAS_PTEVICT): an idle task's maps go to the shadow only until it runs again */
 				if (xb_lock)
 					um_skas_test_as_lock(AS, 1);
 				if (process_vm_readv(spid, &l, 1, &rv, 1, 0) != 8 || got != v)

@@ -23,7 +23,7 @@ Per stub, from /proc/PID/status and /proc/PID/maps:
   pmd2m      distinct 2 MiB VA regions holding guest mappings (any backing; the stub window --stub-win and [vdso]
              are left out): each needs one 4 KiB PTE page once any page in it is populated (Linux allocates
              PTE pages lazily), so pmd2m * 4 KiB is the most the stub's last-level page tables can need for
-             them, not a floor (27 Dec: 90240 kB against a real VmPTE of 41612 kB). Merging small VMAs into
+             them, not a floor. Merging small VMAs into
              chunks lowers `vmas` (VMA slab) but not this bound; only fewer regions or PMD mappings do.
   shared     the part of pmd2m inside the guest shared region (--shared, default x86_64 macOS
              0x7ff800000000:0x800000000, the dyld shared cache)
@@ -64,8 +64,7 @@ def kb(d, k):
     return int(v[0]) if v else 0
 
 
-# Stubs are forked by the host's spawner thread, so their Name is that thread's ("skas-spawner"), not "xnu-um"
-# (27 Dec: matching "xnu-um" alone counted 0 stubs).
+# Stubs are forked by the host's spawner thread, so their Name is that thread's ("skas-spawner"), not "xnu-um".
 STUB_NAMES = ("xnu-um", "skas-spawner")
 
 

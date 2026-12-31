@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # score-native.sh [LANE 0 [NCPU 3 [SECS 10 [SETTLE 5 [SCEN 0 [FILES 0]]]]]]: native Linux beside the guest scorecard. Runs the same
 # tests/bench/guest/score.sh, with SB = the Linux build of tests/bench/scorebench.c (scratch/perf/build/score/
-# scorebench-linux, staged by the perf agent's build) and FINDROOT = the pristine macOS export's /System ($M/root/System,
+# scorebench-linux, built beforehand) and FINDROOT = the pristine macOS export's /System ($M/root/System,
 # read-only), in the xnu-um-dev container on NCPU cpus of timing lane LANE (bootslot XNU_UM_BOOT_TIMED=1, like a
 # guest boot), no network. Output: scratch/perf/runs/scorenat.DATE.XXXX/console.log (plus the host load before and
 # after); then tools/bench/score.py prints it. Nothing is deleted.

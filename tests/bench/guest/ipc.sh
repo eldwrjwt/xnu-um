@@ -1,5 +1,5 @@
 #!/bin/sh
-# ipc.sh [SECS 20 [SETTLE 30]]: Mach IPC round-trip split (coordinator 04:3x, P-PERF19 rank 2). CLI boot.
+# ipc.sh [SECS 20 [SETTLE 30]]: Mach IPC round-trip split. CLI boot.
 #   1. SETTLE s; nulltrap bench getppid / msg_self / msg_rpc / msg_rpc2 (7 batches each: ns per op, Mach traps and
 #      context switches per op from task_info).
 #   2. Per op in getppid msg_self msg_rpc msg_rpc2: "@@PERF loopstart OP SECS" (perfrec: host CPU per thread, cgroup CPU,
