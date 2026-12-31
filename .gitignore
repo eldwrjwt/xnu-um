@@ -3,6 +3,8 @@
 # build output
 /build/
 /xnu/out/
+# written by xnu/build/build.sh analyze
+/xnu/build/MD-SYMBOLS.md
 /host/build/
 /host/skas/build/
 /tests/*/build/
