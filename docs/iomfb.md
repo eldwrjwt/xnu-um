@@ -7,9 +7,9 @@ smallest call list the library needs, and shows each swap through UMFramebuffer'
 (`drivers/UMDisplay/umfb_scanout.h`). The same driver serves any arm64 system on the x86_64 kernel that draws
 through IOMobileFramebuffer.
 
-It is off by default. The service starts only with the boot-arg `um_iomfb=1`, and it needs UMDisplay.kext: it takes
-the one display mode from UMFramebuffer (`UMDisplayGetMode`). Without UMFramebuffer within 10 s, or with a mode of no
-size or rate, it does not start, and it says so.
+It is off by default. The service starts only with the boot-arg `um_iomfb=1` (the launcher gives it with `OS27=1
+GUI=1`), and it needs UMDisplay.kext: it takes the one display mode from UMFramebuffer (`UMDisplayGetMode`). Without
+UMFramebuffer within 10 s, or with a mode of no size or rate, it does not start, and it says so.
 
 ## Where the call list comes from
 

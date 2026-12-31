@@ -9,8 +9,8 @@
 #include "umpci_wire.h"
 
 struct um_helper;                       /* core/um_helper.h (UMPCI_USE_HELPER builds) */
-#define UMPCI_PROTO_OURS 0              /* the slot's first protocol (umpci_wire.h); to be taken out */
-#define UMPCI_PROTO_VFU  1              /* vfio-user (vfu_wire.h, umpci_vfu.c): the slot's protocol */
+#define UMPCI_PROTO_OURS 0              /* the slot's own protocol (umpci_wire.h); the default */
+#define UMPCI_PROTO_VFU  1              /* vfio-user (vfu_wire.h, umpci_vfu.c) */
 #define UMPCI_VFU_MAX_IOEV 16
 #define UMPCI_VFU_STG 512               /* a reply up to this size is read with one recvmsg (umpci_vfu.c) */
 struct umpci_ioev {                     /* one ioeventfd the device offered (vfio-user) */
@@ -44,8 +44,8 @@ struct umpci_slot {
 	uint64_t max_turn_ns, max_answer_ns;    /* longest turn wait and longest send-to-answer so far (under lock) */
 	pthread_t reader;
 	/* One access at a time, from its seq to its answer, in arrival order (the condvar wait lets go of `lock`, so
-	   `lock` alone would let a second vCPU take over want_seq). A ticket, not a mutex: a plain mutex let one thread
-	   starve past the deadline under 4-way contention and killed a healthy slot. */
+	   `lock` alone would let a second vCPU take over want_seq). A ticket, not a mutex: a plain mutex lets one thread
+	   starve past the deadline under 4-way contention and kills a healthy slot. */
 	uint64_t ticket_next, ticket_serving;
 	pthread_cond_t turn;
 	pthread_mutex_t lock;           /* tickets and the answer fields; held only briefly, never across a send */

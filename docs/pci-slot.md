@@ -11,6 +11,7 @@ line, no change of the boot layout.
 
 | switch | where | effect |
 |---|---|---|
+| `PCI_SLOT=PROGRAM[,key=value,...]` | launcher | sets the next three for you: the option with your keys, `um_pcislot=1`, and in fast mode (`um_inproc=1`) `XNU_UM_INPROC_PCIMEM=1`. No default program. Refuses a missing file, arm64, and settings that do not go with it, each with one line |
 | `--pci-slot dev=PATH[,...]` | host option | starts the device program `PATH` (absolute, no default) and offers its function in slot 0. Its other keys are listed at the head of `host/dev/pci/pcislot_module.c`; an unknown key is refused (slot stays empty). |
 | `um_pcislot=1` | kernel boot-arg | the kernel takes the slot's windows and decodes the guest's accesses to them (`xnu/machine/um/x86_64/devices/um_pcislot.c`) |
 | `XNU_UM_INPROC_PCIMEM=1` | host environment | fast mode only: offer the memory BAR (default 0: in fast mode the memory BAR is not offered, one line says so) |
@@ -21,6 +22,11 @@ On arm64 the host refuses `--pci-slot` and the kernel refuses `um_pcislot`, each
 The guest side is **UMPCIBridge.kext** (`drivers/UMPCIBridge`, `build.sh`): a host bridge on Apple's IOPCIFamily that
 publishes the slot's one function, its BARs at the kernel's fixed addresses and its MSI. Matching drivers then load
 as on a real Mac.
+
+With `PCI_SLOT` the launcher mounts the program's file alone, read-only, at `/pci-slot/NAME` in the container; the
+rest of its folder is not added, so the program must not need libraries from there. The container has no GPU node. The
+launcher does not load UMPCIBridge for you, except with `OS27=1 GUI=1`; name it in `KEXT_BUNDLES`, with
+`KEXTS_ADD=com.apple.iokit.IOPCIFamily` for macOS 26.
 
 ## The device program
 
@@ -38,8 +44,9 @@ as on a real Mac.
 
 ## The memory BAR
 
-The memory BAR (BAR2, at most 1 GiB) sits in a fixed window below RAM, the last window of the kernel's linear map. It is mapped read-write and write-back and is never executable, in the kernel and in user
-programs, in every mode. Only the device's one memfd is mapped there, and only within that window.
+The memory BAR (BAR2, at most 1 GiB) sits in a fixed window below RAM, the last window of the kernel's linear map. It is
+mapped read-write and write-back and is never executable, in the kernel and in user programs, in every mode. Only the
+device's one memfd is mapped there, and only within that window.
 
 ## GPU devices and their guest drivers
 

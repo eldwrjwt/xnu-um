@@ -1,11 +1,11 @@
 /*
- * xnu-um host runtime: every host thread can report a crash (P-CR1).
+ * xnu-um host runtime: every host thread can report a crash.
  *
  * crash.c's fault handler only runs on a thread that has the synchronous fault signals unblocked and a stack to run
  * on. Two kinds of thread lacked that, and a fault there killed the whole VM with the kernel's default action and no
- * report (EXIT=139 "dumped core", nothing in the log; host-verified 24 Dec with scratch/runtime/scripts/sigblk.py on
- * running VMs):
- *   - threads that block every signal: the helper supervisor (core/helper.c, it runs metal's callbacks), the net
+ * report (EXIT=139 "dumped core", nothing in the
+ * log):
+ *   - threads that block every signal: the helper supervisor (core/helper.c, it runs the helpers' callbacks), the net
  *     backend's threads, and threads created by in-process libraries (Mesa's llvmpipe/queue threads block SIGBUS,
  *     SIGILL, SIGFPE and SIGTRAP);
  *   - threads without an alternate signal stack, whose stack overflows: the handler has nowhere to run.

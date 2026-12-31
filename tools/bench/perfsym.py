@@ -19,7 +19,7 @@ PERFSYM_GROUPS=FILE (lines "GROUP<TAB>REGEX", in priority order; # comments): ea
 REGEX matches any frame of its callchain (re.search on the symbol names as printed), else "other"; prints per thread
 the group shares and writes perfsym-OP.groups.json. Exclusive split: every sample is counted once.
 PERFSYM_STACKS=FILE also writes one line per sample, "comm<TAB>tid<TAB>time<TAB>frame;frame;..." (leaf first,
-symbolized as above), for time-ordered questions (scratch/perf/rl/wsrun.py: the longest single um_ws page).
+symbolized as above), for time-ordered questions.
 """
 import bisect, collections, hashlib, json, os, re, subprocess, sys
 

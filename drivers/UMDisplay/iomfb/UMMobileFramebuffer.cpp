@@ -6,11 +6,11 @@
  *
  * An arm64 WindowServer draws only through QuartzCore's IOMFBServer, which opens a service of class
  * IOMobileFramebuffer and calls its user client (docs/iomfb.md). No x86_64
- * kernel collection has that class. This kext publishes one, with the smallest call list of
- * the design (docs/iomfb.md, umiomfb_calls.c). Nothing here is Apple's code: only the
+ * kernel collection has that class. This kext publishes one, with the smallest call list
+ * that is enough (docs/iomfb.md, umiomfb_calls.c). Nothing here is Apple's code: only the
  * class names the library matches and the call shapes it uses are taken. Shapes and properties
  * marked OTHER are another project's published reading (facts only, no code);
- * each is logged on first use and checked on the first boot.
+ * each is logged on first use.
  *
  * Off by default. The service starts only with the boot-arg um_iomfb=1.
  *
@@ -19,8 +19,8 @@
  * "UMDisplayGetMode", ../umfb_scanout.h) and reports that one mode as both. Without UMFramebuffer
  * within 10 s, or with a mode of no size or rate, start() fails and says so: no mode is invented.
  *
- * What it answers today:
- *   - the open, of any user-client type; the type is logged once, as the design does not know it;
+ * What it answers:
+ *   - the open, of any user-client type; the type is logged once;
  *   - the display calls from that mode: size, main display, dot pitch and area (the last two only
  *     if the host knows the physical size), power state, power on, and setting the digital-out mode
  *     to the one published timing and colour element;
@@ -529,7 +529,7 @@ vsyncArm()
  * QuartzCore's IOMFBServer::vsync_callback read them: a tick count (only traced by QuartzCore), the time in
  * mach_continuous_time (the library's kern_egest_timestamp turns it into mach_absolute_time), and the interval in
  * mach time. Units: a64run gives arm64 programs this kernel's mach_absolute_time as CNTVCT_EL0, its rate as
- * CNTFRQ_EL0 and continuous minus absolute at its start as the commpage's continuous base (xlat src/arm.c,
+ * CNTFRQ_EL0 and continuous minus absolute at its start as the commpage's continuous base (translator/src/arm.c,
  * host_darwin.c), so the factor is 1. */
 void
 vsyncTick(thread_call_param_t, thread_call_param_t)
@@ -945,7 +945,7 @@ UMMobileFramebufferUserClient::initWithTask(task_t owningTask, void *securityTok
 	lastSwap = kIOReturnSuccess;
 	/* Both keys set explicitly. Default locking: IOServiceClose (clientClose) and memory mapping
 	   never run beside externalMethod; registerNotificationPort runs under IOKit's write lock. No entitlement is
-	   asked: any program may open the service (named in the results; needs a rule before any default). */
+	   asked: any program may open the service (it needs a rule before it can be on by default). */
 	setProperty(kIOUserClientDefaultLockingKey, kOSBooleanTrue);
 	setProperty(kIOUserClientDefaultLockingSetPropertiesKey, kOSBooleanTrue);
 	setProperty(kIOUserClientEntitlementsKey, kOSBooleanFalse);

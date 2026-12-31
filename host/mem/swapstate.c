@@ -1,6 +1,6 @@
 /*
- * xnu-um host runtime: can this host process's memory be swapped out (P-G1S nat_swap_state, coordinator decision 7a,
- * 27 Dec)? Native anon stays on only when the answer is exactly 0. Evaluated once at host start, in this order:
+ * xnu-um host runtime: can this host process's memory be swapped out (hostop nat_swap_state)? Native anon stays on
+ * only when the answer is exactly 0. Evaluated once at host start, in this order:
  *   1. the own cgroup v2 memory.swap.max is readable and exactly 0 -> 0: no page of this cgroup (shmem and memfd
  *      included) can be swapped, whatever the host has;
  *   2. else SwapTotal > 0 in /proc/meminfo, or an active entry in /proc/swaps -> 1. On cgroup v1, memsw == mem does

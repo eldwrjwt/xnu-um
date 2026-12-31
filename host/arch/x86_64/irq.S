@@ -118,7 +118,7 @@ um_kfault_tramp:
 	ret $152
 	.size um_kfault_tramp, .-um_kfault_tramp
 
-	/* P-M9: um_ktrap_dispatch(trapno, frame); the frame is written back (rip may advance) */
+	/* um_ktrap_dispatch(trapno, frame); the frame is written back (rip may advance) */
 	.globl um_ktrap_tramp
 	.type um_ktrap_tramp, @function
 um_ktrap_tramp:

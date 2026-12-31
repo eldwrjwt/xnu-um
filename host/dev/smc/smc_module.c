@@ -75,7 +75,7 @@ static void smc_install(struct um_hostops *ops)
 	(void)ops;
 	(void)smc_exit_report;
 	(void)smc_log;
-	um_log("smc: this host was built without the hostops smc_read_key slot (P-SMC1); the guest gets no SMC");
+	um_log("smc: this host was built without the hostops smc_read_key slot; the guest gets no SMC");
 #endif
 }
 

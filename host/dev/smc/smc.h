@@ -28,7 +28,7 @@
    bytes, ENOMEM. log (may be NULL) gets one-line notes (sizes, file mode warnings; never contents). */
 int umsmc_init(const char *osk_path, void (*log)(const char *msg), char *err, size_t errlen);
 
-/* The hostops smc_read_key semantics (P-SMC1): ((uint64_t)type << 32) | size on success, -ENOENT unknown key,
+/* The hostops smc_read_key semantics: ((uint64_t)type << 32) | size on success, -ENOENT unknown key,
    -EINVAL len != size (unless buf == NULL && len == 0: info only). Lock-free, never blocks. */
 int64_t umsmc_read_key(uint32_t key, void *buf, uint32_t len);
 

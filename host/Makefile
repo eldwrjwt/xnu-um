@@ -27,7 +27,7 @@ CC ?= gcc
 STATIC :=
 RUN :=
 ADIR := x86_64
-# P-CR1 (core/hostthread.c): dynamic build, so interpose the thread/signal-mask calls of in-process libraries
+# (core/hostthread.c): dynamic build, so interpose the thread/signal-mask calls of in-process libraries
 INTERPOSE_CFLAGS := -DUM_INTERPOSE_THREADS
 INTERPOSE_LDFLAGS := -Wl,--dynamic-list=core/interpose.list
 HOSTTHREAD_TEST = $(B)/test-hostthread
@@ -56,7 +56,7 @@ RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c mem/mem.c mem/swapstate.c 
 # it: UM_FAST makes um_ip_on a variable (user/fast/inproc.h) and adds user/fast/ipsync.c (shared locks and malloc). The
 # normal xnu-um has um_ip_on as the constant 0, so the compiler drops every fast-mode branch; it still links the
 # fast-mode sources for the skas in-process backend's entry points, which nothing reaches (um_ip_self stays NULL).
-# x86_64 only for now: arm64 links none until its own merge step.
+# x86_64 only: arm64 links none.
 # `make fast` builds the fast-mode host (inproc's recipe: static-pie, own entry point) into $(B)/fast/xnu-um.
 IP_SRCS := user/fast/inproc.c user/fast/ipload.c arch/$(ADIR)/ipentry.S arch/$(ADIR)/inproc_arch.c
 ifneq ($(UM_FAST),)
@@ -78,7 +78,7 @@ $(B)/obj/%.c.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_COMMON) $(MODULE_CFLAGS) $(INTERPOSE_CFLAGS) -MMD -MP -c $< -o $@
 
-# -MMD: .S files #include headers (stub.S: stub_layout.h); without the .d file a header-only change kept the old stub
+# -MMD: .S files #include headers (stub.S: stub_layout.h); without the .d file a header-only change would keep the old stub
 $(B)/obj/%.S.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_COMMON) -MMD -MP -MF $(@:.o=.d) -c $< -o $@
@@ -94,53 +94,53 @@ $(B)/umld-kextlink: $(call obj,tools/umld_kextlink.c $(LOADER_SRCS))
 $(B)/test-loader: $(call obj,tests/test_loader.c $(LOADER_SRCS))
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
-# P-G9 kext vtable slot binding: the test includes loader/kext.c (its static vtable code), so it links the rest
+# kext vtable slot binding: the test includes loader/kext.c (its static vtable code), so it links the rest
 $(B)/test-kext-vt: $(call obj,tests/test_kext_vt.c $(filter-out loader/kext.c,$(LOADER_SRCS)))
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
-# P-M11 lazy kernel mappings: the real mem/mem.c on a small guest RAM memfd (userfaultfd; native runs only)
+# lazy kernel mappings: the real mem/mem.c on a small guest RAM memfd (userfaultfd; native runs only)
 $(B)/test-kmem-lazy: $(call obj,tests/test_kmem_lazy.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-PERF5 (b) shared slid pages, strict variant: slideshare.c read-only lookups over the real mem.c/dax.c windows
+# shared slid pages, strict variant: slideshare.c read-only lookups over the real mem.c/dax.c windows
 $(B)/test-slideshare: $(call obj,tests/test_slideshare.c mem/slideshare.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-S4 DAX window indexes: the real dax.c (inode hash, slot table, first-fit hint) against a model, plus 4 threads
+# DAX window indexes: the real dax.c (inode hash, slot table, first-fit hint) against a model, plus 4 threads
 $(B)/test-dax: $(call obj,tests/test_dax.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-PERF20 host-reserved RAM fit: the real mem.c (host allocations from the top, um_phys_host_fit)
+# host-reserved RAM fit: the real mem.c (host allocations from the top, um_phys_host_fit)
 $(B)/test-hostfit: $(call obj,tests/test_hostfit.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-G1 native window: the real mem.c (nat_alloc/free/discard/mincore, a forked child maps the memfd as a stub)
+# native window: the real mem.c (nat_alloc/free/discard/mincore, a forked child maps the memfd as a stub)
 $(B)/test-native: $(call obj,tests/test_native.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-ML1 per-memfd memory logger: the real memlog.c over the real mem.c windows
+# per-memfd memory logger: the real memlog.c over the real mem.c windows
 $(B)/test-memlog: $(call obj,tests/test_memlog.c mem/memlog.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c core/helper.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-CR2 guest aborts: the real abort.c, several vCPUs aborting at once through one shared panic buffer
+# guest aborts: the real abort.c, several vCPUs aborting at once through one shared panic buffer
 $(B)/test-abort: $(call obj,tests/test_abort.c core/abort.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-EX1 exit reports (pure): once each, in order, a full table refuses
+# exit reports (pure): once each, in order, a full table refuses
 $(B)/test-exitrep: $(call obj,tests/test_exitrep.c core/exitrep.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-G1S nat_swap_state rules (pure): fixture text for every outcome, plus truncated and empty files
+# nat_swap_state rules (pure): fixture text for every outcome, plus truncated and empty files
 $(B)/test-swapstate: $(call obj,tests/test_swapstate.c mem/swapstate.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
-# P-IRQ1 IRQ kicks: the real cpu.c (stubs for the rest), a flooded vCPU must not nest kicks; no lost wakeup
+# IRQ kicks: the real cpu.c (stubs for the rest), a flooded vCPU must not nest kicks; no lost wakeup
 $(B)/test-slots: $(call obj,tests/test_slots.c cpu/cpu.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 $(B)/test-irq: $(call obj,tests/test_irq.c cpu/cpu.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-CR1 every host thread can report a crash: the interposers, linked like xnu-um (dynamic builds only)
+# every host thread can report a crash: the interposers, linked like xnu-um (dynamic builds only)
 $(B)/test-hostthread: $(call obj,tests/test_hostthread.c core/hostthread.c)
 	$(CC) $(INTERPOSE_LDFLAGS) -o $@.tmp $^ -lpthread -ldl && mv -f $@.tmp $@
 
@@ -148,18 +148,18 @@ $(B)/test-hostthread: $(call obj,tests/test_hostthread.c core/hostthread.c)
 $(B)/test-opsize: $(call obj,tests/test_opsize.c core/opsize.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
-# P-MTL2 helper spawn (core/helper.c) and the helper-side sandbox (core/sandbox.c, linked into helper programs
-# (today only test-helper-probe), never into xnu-um); the probe must sit next to test-helper
+# helper spawn (core/helper.c) and the helper-side sandbox (core/sandbox.c, linked into helper programs
+# (test-helper-probe), never into xnu-um); the probe must sit next to test-helper
 $(B)/test-helper: $(call obj,tests/test_helper.c core/helper.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 $(B)/test-helper-probe: $(call obj,tests/helper_probe.c core/sandbox.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
-# P-BI1 boot_ext builder (pure)
+# boot_ext builder (pure)
 $(B)/test-boot-ext: $(call obj,tests/test_boot_ext.c core/bootext.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
-# P-PERF5 (b) strict: host-side slid shared-region runs from the dyld cache files (pure parser and slider, a
+# strict: host-side slid shared-region runs from the dyld cache files (pure parser and slider, a
 # separate host tool; nothing of it links into xnu-um)
 SLIDEGEN_SRCS := tools/slidegen/slidegen.c tools/slidegen/sha256.c
 $(B)/um-slidegen: $(call obj,tools/slidegen/um_slidegen.c $(SLIDEGEN_SRCS))

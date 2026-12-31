@@ -18,7 +18,7 @@
 #define STUB_SCRATCH_OFF 0x4000           /* anon RW: per-slot signal scratch stacks */
 #define STUB_SLOT_SIZE   0x4000
 #define STUB_NSLOTS      64
-/* P-S7 ring mode: one slot per uthread (header + alternate signal stack) in the per-AS mailbox memfd at
+/* ring mode: one slot per uthread (header + alternate signal stack) in the per-AS mailbox memfd at
    MB_RING_FOFF, mapped RW at STUB_RING_OFF in the stub and RW in the host. Mapped in every mode. */
 #define STUB_RING_OFF    (STUB_SCRATCH_OFF + STUB_NSLOTS * STUB_SLOT_SIZE)
 #define RING_SLOT_SIZE   0x2000           /* power of two: the handler finds its slot as rsp & -size */
@@ -33,7 +33,7 @@
 #define RS_HSLEEP  0x08  /* u32: host is (about to be) in FUTEX_WAIT on RS_EV */
 #define RS_SSLEEP  0x0c  /* u32: stub is (about to be) in FUTEX_WAIT on RS_RUN */
 #define RS_SIG     0x10  /* u32 signal number of the event */
-#define RS_CMD     0x14  /* u32 P-PERF3: 0, or the mailbox seq of an as op batch the host posted with this resume: the
+#define RS_CMD     0x14  /* u32 0, or the mailbox seq of an as op batch the host posted with this resume: the
                             handler waits (spin, then timed futex waits) until RS_MMD reaches it before it returns
                             to the task.
                             Ring threads never exit on their own: a destroyed uthread's thread stays parked in its
@@ -46,11 +46,11 @@
 #define RS_TID     0x3c  /* u32 CLONE_CHILD_SETTID / CLONE_CHILD_CLEARTID word */
 #define RS_SS      0x40  /* stack_t for sigaltstack(): sp, flags, size (host-set before clone) */
 #define RS_MSPIN   0x5c  /* u32 host: pause iterations on RS_MMD before the futex wait; 0 = 0x4000 (XNU_UM_SKAS_FAULT_SPIN) */
-#define RS_MMD     0x60  /* u32 futex P-PERF3: seq of the last as op batch the mm thread finished for this slot */
+#define RS_MMD     0x60  /* u32 futex seq of the last as op batch the mm thread finished for this slot */
 #define RS_MSLEEP  0x64  /* u32: the handler is (about to be) in FUTEX_WAIT on RS_MMD */
 #define RS_NAP     0x68  /* u32: host hint "XNU takes long for this event: stop spinning, FUTEX_WAIT now" (the
                             host zeroes it before each resume; a forged value only makes the thread sleep early) */
-/* B5 syscall rewrite (sysrw_tramp.S, sysrw.h); all zero while it is off */
+/* syscall rewrite (sysrw_tramp.S, sysrw.h); all zero while it is off */
 #define RS_KIND    0x6c  /* u32: the event's registers are in 0 = the signal frame, 1 = the TB_ block */
 #define RS_SLOW    0x70  /* u32 host: 1 = leave the trampoline through a trap, so that there is a signal frame; 2 = XSAVE the vector state to
                             RS_ALT (components RS_XMASK, header cleared by the host), store 3 here and post again */
@@ -90,18 +90,18 @@
 #define STUB_DW_FPROG_OFF  (STUB_DATA_OFF + 0x010)
 #define STUB_MM_FILTER_OFF (STUB_DATA_OFF + 0x100)
 #define STUB_DW_FILTER_OFF (STUB_DATA_OFF + 0x800)
-#define STUB_DWR_FPROG_OFF  (STUB_DATA_OFF + 0x020)  /* P-S7: Darwin filter of ring threads */
+#define STUB_DWR_FPROG_OFF  (STUB_DATA_OFF + 0x020)  /* Darwin filter of ring threads */
 #define STUB_DWR_FILTER_OFF (STUB_DATA_OFF + 0x400)
 
 /* mailbox request page */
 #define MB_SEQ     0     /* u32, futex: host bumps it */
 #define MB_N       4     /* u32 number of ops */
-#define MB_CHAIN   8     /* u32 P-PERF3: ring slot + 1 to notify (RS_MMD = this batch's seq) after the batch; 0 = none */
+#define MB_CHAIN   8     /* u32 ring slot + 1 to notify (RS_MMD = this batch's seq) after the batch; 0 = none */
 #define MB_SPIN    12    /* u32 mm thread spin (pause iterations) on MB_SEQ before FUTEX_WAIT; host-set, 0 = none */
 #define MB_OPS     16    /* ops[]: {nr, a0..a5} u64 each, 56 bytes */
 #define MB_OPSZ    56
 #define MB_MAXOPS  72
-#define MB_PATH    0xfd0 /* P-S4: path for an openat op (48 bytes after the last op slot) */
+#define MB_PATH    0xfd0 /* path for an openat op (48 bytes after the last op slot) */
 /* result page */
 #define MR_DONE    0     /* u32 seq of the last completed batch (advisory; completion = pipe byte) */
 #define MR_NEXEC   4     /* u32 ops executed (stops after first error) */
@@ -118,7 +118,7 @@
 #define MR_MMISS   0xf08 /* u32 spins in a row that ran out; at MM_MISS_MAX the mm thread blocks without spinning */
 #define MR_MSPC    0xf10 /* u64 TSC cycles the last full spin took */
 #define MR_MT      0xf18 /* u64 TSC at the last FUTEX_WAIT */
-/* P-BF1: seq of the last batch with a failed op (written before MR_DONE and RS_MMD). The ring handler of a thread
+/* seq of the last batch with a failed op (written before MR_DONE and RS_MMD). The ring handler of a thread
    resumed with that batch (RS_CMD == it) then posts an interrupt event instead of returning to user code. The host
    decides from the completion byte (2 = an op failed), never from this word, which only gates the handler: no user
    code of the task runs between its store and the handler's load (non-additive ops are queued only while no
@@ -136,8 +136,8 @@
 #define STUB_FD_PHYSMEM 3
 #define STUB_FD_DONE    4   /* write end of the completion pipe */
 #define ZY_CTL_FD       5   /* zygote only: control socket */
-#define STUB_FD_GPU     6   /* P-G8: the GPU-window memfd (only when um_skas_set_gpu gave one) */
-#define STUB_FD_NAT     7   /* P-G1: the native-window memfd (only when um_skas_set_native gave one) */
+#define STUB_FD_GPU     6   /* the GPU-window memfd (only when um_skas_set_gpu gave one) */
+#define STUB_FD_NAT     7   /* the native-window memfd (only when um_skas_set_native gave one) */
 #define STUB_FD_PCI     8   /* the PCI slot device's memfd (only when um_skas_set_pcimem gave one) */
 
 #endif

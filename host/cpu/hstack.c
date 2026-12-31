@@ -1,5 +1,5 @@
 /*
- * xnu-um host stacks for hostops (BOOTLOG B17).
+ * xnu-um host stacks for hostops.
  *
  * Problem: the kernel calls hostops on whatever stack the calling kernel thread is on, and XNU kernel
  * stacks are 16 KiB. Host code (glibc, hostfs getdents buffers, SKAS register images) does not budget
@@ -25,7 +25,7 @@
  *    host thread itself and hold its host stack until they return. When they return the thunk is back
  *    on the kernel stack with depth 0, and the kernel may then switch/migrate freely. The host stack is
  *    per host thread (__thread), never shared between vCPUs.
- *  - Threads without a host stack (none today; um_hst_top == 0) call the real function directly.
+ *  - Threads without a host stack (um_hst_top == 0) call the real function directly.
  *
  * XNU_UM_HSTACK=0 disables the thunks (debug); XNU_UM_HSTACK_KB=N sets the size (>= 64).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -43,7 +43,7 @@
 
 #include "runtime_int.h"
 
-#define UM_HST_SLOTS 128 /* must match hstack.S (.rept); 73 used after P-G1, 80 after P-D1; headroom so appended ops need no bump */
+#define UM_HST_SLOTS 128 /* must match hstack.S (.rept); more than are used, so appended ops need no bump */
 
 __thread uint64_t um_hst_top;   /* 16-byte aligned top of this thread's host stack, 0 = none */
 __thread uint32_t um_hst_depth; /* hostops in progress on the host stack */
@@ -59,7 +59,7 @@ extern const char um_hst_thunk0[]; /* thunk i = um_hst_thunk0 + 16 * i */
 static uint64_t g_hst_size = 256u << 10;
 static int g_hst_on = 1;
 
-/* P-D1: the last UM_HST_D_SLOTS thunks serve the shape D ops at UM_HOSTOPS_D_OFF (um_hstack_wrap_d) */
+/* the last UM_HST_D_SLOTS thunks serve the shape D ops at UM_HOSTOPS_D_OFF (um_hstack_wrap_d) */
 #define UM_HST_D_SLOTS (sizeof(struct um_hostops_d_ops) / 8)
 _Static_assert((sizeof(struct um_hostops) - offsetof(struct um_hostops, console_write)) / 8 <= UM_HST_SLOTS - UM_HST_D_SLOTS,
                "hstack: too many hostops slots");
@@ -99,7 +99,7 @@ void um_hstack_bounds(uint64_t *lo, uint64_t *top)
 	*top = um_hst_top;
 }
 
-/* a host thread that ran kernel code and is about to exit (B1 kernel halves): give its host stack back */
+/* a host thread that ran kernel code and is about to exit (kernel halves): give its host stack back */
 void um_hstack_thread_fini(void)
 {
 	if (!t_hst_end || um_hst_depth)
@@ -143,7 +143,7 @@ void um_hstack_wrap(struct um_hostops *k)
 	/* the calling thread (main) may run kernel code later only via vCPU threads, which allocate their own */
 }
 
-/* P-D1: same for the shape D ops (call after um_hstack_wrap; no-op when the thunks are off) */
+/* same for the shape D ops (call after um_hstack_wrap; no-op when the thunks are off) */
 void um_hstack_wrap_d(struct um_hostops_d_ops *d)
 {
 	if (!g_hst_on)

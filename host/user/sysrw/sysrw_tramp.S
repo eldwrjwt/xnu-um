@@ -1,5 +1,5 @@
 /*
- * B5: the common body of the syscall-site trampolines, #included at the end of stub.S (same code page, so its
+ * the common body of the syscall-site trampolines, #included at the end of stub.S (same code page, so its
  * addresses are the stub's). It posts through the signal handler's own code (sysrw_post .. sysrw_cont), so the seccomp
  * filter sees the same futex instructions as before. No stack, no FP or vector register, no user memory touched.
  *

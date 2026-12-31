@@ -3,9 +3,9 @@
 x86_64 is the platform that works. Two different things are called arm64 here, and neither runs macOS from this tree
 today:
 
-1. **An arm64 guest on an arm64 Linux host.** Parts exist, see below. The rest is in progress elsewhere and not merged.
-2. **arm64 programs in an x86_64 guest**, by translation. See [translator/README.md](../translator/README.md). It is
-   for test VMs only so far, and its kernel side is not merged.
+1. **An arm64 guest on an arm64 Linux host.** Parts exist, see below. The rest is not in this tree.
+2. **arm64 programs in an x86_64 guest**, by translation. See [translator/README.md](../translator/README.md), and
+   [macos27.md](macos27.md) for the kernel's part. Both are for test guests only and off by default.
 
 ## What is in the tree
 

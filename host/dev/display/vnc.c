@@ -47,8 +47,8 @@
  * (a viewer being dragged sends many). display.c then offers it to the guest as its new preferred mode (a HOTPLUG).
  * The client gets its result (reason 1) when the guest's mode has had that size for 2 s (status 0: macOS 26's
  * CoreDisplay sets a new mode and can fall back to the old one about 1.5 s later), at once when it already has it,
- * or after 10 s without it (status 2, the layout as it is); status 1 when resizing is off (the default;
- * display option resize=1 turns it on).
+ * or after 10 s without it (status 2, the layout as it is); status 1 when resizing is off (it is on by default;
+ * display option resize=0 turns it off).
  * Then the size change itself comes as ExtendedDesktopSize (DesktopSize for clients without it).
  *
  * One client at a time; a new connection replaces the old one. Network I/O runs on its own thread; the vsync
@@ -83,7 +83,7 @@ enum { ENC_RAW = 0, ENC_HEXTILE = 5, ENC_ZRLE = 16, ENC_CURSOR = -239, ENC_DESKT
 #define RS_MIN_H      480u
 #define RS_SETTLE_NS  250000000ull     /* SetDesktopSize: apply 250 ms after the last one */
 #define RS_WAIT_MS    30000u           /* default: the guest has not taken the mode after 30 s: status 2 (resizewait=;
-                                         10 s missed late switches on a busy guest, gpu STATUS round 18 boots 201-204) */
+                                         10 s missed late switches on a busy guest) */
 #define RS_HOLD_NS    2000000000ull    /* success once the guest has had the size for 2 s (WindowServer can revert) */
 #define ENC_EXTCLIP ((int32_t)0xC0A1E5CEu)   /* Extended Clipboard pseudo-encoding */
 #define XC_TEXT     (1u << 0)
@@ -94,7 +94,7 @@ enum { ENC_RAW = 0, ENC_HEXTILE = 5, ENC_ZRLE = 16, ENC_CURSOR = -239, ENC_DESKT
 #define XC_PROVIDE  (1u << 28)
 #define CLIP_EXT_MAX (2u * UMDISP_CLIP_MAX + 4096u)   /* Extended Clipboard message payload / inflated provide data */
 #define ZRLE_TILE 64
-#define ZRLE_LEVEL 6   /* default; XNU_UM_VNC_ZLEVEL=1..9 overrides. Level 1: ~half the encode CPU, +19-41% bytes (boot160) */
+#define ZRLE_LEVEL 6   /* default; XNU_UM_VNC_ZLEVEL=1..9 overrides. Level 1: about half the encode CPU, a fifth to two fifths more bytes */
 #define VNC_NAME "xnu-um display0"
 #define IN_MAX 4096
 
@@ -1378,7 +1378,7 @@ int umdisp_vnc_resize_poll(struct umdisp_vnc *v, uint32_t W, uint32_t H, uint32_
 			v->rs_hit_ns = 0;
 		} else if (!v->rs_hit_ns && now - v->rs_pend_ns > v->rs_wait_ns) {
 			/* only while the guest does not have the size: once it takes it, the 2 s hold always runs out
-			   (boot199: a mode taken 9.1 s after the offer was reported as a timeout) */
+			   (else a mode taken late would be reported as a timeout) */
 			fprintf(stderr, "umdisplay: vnc: resize to %ux%u: the guest kept %ux%u (not taken in %llu s)\n", v->rs_pend_w,
 			        v->rs_pend_h, W, H, (unsigned long long)(v->rs_wait_ns / 1000000000ull));
 			v->rs_fail++;

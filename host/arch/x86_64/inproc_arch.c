@@ -22,7 +22,7 @@
 
 extern const char um_ip_tramp[], um_ip_tramp_pk[], um_ip_sigentry_pk[], um_ip_sigentry[], um_ip_sigrestore[];
 uint32_t um_ip_upkru;                /* key register of user code, 0 = keys off */
-uint32_t um_ip_rw;                            /* B5: the per-site trampolines are in use (ipentry.S) */
+uint32_t um_ip_rw;                            /* the per-site trampolines are in use (ipentry.S) */
 int ia_key_alloc(void)
 {
 	const int k = (int)syscall(SYS_pkey_alloc, 0, 0);

@@ -1,11 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # sccount.sh [SETTLE 90 [FESECS 10 [all|fe|full|u]]]: host syscall counts for fast mode's forkexec and find-warm. The
-# host side (scratch/perf/gc/tgwatch.sh) starts tests/bench/tgcount on the VM's container cgroup at each
+# host side starts tests/bench/tgcount on the VM's container cgroup at each
 # "@@PERF loopstart tg-OP SECS" and stops it at "@@PERF tg mark OP-1". The guest waits ATTACH s after loopstart, so the
 # tracer is attached before the command starts; at "@@PERF tg mark OP-0" tgcount snapshots its counts (the window is
 # final minus snapshot). Between the two traced windows an untraced find ("loopstart tgs-find-u": per-thread schedstat
-# only, gc/thrsched.py). Counts only (ptrace slows every thread). Same commands as gapprof.sh,
+# only). Counts only (ptrace slows every thread). Same commands as gapprof.sh,
 # both primed first. Writes no files. Nothing is deleted.
 P=/Library/xnu-um/perf; SB=$P/scorebench
 SETTLE=${1:-90}; FE=${2:-10}; ONLY=${3:-all}; ATTACH=10   # fe: the forkexec window only; full: also an untraced forkexec window

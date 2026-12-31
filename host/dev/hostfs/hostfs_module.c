@@ -28,7 +28,7 @@ kv_num(const char *o, const char *key, unsigned long dflt)
 }
 
 /*
- * P-S4 DAX on an overlay root (run-macos.sh RUN/OVL): mmap of an overlayfs file maps the real layer file underneath
+ * DAX on an overlay root (run-macos.sh RUN/OVL): mmap of an overlayfs file maps the real layer file underneath
  * (the VMA's vm_file is swapped), and Linux then never merges a later adjacent mmap of the overlay file into it, so
  * every page a stub maps would stay its own VMA. The window and the stubs map the real file instead: the overlay
  * mounts and their layers come from /proc/self/mountinfo (upperdir first, then lowerdir left to right, the order
@@ -126,7 +126,7 @@ ovl_real_fd(int fd)
 	return -1;
 }
 
-/* P-S4 (hostops v6): map [off, off+size) of file f read-only into the DAX window (mem/dax.c). Any regular
+/* (hostops v6): map [off, off+size) of file f read-only into the DAX window (mem/dax.c). Any regular
    file is eligible, writable exports too: guest truncation zaps the DAX range first (UMHostFS setattr), and a
    host-side shrink is caught as SIGBUS (dax.c fault hook in the host, um_trap.c for stubs). The handle's current
    fd (after a copy-up the upper file) or, on an overlay root, the real layer file behind it (ovl_real_fd). */

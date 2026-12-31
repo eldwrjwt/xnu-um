@@ -123,10 +123,10 @@ void um_log(const char *fmt, ...)
 	printf("  %s\n", b);
 	const char *k = strstr(b, "kick signals ");
 	if (k)
-		sscanf(k, "kick signals %llu sent, %llu coalesced; P-PVL: %llu signals taken, %llu with", &g_kicks,
+		sscanf(k, "kick signals %llu sent, %llu coalesced; %llu signals taken, %llu with", &g_kicks,
 		       &g_coalesced, &g_sigs, &g_masked);
-	if (!strncmp(b, "P-IDLE1: ", 9))
-		sscanf(b, "P-IDLE1: %llu timer_arm calls, %llu timer-thread", &g_tarms, &g_tpokes);
+	if (!strncmp(b, "timers: ", 8))
+		sscanf(b, "timers: %llu timer_arm calls, %llu timer-thread", &g_tarms, &g_tpokes);
 }
 
 static uint64_t now_ms(void)

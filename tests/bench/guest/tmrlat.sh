@@ -8,8 +8,8 @@
 # plus def without load (reference). Per PRIO:
 #   1. untraced: `scorebench phase timer SECS - LOAD PRIO` ("@@PERF sc timer ... prio=": p50 / p99 / max)
 #   2. traced: the same for 4 s under kdrec (sched, interrupts, BSD syscalls, timer-latency events) into
-#      /private/var/tmp/xnu-um-perf/kd-tmr-PRIO (bench.sh copies the dir to RUN/guest/), for the stage split
-#      (scratch/perf/sb/kdtimer.py): deadline -> timer interrupt on a vCPU -> thread made runnable -> on CPU -> syscall
+#      /private/var/tmp/xnu-um-perf/kd-tmr-PRIO (bench.sh copies the dir to RUN/guest/), for the stage split:
+#      deadline -> timer interrupt on a vCPU -> thread made runnable -> on CPU -> syscall
 #      exit.
 P=/Library/xnu-um/perf; T=/private/var/tmp/xnu-um-perf
 SECS=${1:-10}; SETTLE=${2:-30}

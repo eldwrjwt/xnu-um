@@ -1,5 +1,5 @@
-/* xnu-um host: the slot's own first protocol between the host and one device process (proto unset). Device-neutral.
- * The slot's protocol is vfio-user (umpci_vfu.c); this one stays until it is taken out in a step of its own.
+/* xnu-um host: the slot's own protocol between the host and one device process (proto unset). Device-neutral.
+ * The other protocol is vfio-user (umpci_vfu.c).
  *
  * Transport: one SOCK_SEQPACKET unix socket per slot, a socketpair the host makes and hands the device as fd 3
  * (no path, no listening socket; a path variant would be 0600 in the run dir). One message = one struct umpci_msg.

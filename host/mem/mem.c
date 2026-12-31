@@ -5,16 +5,16 @@
  *   [phys_base, boot_end)        kernel image + host-loaded kexts (bump allocator, um_phys_boot_alloc)
  *   [boot_end, avail_end)        free for the kernel's own allocator
  *   [avail_end, phys_base+size)  host-reserved (device rings, um_phys_host_alloc, growing down from the top), at most
- *                                --host-mem; P-PERF20: main.c shrinks it to the registered devices' shm
+ *                                --host-mem; main.c shrinks it to the registered devices' shm
  *                                (um_phys_host_fit) before the kernel learns avail_end
  * The kernel learns boot_end/avail_end from boot-args (um_phys_free=, um_phys_avail_end=).
  *
- * Kernel VA (x86_64, hostops v2 / P-B1): the whole window [UM_KWIN_BASE, UM_KWIN_END) is reserved
+ * Kernel VA (x86_64): the whole window [UM_KWIN_BASE, UM_KWIN_END) is reserved
  * PROT_NONE at startup (MAP_FIXED_NOREPLACE, so nothing else in the process can land there).
  * The kernel image (at its link address UM_KIMAGE_BASE), host-loaded kexts (just above the image)
  * and every kmem_reserve are carved out of it by a first-fit range allocator; nothing is ever
  * released (hostops has no kmem_release). kmem_reserve is first-fit from UM_KWIN_BASE, so the
- * kernel's first reservation gets the 2 GiB kext basement [UM_KWIN_BASE, UM_KIMAGE_BASE) (P-M5);
+ * kernel's first reservation gets the 2 GiB kext basement [UM_KWIN_BASE, UM_KIMAGE_BASE);
  * the host itself never places anything there. On arm64 there is no window: reservations are
  * plain host mmaps.
  *
@@ -63,7 +63,7 @@ uint64_t um_phys_avail_end(void) { return g_avail_end; }
 
 static uint64_t rup(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
 
-/* ---------------- kernel VA window (x86_64; aarch64 since P-A64-K3: same UM_KWIN_* values) ---------------- */
+/* ---------------- kernel VA window (x86_64 and aarch64, same UM_KWIN_* values) ---------------- */
 static int g_kwin_on;
 #define MAX_CLAIMS 8192
 static struct { uint64_t lo, hi; } g_cl[MAX_CLAIMS]; /* sorted by lo, disjoint */
@@ -148,7 +148,7 @@ static void *kwin_claim(uint64_t size, uint64_t align, uint64_t hint, int exact)
 	return (void *)(uintptr_t)a;
 }
 
-/* ---------------- P-S9: slide window (guest-physical, RAM-backed, after the DAX window) ----------------
+/* ---------------- slide window (guest-physical, RAM-backed, after the DAX window) ----------------
  * [g_slide_pa, g_slide_pa + g_slide_size) is backed by the RAM memfd at [g_slide_off, ...) (g_slide_off = RAM size),
  * mapped RW in the physmap right after the DAX window's VA, so phystokv stays linear. The kernel learns it from
  * um_slide_base/um_slide_size and puts the shared region's slid pages there; skas maps window pa read-only into the
@@ -163,7 +163,7 @@ static uint64_t slide_window_request(void)
 	if (e && *e == '0')
 		return 0;
 	const char *m = getenv("XNU_UM_SLIDE_MB");
-	uint64_t mb = m && *m ? strtoull(m, NULL, 0) : 512;   /* P-ML2: steady use 224-258 MiB (SMC V4, rootfs tt3) */
+	uint64_t mb = m && *m ? strtoull(m, NULL, 0) : 512;   /* steady use 224-258 MiB (SMC V4) */
 	if (mb == 0 || mb > (64ull << 10))
 		return 0;
 	return rup(mb << 20, 2ull << 20);
@@ -197,7 +197,7 @@ int64_t um_slide_discard(uint64_t pa, uint64_t size)
 	return 0;
 }
 
-/* ---------------- P-G8: GPU memory window (own memfd, after the slide window) ----------------
+/* ---------------- GPU memory window (own memfd, after the slide window) ----------------
  * [g_gpu_pa, g_gpu_pa + g_gpu_size) is the kernel's GPU allocator range (boot_ext.gpu_base/gpu_size), and
  * [g_gpu_pa + g_gpu_size, g_gpu_end) the host part for device shared windows (um_gpu_host_alloc, UM_DEV_SHM_GPU).
  * Both are backed by g_gfd ("xnu-um-gpu") at offset pa - g_gpu_pa and mapped RW linearly in the physmap after the
@@ -262,13 +262,13 @@ int64_t um_gpu_discard(uint64_t pa, uint64_t size)
 void um_gpu_window_log(void)
 {
 	if (atomic_load(&g_slide_discards))
-		um_log("slide window (P-PERF5): %llu discards gave back %llu KiB",
+		um_log("slide window: %llu discards gave back %llu KiB",
 		       (unsigned long long)atomic_load(&g_slide_discards),
 		       (unsigned long long)atomic_load(&g_slide_discard_bytes) >> 10);
 	struct stat st;
 	if (g_gfd < 0 || fstat(g_gfd, &st))
 		return;
-	um_log("gpu window (P-G8): kernel %#llx+%#llx, host part %llu/%llu KiB used, memfd %llu KiB allocated",
+	um_log("gpu window: kernel %#llx+%#llx, host part %llu/%llu KiB used, memfd %llu KiB allocated",
 	       (unsigned long long)g_gpu_pa, (unsigned long long)g_gpu_size,
 	       (unsigned long long)(g_gpu_host_next - g_gpu_pa - g_gpu_size) >> 10,
 	       (unsigned long long)(g_gpu_end - g_gpu_pa - g_gpu_size) >> 10, (unsigned long long)st.st_blocks / 2);
@@ -362,7 +362,7 @@ int um_pcimem_attach(int memfd, uint64_t len)
 	return 0;
 }
 
-/* ---------------- P-G1: native window (own memfd, after the GPU window) ----------------
+/* ---------------- native window (own memfd, after the GPU window) ----------------
  * [g_nat_pa, g_nat_pa + g_nat_size) is backed by g_nfd ("xnu-um-nat") at offset pa - g_nat_pa and mapped RW linearly
  * in the physmap. Stubs map it MAP_SHARED (skas STUB_FD_NAT), so a task's first touch is a host page fault with no
  * XNU event. Ranges are handed out by a first-fit extent allocator (offsets into the window, page granular); freeing
@@ -533,7 +533,7 @@ void um_nat_stats(uint64_t *allocs, uint64_t *frees, uint64_t *live, uint64_t *d
 	*alloc_bytes = g_nfd >= 0 && !fstat(g_nfd, &st) ? (uint64_t)st.st_blocks * 512 : 0;   /* host memory in use */
 }
 
-/* P-G1R nat_resident: the window memfd's allocated bytes (shmem i_blocks: resident and swapped-out pages; holes and
+/* nat_resident: the window memfd's allocated bytes (shmem i_blocks: resident and swapped-out pages; holes and
    punched pages are not counted). One fstat, no scan, never blocks on I/O. 0 with no window. */
 #define UM_DARWIN_EIO 5
 int64_t um_nat_resident(void)
@@ -546,7 +546,7 @@ int64_t um_nat_resident(void)
 	return (int64_t)st.st_blocks * 512;
 }
 
-/* P-ML2: cgroup v2 memory.max of this process's container (bytes), 0 = none or unreadable */
+/* cgroup v2 memory.max of this process's container (bytes), 0 = none or unreadable */
 static uint64_t cgroup_memory_max(void)
 {
 	FILE *f = fopen("/sys/fs/cgroup/memory.max", "re");
@@ -559,7 +559,7 @@ static uint64_t cgroup_memory_max(void)
 	return b[0] >= '0' && b[0] <= '9' ? strtoull(b, NULL, 10) : 0;
 }
 
-/* P-ML2: the slide window and the GPU window (kernel part gk + host part gh) are sparse shmem; together with the RAM
+/* the slide window and the GPU window (kernel part gk + host part gh) are sparse shmem; together with the RAM
    they must stay under the container limit minus 512 MiB (helpers, page tables, the host's own memory), so a runaway
    in one window ends as ENOMEM-like exhaustion inside the guest (slide: stock pager path; GPU: allocation failure)
    rather than an OOM kill of the VM. Over budget: the host part stays, the rest is split between slide and gk in
@@ -588,7 +588,7 @@ int um_windows_clamp(uint64_t ram, uint64_t mx, uint64_t *slide, uint64_t *gk, u
 	return 1;
 }
 
-/* P-ML2 / G1.9: what the native window costs the container. Native pages come out of guest RAM 1:1 (the guest's
+/* What the native window costs the container. Native pages come out of guest RAM 1:1 (the guest's
    balloon gives back a RAM page for each native page it uses), so the window is zero-sum against the RAM: only a
    native cap above the RAM can add memory, and only that part is charged. The window's VA size stays as requested
    (sparse, costs nothing). Returns the native size to open: nreq, or 0 when even the charge does not fit next to
@@ -607,31 +607,31 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	g_hpage = (uint64_t)sysconf(_SC_PAGESIZE);
 	if (size < (64ull << 20) || (size & 0x3fff) || (base & 0x3fff) || host_mem >= size / 2)
 		return -EINVAL;
-	/* inherited by stub processes on purpose (no CLOEXEC). P-G6: sealable, and sealed against shrinking once its
+	/* inherited by stub processes on purpose (no CLOEXEC). sealable, and sealed against shrinking once its
 	   final size is set below (udmabuf needs F_SEAL_SHRINK). Hole punching (freerep) stays allowed; F_SEAL_GROW and
 	   F_SEAL_WRITE are never set. */
 	g_fd = memfd_create("xnu-um-ram", MFD_ALLOW_SEALING);
 	if (g_fd < 0)
 		return -errno;
-	/* P-S4: the DAX window's VA follows the physmap, so phystokv stays linear (dax.c).
-	   P-S9: the slide window follows the DAX window, backed by the RAM memfd past the RAM (offset = size). */
+	/* the DAX window's VA follows the physmap, so phystokv stays linear (dax.c).
+	   the slide window follows the DAX window, backed by the RAM memfd past the RAM (offset = size). */
 	int aligned = !((base + size) & ((2ull << 20) - 1));
 	uint64_t win = aligned ? um_dax_window_request() : 0;
 	uint64_t slide = aligned ? slide_window_request() : 0;
-	/* P-G8: the GPU window follows the slide window; kernel part + host part, one memfd of its own */
+	/* the GPU window follows the slide window; kernel part + host part, one memfd of its own */
 	uint64_t gk = aligned ? env_mb("XNU_UM_GPU_MB", 512, 64ull << 10) : 0;
 	uint64_t gh = gk ? env_mb("XNU_UM_GPU_HOST_MB", 32, 4096) : 0;
-	/* P-G1: the native window follows the GPU window; its own memfd, sparse (XNU_UM_NAT_MB, default 1x RAM: native
+	/* the native window follows the GPU window; its own memfd, sparse (XNU_UM_NAT_MB, default 1x RAM: native
 	   pages stand in for guest anonymous memory, which the RAM already bounds) */
 	uint64_t nreq = aligned ? env_mb("XNU_UM_NAT_MB", size >> 20, 1ull << 22) : 0;
-	{   /* P-ML2: the sparse windows (shmem) must fit the container next to the RAM. The native window is zero-sum
-	       against the RAM (G1.9, um_native_clamp): only its cap above the RAM is charged, normally nothing. */
+	{   /* the sparse windows (shmem) must fit the container next to the RAM. The native window is zero-sum
+	       against the RAM (um_native_clamp): only its cap above the RAM is charged, normally nothing. */
 		const char *c = getenv("XNU_UM_WINDOW_CLAMP");
 		uint64_t mx = c && *c == '0' ? 0 : cgroup_memory_max();
 		uint64_t s0 = slide, k0 = gk, n0 = nreq;
 		int ch = mx && um_windows_clamp(size, mx, &slide, &gk, &gh);
 		if (mx && nreq) {
-			/* G1.9 cap: the guest uses at most RAM/4 of native pages (XNU_UM_NAT_CAP_MB overrides) */
+			/* the guest uses at most RAM/4 of native pages (XNU_UM_NAT_CAP_MB overrides) */
 			const uint64_t cap = env_mb("XNU_UM_NAT_CAP_MB", (size >> 20) / 4, 1ull << 22);
 			nreq = um_native_clamp(size, mx, size + slide + gk + gh + (512ull << 20), nreq, cap);
 			ch |= nreq != n0;
@@ -713,10 +713,10 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	g_slide_size = slide;
 	g_slide_off = size;
 	um_dax_window_init((uint8_t *)p + size, base + size, win);
-	/* P-ML2: keep the sparse windows out of core dumps (a dump would read, and so allocate, every hole). The
+	/* keep the sparse windows out of core dumps (a dump would read, and so allocate, every hole). The
 	   process-wide coredump_filter (crash.c) is the main guard; this also covers XNU_UM_CORE_SHARED=1. Mappings
 	   made later inside the range (DAX extents) are new VMAs and rely on the filter. */
-	/* P-DX2: the DAX window's reservation is untouched PROT_NONE memory, which a dump skips anyway */
+	/* the DAX window's reservation is untouched PROT_NONE memory, which a dump skips anyway */
 	uint64_t skip = um_dax_giveback() ? win : 0;
 	if (madvise(p, size + win - skip, MADV_DONTDUMP) ||
 	    (slide + gpu + nat && madvise((uint8_t *)p + size + win, slide + gpu + nat, MADV_DONTDUMP)))
@@ -726,11 +726,11 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	g_size = size;
 	g_boot_next = base;
 	g_avail_end = base + size - rup(host_mem, 0x4000);
-	g_host_next = base + size;   /* P-PERF20: host allocations grow down from the top of RAM */
+	g_host_next = base + size;   /* host allocations grow down from the top of RAM */
 	return 0;
 }
 
-/* P-PERF20: shrink the host-reserved part to `need` bytes (rounded up to 2 MiB) once the devices are registered and
+/* shrink the host-reserved part to `need` bytes (rounded up to 2 MiB) once the devices are registered and
    before the kernel learns avail_end; the rest goes back to the kernel's RAM. Never grows the reservation and never
    goes below what is already handed out. Returns the new avail_end. */
 uint64_t um_phys_host_fit(uint64_t need)
@@ -872,7 +872,7 @@ void *um_phys_image_alloc(void *ctx, uint64_t size, uint64_t align, void *hint, 
 	return va;
 }
 
-/* Image pages the loader now maps from the image file (um_image.frun, um_load_opts.share_file): the physmap alias
+/* Image pages the loader maps from the image file (um_image.frun, um_load_opts.share_file): the physmap alias
    of their boot-range pages gets the same file bytes, read-only (a write through physmap faults instead of silently
    diverging from the image VA), and the guest-RAM pages behind them are punched out of the memfd. The boot range is
    never handed to the kernel's allocator (um_vm_init.c: not managed), so nothing else lives there. */
@@ -1039,7 +1039,7 @@ static int64_t op_kmem_protect(void *va, uint64_t size, uint32_t prot)
 	return 0;
 }
 
-/* ---------------- P-M11: lazy kernel mappings (one VMA, PTEs installed and zapped per page) ----------------
+/* ---------------- lazy kernel mappings (one VMA, PTEs installed and zapped per page) ----------------
  * One userfaultfd in SIGBUS mode (UFFD_FEATURE_SIGBUS: a fault is never queued, the faulting thread gets SIGBUS,
  * which um_kfault_try routes to kfault like any other kernel fault) with UFFD_FEATURE_MINOR_SHMEM. A lazy range is
  * an ordinary MAP_SHARED memfd mapping registered MISSING|MINOR, so every page without a PTE faults:
@@ -1239,15 +1239,15 @@ void um_mem_fill_ops(struct um_hostops *ops)
 	ops->kmem_unmap = op_kmem_unmap;
 	ops->kmem_protect = op_kmem_protect;
 	ops->icache_sync = op_icache_sync;
-	/* P-M11: always filled (the kernel tests for NULL); -ENOTSUP when userfaultfd is not usable */
+	/* always filled (the kernel tests for NULL); -ENOTSUP when userfaultfd is not usable */
 	lazy_init();
 	ops->kmem_map_lazy = op_kmem_map_lazy;
 	ops->kmem_pte_install = op_kmem_pte_install;
 	ops->kmem_pte_zap = op_kmem_pte_zap;
 	if (um_verbose || g_uffd < 0)
-		um_log("kmem_map_lazy (P-M11): %s: %s", g_uffd >= 0 ? "on" : "off, kernel uses kmem_map_phys", g_uffd_why);
+		um_log("kmem_map_lazy: %s: %s", g_uffd >= 0 ? "on" : "off, kernel uses kmem_map_phys", g_uffd_why);
 #ifdef UM_HOSTOPS_NATIVE
-	/* P-G1: only with a window (boot_ext nat_size and UM_BOOTEXT_HAVE_NATIVE say the same) */
+	/* only with a window (boot_ext nat_size and UM_BOOTEXT_HAVE_NATIVE say the same) */
 	if (g_nat_size) {
 		ops->nat_alloc = um_nat_alloc;
 		ops->nat_free = um_nat_free;
@@ -1256,11 +1256,11 @@ void um_mem_fill_ops(struct um_hostops *ops)
 		ops->nat_resident = um_nat_resident;
 #endif
 #ifdef UM_HOSTOPS_NAT_SWAP
-		/* P-G1S: evaluated once here; the kernel keeps native anon on only for 0 */
+		/* evaluated once here; the kernel keeps native anon on only for 0 */
 		const char *why = "";
 		const int64_t sw = um_swap_state_init(&why);
 		ops->nat_swap_state = um_nat_swap_state;
-		um_log("nat_swap_state (P-G1S): %lld (%s; native anon %s)", (long long)sw, why,
+		um_log("nat_swap_state: %lld (%s; native anon %s)", (long long)sw, why,
 		       sw == 0 ? "may stay on" : "stays off");
 #endif
 	}

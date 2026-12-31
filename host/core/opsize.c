@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* smallest table any supported kernel accepts: everything before the first appended op (P-PERF5 b) */
+/* smallest table any supported kernel accepts: everything before the first appended op */
 #ifdef UM_HOSTOPS_SLIDE_SHARE
 #define OPS_MIN_SIZE offsetof(struct um_hostops, slide_share)
 #else

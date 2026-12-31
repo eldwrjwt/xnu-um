@@ -1,5 +1,5 @@
 /*
- * B5 stage 3, part 2: as_batch of a VM whose libsystem_kernel is patched. XNU maps its own validated page as always; for a
+ * as_batch of a VM whose libsystem_kernel is patched. XNU maps its own validated page as always; for a
  * read + execute mapping of a known page from the file window, the op's pa is replaced by the patched copy's. Rules:
  *  - the page's current bytes must match the generated table at every site, and the copy must equal the page elsewhere
  *  - a task that gets any other page there (private copy, write access, something else mapped over it), that maps over the

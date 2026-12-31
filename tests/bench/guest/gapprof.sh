@@ -1,10 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # gapprof.sh [SETTLE 90 [MICROSECS 20 [FINDSECS 90]]]: where fast mode's remaining gap to native Linux sits. CLI boot
-# under a continuous perf recording with stubs (perfrec PERFREC_CONT=1 PERFREC_STUBS=1: shares and counts; the times
-# are from a quiet lane boot). Three windows, each as readprof.sh's
+# under a continuous perf recording with stubs (perfrec PERFREC_CONT=1 PERFREC_STUBS=1: shares and counts; take the
+# times from a boot without it). Three windows, each as readprof.sh's
 # ("@@PERF loopstart rp-TAG SECS", "@@PERF rp mark TAG-0|TAG-1" around the command, timed by `scorebench time rp-TAG`),
-# so tools/bench/flame.py, scratch/perf/rp/rpan.py and flames read them unchanged:
+# so tools/bench/flame.py reads them unchanged:
 #   orc        scorebench phase orcstat: stat + open + read 4 KiB + close of one small file (SystemVersion.plist)
 #   forkexec   scorebench phase forkexec: fork, child execve /usr/bin/true, parent waitpid
 #   find-warm  find /System -xdev (as score.sh / readprof.sh), warm: one unmeasured pass first

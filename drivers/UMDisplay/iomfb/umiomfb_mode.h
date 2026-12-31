@@ -4,9 +4,9 @@
  * the registry properties and the size calls are made of. Plain C without floating point (kernel
  * code): a float the client reads is built as IEEE-754 single bits from integers.
  *
- * The property and call shapes these feed are another project's published
- * reading, not our measurement: each is logged on first use and checked on
- * the first boot.
+ * The property and call shapes these feed are another project's
+ * published reading, not our measurement: each is logged on first
+ * use.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */

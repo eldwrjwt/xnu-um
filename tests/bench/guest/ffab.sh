@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# ffab.sh: A/B of launch costs without and with the feature-flags shm (com.apple.featureflags.shm), which the
+# ffab.sh: launch costs without and with the feature-flags shm (com.apple.featureflags.shm), which the
 # init_featureflags boot task fails to create under xnu-um. A = no shm (as booted), B = shm created by a
 # late manual init_featureflags run (coreservicesd is up by then). Order A B A B, each with osascript/spawn/shtrue
 # loops; "@@PERF ffab state X" precedes each phase's loop lines.

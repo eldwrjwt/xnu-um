@@ -228,7 +228,7 @@ const char *um_sym_at(uint64_t a)
 		if (v[mid].va < key) lo = mid + 1; else hi = mid;
 	}
 	/* several symbols at one address (identical code folding, pad-slot aliases): prefer a '_' name, and
-	   among those one that is not a _RESERVED* pad slot (P-G5: OSMetaClassBase::Dispatch shares its
+	   among those one that is not a _RESERVED* pad slot (OSMetaClassBase::Dispatch shares its
 	   address with _RESERVEDOSMetaClassBase3) */
 	const char *best = NULL;
 	int bestrank = -1;

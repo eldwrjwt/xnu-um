@@ -413,7 +413,7 @@ static void raise_max(_Atomic uint64_t *m, uint64_t v)
 		;
 }
 
-/* lockcut (joint tree): a kernel-window drop that fails (ENOMEM at the map limit) would leave the old page or file at
+/* A kernel-window drop that fails (ENOMEM at the map limit) would leave the old page or file at
    an address that is given out again: wrong data without a message. Say which call and errno, then stop the VM. */
 static void __attribute__((noreturn)) kwin_fail(const char *what)
 {
@@ -836,7 +836,7 @@ static int seen(const struct ipp *p, uint64_t va, uint64_t size)
 /* ---- file extents (dax.c): a release waits until every other process has dropped the extent (um_ip_zap) */
 void um_ip_dax_base(uint64_t va) { g_daxva = va; }
 
-/* ---- P-DEVC: devices and CPUs belong to the server. Counted in bss, which every process of the VM shares */
+/* ---- devices and CPUs belong to the server. Counted in bss, which every process of the VM shares */
 static _Atomic uint64_t st_guest_op[3];
 static const char *const guest_op_name[3] = { "dev_open", "dev_close", "cpu_start" };
 void um_ip_guest_op(unsigned k)
@@ -2010,7 +2010,7 @@ static const void *g_tls_img;
 extern void *_dl_allocate_tls(void *);
 /* glibc's own locks around thread control blocks. They are private mutexes, but every guest process shares their memory
    with the server: a wake from another process never reaches a private futex, and the waiter sleeps for good (boot lim1,
-   26 Dec: a new guest process in _dl_allocate_tls). The process-shared bit of the mutex kind makes both sides use
+   a new guest process in _dl_allocate_tls). The process-shared bit of the mutex kind makes both sides use
    shared futexes; set before any second process exists. */
 #ifdef UM_FAST /* the static C library of the fast build only; the normal build never runs this code */
 extern pthread_mutex_t _dl_load_tls_lock, _dl_load_lock, _dl_load_write_lock;

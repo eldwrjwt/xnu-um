@@ -18,7 +18,7 @@ static void skas_kick_hook(uint32_t cpu)
 }
 
 #ifdef UM_HAVE_DAX
-/* P-S4: mem/dax.c extent lookup for the engine */
+/* mem/dax.c extent lookup for the engine */
 static int skas_dax_lookup(uint64_t pa, uint64_t len, int *fd, uint64_t *foff, uint64_t *id, uint64_t *left)
 {
 	struct um_dax_ref r;
@@ -31,7 +31,7 @@ static int skas_dax_lookup(uint64_t pa, uint64_t len, int *fd, uint64_t *foff, u
 	return 0;
 }
 
-/* P-DX3: mem/dax.c range lookup (one hold of its extent lock) for the engine */
+/* mem/dax.c range lookup (one hold of its extent lock) for the engine */
 static int skas_dax_range(uint64_t pa, uint64_t len, struct um_skas_dax_part *p, uint32_t max)
 {
 	struct um_dax_ref r[16];
@@ -47,13 +47,13 @@ static int skas_dax_range(uint64_t pa, uint64_t len, struct um_skas_dax_part *p,
 	return n;
 }
 
-/* P-DX3 (P-EX1 exit report): whether the inferred cross-extent map case happens, in every boot log */
+/* (exit report): whether the inferred cross-extent map case happens, in every boot log */
 static void skas_dax_exit_report(void)
 {
 	struct um_skas_info si;
 	um_skas_get_info(&si);
 	char line[240];
-	const int n = snprintf(line, sizeof(line), "skas: exit: dax %lu window maps, P-DX3 %lu maps split at an extent's end, "
+	const int n = snprintf(line, sizeof(line), "skas: exit: dax %lu window maps, %lu maps split at an extent's end, "
 			       "%lu early sends, %lu stale fresh opens, %lu stub op kills\n", (unsigned long)si.dax_maps,
 			       (unsigned long)si.dax_dx3_splits, (unsigned long)si.dax_dx3_sends,
 			       (unsigned long)si.dax_dx3_stale, (unsigned long)si.stub_op_kills);
@@ -87,20 +87,20 @@ static void skas_install(struct um_hostops *ops)
 		cfg.check = (uint32_t)strtoul(v, NULL, 0);
 	if (o && um_opt_kv(o, "pool", v, sizeof(v)))
 		cfg.pool = (int32_t)strtol(v, NULL, 0);
-	/* P-S7: run=ring|ptrace, sspin=<ns> (stub-side spin of ring mode) */
+	/* run=ring|ptrace, sspin=<ns> (stub-side spin of ring mode) */
 	if (o && um_opt_kv(o, "run", v, sizeof(v)) && !strcmp(v, "ring"))
 		cfg.run_mode = UM_SKAS_RUN_RING;
 	if (o && um_opt_kv(o, "sspin", v, sizeof(v)))
 		cfg.stub_spin_ns = (uint32_t)strtoul(v, NULL, 0);
-	/* cspin=<ns> (0 = off) and slice=<ns> (custom EEVDF slice of every stub thread): A/B knobs that ride on
-	   run-macos's SKAS_OPTS */
+	/* cspin=<ns> (0 = off) and slice=<ns> (custom EEVDF slice of every stub thread): two knobs to compare settings, set through
+	   run-macos.sh's SKAS_OPTS */
 	if (o && um_opt_kv(o, "cspin", v, sizeof(v))) {
 		unsigned long c = strtoul(v, NULL, 0);
 		cfg.cspin_ns = c ? (uint32_t)(c > 100000 ? 100000 : c) : UINT32_MAX;
 	}
 	if (o && um_opt_kv(o, "slice", v, sizeof(v)))
 		cfg.slice_ns = (uint32_t)strtoul(v, NULL, 0);
-	/* P-TS1 tslack=<ns> (1..1000000; off by default): timer slack of the runtime's timer and vCPU threads only */
+	/* tslack=<ns> (1..1000000; off by default): timer slack of the runtime's timer and vCPU threads only */
 	if (o && um_opt_kv(o, "tslack", v, sizeof(v))) {
 		char *e;
 		unsigned long n = strtoul(v, &e, 10);
@@ -108,11 +108,11 @@ static void skas_install(struct um_hostops *ops)
 			um_log("skas: tslack=%s ignored (1..1000000 ns)", v);
 		else if (n) {
 			um_cpu_set_timerslack(n);
-			um_log("skas: P-TS1 timer slack %lu ns on the timer and vCPU threads (Linux default 50000)", n);
+			um_log("skas: timer slack %lu ns on the timer and vCPU threads (Linux default 50000)", n);
 		}
 	}
 #ifdef UM_HAVE_GPU_WINDOW
-	/* P-G8: before install, so the zygote (and so every stub) holds the GPU memfd */
+	/* before install, so the zygote (and so every stub) holds the GPU memfd */
 	{
 		uint64_t gpa, gsz;
 		int gfd;
@@ -121,7 +121,7 @@ static void skas_install(struct um_hostops *ops)
 	}
 #endif
 #ifdef UM_HAVE_NAT_WINDOW
-	/* P-G1: before install too (every stub holds the native memfd) */
+	/* before install too (every stub holds the native memfd) */
 	{
 		uint64_t npa, nsz;
 		int nfd;
@@ -148,7 +148,7 @@ static void skas_install(struct um_hostops *ops)
 	}
 #endif
 #ifdef UM_HAVE_SLIDE
-	/* P-S9: runtime contract (proposed): int um_slide_window(uint64_t *pa, uint64_t *size, uint64_t *memfd_off) */
+	/* runtime contract (proposed): int um_slide_window(uint64_t *pa, uint64_t *size, uint64_t *memfd_off) */
 	uint64_t spa, ssz, soff;
 	if (rc == 0 && um_slide_window(&spa, &ssz, &soff))
 		um_skas_set_slide(spa, ssz, soff);

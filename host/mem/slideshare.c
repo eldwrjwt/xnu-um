@@ -1,5 +1,5 @@
 /*
- * xnu-um host runtime: P-PERF5 (b) shared slid shared-region pages (hostops slide_share / slide_share_commit),
+ * xnu-um host runtime: shared slid shared-region pages (hostops slide_share / slide_share_commit),
  * strict variant: the host computes every run, the guest only looks them up.
  *
  * Opt-in: XNU_UM_SLIDE_DIR=<dir> (the kernel side needs its um_slide_fixed boot-arg, with the seed the dir was
@@ -86,7 +86,7 @@ static int64_t op_slide_share(const uint8_t key[32], uint64_t size, uint64_t *pa
 		return r;
 	}
 	if (atomic_fetch_add(&g_hits, 1) == 0 && um_verbose)
-		um_log("slide share (P-PERF5 b): first hit %s, %llu KiB at pa %#llx", name, (unsigned long long)(size >> 10),
+		um_log("slide share: first hit %s, %llu KiB at pa %#llx", name, (unsigned long long)(size >> 10),
 		       (unsigned long long)*pa);
 	return 0;
 }
@@ -128,7 +128,7 @@ void um_slideshare_setup(struct um_hostops *ops)
 	}
 	ops->slide_share = op_slide_share;
 	ops->slide_share_commit = op_slide_share_commit;
-	um_log("slide share (P-PERF5 b): on, read-only runs from %s", d);
+	um_log("slide share: on, read-only runs from %s", d);
 }
 
 void um_slideshare_log(void)
@@ -136,7 +136,7 @@ void um_slideshare_log(void)
 	uint64_t h = atomic_load(&g_hits), m = atomic_load(&g_misses), f = atomic_load(&g_fails),
 	         c = atomic_load(&g_commits_refused);
 	if (h || m || f || c)
-		um_log("slide share (P-PERF5 b): %llu hits, %llu misses, %llu failed, %llu commits refused",
+		um_log("slide share: %llu hits, %llu misses, %llu failed, %llu commits refused",
 		       (unsigned long long)h, (unsigned long long)m, (unsigned long long)f, (unsigned long long)c);
 }
 

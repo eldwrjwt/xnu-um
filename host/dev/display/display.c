@@ -199,7 +199,7 @@ uint64_t umdisp_shm_size(const struct umdisp_config *cfg_in)
 	return sz;
 }
 
-/* the memfd and offset behind [pa, pa+len): guest RAM or the P-G8 GPU window; -1 if neither holds all of it */
+/* the memfd and offset behind [pa, pa+len): guest RAM or the GPU window; -1 if neither holds all of it */
 static int seg_fd(const struct umdev_env *e, uint64_t pa, uint64_t len, off_t *off)
 {
 	if (e->ram_fd >= 0 && pa >= e->ram_phys_base && len <= e->ram_size && pa - e->ram_phys_base <= e->ram_size - len) {
@@ -567,9 +567,9 @@ static void tiles_scan_backoff(struct umdisp_dev *d, const uint8_t *px, uint32_t
 }
 
 /*
- * Exact write tracking from the runtime (env.dirty_pages, P-G7): the written pages of the source since the last call.
+ * Exact write tracking from the runtime (env.dirty_pages): the written pages of the source since the last call.
  * The written byte runs name rows (and, within one row, columns); only the STRIP-row strips of the tiles they touch
- * are hashed again (P-D2; before, whole 64-row tile rows: 2.7x the written bytes in boot214), which keeps the
+ * are hashed again, not whole 64-row tile rows, which keeps the
  * per-tile damage exact (a blinking caret is one tile, not a band of the screen) and the hashes current. The tracker
  * sees the writes of user tasks only (WindowServer); the kernel's own writes (video console) are caught by a slow
  * safety pass, one band of 1/SAFETY_DIV of the tile rows every SAFETY_MS.
@@ -637,7 +637,7 @@ static int pages_drain(struct umdisp_dev *d, const uint8_t *px, uint32_t w, uint
 		d->trk_marks = 1;                    /* the next call clears what this one marked */
 		return r;
 	}
-	/* rehash only the written strips (P-D2): a run of a few rows costs those rows, not 64-row bands */
+	/* rehash only the written strips: a run of a few rows costs those rows, not 64-row bands */
 	for (uint32_t ty = 0; d->trk_marks && ty < d->nty; ty++) {
 		uint32_t y0 = ty * TILE, y1 = y0 + TILE < h ? y0 + TILE : h;
 		for (uint32_t tx = 0; tx < d->ntx; tx++) {
@@ -944,7 +944,7 @@ static void beyond_visible(struct umdisp_dev *d, uint64_t *res_kb, uint64_t *nz_
 	free(v);
 }
 
-/* P-G7 tracker counters (runtime; absent in tests) */
+/* tracker counters (runtime; absent in tests) */
 void um_phys_track_stats(uint64_t out[8]) __attribute__((weak));
 
 static void perf_log(struct umdisp_dev *d, const char *when)
@@ -1222,7 +1222,7 @@ static uint32_t resize_tick(struct umdisp_dev *d, uint32_t W, uint32_t H)
 	if (w > s->max_width || h > s->max_height || (uint64_t)w * 4 * h > s->fb_size)
 		return 0;                 /* umdisp_vnc_resize_poll clamps; the answer times out */
 	uint32_t idx = UMDISP_MAX_MODES;
-	for (uint32_t i = 0; i < s->nmodes; i++)  /* a static mode or a dynamic slot of that size (boot199 had 1600x900 twice) */
+	for (uint32_t i = 0; i < s->nmodes; i++)  /* a static mode or a dynamic slot of that size: no size is listed twice */
 		if (s->modes[i].width == w && s->modes[i].height == h)
 			idx = i;
 	if (idx == UMDISP_MAX_MODES) {
@@ -1265,7 +1265,7 @@ void umdisp_tick(struct umdisp_dev *d)
 		s->cur_mode = m;
 		__atomic_store_n(&s->mode_done_gen, mg, __ATOMIC_RELEASE);
 		/* no UMDISP_IRQ_HOTPLUG: the guest asked for this mode, modes[]/connected did not change.
-		 * Flagging it made IOFramebuffer see a replug per mode set, and WindowServer looped (boot32).
+		 * Flagging it makes IOFramebuffer see a replug per mode set, and WindowServer then loops.
 		 * The plane req_gen bump that comes with every mode switch already raises UMDISP_IRQ_FLIP. */
 	}
 	uint32_t W = s->modes[s->cur_mode < s->nmodes ? s->cur_mode : 0].width;
@@ -1442,14 +1442,14 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 		if (len && fallocate(env->ram_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)off, (off_t)len) == 0)
 			d->punched += len;
 	}
-	/* P-G7: the runtime tracks user-task writes to all framebuffers (every task that maps them from now on) */
+	/* the runtime tracks user-task writes to all framebuffers (every task that maps them from now on) */
 	d->trk_on = env->dirty_pages && !env->track_pages;
 	if (env->dirty_pages && env->track_pages && env->shm_pa) {
 		uint64_t pa = env->shm_pa + s->fb_offset, len = (uint64_t)s->fb_size * s->fb_count;
 		int r = env->track_pages(env->ctx, pa, len);
 		d->trk_on = r == 0;
-		fprintf(stderr, "umdisplay: damage: %s\n", r == 0 ? "exact write tracking of the framebuffers by the runtime "
-		        "(P-G7), hash scan of written tile rows only" : "runtime write tracking refused, hash scan");
+		fprintf(stderr, "umdisplay: damage: %s\n", r == 0 ? "exact write tracking of the framebuffers by the runtime"
+		        ", hash scan of written tile rows only" : "runtime write tracking refused, hash scan");
 	}
 	if (c.share_path) {
 		int r = d->ram_hva ? umdisp_share_open(c.share_path, c.share_rw, env->ram_fd, env->ram_size,

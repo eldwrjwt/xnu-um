@@ -50,11 +50,11 @@ EXCLUDE = (
     "private/var/run",              # this boot's state: *.didRunThisBoot markers (logind's stops loginwindow), pids, sockets
     "private/var/db/.AppleSetupDone",                               # SETUP_DONE seed: per run (run-macos.sh)
     "private/var/db/.AppleDiagnosticsSetupDone",
-    # the seed boot's AuxKC (warm-20261224-041338 shipped one, 917504 bytes): kernelmanagerd rejects it on every fresh
-    # root's first boot ("Kexts in auxKC not all approved") and removes it (rootfs AppleMobileDevice A/B)
+    # the seed boot's AuxKC: kernelmanagerd rejects it on every fresh root's first boot ("Kexts in auxKC not all
+    # approved") and removes it
     "Library/KernelCollections/AuxiliaryKernelExtensions.kc",
     # coresymbolicationd's symbol cache, written when ReportCrash symbolicates a crash in the warm boot
-    # (warm-20261227-110622: 122 MB after logind's SOStartSessionWithOptions crash); per run, never shared
+    # (it can be over 100 MB); per run, never shared
     "System/Library/Caches/com.apple.coresymbolicationd",
     "Library/Caches/com.apple.coresymbolicationd",
     # layers never contain keychains. The whole directory, as autologin.py USER_EXCLUDE does, so stock

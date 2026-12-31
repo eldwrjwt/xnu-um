@@ -1,5 +1,5 @@
 /*
- * xnu-um host runtime: spawn and supervise sandboxed helper processes (P-MTL2; interface in um_helper.h).
+ * xnu-um host runtime: spawn and supervise sandboxed helper processes (interface in um_helper.h).
  *
  * The spawn runs on the helper's own supervisor thread: vfork, then in the child (raw syscalls only, the memory is
  * the runtime's) the fixed fd layout (0 /dev/null, 1-2 stderr, 3 control socket, 4.. cfg->fds), default signal dispositions, PR_SET_PDEATHSIG(SIGKILL) tied to the supervisor
@@ -594,7 +594,7 @@ static void *sup_main(void *arg)
 	struct um_helper *h = arg;
 	sigset_t all;
 	sigfillset(&all);
-	/* P-CR1: never the synchronous fault signals. This thread runs the helper callbacks (metal's on_msg/on_event/
+	/* never the synchronous fault signals. This thread runs the helper callbacks (on_msg/on_event/
 	   on_dead); a fault in them with SIGSEGV blocked killed the VM with no crash report (core/hostthread.c) */
 	sigdelset(&all, SIGSEGV);
 	sigdelset(&all, SIGBUS);
@@ -683,7 +683,7 @@ static void *sup_main(void *arg)
 	return NULL;
 }
 
-/* P-ML1 live helper registry (memlog.c) */
+/* live helper registry (memlog.c) */
 static pthread_mutex_t g_live_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct { const struct um_helper *h; pid_t pid; char name[64]; } g_live[UM_HELPER_LIVE_MAX];   /* = h->name */
 

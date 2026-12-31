@@ -141,8 +141,9 @@ NULL unless the host was built with `make fast` and runs in fast mode.
 
 These follow from the code. How much they cost in practice is not known.
 
-1. `kmem_map_phys`, `kmem_unmap` and `kmem_protect` run under the pmap lock and take the memory lock of `host/mem/mem.c`.
-   `nat_free` holds that lock while it punches its file, so one punch can stop every change of a kernel mapping.
+1. `kmem_map_phys`, `kmem_unmap` and `kmem_protect` run under the pmap lock and take the memory lock of
+   `host/mem/mem.c`. `nat_free` holds that lock while it punches its file, so one punch can stop every change of a
+   kernel mapping.
 2. `kmem_map_phys` of file-window pages and `as_batch` also take the lock of `host/mem/dax.c`. It is held during a map
    call and, about once every 256 files, while all of /proc/self/maps is read.
 

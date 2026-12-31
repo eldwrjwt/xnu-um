@@ -27,7 +27,7 @@
  * use). On by default with vnc= (resize=0 turns it off); off, the modes and the framebuffer stay as configured. The guest's
  * follower (drivers/UMDisplay/clip/umresize) switches to the new mode; resizewait (default 30 s, 1..120) is how long
  * a request waits for that before the client gets status 2.
- * Refresh (P-D1): refresh=HZ (10..240) for every mode without its own @HZ; default 60 Hz. refresh=auto: with vnc= as
+ * Refresh: refresh=HZ (10..240) for every mode without its own @HZ; default 60 Hz. refresh=auto: with vnc= as
  * the only live sink (no share=, no sdl), 1000/vncms Hz, capped at 60 (30 Hz with the default vncms=33), because the
  * viewer never gets more updates than that and WindowServer's software compositor works per refresh.
  * XNU_UM_VNC_AB=1 (measurement): log per connection what Hextile, Raw and ZRLE at level 1 would have sent for a ZRLE
@@ -100,8 +100,8 @@ static void raise_irq(void *ctx)
 	um_dev_irq((uint32_t)(uintptr_t)ctx);
 }
 
-/* exact guest-RAM write tracking, if the runtime provides it (proposal P-G7: userfaultfd async write-protect on the
-   task mappings + PAGEMAP_SCAN). Weak: absent today, then display0 hashes the framebuffer to find changes. */
+/* exact guest-RAM write tracking, if the runtime provides it (userfaultfd async write-protect on the
+   task mappings + PAGEMAP_SCAN). Weak: where it is absent, display0 hashes the framebuffer to find changes. */
 int um_phys_dirty_pages(uint64_t pa, uint64_t len, void (*cb)(void *arg, uint64_t pa, uint64_t len), void *arg)
 	__attribute__((weak));
 
@@ -259,7 +259,7 @@ static void display_install(struct um_hostops *ops)
 	int refresh_auto = 0;
 	memset(&g_cfg, 0, sizeof(g_cfg));
 	g_cfg.vsync_thread = 1;
-	g_cfg.resize = 1;   /* viewer-driven resize: on by default (prom7); resize=0 turns it off */
+	g_cfg.resize = 1;   /* viewer-driven resize: on by default; resize=0 turns it off */
 	g_cfg.sink = UMDISP_SINK_HEADLESS;
 	if (o) {
 		if (um_opt_kv(o, "off", v, sizeof(v)) && atoi(v))
@@ -318,10 +318,10 @@ static void display_install(struct um_hostops *ops)
 				g_cfg.refresh_mhz = hz * 1000u;
 		}
 	}
-	/* P-D1, opt-in (refresh=auto) until a same-lane A/B confirms it: with the VNC viewer as the only live sink the
-	   display runs at the viewer's update cap (vncms, 30 Hz by default): VNC never delivers more frames than that, and
-	   WindowServer's software compositor works per refresh (boots 214/215, mixed lanes: -16..-35 % of its CPU in an
-	   animation). An SDL or share viewer keeps 60. */
+	/* Opt-in (refresh=auto): with the VNC viewer as the only live sink the display runs at the
+	   viewer's update cap (vncms, 30 Hz by default): VNC never delivers more frames than that,
+	   and WindowServer's software compositor works per refresh. An SDL or share viewer keeps 60.
+	   */
 	if (refresh_auto && !g_cfg.refresh_mhz && g_cfg.vnc_path && !g_cfg.share_path && g_cfg.sink != UMDISP_SINK_SDL) {
 		int32_t ms = g_cfg.vnc_interval_ms ? g_cfg.vnc_interval_ms : 33;
 		uint32_t hz = ms > 0 ? (uint32_t)(1000 / ms) : 60;

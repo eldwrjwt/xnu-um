@@ -1,12 +1,12 @@
 /*
- * xnu-um host: P-PERF5 (b) strict variant, the slid shared-region runs computed on the host (um-slidegen).
+ * xnu-um host: strict variant, the slid shared-region runs computed on the host (um-slidegen).
  *
  * The dyld shared cache files are untrusted input: every header, table and slide-info offset and count is checked
  * against the file size and against each other before it is used, and a run that fails any check (or whose chain
  * walk fails as XNU's would) is refused as a whole. Only slide info v2 with 4 KiB pages and 64-bit pointers (the
  * x86_64 caches) is accepted; anything else is refused.
  *
- * Key of a run (shared with the guest kernel, which computes the same bytes; PROPOSALS P-PERF5 b strict):
+ * Key of a run (shared with the guest kernel, which computes the same bytes):
  *   SHA-256 over 63 bytes: "xnu-um slide v2" (15 ASCII bytes, no NUL) || uuid[16] (dyld_cache_header.uuid, bytes
  *   0x58..0x67 of the file holding the mapping) || le64 file_off || le64 size || le64 slide || le64 page_size (4096)
  *

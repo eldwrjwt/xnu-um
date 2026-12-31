@@ -26,7 +26,7 @@
 #define UM_BK_KERNEL_RESOURCE            0x02u  /* OSKernelResource; CFBundleVersion = osrelease */
 #define UM_BK_KERNEL_EXTERNAL_COMPONENT  0x04u  /* AppleKernelExternalComponent (com.apple.kec.*) */
 #define UM_BK_CODE_LINKED                0x08u  /* the kext's code is linked into this image (drivers/UM*) */
-#define UM_BK_INTERIM                    0x10u  /* versions are not yet the macOS 26 originals */
+#define UM_BK_INTERIM                    0x10u  /* versions differ from the macOS 26 originals */
 
 struct um_builtin_kext {
 	const char *id;

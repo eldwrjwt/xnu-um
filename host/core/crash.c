@@ -79,7 +79,7 @@ int um_addr_is_host_text(uint64_t pc)
 	return 0;
 }
 
-/* one crash report per process: um_crash_claim / um_crash_wait are in abort.c (P-CR2) */
+/* one crash report per process: um_crash_claim / um_crash_wait are in abort.c */
 
 /* async-signal-safe formatting for the SIGABRT handler (no stdio) */
 static size_t put_s(char *b, size_t k, size_t cap, const char *s)
@@ -151,7 +151,7 @@ static void describe(const char *what, uint64_t a)
 		n = snprintf(buf, sizeof(buf), "  %s %#llx = %s+%#llx (%s, vm %#llx)\n", what, (unsigned long long)a,
 		             s ? s : "?", (unsigned long long)off, im->path, (unsigned long long)(a - im->slide));
 	else if (dladdr((void *)(uintptr_t)a, &di) && di.dli_fname && di.dli_fbase)
-		/* P-CR1: host code or a loaded library (the Vulkan driver, libc): file + offset, for addr2line -e FILE */
+		/* host code or a loaded library (the Vulkan driver, libc): file + offset, for addr2line -e FILE */
 		n = snprintf(buf, sizeof(buf), "  %s %#llx = %s+%#llx (%s+%#llx)\n", what, (unsigned long long)a,
 		             di.dli_sname ? di.dli_sname : "?",
 		             (unsigned long long)(di.dli_saddr ? a - (uint64_t)(uintptr_t)di.dli_saddr : 0), di.dli_fname,
@@ -164,7 +164,7 @@ static void describe(const char *what, uint64_t a)
 
 static int safe_read(uint64_t addr, void *buf, size_t len);
 
-/* P-CR1: faults nested in this handler on one thread (SA_NODEFER: a fault in a hook or in the kfault redirect re-enters
+/* faults nested in this handler on one thread (SA_NODEFER: a fault in a hook or in the kfault redirect re-enters
    at once). Before this guard, a fault loop ran until the alternate stack overflowed, and then the kernel killed the
    VM with no report. Depth counts handler frames in progress, so a kfault upcall that resolves and faults again later
    starts at 1 again. */
@@ -207,10 +207,10 @@ static void fault_handler_body(int sig, siginfo_t *si, void *uc)
 	for (unsigned i = 0; i < n; i++)
 		if (g_hooks[i](sig, si, uc))
 			return;
-	/* P-M6: kernel page fault on kernel VA -> kfault upcall on the interrupted kernel stack */
+	/* kernel page fault on kernel VA -> kfault upcall on the interrupted kernel stack */
 	if (um_kfault_try(sig, si, uc))
 		return;
-	/* P-M9: kernel-mode #UD/#BP/#DE -> ktrap upcall on the interrupted kernel stack */
+	/* kernel-mode #UD/#BP/#DE -> ktrap upcall on the interrupted kernel stack */
 	if (um_ktrap_try(sig, si, uc))
 		return;
 	int claim = um_crash_claim();
@@ -219,7 +219,7 @@ static void fault_handler_body(int sig, siginfo_t *si, void *uc)
 		write(2, m, sizeof(m) - 1);
 		_exit(128 + sig);
 	}
-	if (claim == 0) {   /* P-CR2: another thread is writing the crash report */
+	if (claim == 0) {   /* another thread is writing the crash report */
 		char m[200];
 		size_t q = put_s(m, 0, sizeof(m), "\nxnu-um: fatal signal ");
 		q = put_i(m, q, sizeof(m), sig);
@@ -232,7 +232,7 @@ static void fault_handler_body(int sig, siginfo_t *si, void *uc)
 		um_crash_wait(128 + sig);
 	}
 	char buf[256];
-	/* P-CR1: say whose fault it is. A pc in guest kernel text is a guest kernel bug that the kfault/ktrap upcalls did
+	/* say whose fault it is. A pc in guest kernel text is a guest kernel bug that the kfault/ktrap upcalls did
 	   not take (for example a NULL dereference); anything else is a host bug. The thread name points at the backend
 	   (vcpuN, umdisp-vsync, um-helper-sup, llvmpipe-N, skas-*) */
 	uint64_t fpc = um_arch_uc_pc(uc);
@@ -285,7 +285,7 @@ static void fault_handler_body(int sig, siginfo_t *si, void *uc)
 }
 
 /* frame-pointer walk from fp; frames stay in [sp, sp + 64 MiB) (one kernel or host stack), except that up to two stack
-   switches are followed (P-CR2: um_host_abort runs on the hostops host stack, hstack.c, and its caller chain continues
+   switches are followed (um_host_abort runs on the hostops host stack, hstack.c, and its caller chain continues
    on the vCPU's kernel stack; the ap4 vCPU 1 backtrace stopped after the 2 host frames). Frames are read with
    safe_read, so a bad link ends the walk instead of faulting. */
 void um_backtrace(uint64_t fp, uint64_t sp, int max)
@@ -382,7 +382,7 @@ static void dump_tail(const char *title, uint64_t base, uint64_t len)
 	uint64_t n = len > sizeof(buf) ? sizeof(buf) : len;
 	if (safe_read(base + len - n, buf, n))
 		return;
-	char h[96];   /* no stdio: the SIGABRT handler calls this (P-CR2) */
+	char h[96];   /* no stdio: the SIGABRT handler calls this */
 	size_t k = put_s(h, 0, sizeof(h), "--- kernel ");
 	k = put_s(h, k, sizeof(h), title);
 	k = put_s(h, k, sizeof(h), " (last ");
@@ -521,10 +521,10 @@ static void dump_all_handler(int sig, siginfo_t *si, void *uc)
 	atomic_store(&dumping, 0);
 }
 
-/* P-ML2: a core dump reads every mapping it includes, and a read of a hole in a MAP_SHARED memfd allocates the page,
+/* a core dump reads every mapping it includes, and a read of a hole in a MAP_SHARED memfd allocates the page,
    so a dump of this process (guest RAM + slide + GPU windows + every SKAS mailbox, all sparse memfds) charges them all
-   to the container at once: the shutdown "shmem spike" that ends in an OOM kill (EXIT=137). Host-verified with
-   scratch/runtime/scripts/coreprobe.c: a 64 MiB sparse memfd mapping is fully allocated by a default dump, 4 KiB with
+   to the container at once, which ends in an OOM kill at shutdown (EXIT=137). A 64 MiB sparse memfd mapping is fully
+   allocated by a default dump, 4 KiB with
    coredump_filter 0x31. Memfd mappings count as anonymous shared (filter bit 1), so drop that bit; private memory,
    ELF headers and private huge pages stay in the core. Inherited by the stubs, the zygote and helpers.
    XNU_UM_CORE_SHARED=1 keeps the kernel default. */
@@ -540,12 +540,12 @@ static void core_policy(void)
 		close(fd);
 }
 
-/* P-CR2: SIGABRT (a host assert(), a libc heap check, abort() in a backend). Before this, a host abort exited 134
+/* SIGABRT (a host assert(), a libc heap check, abort() in a backend). Before this, a host abort exited 134
    with the default action: the same status as um_host_abort's guest panic exit, and no report. Async-signal-safe
    only: write(2), syscalls, a stdio-free formatter, backtrace() (warmed up at init, so its first-call dlopen of the
    unwinder does not happen here; glibc marks backtrace_symbols_fd AS-safe) and the kernel log dump (safe_read,
    symbol-table lookups). It then re-raises with the default action, so the exit status stays 134 and a core dump,
-   when enabled, follows the P-ML2 filter. */
+   when enabled, follows the filter. */
 static void abort_handler(int sig, siginfo_t *si, void *uc)
 {
 	(void)uc;
@@ -600,7 +600,7 @@ static void abort_handler(int sig, siginfo_t *si, void *uc)
 void um_crash_handlers_init(void)
 {
 	core_policy();
-	{   /* P-CR2: warm up backtrace() outside any signal handler (its first call loads the unwinder) */
+	{   /* warm up backtrace() outside any signal handler (its first call loads the unwinder) */
 		void *w[2];
 		(void)backtrace(w, 2);
 		struct sigaction ab;
@@ -610,7 +610,7 @@ void um_crash_handlers_init(void)
 		sigemptyset(&ab.sa_mask);
 		sigaction(SIGABRT, &ab, NULL);
 	}
-	{   /* P-CR1: the calling (main) thread gets an alternate stack too (vCPU threads set their own, other threads get
+	{   /* the calling (main) thread gets an alternate stack too (vCPU threads set their own, other threads get
 	       one from core/hostthread.c): a stack overflow still reports */
 		stack_t cur;
 		if (!sigaltstack(NULL, &cur) && (cur.ss_flags & SS_DISABLE)) {

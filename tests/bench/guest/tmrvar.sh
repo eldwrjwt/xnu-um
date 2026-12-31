@@ -9,8 +9,8 @@
 #   a4 other utility  second process taskpolicy -c utility sleeper as a2
 #   a5 fewer spinners 3 spinners in the sleeper's process  sleeper: scorebench phase timer 4 - 3 PRIO
 # PRIO def and qos for each arm. Per case: untraced 4 s, then 4 s under kdrec (timer filter) into
-# /private/var/tmp/xnu-um-perf/kd-var-ARM-PRIO (scratch/perf/sb/kdtimer.py: C split by wake priority, spinners'
-# priorities at switch-in).
+# /private/var/tmp/xnu-um-perf/kd-var-ARM-PRIO (it shows the wake priority and the spinners' priorities at
+# switch-in).
 P=/Library/xnu-um/perf; T=/private/var/tmp/xnu-um-perf
 SETTLE=${1:-30}
 mkdir -p $T

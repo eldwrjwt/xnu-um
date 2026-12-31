@@ -72,10 +72,10 @@ The full list is in [hostfs.md](hostfs.md#limits). The most important:
   two.
 - When a file changes or shrinks, pages of it that a program locked with `mlock` are no longer locked when they come
   back. If another program has locked the same page meanwhile, a later `munlock` can take away its lock.
-- With `um_fs_priv` (off by default): after the first change to a file of the overlay's lower layer, a private mapping made
-  before it still shows the old file. The same happens to a private mapping made while another program writes to the file
-  through a shared mapping (`um_fs`), when XNU takes the file back later. A truncate that would cut changed pages of a
-  private mapping fails with `EAGAIN` when these pages cannot be saved first.
+- With `um_fs_priv` (off by default): after the first change to a file of the overlay's lower layer, a private mapping
+  made before it still shows the old file. The same happens to a private mapping made while another program writes to
+  the file through a shared mapping (`um_fs`), when XNU takes the file back later. A truncate that would cut changed
+  pages of a private mapping fails with `EAGAIN` when these pages cannot be saved first.
 
 ## Memory growth
 

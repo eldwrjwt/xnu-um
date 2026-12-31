@@ -13,7 +13,7 @@
  *   R4 every eventfd a vCPU writes is O_NONBLOCK; EAGAIN means already signalled; a device's ioeventfd must be a
  *      real eventfd (checked when it arrives), else the device is refused;
  *   R5 config accesses are ordinary accesses (turn, limit); DMA_READ/WRITE are refused (EPERM) while bus mastering is
- *      off, and for now always (no DMA path; the generic RAM share comes later);
+ *      off, and otherwise too, as there is no DMA path;
  *   R7 umpci_reset: DEVICE_RESET, never also a config FLR; past 2000 ms the slot dies, logged by name.
  * Seals (both protocols): a mappable region's fd must carry F_SEAL_SHRINK and F_SEAL_SEAL and neither WRITE nor
  * FUTURE_WRITE, on tmpfs, offset and size guest-page multiples within the file; seals checked again after our map.
@@ -334,7 +334,7 @@ static int vfu_read_msg(struct umpci_slot *s)
 	}
 	vfu_close_fds(fds, nf);
 	if (type == VFU_F_COMMAND && (h.cmd == VFU_CMD_DMA_READ || h.cmd == VFU_CMD_DMA_WRITE)) {
-		/* R5: no DMA path yet (and none while bus mastering is off): refused, logged once */
+		/* R5: no DMA path (and none while bus mastering is off): refused, logged once */
 		if (__atomic_fetch_add(&s->dma_refused, 1, __ATOMIC_RELAXED) == 0)
 			fprintf(stderr, "umpci: the device asked for DMA (%s): refused, the slot has no DMA path yet%s\n",
 			    h.cmd == VFU_CMD_DMA_READ ? "read" : "write", s->cfg_cmd & 4 ? "" : " (bus mastering is off)");
@@ -553,7 +553,7 @@ static int vfu_handshake(struct umpci_slot *s, uint32_t start_ms)
 		hh->bar_size[b] = ri.size;
 		hh->bar_flags[b] = UMPCI_BAR_TRAP | ((reg & 8) ? UMPCI_BAR_PREF : 0) | (((reg >> 1) & 3) == 2 ? UMPCI_BAR_64 : 0);
 		/* mapped only whole and at file offset 0: a region with capabilities may be partly mappable (sparse; not
-		   parsed yet), and the guest's window maps the file from offset 0 (um_pcimem_attach). Otherwise it traps. */
+		   parsed), and the guest's window maps the file from offset 0 (um_pcimem_attach). Otherwise it traps. */
 		if ((ri.flags & VFU_REGION_MMAP) && nrf == 1 && !(ri.flags & VFU_REGION_CAPS) && ri.offset == 0) {
 			mapfd[b] = rf[0];
 			mapoff[b] = ri.offset;

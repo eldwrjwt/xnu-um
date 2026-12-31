@@ -15,7 +15,7 @@
 #
 # Environment (defaults in brackets):
 #   M        macOS work dir outside the repo        [macos26 beside this repo]
-#   RUN=NAME the per-agent root, the default way to boot: an overlay root named NAME (= OVL=NAME below) [default]
+#   RUN=NAME the run root, the default way to boot: an overlay root named NAME (= OVL=NAME below) [default]
 #            (no clone, one shared page cache)
 #   RUNROOT  a classic hostfs root directory instead (e.g. an existing clone $M/run/<task>); set it explicitly
 #   OVL=NAME same as RUN=NAME (docs/macos-root.md "Layers"): no clone. The container mounts a Linux overlayfs
@@ -145,7 +145,7 @@
 #            callservicesd, CommCenter, StatusKitAgent, IDSRemoteURLConnectionAgent and IMTransferAgent: with apsd off
 #            (system list) they only retry it. So with LEAN=1, iMessage, FaceTime and the phone (call relay, SMS)
 #            features are off; LEAN=0 brings them back.
-#            LEAN_USER_LIST= names another list for an A/B.
+#            LEAN_USER_LIST= names another list, to compare.
 #            The lean layer also adds the stock cookie files of tools/macos-root/lean-empty.txt
 #            (/var/db/.spindump_disable_symbolication: the shutdown-stall spindump skips symbolication).
 #            RUN/OVL runs also get the lean layer $OVL_LEAN_LAYER [$M/layer/lean -> lean-<stamp>] (from
@@ -226,6 +226,14 @@
 #            for IOGraphicsFamily) for the families they link against; with KC=0 only the bundles' OSBundleLibraries
 #            closure is loaded from the KCs, not the KEXTS list (Sandbox etc.)
 #   KEXT_REPORT=-  add --kext-report - (link report on stderr, i.e. in the log)
+#   PCI_SLOT=PROGRAM[,key=value,...]  [none] PROGRAM, a device program of yours, plays one PCI device
+#            (docs/pci-slot.md). x86_64 only. The host program gets --pci-slot dev=PROGRAM and your keys (listed in
+#            host/dev/pci/pcislot_module.c; letters, digits and ._/:+@=- in the values), the kernel um_pcislot=1, and
+#            with um_inproc=1 the host also gets XNU_UM_INPROC_PCIMEM=1 (the memory BAR in the fast mode). PROGRAM's
+#            file alone is mounted, read-only, at /pci-slot/NAME. The container has no GPU node.
+#            Refused: a file that is missing or not executable, the key file, a dev= key, um_pcislot=0, a kernel or host
+#            program without the slot, a HOSTBIN wrapper that gives --pci-slot itself. To see the device a guest needs
+#            UMPCIBridge.kext and com.apple.iokit.IOPCIFamily
 #   NET      guest networking, OFF by default. NET=1: host `--net slirp` (host/dev/net: outbound-only
 #            user-mode NAT, libslirp; guest 10.0.2.15 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3; no host listening
 #            socket, no port forward, docker publishes nothing), plus the UMNet kext (drivers/UMNet) as a KEXT_BUNDLES
@@ -243,8 +251,8 @@
 #            Refused with it: NET=1, OSK=1, AUTOLOGIN=1, SLIDE_SHARE=1, RUNROOT, K_RO=0.
 #            Boot-args: um_os27, um_cs16k, um_a64sr, um_a64exec, um_a64ent, um_a64lv (all 1), um_a64_memadd=64,
 #            launchdsuffix=um, disable_exc_resource=1 (launchd's limits are meant for native code), with GUI=1 also
-#            um_dtdisp=1. The same name among the extra arguments wins. The fast mode is chosen as for macOS 26, by its
-#            boot-args and HOSTBIN; macOS 27 was only tested with it.
+#            um_dtdisp=1, and um_iomfb=1 when UMIOMFB is loaded. The same name among the extra arguments wins. The fast
+#            mode is chosen as for macOS 26, by its boot-args and HOSTBIN; macOS 27 was only tested with it.
 #            Other defaults: MEM 2G (GUI=1: 3G), CPUS 2, TMO 600, XNU_UM_SYSRW 0, no warm and no lean layer. The boot is
 #            refused when bootslot.sh's estimate XNU_UM_JOB_MB is below the container's cap: MEM + 1024, GUI=1: MEM + 5120.
 #     OS27_LAYERS="a b"  layers between ours and the root, top first: names in $M/layer or paths under $K
@@ -253,7 +261,8 @@
 #     KC_ROOT=DIR        the root whose kernel collections give the kexts [$K/macos26/root]: macOS 27 has none for x86_64
 #     KEXTS              [IOSurface, IOHIDFamily, IOGraphicsFamily, IOPCIFamily]. No Sandbox, AMFI or quarantine kext: the
 #                        kernel's stand-ins answer, so no sandbox is in force. KC=0 loads no kext at all
-#     KEXT_BUNDLES       with GUI=1 [UMPCIBridge UMDisplay UMIOMFB ReimsGraphics from $GUI_KEXT_DIR, in this order]
+#     KEXT_BUNDLES       with GUI=1 [UMPCIBridge UMDisplay UMIOMFB ReimsGraphics from $GUI_KEXT_DIR, in this order].
+#                        ReimsGraphics is not in this tree: without it the boot goes on, with one line
 #     LEAN_LIST          [tools/macos-root/os27-disabled.plist] services left out through launchd's own disabled list
 #
 # Scripted mode: CMD='sw_vers; uname -a; ls -la /'   runs the commands once as root from the launchd job
@@ -386,11 +395,18 @@ case "$OS27" in
 			KEXT_BUNDLES=
 			for b in UMPCIBridge UMDisplay UMIOMFB ReimsGraphics; do
 				b=${GUI_KEXT_DIR:-$R/build/kexts}/$b.kext
-				[ -f "$b/Contents/Info.plist" ] || { echo "run-macos: OS27=1 GUI=1: no $b"; exit 1; }
+				if [ ! -f "$b/Contents/Info.plist" ]; then
+					[ "${b##*/}" = ReimsGraphics.kext ] || { echo "run-macos: OS27=1 GUI=1: no $b"; exit 1; }
+					echo "run-macos: OS27=1 GUI=1: no $b: going on without a graphics driver" >&2
+					continue
+				fi
 				KEXT_BUNDLES="$KEXT_BUNDLES $b"
 			done
 		fi
 		OS27BA="$OS27BA um_dtdisp=1"
+		for b in $KEXT_BUNDLES; do
+			case "$(basename "$b")" in UMIOMFB.kext*) OS27BA="$OS27BA um_iomfb=1"; break ;; esac
+		done
 		MEM=${MEM:-3G} GUI_DK=${GUI_DK-}
 	fi
 	CPUS=${CPUS:-2} XNU_UM_SYSRW=${XNU_UM_SYSRW:-0} OVL_WARM=0 LEAN_LAYER=0
@@ -425,6 +441,39 @@ if [ "${GUI:-0}" = 1 ] && [ "$OS27" = 0 ]; then
 	for b in $GK; do KEXT_BUNDLES="${KEXT_BUNDLES:+$KEXT_BUNDLES }$GKD/$b.kext"; done
 	GPUO="--gpu off=1"   # older hosts still have the gpu0 backend: off keeps Vulkan closed
 	echo "run-macos: GUI=1: kexts$GK; $GPUO" >&2
+fi
+# PCI_SLOT (header): the checks; the boot-arg, the mount and the fast mode's variable follow below
+PCIF=; PCIO=; PCIE=()
+pcino() { echo "run-macos: PCI_SLOT: $*"; exit 1; }
+if [ -n "${PCI_SLOT:-}" ]; then
+	[ "$(uname -m)" = x86_64 ] || pcino "x86_64 only, this is $(uname -m)"
+	PCIF=$(realpath -e "${PCI_SLOT%%,*}" 2>/dev/null) && [ -f "$PCIF" ] || pcino "no file ${PCI_SLOT%%,*}"
+	[ -x "$PCIF" ] || pcino "$PCIF is not executable"
+	for f in "$K/osk.txt" "${XNU_UM_OSK_FILE:-$K/osk.txt}" "$K"/scratch/rootfs/slide-seed.* \
+	    "${XDG_RUNTIME_DIR:-/run}/xnu-um/slide-seed"; do
+		[ ! "$PCIF" -ef "$f" ] || pcino "refused (holds a secret): $PCIF"
+	done
+	case "$PCIF" in *[,\"$'\n']*) pcino "$PCIF: no comma, quote or line break" ;; esac
+	[[ ${PCIF##*/} =~ ^[A-Za-z0-9._+-]+$ ]] || pcino "${PCIF##*/}: only letters, digits and ._+- in the name"
+	PCIO="--pci-slot dev=/pci-slot/${PCIF##*/}"
+	case "$PCI_SLOT" in *,*)
+		o=${PCI_SLOT#*,}
+		kv='[a-z0-9_]+=[A-Za-z0-9._/:+@=-]+'
+		[[ $o =~ ^$kv(,$kv)*$ ]] || pcino "not key=value,...: $o"
+		case ",$o" in *,dev=*) pcino "the program comes first, without dev=: $o" ;; esac
+		PCIO="$PCIO,$o" ;;
+	esac
+	case " $* " in *" um_pcislot=0 "*) pcino "not possible with um_pcislot=0" ;; esac
+	for f in "um_pcislot $KERNEL" "pci-slot $HOSTBIN"; do
+		p=${f#* }; case "$p" in /k/*) p=$K/${p#/k/} ;; /*) ;; *) p=$R/$p ;; esac
+		if [ "$(head -c 2 "$p" 2>/dev/null | tr -d '\0')" = "#!" ]; then
+			! grep -qF -e --pci-slot "$p" || pcino "the wrapper $p gives --pci-slot itself"
+		else
+			grep -aqF "${f%% *}" "$p" 2>/dev/null || pcino "$p has no PCI slot"
+		fi
+	done
+	case " ${KEXT_BUNDLES:-} " in *UMPCIBridge.kext*) ;;
+	*) echo "run-macos: PCI_SLOT: UMPCIBridge.kext is not loaded: no driver will see the device" >&2 ;; esac
 fi
 # SCREEN_PNG=DIR (under $K): the display backend saves each changed frame as a PNG there (host --display png=;
 # SCREEN_PNG_MS [2000] between checks, SCREEN_PNG_MAX [300] files). Off by default (headless does no pixel work)
@@ -479,8 +528,8 @@ if [ "${OSK:-0}" = 1 ]; then
 	# the host must have the smc module, or DSMOS just waits ("Waiting for DSMOS"); a wrapper script is trusted
 	HB=$HOSTBIN; case "$HB" in /*) ;; *) HB=$R/$HB ;; esac
 	if [ -f "$HB" ] && [ "$(head -c 2 "$HB")" != "#!" ] && ! grep -a -q 'smc: Apple SMC present' "$HB"; then
-		echo "run-macos: OSK=1: $HOSTBIN has no smc module (host/dev/smc); until the shared rebuild use" \
-		    "HOSTBIN=$K/scratch/smc/hbin/xnu-um2-osk"; exit 1
+		echo "run-macos: OSK=1: $HOSTBIN has no smc module (host/dev/smc); build the host again or" \
+		    "name another one with HOSTBIN"; exit 1
 	fi
 	OSKE=(-e "XNU_UM_OSK_FILE=/k${OSKF#"$K"}")
 	SMCO="--smc osk=/k${OSKF#"$K"}"
@@ -938,6 +987,10 @@ case "$HOSTBIN" in
 "$K"/*) HOSTBIN=/k${HOSTBIN#"$K"} ;;
 /*) KMNT+=(-v "$(dirname "$HOSTBIN")":/hbin:ro); HOSTBIN=/hbin/$(basename "$HOSTBIN") ;;
 esac
+if [ -n "$PCIF" ]; then
+	KMNT+=(--mount "type=bind,src=$PCIF,dst=/pci-slot/${PCIF##*/},readonly")
+	BOOTID="${BOOTID}run-macos: id pci-slot $(sha256sum < "$PCIF" | cut -c1-64) $PCIF"$'\n'
+fi
 HOPT="root=$CROOT,ci=1"
 [ "$SEALED" = 1 ] && HOPT="$HOPT,sealed=1"
 HDSL=
@@ -1042,6 +1095,7 @@ if [ "$SKASRUN" = ring ]; then
 	if [ ${#SRWE[@]} -gt 0 ]; then case " $* " in *" um_sysrw="*) ;; *) BA="$BA um_sysrw=1" ;; esac; fi
 fi
 for a in $OS27BA; do case " $* " in *" ${a%%=*}="*) ;; *) BA="$BA $a" ;; esac; done     # OS27=1; an explicit one wins
+if [ -n "$PCIF" ]; then case " $* " in *" um_pcislot="*) ;; *) BA="$BA um_pcislot=1" ;; esac; fi
 BA="$BA $*"
 # um_pvlock=1 is refused with um_inproc / um_shape_b (lock_park's futexes are process-private, so wakes between guest
 # processes would be lost). The last value given counts.
@@ -1051,6 +1105,7 @@ if [ "$pv_" != 0 ] && { [ "$ip_" != 0 ] || [ "$sb_" != 0 ]; }; then
 	echo "run-macos: um_pvlock=$pv_ must not be used with um_inproc=$ip_ um_shape_b=$sb_ (lost lock wakes); use um_pvlock=0" >&2
 	exit 2
 fi
+if [ -n "$PCIF" ] && [ "$ip_" != 0 ]; then PCIE=(-e XNU_UM_INPROC_PCIMEM=1); fi
 # SLIDE_SHARE=1: both halves or neither. The seed file is made once per host boot (umask 077,
 # temp + mv); the boot-arg is masked in run-macos's own echo of the boot-args
 SLSE=; BAE=$BA; SLV=()
@@ -1143,13 +1198,13 @@ for a in ${XNU_UM_HOST_ARGS:-}; do
 done
 set +f
 [ "$hx" = 0 ] || { echo "run-macos: XNU_UM_HOST_ARGS: --hostfs without a value"; exit 1; }
-HCMD="$T $HOSTBIN -v --kernel $KERNEL $KCO $NETO $GPUO $DISPO $SMCO $SKASO --mem $MEM --cpus $CPUS --hostfs $HOPT $HDATA$HXA --boot-args \"$BA\"; echo EXIT=\$?; echo \"run-macos: container memory at exit: peak \$((\$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo 0) / 1048576)) MiB of \$((\$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo 0) / 1048576)) MiB; \$(tr '\\n' ' ' < /sys/fs/cgroup/memory.events 2>/dev/null)\""
+HCMD="$T $HOSTBIN -v --kernel $KERNEL $KCO $NETO $GPUO${PCIO:+ $PCIO} $DISPO $SMCO $SKASO --mem $MEM --cpus $CPUS --hostfs $HOPT $HDATA$HXA --boot-args \"$BA\"; echo EXIT=\$?; echo \"run-macos: container memory at exit: peak \$((\$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo 0) / 1048576)) MiB of \$((\$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo 0) / 1048576)) MiB; \$(tr '\\n' ' ' < /sys/fs/cgroup/memory.events 2>/dev/null)\""
 [ "$TTYI" = 1 ] && HCMD="S=\$(stty -g); stty raw -echo; $HCMD; stty \"\$S\""
 [ -n "$MKPRE" ] && HCMD="{ ${MKPRE}true; } || { echo 'run-macos: mkcmd.py failed' >&2; exit 1; }; $HCMD"
 export XNU_UM_MKCMD_IN
 DI=()        # SHELL=1: the guest console reads the host's stdin
 if [ "$ISHELL" = 1 ]; then DI=(-i); [ -t 0 ] && DI+=(-t); fi
-echo "run-macos: root ${OVL:+overlay $OVL = $OD over $MNTL}$RUNROOT ($HOPT${HDATA:+; Data: export 1}${HDSL:+; dslocal: export 2}), host $HOSTBIN $SKASO, kernel $KERNEL${KCO:+ $KCO}${NETO:+ $NETO}${GPUO:+ $GPUO}${SMCO:+ $SMCO}, boot-args: $BAE" >&2
+echo "run-macos: root ${OVL:+overlay $OVL = $OD over $MNTL}$RUNROOT ($HOPT${HDATA:+; Data: export 1}${HDSL:+; dslocal: export 2}), host $HOSTBIN $SKASO, kernel $KERNEL${KCO:+ $KCO}${NETO:+ $NETO}${GPUO:+ $GPUO}${PCIO:+ $PCIO}${SMCO:+ $SMCO}, boot-args: $BAE" >&2
 # Hard cgroup memory cap (AGENTS.md "Host resources"): guest RAM + 1024 MiB host overhead, or + 2048 MiB for a
 # logged-in session (GUI=1 AUTOLOGIN=1), at least XNU_UM_JOB_MB (set by tools/bootslot.sh). At MEM=1G a GUI=1
 # login-window boot peaks at about 1.5 GiB (memory.peak) and a desktop session at up to 2.6 GiB; at a lower cap the
@@ -1242,7 +1297,7 @@ run() {
 	local cnet=--network=none; [ "${NET:-0}" = 1 ] && cnet=--network=bridge
 	case " ${DXA[*]:-} " in *" --network=none "*) cnet= ;; esac    # the options file already says it
 	docker run --rm $cnet --memory=${CAPMB}m --memory-swap=${CAPMB}m --ulimit nice=20:20 --ulimit nofile=262144:262144 --ulimit core=$COREUL $CSA "${DXA[@]}" --name "${CNAME:-xnu-um-run-$RNAME-$$}" "${DI[@]}" -u "$(id -u):$(id -g)" \
-	    -e HOME=/tmp -e XNU_UM_DUMP_ON_TERM=1 -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" \
+	    -e HOME=/tmp -e XNU_UM_DUMP_ON_TERM=1 -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" "${PCIE[@]}" \
 	    ${SLSE:+-e "$SLSE"} ${XNU_UM_HOSTFS_TRACE_SEALED:+-e XNU_UM_HOSTFS_TRACE_SEALED=1} ${XNU_UM_HOSTFS_TRACE_ERR:+-e XNU_UM_HOSTFS_TRACE_ERR=$XNU_UM_HOSTFS_TRACE_ERR} ${XNU_UM_HOSTFS_OPSTATS:+-e XNU_UM_HOSTFS_OPSTATS=$XNU_UM_HOSTFS_OPSTATS} ${XNU_UM_DAX_GIVEBACK:+-e XNU_UM_DAX_GIVEBACK=$XNU_UM_DAX_GIVEBACK} \
 	    ${XNU_UM_SKAS_COLOC:+-e XNU_UM_SKAS_COLOC=$XNU_UM_SKAS_COLOC} ${XNU_UM_PIN_VCPUS:+-e XNU_UM_PIN_VCPUS=$XNU_UM_PIN_VCPUS} ${XNU_UM_SKAS_ASPIN:+-e XNU_UM_SKAS_ASPIN=$XNU_UM_SKAS_ASPIN} ${XNU_UM_SKAS_FAULT_SPIN:+-e XNU_UM_SKAS_FAULT_SPIN=$XNU_UM_SKAS_FAULT_SPIN} ${XNU_UM_SKAS_ASPIN_NS:+-e XNU_UM_SKAS_ASPIN_NS=$XNU_UM_SKAS_ASPIN_NS} ${XNU_UM_CPU_HALTPOLL_NS:+-e XNU_UM_CPU_HALTPOLL_NS=$XNU_UM_CPU_HALTPOLL_NS} ${XNU_UM_SKAS_STATS:+-e XNU_UM_SKAS_STATS=$XNU_UM_SKAS_STATS} ${XNU_UM_SKAS_ALLOC:+-e XNU_UM_SKAS_ALLOC=$XNU_UM_SKAS_ALLOC} ${XNU_UM_HOSTFS_FASTLIST:+-e XNU_UM_HOSTFS_FASTLIST=$XNU_UM_HOSTFS_FASTLIST} ${XNU_UM_HOSTFS_FOLD_MAX_KB:+-e XNU_UM_HOSTFS_FOLD_MAX_KB=$XNU_UM_HOSTFS_FOLD_MAX_KB} ${XNU_UM_AS_DEFER:+-e XNU_UM_AS_DEFER=$XNU_UM_AS_DEFER} ${XNU_UM_NAT_MB:+-e XNU_UM_NAT_MB=$XNU_UM_NAT_MB} \
 	    --cap-add SYS_PTRACE --security-opt seccomp=unconfined \

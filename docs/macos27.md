@@ -6,11 +6,13 @@ kernel's part. **It is for test guests only.** Everything is off by default. A m
 
 ## State
 
-- On an earlier base of this tree, with the fast mode on, macOS 27 test guests started `launchd`, its services and
-  WindowServer. The desktop did not appear: the screen stayed black after three pictures.
-- On this tree the parts were compiled, not booted. Without the fast mode they were never tested.
-- `OS27=1 tools/run-macos.sh` starts such a guest. It was tested without a boot only.
-- Not in this tree yet: the kexts for the desktop, the virtual PCI slot they need, and a script that makes the root and
+- **No desktop.** Test guests in fast mode reach `launchd`, its services and WindowServer, but the screen stays black.
+  They had further test answers that are not in this tree. How far a guest gets with this tree alone is not known.
+- Without the fast mode it is not tested.
+- `OS27=1 tools/run-macos.sh` starts such a guest.
+- For the desktop this tree has the [PCI slot](pci-slot.md), the kext UMPCIBridge and the display driver
+  [UMIOMFB](iomfb.md).
+- Not in this tree: the graphics driver (ReimsGraphics) with its device program, and a script that makes the root and
   Apple's part of the layers.
 
 ## How a program starts
@@ -19,7 +21,8 @@ kernel's part. **It is for test guests only.** Everything is off by default. A m
    Mac.
 2. XNU loads the program and its arm64 dyld with its normal code. The process has the program's identity, signature,
    entitlements and flags.
-3. The loader adds a64run from `/usr/libexec/xnu-um/a64run` high in the address space. The first instruction is a64run's.
+3. The loader adds a64run from `/usr/libexec/xnu-um/a64run` high in the address space. The first instruction is
+   a64run's.
 4. The arm64 shared library cache lies in a second shared region at 0x180000000. The first root process fills it once
    after the start; until then no arm64 program runs. The native region stays beside it.
 
@@ -27,12 +30,17 @@ kernel's part. **It is for test guests only.** Everything is off by default. A m
 
 ```
 OS27=1 RUN=t27 XNU_UM_JOB_MB=3072 tools/bootslot.sh tools/run-macos.sh          # text
-OS27=1 GUI=1 RUN=t27 XNU_UM_JOB_MB=8192 tools/bootslot.sh tools/run-macos.sh    # desktop, needs the missing kexts
+OS27=1 GUI=1 RUN=t27 XNU_UM_JOB_MB=8192 tools/bootslot.sh tools/run-macos.sh    # desktop, see below
 ```
 
-`OS27=1` chooses the root and layers in `$WORK/macos27`, the switches below, four kext families of macOS 26 and the list of
-services left out (`tools/macos-root/os27-disabled.plist`). The guest has no network, and the work folder is read-only
-for it. The header of the launcher names each default. The fast mode is chosen as for macOS 26.
+`OS27=1` chooses the root and layers in `$WORK/macos27`, the switches below, four kext families of macOS 26 and the list
+of services left out (`tools/macos-root/os27-disabled.plist`). The guest has no network, and the work folder is
+read-only for it. The header of the launcher names each default. The fast mode is chosen as for macOS 26.
+
+| setting | effect |
+|---|---|
+| `GUI=1` | loads UMPCIBridge, UMDisplay, UMIOMFB and ReimsGraphics; `KEXT_BUNDLES` names other ones. A missing bundle stops the start, except ReimsGraphics: one line, and the boot goes on without a graphics driver. Sets `um_dtdisp=1`, and `um_iomfb=1` when UMIOMFB is loaded |
+| `PCI_SLOT=PROGRAM[,...]` | starts the graphics driver's device program in the [PCI slot](pci-slot.md); off without it |
 
 Our own layer lies on top of the others and holds only files of ours. `tools/macos-root/mklayer27.py` makes it:
 
@@ -66,9 +74,9 @@ Logs: `um_nofilelog`, `um_iokitlog`, `um_pslog_cpu` and `um_pslog_who`, see [deb
 
 ## Exceptions from macOS's rules
 
-The checks of XNU stay on: page hashes, enforcement of signed code, write-xor-execute. The arm64 pages are never executed by this CPU,
-so exec and the page check test them explicitly. With the switches on there are three exceptions. All three concern
-arm64 programs only:
+The checks of XNU stay on: page hashes, enforcement of signed code, write-xor-execute. The arm64 pages are never
+executed by this CPU, so exec and the page check test them explicitly. With the switches on there are three exceptions.
+All three concern arm64 programs only:
 
 1. **a64run is not signed by Apple** and runs with the rights of the program. It has one fixed path. The file and each
    folder above it must belong to root, and nobody else may be able to write to them.
@@ -83,12 +91,11 @@ pointer signing.
 
 ## Stand-ins
 
-Where Apple's Sandbox or quarantine kext is absent, our stand-ins (`xnu/machine/um/policy`) answer for them. No sandbox and
-no quarantine is in force then. The Sandbox stand-in answers "allowed" to a check (call 2; with
-`um_os27=1` it also writes the result word) and pretends success for "set profile" (0), "init" (1), "note" (3) and
-"builtin profile exists" (0x16). The quarantine stand-in
-(`um_quarantine_stub=1`) pretends success for "apply to process" (0x57). Every other call gets "no such policy". The log
-names each new pair of program and call.
+Where Apple's Sandbox or quarantine kext is absent, our stand-ins (`xnu/machine/um/policy`) answer for them. No sandbox
+and no quarantine is in force then. The Sandbox stand-in answers "allowed" to a check (call 2; with `um_os27=1` it also
+writes the result word) and pretends success for "set profile" (0), "init" (1), "note" (3) and "builtin profile exists"
+(0x16). The quarantine stand-in (`um_quarantine_stub=1`) pretends success for "apply to process" (0x57). Every other
+call gets "no such policy". The log names each new pair of program and call.
 
 Two switches add answers for test machines of macOS 27. Both are off by default, and neither belongs in a release:
 
@@ -105,6 +112,6 @@ Call 0x4 of the Sandbox kext stays unanswered in every case. Many services make 
 
 - It is not shown that no x86_64 code has a signature over 16 KiB blocks. If one has, its CPU number instruction is not
   rewritten.
-- The right value of `um_a64_memadd` was not measured; 64 was used.
+- The right value of `um_a64_memadd` is not known; the launcher gives 64.
 - `um_a64exec_k.h` exists twice, in `bsd/kern` (by patch) and in `xnu/machine/um/x86_64/a64`. Change both together.
 - `um_a64sr.h` is shared with `translator/src`. Change both together.

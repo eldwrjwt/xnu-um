@@ -1,5 +1,5 @@
 /*
- * P-BI1 boot_ext: boot parameters that used to travel as um_* boot-args (include/um/hostops.h struct um_boot_ext).
+ * boot_ext: boot parameters that do not travel as um_* boot-args (include/um/hostops.h struct um_boot_ext).
  * main.c fills the source values; um_boot_ext_build() is pure (unit-tested by tests/test_boot_ext.c).
  *
  * Tunables: every user-given boot-arg word "um_<key>=<value>" is copied, in order, as one NUL-terminated string into
@@ -34,7 +34,7 @@ static int has_key(const char *t, size_t used, const char *w, size_t klen)
 int um_boot_ext_build(struct um_boot_ext *e, const struct um_boot_ext_src *s, unsigned *dropped)
 {
 	memset(e, 0, sizeof(*e));
-	e->size = UM_BOOTEXT_BASE_SIZE;   /* P-SB0: the slot fields only when shape B is on */
+	e->size = UM_BOOTEXT_BASE_SIZE;   /* the slot fields only when shape B is on */
 	e->kext_info = s->kext_info;
 	if (s->dax_size) {
 		e->dax_base = s->dax_base;
@@ -50,7 +50,7 @@ int um_boot_ext_build(struct um_boot_ext *e, const struct um_boot_ext_src *s, un
 		e->flags |= UM_BOOTEXT_HAVE_GPU;
 	}
 #ifdef UM_BOOTEXT_HAVE_NATIVE
-	if (s->nat_size) {   /* P-G1 */
+	if (s->nat_size) {   /* native window */
 		e->nat_base = s->nat_base;
 		e->nat_size = s->nat_size;
 		e->flags |= UM_BOOTEXT_HAVE_NATIVE;
@@ -86,7 +86,7 @@ int um_boot_ext_build(struct um_boot_ext *e, const struct um_boot_ext_src *s, un
 	return (int)n;
 }
 
-/* P-SB0 (shape B B0, XNU_UM_SHAPE_B=1): the slot fields after the base; off, size stays UM_BOOTEXT_BASE_SIZE */
+/* (shape B, XNU_UM_SHAPE_B=1): the slot fields after the base; off, size stays UM_BOOTEXT_BASE_SIZE */
 static struct um_boot_ext g_ext;
 
 /* host/user/skas/um_skas.h; weak: hosts and tests linked without the engine (aarch64 too) never set the bit */
@@ -105,12 +105,12 @@ int um_boot_ext_init(const struct um_boot_ext_src *s)
 		g_ext.size = UM_BOOTEXT_SLOTS_SIZE;
 	}
 #if defined(UM_BOOTEXT_AS_ADDITIVE) && defined(__x86_64__)
-	/* P-AS1b: the x86_64 skas as_batch masks every op with UM_AS_OP_MASK before validating it, so it accepts
+	/* the x86_64 skas as_batch masks every op with UM_AS_OP_MASK before validating it, so it accepts
 	   UM_AS_OP_ADDITIVE (whether it uses it depends on XNU_UM_AS_DEFER) */
 	g_ext.flags |= UM_BOOTEXT_AS_ADDITIVE;
 #endif
 #ifdef UM_BOOTEXT_STUB_GONE
-	/* P-ZG2: only the backend that runs the uthreads can promise it; the x86_64 skas engine does (um_skas.h).
+	/* only the backend that runs the uthreads can promise it; the x86_64 skas engine does (um_skas.h).
 	   The in-process backend keeps it too in this build: ip_down_check in skas_x86_64.c. */
 	if (um_skas_stub_gone && um_skas_stub_gone()) {
 		g_ext.flags |= UM_BOOTEXT_STUB_GONE;

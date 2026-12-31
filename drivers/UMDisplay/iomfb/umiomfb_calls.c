@@ -1,5 +1,5 @@
 /*
- * UMIOMFB call table (umiomfb_calls.h). The smallest list of the design (docs/iomfb.md), plus the display
+ * UMIOMFB call table (umiomfb_calls.h). The smallest list that is enough (docs/iomfb.md), plus the display
  * calls of another project's published reading (marked OTHER); every other selector is UMIOMFB_NO_SUCH
  * and answers kIOReturnUnsupported.
  *

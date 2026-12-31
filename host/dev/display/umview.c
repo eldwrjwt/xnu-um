@@ -4,7 +4,7 @@
  *
  *   --vk      Vulkan: the scanned-out buffer is imported in place (VK_EXT_external_memory_host on the mapping; no
  *             CPU copy, no staging buffer) and only the damaged rectangles are DMA'd into a device image, the
- *             image a swapchain present would sample. Headless here: no WSI surface yet (planned: Wayland/X11).
+ *             image a swapchain present would sample. Headless: there is no WSI surface.
  *   --check   CPU consumer: reads the damaged rectangles in place and checksums them (no Vulkan needed).
  *   --verify  with --vk: after each frame, read the device image back (test-only copy) and compare it with the
  *             guest buffer; exit 2 if the last frame mismatches (earlier ones may race a concurrent writer).

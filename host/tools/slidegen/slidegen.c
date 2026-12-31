@@ -1,5 +1,5 @@
 /*
- * xnu-um host: P-PERF5 (b) strict variant, parsing and sliding of dyld shared cache runs (see slidegen.h).
+ * xnu-um host: strict variant, parsing and sliding of dyld shared cache runs (see slidegen.h).
  * The page slide follows XNU's osfmk/vm/vm_shared_region.c (vm_shared_region_slide_page_v2, rebase_chain_64) step for
  * step, so the host's pages are byte-identical to the ones a guest kernel slides itself.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent

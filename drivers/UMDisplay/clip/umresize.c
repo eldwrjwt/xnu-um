@@ -13,7 +13,7 @@
  *     WindowServer) and gets the size on a pipe, so spawn and framework loading are off the request's path. It is
  *     started only while no switch runs; a warm child that fails is retried once in a fresh --set child.
  *   - At start it switches to the viewer's size if a viewer resized before the session came up.
- * With no UMFramebuffer, or a host without viewer resize (resize=0, the default), it exits 0 at once and launchd
+ * With no UMFramebuffer, or a host without viewer resize (resize=0), it exits 0 at once and launchd
  * leaves it stopped. The log (stderr) has sizes and timings only.
  *   umresize             run (the LaunchAgent); --cold: no pre-started child; --ab: alternate cold and warm
  *                        switches (measurement only)

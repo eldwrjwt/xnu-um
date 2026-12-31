@@ -58,7 +58,7 @@ struct um_image {
 	uint8_t *base;             /* runtime address of vmlo */
 	uint64_t slide;            /* runtime = vmaddr + slide (the run address the image is linked for) */
 	int64_t run_delta;         /* run address - host address of the same byte (0: runs where it is mapped;
-	                              nonzero: um_load_opts.run_base, the kernel copies it there at boot, P-M8) */
+	                              nonzero: um_load_opts.run_base, the kernel copies it there at boot) */
 	uint64_t pa;               /* physical address of 'base' if physmem-backed, else 0 */
 	/* um_load_opts.share_file: page runs now mapped privately from the image file (host page cache, shared by
 	   every process mapping the same file) instead of the allocation; host address, length, file offset */
@@ -102,7 +102,7 @@ struct um_load_opts {
 	                              initprot) that equals the file's bytes privately from the file (thin files;
 	                              see um_image.frun). Clean pages are then shared through the page cache. */
 	uint64_t run_base;         /* nonzero: link the image so that vmlo runs at run_base while its bytes stay at
-	                              the host placement (kexts for the kext basement, P-M8). Initializers never run. */
+	                              the host placement (kexts for the kext basement). Initializers never run. */
 	/* kext linking (kext.c). Used only for MH_KEXT_BUNDLE external relocations when set:
 	 * kext_resolve   symbol lookup in the kext's dependency closure; 1 = found (replaces the flat lookup)
 	 * reloc_override vtable patching: replacement symbol name for the external relocation at vmaddr, or NULL;

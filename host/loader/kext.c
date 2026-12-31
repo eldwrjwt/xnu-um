@@ -76,7 +76,7 @@ static int id_is_builtin(const char *id)
 
 int um_kext_is_builtin(const char *id) { return id_is_builtin(id); }
 
-/* P-B2 builtin-kexts.json: every "id": "..." member (a full JSON parser is not needed for this file) */
+/* builtin-kexts.json: every "id": "..." member (a full JSON parser is not needed for this file) */
 int um_kext_builtin_file(const char *path)
 {
 	size_t len;
@@ -99,7 +99,7 @@ int um_kext_builtin_file(const char *path)
 }
 
 /*
- * P-B2 builtins from the kernel image itself: drivers/UMBuiltinKexts `um_builtin_kexts[]` (struct um_builtin_kext:
+ * builtins from the kernel image itself: drivers/UMBuiltinKexts `um_builtin_kexts[]` (struct um_builtin_kext:
  * id, version, compat, flags, bundle_path; 40 bytes) and `um_builtin_kexts_count`. This is the authority: an id
  * listed there is provided by the image, so a KC copy of it is never loaded (it would register a second
  * OSMetaClass set for the same classes). Count, or -1 if the image has no table.
@@ -423,7 +423,7 @@ int um_kext_request_kc_deps(void)
 
 uint64_t um_kext_run_base_for(struct um_image *kernel)
 {
-	/* xnu/machine/um/um_kext.cpp (P-M7) refuses kexts whose __TEXT is not a run address in the basement */
+	/* xnu/machine/um/um_kext.cpp refuses kexts whose __TEXT is not a run address in the basement */
 	return um_image_sym(kernel, "_um_kext_prelink_section") ? UM_KC_RUN_TOP : 0;
 }
 
@@ -472,7 +472,7 @@ struct lctx {
 };
 
 /*
- * P-G9: parent vtable slots by name. A family kext's virtual methods can be KC-local symbols (n_type N_SECT without
+ * parent vtable slots by name. A family kext's virtual methods can be KC-local symbols (n_type N_SECT without
  * N_EXT, for example IOGraphicsAccelerator2::getWorkLoop() const). A subclass still reaches them by name: an
  * inherited slot is an external relocation to the parent's method, and an override's super-call is a branch to it.
  * kxld binds these through the parent's vtable, so the name gets the address in the parent's slot. That is the
@@ -795,7 +795,7 @@ static int vt_external(struct vctx *v, const char *name, char ***names, unsigned
 		if (!nm)
 			nm = um_kc_name_at(e);
 		(*names)[(*n)++] = (char *)nm;
-		slotbind_add(v->k, nm, e);   /* P-G9 */
+		slotbind_add(v->k, nm, e);   /* parent slots by name, see above */
 	}
 	return 0;
 }
@@ -1001,7 +1001,7 @@ static uint64_t g_run;        /* next run address in the kext basement (cfg->run
 #define RUN_HI 0x10000000000ull /* UM_KIMAGE_BASE: top of the kext basement */
 
 /*
- * A bundle linked for the kext basement (g_run), handed over like a KC entry (xnu/machine/um/um_kext.cpp, P-M8):
+ * A bundle linked for the kext basement (g_run), handed over like a KC entry (xnu/machine/um/um_kext.cpp):
  * Load = the run address, Source = these host bytes, Size = the segments (up to the end of __LINKEDIT). The kernel
  * kext_alloc()s the run range and OSKext copies the bytes there, then edits the copy (slidePrelinkedExecutable
  * rewrites the header, jettisonLinkeditSegment frees __LINKEDIT), so the copy must be writable while OSKext sets it
@@ -1103,13 +1103,13 @@ static int link_one(struct um_kext *k, int depth, char *err, size_t errlen)
 	o.reloc_override = cb_override;
 	o.missing = cb_missing;
 	o.kext_ctx = &lc;
-	o.run_base = g_run;             /* real kernel: linked for the basement, bytes stay here (P-M7/P-M8) */
+	o.run_base = g_run;             /* real kernel: linked for the basement, bytes stay here */
 	if (g_run) {                    /* only a source the kernel copies: anonymous host pages, not guest RAM */
 		o.alloc = NULL;
 		o.hint = NULL;
 	}
 	int lr = um_image_load(im, &o, e2, sizeof(e2));
-	slotbind_free(k);   /* P-G9: only needed while the relocations resolve */
+	slotbind_free(k);   /* only needed while the relocations resolve */
 	if (lr) { snprintf(k->err, sizeof(k->err), "%s", e2); goto fail; }
 	k->img = im;
 	um_memacct_add("bundle-src", k->id, im->base, im->map_size);
@@ -1245,7 +1245,7 @@ void um_kext_report(FILE *f, int verbose)
 			fprintf(f, " from the %s KC, run %#llx size %#llx, %u fixups (%u rebound by name)", k->kc == 1 ? "boot" : "system",
 			        (unsigned long long)k->run_mh, (unsigned long long)k->size, k->nfix, k->nrebound);
 		char sbs[64] = "";
-		if (k->nslotbound)   /* P-G9; only when nonzero, so other kexts' reports stay the same */
+		if (k->nslotbound)   /* only when nonzero, so other kexts' reports stay the same */
 			snprintf(sbs, sizeof(sbs), ", bound by parent slot %u", k->nslotbound);
 		fprintf(f, ", %u deps, kmod_info %#llx, vtables %u (patched slots %u, errors %u), unresolved %u%s%s%s\n",
 		        k->nclosure, (unsigned long long)k->kmod_info, k->nvtables, k->nvt_patched, k->nvt_errors, k->nmissing,
@@ -1277,7 +1277,7 @@ void um_kext_report(FILE *f, int verbose)
 	fprintf(f, "kexts: %u (%u failed), unresolved imports: %u\n", nk, nf, tot);
 }
 
-/* ---------------- P-K1 info table ---------------- */
+/* ---------------- info table ---------------- */
 
 static size_t xml_escape(char *o, const char *s)
 {

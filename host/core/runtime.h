@@ -60,7 +60,7 @@ static inline uint64_t um_phys_fdoff(uint64_t pa) { return pa - um_physmem_base(
    For device rings/shared windows. Returns pa or 0 when exhausted. */
 uint64_t um_phys_host_alloc(uint64_t size, uint64_t align);
 
-/* ---------- P-S4 DAX window (mem/dax.c): host files mapped read-only right above RAM ---------- */
+/* ---------- DAX window (mem/dax.c): host files mapped read-only right above RAM ---------- */
 #define UM_HAVE_DAX 1                                    /* host/user/skas/skas_module.c uses the window when set */
 struct um_dax_ref { uint64_t id, foff, len;
 	uint64_t xoff;                  /* offset of pa in its extent */ int fd; };   /* id: unique per extent, never reused */
@@ -68,18 +68,18 @@ int um_dax_window(uint64_t *pa, uint64_t *size);         /* 1 if there is a wind
 int64_t um_dax_map_fd(int fd, uint64_t off, uint64_t size, uint64_t *pa);  /* hfs_dax_map back end (dups fd) */
 int64_t um_dax_unmap(uint64_t pa, uint64_t size);        /* hfs_dax_unmap */
 int um_dax_lookup(uint64_t pa, uint64_t len, struct um_dax_ref *r);       /* 0: found */
-/* P-DX3: the pa-adjacent extents [pa, pa+len) runs through, from one lock hold: parts (1..max), -1 gap, -2 > max */
+/* the pa-adjacent extents [pa, pa+len) runs through, from one lock hold: parts (1..max), -1 gap, -2 > max */
 int um_dax_lookup_range(uint64_t pa, uint64_t len, struct um_dax_ref *r, uint32_t max);
-/* P-S9 slide window: guest-physical [pa, pa+size), RAM memfd at [memfd_off, memfd_off+size), linear in the physmap
+/* slide window: guest-physical [pa, pa+size), RAM memfd at [memfd_off, memfd_off+size), linear in the physmap
    after the DAX window. 1 if there is a window (XNU_UM_SLIDE=0: none). host/user/skas/skas_module.c passes it to skas. */
 #define UM_HAVE_SLIDE 1
 int um_slide_window(uint64_t *pa, uint64_t *size, uint64_t *memfd_off);
-/* P-PERF5 (a): phys_discard on slide-window pa punches those RAM-memfd pages (the kernel gives back a freed run);
+/* phys_discard on slide-window pa punches those RAM-memfd pages (the kernel gives back a freed run);
    they read zero afterwards, and stubs that still map them see zero too (shared memfd mapping). */
 int     um_slide_pa_in_window(uint64_t pa, uint64_t len);
 int64_t um_slide_discard(uint64_t pa, uint64_t size);
 
-/* P-G8 GPU memory window (PROPOSALS P-G8): guest-physical, backed by its own memfd (never the RAM memfd), linear in
+/* GPU memory window : guest-physical, backed by its own memfd (never the RAM memfd), linear in
    the physmap after the slide window. um_gpu_window: the whole span (kernel part + host part), memfd offset =
    pa - *pa; 1 if present (XNU_UM_GPU_MB=0: none). um_gpu_kernel_window: the kernel allocator's part only (boot_ext).
    um_gpu_host_alloc: zero (never-touched memfd pages), from the host part (device shared windows); 0 if full or no window.
@@ -105,7 +105,7 @@ int      um_pcimem_window(uint64_t *pa, uint64_t *size, int *memfd);
 int      um_pcimem_pa_in_window(uint64_t pa, uint64_t len);
 int      um_pcimem_ip_ok(void);         /* may the memory BAR be offered: 1 in normal mode; in fast mode only with XNU_UM_INPROC_PCIMEM=1 */
 
-/* P-G1 native window (PROPOSALS "P-G1 native window"): guest-physical, its own memfd ("xnu-um-nat"), linear in the
+/* native window : guest-physical, its own memfd ("xnu-um-nat"), linear in the
    physmap after the GPU window, sparse (XNU_UM_NAT_MB, default 4x RAM, 0 = none). um_nat_window: 1 if present, memfd
    offset = pa - *pa. um_nat_alloc / um_nat_free / um_nat_mincore back the hostops nat_* calls; um_nat_discard is
    phys_discard on window pa. */
@@ -116,8 +116,8 @@ int64_t  um_nat_alloc(uint64_t size, uint64_t *pa);
 int64_t  um_nat_free(uint64_t pa, uint64_t size);
 int64_t  um_nat_discard(uint64_t pa, uint64_t size);
 int64_t  um_nat_mincore(uint64_t pa, uint64_t size, uint8_t *vec);
-int64_t  um_nat_resident(void);   /* P-G1R: the window's allocated host bytes (memfd st_blocks * 512) */
-/* P-G1S (swapstate.c): can this process's memory be swapped out? 0 no, 1 yes, -UM_DARWIN_EIO unknown. _init reads
+int64_t  um_nat_resident(void);   /* the window's allocated host bytes (memfd st_blocks * 512) */
+/* swapstate.c: can this process's memory be swapped out? 0 no, 1 yes, -UM_DARWIN_EIO unknown. _init reads
    the files once (and sets *why to the deciding rule); _eval is the pure rule set (NULL text = unreadable);
    um_nat_swap_state is the op: the cached answer, -UM_DARWIN_EIO before _init. */
 int64_t  um_swap_state_eval(const char *swapmax, const char *meminfo, const char *swaps, const char **why);
@@ -141,13 +141,13 @@ int um_sig_iret(void);                /* arm64 only: IRQ return (SIGRTMIN+3) */
    thread raised it, possibly in signal context: async-signal-safe calls only. SKAS installs
    um_skas_kick_cpu here so a vCPU blocked in uthread_run returns UM_UEV_INTERRUPT. */
 void um_cpu_set_kick_hook(void (*hook)(uint32_t cpu));
-/* P-TS1: PR_SET_TIMERSLACK of the timer thread and the vCPU threads, ns (0 = Linux default). Call before the first
+/* PR_SET_TIMERSLACK of the timer thread and the vCPU threads, ns (0 = Linux default). Call before the first
    cpu_start (the skas module does, for --skas tslack=). */
 void um_cpu_set_timerslack(unsigned long ns);
-/* B2 (shape B user halves): the user backend's uthread_run without the vCPU spin, for kernel halves (slot ops
+/* shape B user halves: the user backend's uthread_run without the vCPU spin, for kernel halves (slot ops
    uthread_run_b). Registered by the backend at install. */
 void um_slots_set_urun_b(int64_t (*fn)(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev));
-/* A2: the user backend's per-uthread on-CPU ns (slot ops uthread_cpu_ns) and its counters (calls, opens, open
+/* the user backend's per-uthread on-CPU ns (slot ops uthread_cpu_ns) and its counters (calls, opens, open
    failures, fds open now) */
 void um_slots_set_ucpu(uint64_t (*fn)(um_uthread_t t), void (*stats)(uint64_t out[4]));
 /* Synchronous fault hook (SIGSEGV/SIGBUS/SIGILL/SIGTRAP/SIGFPE on any thread): return 1 if handled
@@ -165,7 +165,7 @@ struct um_dev_backend {
 	void (*notify)(void *ctx, uint32_t queue);
 	int64_t (*close)(void *ctx);
 	void *ctx;
-	uint32_t shm_where;    /* UM_DEV_SHM_RAM (0): host-reserved RAM; UM_DEV_SHM_GPU: the P-G8 GPU window's host part
+	uint32_t shm_where;    /* UM_DEV_SHM_RAM (0): host-reserved RAM; UM_DEV_SHM_GPU: the GPU window's host part
 	                          (falls back to RAM, with a log line, when there is no window) */
 };
 #define UM_DEV_SHM_RAM 0u
@@ -187,7 +187,7 @@ void um_boot_append_arg(const char *word);
 /* ---------- misc ---------- */
 uint64_t um_now_ns(void);
 void um_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));  /* stderr, "xnu-um: " prefix */
-/* P-EX1 exit report: fn runs once at the host's normal exit (um_host_exit: platform halt, reboot), before the memory
+/* exit report: fn runs once at the host's normal exit (um_host_exit: platform halt, reboot), before the memory
    report; never on a crash or a kill. It must not block or take a lock another thread may hold: read, print, return.
    Call from install(); 0, or -1 when the table (8) is full. */
 int um_exit_report_register(void (*fn)(void));

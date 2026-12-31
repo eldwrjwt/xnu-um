@@ -1,5 +1,5 @@
 /*
- * um-slidegen: P-PERF5 (b) strict variant. Computes the slid runs of the dyld shared cache on the host, so no guest
+ * um-slidegen: strict variant. Computes the slid runs of the dyld shared cache on the host, so no guest
  * kernel ever writes pages that other guests map.
  *
  *   um-slidegen --seed N --out BASE CACHEFILE...

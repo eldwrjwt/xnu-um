@@ -750,7 +750,7 @@ int main(int argc, char **argv)
 			}
 		}
 		/* the free FIFO threaded through the slots: FIFO order, the quarantine length to the create, and
-		   no slot handed out twice over more frees than there are slots (the old ring's wrap-around point) */
+		   no slot handed out twice over more frees than there are slots (the point where a ring would wrap around) */
 		{
 			enum { QUAR = 4096, NS = 65536, K = 8, W = 64 };
 			struct um_skas_info hi;

@@ -4,8 +4,8 @@
 # machdep.um.ws (0 off, 3 exec + fork; read at a task's first return to user after exec / fork; kernels that have it).
 # Warm-up with ws=3 (every program needs two
 # sample runs; learning only while on), then ROUNDS rounds of forkexec windows, ws=0 then 3 in odd rounds, 3 then 0 in
-# even ones. Each window "fw<WS>r<R>" is untraced and watched by the host (scratch/perf/gc/tgwatch.py + thrcsw4.py:
-# container CPU, PSI, memory, new stubs' RSS / page tables; XNU_UM_SKAS_STATS=2 gives round trips by kind). Counters
+# even ones. Each window "fw<WS>r<R>" is untraced and watched by the host (container CPU, PSI, memory,
+# new stubs' RSS / page tables; XNU_UM_SKAS_STATS=2 gives round trips by kind). Counters
 # are read just outside each window (after loopstart, before mark -0; after mark -1), one named key at a time:
 #   machdep.um.stats (as_batch calls, ops, fast faults, vm faults, fault-around pages), machdep.um.fastfault (fast
 #   faults by cause: ref, mod, resend = host mirror behind, nested = lazy shared region), machdep.um.ws_st, and vm_stat

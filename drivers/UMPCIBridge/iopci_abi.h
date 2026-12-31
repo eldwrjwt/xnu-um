@@ -1,6 +1,6 @@
 /*
  * UMPCIBridge: our own ABI declarations for the parts of Apple's binary com.apple.iokit.IOPCIFamily 2.9 (macOS 26
- * boot KC) that the bridge subclasses or calls. Written from the binary's vtable dumps: slot order and mangled names
+ * boot KC) that the bridge subclasses or calls. Written from the binary's vtables: slot order and mangled names
  * only, no Apple header text.
  * Sizes from the OSMetaClass constructors: IOPCIBridge 0xa0, IOPCIHostBridge 0xb8, IOPCIDevice 0xb8.
  * Non-virtual members are not declared unless called. The host binder patches every inherited slot against the

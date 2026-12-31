@@ -32,16 +32,16 @@
 #include <unistd.h>
 
 static struct um_hostops g_ops;  /* host-side table (raw pointers) */
-/* the copy handed to the kernel (IA-signed for arm64e in sign mode). P-D1: laid out as struct um_hostops_x, so the
+/* the copy handed to the kernel (IA-signed for arm64e in sign mode). laid out as struct um_hostops_x, so the
    shape D ops sit at UM_HOSTOPS_D_OFF and the bytes between the base table and them stay zero. With D off the size
    stays sizeof(struct um_hostops) and the kernel reads nothing past the base table. */
 static struct um_hostops_x g_kx;
 #define g_kops (g_kx.u.b)
-/* prom24: with shape D off the kernel gets the same table as before P-D1: the base table at offset 0 of g_kx, its
-   own size, every slot at its old offset (hostops.h is the live 1402d7cc, 648 bytes). A header change that moves
-   this must update UM_HOSTOPS_P24_SIZE on purpose. The staged header (P-M12 in the last reserved slot, no size change;
-   the PCI slot's three ops appended) makes it 672; dev/pci fills the PCI ops only while a slot is up, else they
-   reach the kernel as NULL. */
+/* With shape D off the kernel gets the base table alone: at offset 0 of g_kx, with its own
+   size, every slot at its base offset. A header change that moves this must update
+   UM_HOSTOPS_P24_SIZE on purpose. The size is 648, or 672 with the PCI slot's three ops
+   appended; dev/pci fills the PCI ops only while a slot is up, else they reach the kernel as
+   NULL. */
 #ifdef UM_HOSTOPS_PCI_SLOT
 #define UM_HOSTOPS_P24_SIZE 672u
 #else
@@ -50,14 +50,14 @@ static struct um_hostops_x g_kx;
 _Static_assert(sizeof(struct um_hostops) == UM_HOSTOPS_P24_SIZE, "struct um_hostops size changed against hostops.h 1402d7cc / staged 3b114fe0");
 _Static_assert(offsetof(struct um_hostops_x, u) == 0 && offsetof(struct um_hostops_x, u.b) == 0 &&
                sizeof(g_kx.u.b) == sizeof(struct um_hostops) && sizeof(g_kx.u) == UM_HOSTOPS_D_OFF,
-               "P-D1: the kernel table must start with the unchanged base table");
+               "the kernel table must start with the unchanged base table");
 static struct um_hostops_d_ops g_ops_d; /* host-side shape D ops (raw pointers), filled by a shape D backend */
 static struct um_boot_info g_bi;
 static um_kernel_entry_t g_entry;
 
 /* test-only host symbols that images may bind to (exercises two-level and flat binds) */
 uint64_t um_host_test_value = 0x5555aaaa1234ull;
-/* Host sources (loader/kext.h: the P-K1 table, KC entry and region sources, basement bundles) are only read while
+/* Host sources (loader/kext.h: the table, KC entry and region sources, basement bundles) are only read while
  * the kernel copies them in readPrelinkedExtensions (IOKit start, before bsd_init). The first user address space
  * comes later (um_pmap_as on first activation), so the first as_create releases them. XNU_UM_KEEP_SOURCES=1 keeps
  * them (debug, before/after measurements). */
@@ -84,34 +84,34 @@ static int64_t as_create_release(um_as_t *out)
 }
 
 #if UM_HOSTOPS_VERSION >= 6
-/* P-K4: the kernel says when it has copied the boot kexts (kernels without it: the first as_create above) */
+/* the kernel says when it has copied the boot kexts (kernels without it: the first as_create above) */
 static void op_boot_phase(uint32_t phase)
 {
 	if (phase == UM_BOOT_KEXTS_COPIED)
 		release_sources("boot_phase(UM_BOOT_KEXTS_COPIED)");
 }
 
-/* P-BI1: filled (core/bootext.c) after the kexts are linked, before the kernel runs */
+/* filled (core/bootext.c) after the kexts are linked, before the kernel runs */
 static const struct um_boot_ext *op_boot_ext(void) { return um_boot_ext_get(); }
 
-/* P-G8: phys_discard on GPU-window pa punches the GPU memfd, P-PERF5: on slide-window pa the RAM memfd past RAM; RAM
+/* phys_discard on GPU-window pa punches the GPU memfd, on slide-window pa the RAM memfd past RAM; RAM
    pa go to the module's op (skas) */
 static int64_t (*g_pd_next)(uint64_t pa, uint64_t size);
 static int64_t op_phys_discard(uint64_t pa, uint64_t size)
 {
 	if (um_gpu_pa_in_window(pa, size))
 		return um_gpu_discard(pa, size);
-	if (um_slide_pa_in_window(pa, size)) /* P-PERF5 (a): a freed slide run */
+	if (um_slide_pa_in_window(pa, size)) /* a freed slide run */
 		return um_slide_discard(pa, size);
-	if (um_nat_pa_in_window(pa, size))   /* P-G1: native pages, punched in their own memfd */
+	if (um_nat_pa_in_window(pa, size))   /* native pages, punched in their own memfd */
 		return um_nat_discard(pa, size);
 	return g_pd_next ? g_pd_next(pa, size) : -45; /* Darwin ENOTSUP: RAM discard is off (skas) */
 }
 #endif
 
 /* Image snapshot cache (loader/imgcache.c): XNU_UM_IMGCACHE=DIR, =0 for off; default: <d>/scratch/imgcache for the
- * nearest ancestor d of the kernel file (or of this executable) that has a scratch/ directory (the work tree,
- * /k in containers). Without one, images are mapped from the files themselves. */
+ * nearest ancestor d of the kernel file (or of this executable) that has a scratch/ directory (/k in containers).
+ * Without one, images are mapped from the files themselves. */
 static void image_cache_init(const char *kernel)
 {
 	const char *e = getenv("XNU_UM_IMGCACHE");
@@ -299,9 +299,9 @@ int main(int argc, char **argv)
 		um_ip_init();
 	um_runtime_fill_ops(&g_ops);
 	um_loader_add_hostsyms(g_hostsyms, sizeof(g_hostsyms) / sizeof(g_hostsyms[0]));
-	um_hostops_d_area = &g_ops_d;   /* P-D1: a shape D backend may fill the D ops */
+	um_hostops_d_area = &g_ops_d;   /* a shape D backend may fill the D ops */
 	um_install_modules(&g_ops);
-	/* P-PERF20: the 64 MiB host-reserved default is a cap; keep only what the registered devices need (one open
+	/* the 64 MiB host-reserved default is a cap; keep only what the registered devices need (one open
 	   each) plus 2 MiB, so the rest is guest RAM. --host-mem N or XNU_UM_HOST_MEM_FIT=0 keeps the full reservation. */
 	{
 		const char *fit = getenv("XNU_UM_HOST_MEM_FIT");
@@ -336,7 +336,7 @@ int main(int argc, char **argv)
 		   host instead of guest RAM per VM (XNU_UM_SHARE_KERNEL=0: copy them like the rest) */
 		.share_file = !getenv("XNU_UM_SHARE_KERNEL") || strcmp(getenv("XNU_UM_SHARE_KERNEL"), "0"),
 	};
-	/* x86_64 kernel window (hostops v2, P-B1, P-M5): an image linked inside [UM_KIMAGE_BASE, UM_KWIN_END)
+	/* x86_64 kernel window (hostops v2): an image linked inside [UM_KIMAGE_BASE, UM_KWIN_END)
 	 * (the XNU kernel, linked at UM_KIMAGE_BASE) is mapped exactly at its link address, never slid.
 	 * Images linked elsewhere (test kernels linked at 0) are slid to UM_KIMAGE_BASE (first fit above
 	 * it). Either way the 2 GiB kext basement [UM_KWIN_BASE, UM_KIMAGE_BASE) stays free for the
@@ -390,7 +390,7 @@ int main(int argc, char **argv)
 	g_ops.boot_phase = op_boot_phase;
 	g_ops.boot_ext = op_boot_ext;
 #ifdef UM_HOSTOPS_SMC
-	/* P-SMC1: the guest gets an SMC only when the user asked for one: XNU_UM_OSK_FILE (their own key file, read at run
+	/* the guest gets an SMC only when the user asked for one: XNU_UM_OSK_FILE (their own key file, read at run
 	   time by the smc module, never copied or logged) or --smc. Otherwise the slot stays NULL. */
 	{
 		const char *osk = getenv("XNU_UM_OSK_FILE");
@@ -413,7 +413,7 @@ int main(int argc, char **argv)
 		}
 	}
 #endif
-	um_slideshare_setup(&g_ops);   /* P-PERF5 (b): NULL unless XNU_UM_SLIDE_SHARE=1 */
+	um_slideshare_setup(&g_ops);   /* NULL unless XNU_UM_SLIDE_SHARE=1 */
 	{
 		const char *hs = getenv("XNU_UM_HOSTOPS_SIZE");
 		int tr = um_hostops_trim(&g_ops, hs);
@@ -426,7 +426,7 @@ int main(int argc, char **argv)
 	}
 	g_kops = g_ops;
 	if (g_ops.size >= sizeof(struct um_hostops_x))
-		g_kx.d = g_ops_d;      /* P-D1 shape D on (the backend set the size) */
+		g_kx.d = g_ops_d;      /* shape D on (the backend set the size) */
 	g_as_create = g_kops.as_create;
 	if (g_as_create)
 		g_kops.as_create = as_create_release;
@@ -445,19 +445,19 @@ int main(int argc, char **argv)
 #endif
 	if (um_verbose && sign_ops)
 		um_log("hostops table IA-signed for the arm64e kernel");
-	/* P-BI1: the kernel placement and RAM split travel in boot_info only (no kernel reads the old um_kernel_*,
-	   um_kext<N>, um_phys_free, um_phys_avail_end boot-args); boot_ext carries kext_info and the windows. */
+	/* the kernel placement and RAM split travel in boot_info only, never as boot-args; boot_ext carries kext_info and
+	   the windows. */
 	char w[128];
 	uint64_t kext_info = 0;
 
 	/* kexts (loader/kext.c): linked kxld-style against the kernel image and their OSBundleLibraries closure,
 	 * dependencies first. x86_64 placement: first fit in the kernel window just above the image (within
 	 * +-2 GiB of kernel text for rel32), never in the kext basement: pmap_bootstrap's first kmem_reserve must
-	 * get the whole basement [UM_KWIN_BASE, UM_KIMAGE_BASE) at UM_KWIN_BASE (P-M5), and it counts host kexts as
+	 * get the whole basement [UM_KWIN_BASE, UM_KIMAGE_BASE) at UM_KWIN_BASE, and it counts host kexts as
 	 * "below virtual_avail". arm64: plain mmap hint. The kernel side gets the kext table (loader/kext.h):
 	 * boot-arg um_kext_info=ADDR, plus boot_info.kext_mh[] for the first 16 linked kexts. */
 	if (nkext) {
-		/* P-B2 builtins: ids our image provides. The image's own um_builtin_kexts[] table is the authority;
+		/* builtins: ids our image provides. The image's own um_builtin_kexts[] table is the authority;
 		   builtin-kexts.json (default: <kernel dir>/../config/) only adds to it (older images have no table) */
 		int nbk = um_kext_builtins_from_kernel(k);
 		if (um_verbose) um_log("kexts: %d builtin ids from the kernel image%s", nbk < 0 ? 0 : nbk, nbk < 0 ? " (no table)" : "");
@@ -482,14 +482,14 @@ int main(int argc, char **argv)
 				um_log("--kext-dir: %s", err);
 		for (unsigned i = 0; i < nkext; i++)
 			if (um_kc_has(kexts[i])) {
-				um_kc_request(kexts[i]);   /* P-G5: a KC entry plus its OSBundleLibraries closure */
+				um_kc_request(kexts[i]);   /* a KC entry plus its OSBundleLibraries closure */
 			} else if (!um_kext_request(kexts[i], err, sizeof(err))) {
 				um_log("--kext %s: %s", kexts[i], err);
 				if (!strstr(err, "provided by the kernel"))
 					exit(1);
 			}
 		/* KC entries first (with the KC dependencies of requested bundles), then bundles linked against them.
-		   Under our XNU (P-M7 prelink path) bundles are linked to run in the kext basement above the KC block. */
+		   Under our XNU (prelink path) bundles are linked to run in the kext basement above the KC block. */
 		int fails = 0;
 		if (kcpath[0] || kcpath[1]) {
 			int nq = um_kext_request_kc_deps();
@@ -519,12 +519,12 @@ int main(int argc, char **argv)
 			nmiss += x->nmissing;
 			if (!x->img && !x->src)
 				continue;
-			/* host bytes of the header (KC entries: the source); P-M8 kernels read um_kext_info instead */
+			/* host bytes of the header (KC entries: the source); kernels read um_kext_info instead */
 			uint64_t mh = x->img ? (uint64_t)(uintptr_t)x->img->base + (x->img->mh_vmaddr - x->img->vmlo) : x->src;
 			if (g_bi.nkexts < sizeof(g_bi.kext_mh) / sizeof(g_bi.kext_mh[0]))
 				g_bi.kext_mh[g_bi.nkexts++] = mh;
 		}
-		/* P-M7/P-M8 kernels copy everything they read from the table: a host source outside guest RAM (released on the
+		/* Kernels with boot_phase copy everything they read from the table: a host source outside guest RAM (released on the
 		   first as_create). Older kernels: guest RAM, first fit from the hint (ctx NULL; non-NULL asks exact placement) */
 		uint64_t ki = um_kext_build_info(kc.run_base ? NULL : lo.alloc, NULL, k->base + k->map_size + 0x100000);
 		if (kcpath[0] || kcpath[1])
@@ -545,27 +545,27 @@ int main(int argc, char **argv)
 		/* the dax and slide boot-args stay (older kernels) until the boot_ext kernel side is promoted */
 		struct um_boot_ext_src bx = { .kext_info = kext_info, .user_bootargs = bootargs };
 		uint64_t dpa, dsz;
-		if (um_dax_window(&dpa, &dsz)) {   /* P-S4: the kernel raises physmap_max over the window (um_dax.c) */
+		if (um_dax_window(&dpa, &dsz)) {   /* the kernel raises physmap_max over the window (um_dax.c) */
 			snprintf(w, sizeof(w), "um_dax_base=%#llx", (unsigned long long)dpa); um_boot_append_arg(w);
 			snprintf(w, sizeof(w), "um_dax_size=%#llx", (unsigned long long)dsz); um_boot_append_arg(w);
 			bx.dax_base = dpa;
 			bx.dax_size = dsz;
 		}
 		uint64_t spa, ssz, soff;
-		if (um_slide_window(&spa, &ssz, &soff)) {   /* P-S9: RAM-backed slide window after the DAX window */
+		if (um_slide_window(&spa, &ssz, &soff)) {   /* RAM-backed slide window after the DAX window */
 			snprintf(w, sizeof(w), "um_slide_base=%#llx", (unsigned long long)spa); um_boot_append_arg(w);
 			snprintf(w, sizeof(w), "um_slide_size=%#llx", (unsigned long long)ssz); um_boot_append_arg(w);
 			bx.slide_base = spa;
 			bx.slide_size = ssz;
 		}
-		um_gpu_kernel_window(&bx.gpu_base, &bx.gpu_size);   /* P-G8: boot_ext only, no boot-arg */
+		um_gpu_kernel_window(&bx.gpu_base, &bx.gpu_size);   /* boot_ext only, no boot-arg */
 #ifdef UM_HOSTOPS_NATIVE
-		{   /* P-G1: boot_ext only; with the ops (um_mem_fill_ops sets them exactly when the window exists) */
+		{   /* boot_ext only; with the ops (um_mem_fill_ops sets them exactly when the window exists) */
 			int nfd;
 			if (!um_nat_window(&bx.nat_base, &bx.nat_size, &nfd))
 				bx.nat_base = bx.nat_size = 0;
 			else if (um_verbose)
-				um_log("native window (P-G1): %#llx+%#llx", (unsigned long long)bx.nat_base,
+				um_log("native window: %#llx+%#llx", (unsigned long long)bx.nat_base,
 				       (unsigned long long)bx.nat_size);
 		}
 #endif
@@ -586,7 +586,7 @@ int main(int argc, char **argv)
 	g_bi.boot_args = um_boot_args_build(bootargs);
 	g_bi.device_tree = um_boot_dt(&g_bi.device_tree_size);
 	g_bi.cpus = um_cpus_array();
-	/* v3 (P-RT4): image placement and RAM split */
+	/* v3: image placement and RAM split */
 	g_bi.kernel_va = (uint64_t)(uintptr_t)k->base;
 	g_bi.kernel_pa = k->pa;
 	g_bi.kernel_size = k->map_size;

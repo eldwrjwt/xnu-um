@@ -158,7 +158,7 @@ um_skas_stub_mm_syscall:
 2:	mov	%rax, MR_RES(%r13,%rbx,8)
 	cmp	$-4095, %rax
 	jb	.Lmm_resok
-	bts	$32, %r14		/* P-BF1: this batch has a failed op (r14's upper half; mm_have clears it) */
+	bts	$32, %r14		/* this batch has a failed op (r14's upper half; mm_have clears it) */
 .Lmm_resok:
 	cmpl	$0, MR_PROF(%r13)
 	je	9f
@@ -180,10 +180,10 @@ mm_done:
 	mov	%ebx, MR_NEXEC(%r13)
 	bt	$32, %r14
 	jnc	.Lmm_nofail
-	mov	%r14d, MR_FSEQ(%r13)		/* P-BF1: before MR_DONE and the RS_MMD xchg (TSO: stores in order) */
+	mov	%r14d, MR_FSEQ(%r13)		/* before MR_DONE and the RS_MMD xchg (TSO: stores in order) */
 .Lmm_nofail:
 	mov	%r14d, MR_DONE(%r13)
-	/* P-PERF3: a batch sent with the resume of a stopped ring thread, which waits for it in its handler: tell it
+	/* a batch sent with the resume of a stopped ring thread, which waits for it in its handler: tell it
 	   (RS_MMD = this seq; wake it if it sleeps) */
 	mov	MB_CHAIN(%r12), %eax
 	test	%eax, %eax
@@ -208,7 +208,7 @@ mm_done:
 	lea	stub_one(%rip), %rsi
 	bt	$32, %r14
 	jnc	.Lmm_wr
-	lea	stub_two(%rip), %rsi		/* P-BF1: byte 2 = an op of this batch failed (the host's own copy) */
+	lea	stub_two(%rip), %rsi		/* byte 2 = an op of this batch failed (the host's own copy) */
 .Lmm_wr:
 	mov	$1, %edx
 	mov	$NR_write, %eax
@@ -219,7 +219,7 @@ mm_done:
    tracer has seized it and replaces all registers. */
 	.globl um_skas_stub_thread_entry
 um_skas_stub_thread_entry:
-	/* ring mode (P-S7): the clone op passed ctid = &slot[RS_TID] (kept in r10 across syscalls) */
+	/* ring mode: the clone op passed ctid = &slot[RS_TID] (kept in r10 across syscalls) */
 	test	%r10, %r10
 	jz	1f
 	lea	RS_SS-RS_TID(%r10), %rdi	/* sigaltstack(&slot[RS_SS], NULL): the slot's own stack */
@@ -410,7 +410,7 @@ zy_child:
 	syscall
 	cmp	$-4095, %rax
 	jae	stub_die
-	lea	.Lbase+STUB_RING_OFF(%rip), %rdi	/* ring slots (P-S7): RW, shared with the host */
+	lea	.Lbase+STUB_RING_OFF(%rip), %rdi	/* ring slots: RW, shared with the host */
 	mov	$RING_NSLOTS*RING_SLOT_SIZE, %esi
 	mov	$3, %edx
 	mov	$0x11, %r10d
@@ -449,7 +449,7 @@ um_skas_stub_segv_syscall:
 um_skas_stub_restorer:
 	ud2
 
-/* Ring mode (P-S7): handler of SIGSYS (seccomp RET_TRAP of every syscall outside the stub), SIGSEGV, SIGBUS,
+/* Ring mode: handler of SIGSYS (seccomp RET_TRAP of every syscall outside the stub), SIGSEGV, SIGBUS,
    SIGILL, SIGFPE, SIGTRAP and the kick signal. Runs on the thread's sigaltstack inside its ring slot, so the
    sigframe (all registers, the XSAVE image, siginfo, the page-fault error code and cr2) is in memory the host
    maps: the host reads and writes the frame in place. No ptrace stop and no tracer thread are involved; the
@@ -467,7 +467,7 @@ um_skas_stub_sig:
 	cmp	%rcx, %rax
 	jae	sig_not_ring
 	mov	%rax, %rbx			/* slot */
-	cmpl	$0, RS_SRW(%rbx)		/* B5: a trampoline may have been interrupted */
+	cmpl	$0, RS_SRW(%rbx)		/* a trampoline may have been interrupted */
 	jne	sysrw_hook
 sysrw_hook_back:
 	movl	$0, RS_KIND(%rbx)
@@ -478,7 +478,7 @@ sysrw_hook_back:
 	mov	%rax, RS_FSB(%rbx)
 	rdgsbase %rax
 	mov	%rax, RS_GSB(%rbx)
-sysrw_post:					/* B5: the trampoline joins here (rbx = slot, RS_KIND 1) */
+sysrw_post:					/* the trampoline joins here (rbx = slot, RS_KIND 1) */
 ring_repost:
 	mov	RS_RUN(%rbx), %r12d		/* resume sequence before the event is posted */
 	lock incl RS_EV(%rbx)			/* post the event (full barrier) */
@@ -520,10 +520,10 @@ um_skas_stub_ring_wait_syscall:
 ring_awake:
 	movl	$0, RS_SSLEEP(%rbx)
 ring_go:
-	/* P-PERF3: as ops posted with this resume run on the mm thread at the same time; wait until it reports them
-	   in RS_MMD: spin, then 1 ms futex waits, about 5 s at most. Row C (26 Dec): the batch may hold teardown ops
+	/* as ops posted with this resume run on the mm thread at the same time; wait until it reports them
+	   in RS_MMD: spin, then 1 ms futex waits, about 5 s at most. The batch may hold teardown ops
 	   the kernel already counts as done, and a stub can be off its CPU for seconds on a loaded host, so user code
-	   never runs before RS_MMD says the batch is done. A wait that runs out (or, B5, a kick held back meanwhile)
+	   never runs before RS_MMD says the batch is done. A wait that runs out (or a kick held back meanwhile)
 	   posts an interrupt event instead, and the host collects the batch's completion byte before any later
 	   resume. The words are task-writable: a forged value only delays this thread or turns its resume into an
 	   interrupt; the bound keeps a vCPU from waiting forever. */
@@ -536,7 +536,7 @@ ring_go:
 	mov	$0x4000, %r8d
 4:	mov	RS_MMD(%rbx), %eax
 	sub	%ecx, %eax
-	jns	7f				/* done: P-BF1 check at 7 */
+	jns	7f				/* done: check at 7 */
 	pause
 	dec	%r8d
 	jnz	4b
@@ -549,7 +549,7 @@ ring_go:
 	sub	%ecx, %eax
 	jns	7f
 #ifdef RS_KPEND
-	cmpl	$0, RS_KPEND(%rbx)		/* B5: a kick came in and was held back: hand it to the host now */
+	cmpl	$0, RS_KPEND(%rbx)		/* a kick came in and was held back: hand it to the host now */
 	jne	8f
 #endif
 	lea	RS_MMD(%rbx), %rdi
@@ -565,14 +565,14 @@ um_skas_stub_ring_mwait_syscall:
 #ifdef RS_KIND
 	cmpl	$0, RS_KIND(%rbx)
 	je	9f
-	movl	$1, RS_KPEND(%rbx)		/* B5 trampoline: its kick exit (sysrw_done -> ud2 at um_sysrw_kick) */
+	movl	$1, RS_KPEND(%rbx)		/* the trampoline's kick exit (sysrw_done -> ud2 at um_sysrw_kick) */
 	jmp	sysrw_done
 9:
 #endif
 	movl	$STUB_KICK_SIG, RS_SIG(%rbx)	/* signal frame: post it again as a kick (RS_FSB / RS_GSB hold the */
 	jmp	ring_repost			/* resumed state, which is what the host reads back) */
 7:	movl	$0, RS_MSLEEP(%rbx)
-	/* P-BF1: an op of this batch failed (MR_FSEQ = its seq, stored before RS_MMD; loads are not reordered with
+	/* an op of this batch failed (MR_FSEQ = its seq, stored before RS_MMD; loads are not reordered with
 	   loads): no user code, an interrupt event instead; the host reads the failure from the completion byte at the
 	   next resume and kills the task. MR_FSEQ cannot change meanwhile: any later batch first collects this one */
 	cmp	.Lbase+STUB_REP_OFF+MR_FSEQ(%rip), %ecx
@@ -627,7 +627,7 @@ stub_zero:	.long 0
 stub_one:	.byte 1
 stub_two:	.byte 2
 	.balign 8
-stub_ms1:	.quad 0, 1000000	/* struct timespec: 1 ms (P-PERF3 wait) */
+stub_ms1:	.quad 0, 1000000	/* struct timespec: 1 ms (wait) */
 #include "sysrw_tramp.S"
 	.globl um_skas_stub_end
 um_skas_stub_end:

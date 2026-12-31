@@ -3,7 +3,7 @@
 # "@@PERF profstart", then REPS rounds of find4 (cliwl.sh: 4 parallel find /System/Library/Frameworks -xdev -type f |
 # wc -l) and sh8 (8 parallel shells counting to 30000), each under /usr/bin/time -p:
 #   "@@PERF rcost PHASE rREP real|user|sys S". Then "@@PERF profstop", "@@PERF rcost done". Read-only.
-# Boots differ only in the host recorder (scratch/perf/rcost-chain.sh: none / kernel process / with stubs / stubs at
+# Boots differ only in the host recorder (none / kernel process / with stubs / stubs at
 # 199 Hz); the guest side is identical.
 REPS=${1:-3}; SETTLE=${2:-30}
 sleep "$SETTLE"
