@@ -9,7 +9,7 @@ OUT ?= $(abspath ../../../scratch/gpu/build)
 R = ../..
 LIBDISP = $(OUT)/display/libumdisplay.a
 
-all: $(OUT)/test_share $(OUT)/test_vnc $(OUT)/test_window $(OUT)/test_pic
+all: $(OUT)/test_share $(OUT)/test_vnc $(OUT)/test_window $(OUT)/test_pic $(OUT)/test_framedone
 
 $(LIBDISP): FORCE
 	$(MAKE) -C $(R)/host/dev/display OUT=$(OUT)/display
@@ -48,9 +48,16 @@ check-pic: $(OUT)/test_pic $(LIBDISP)
 	mkdir -p $(OUT)/out-pic
 	$(OUT)/test_pic $(OUT)/out-pic
 
-check: all check-share check-window check-pic
+# frame done (dev_display.h 1.4): the guest's ring on queue 1 brings its frame to the viewer between vblanks
+$(OUT)/test_framedone: test_framedone.c $(LIBDISP)
+	$(CC) $(CFLAGS) $< $(LIBDISP) -ldl -o $@
+check-framedone: $(OUT)/test_framedone $(LIBDISP)
+	mkdir -p $(OUT)/out-framedone
+	$(OUT)/test_framedone $(OUT)/out-framedone
+
+check: all check-share check-window check-pic check-framedone
 
 clean:
 	rm -rf $(OUT)
 FORCE:
-.PHONY: all check check-share check-vnc check-window check-pic clean FORCE
+.PHONY: all check check-share check-vnc check-window check-pic check-framedone clean FORCE

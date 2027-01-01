@@ -84,6 +84,13 @@ its own vblank, and the guest draws at the device's vblank; the two grids have n
   publishes its vblanks (reims-shell does). Otherwise the host keeps its own grid. It logs a `umdisplay: vbphase` line.
 - `HZ=N` (10..240): the host display's refresh. reims-shell keeps its own: `arg=WxH+hz=N` sets the guest's vblank
   rate. Give both, and a viewer on an N Hz monitor, for N Hz end to end.
+- **Frame done** (UMFramebuffer's display 1.4, always on, no switch; not yet tried in a desktop boot): while somebody
+  looks at a picture the guest writes in place, the host sets a bit for the guest, and the guest may ring when a
+  frame is completely drawn. The host then looks at once, at most once per 2 ms, and sends the change to the window
+  viewer and the SDL window, and to VNC at VNC's own rate. The vblank stays as it is; the guest's ring only adds 1
+  to an eventfd. With frames or buffers from a device, or nobody looking, the bit is clear and rings are only
+  counted. The `umdisplay: framedone` line has the counts, the time from the host seeing the ring to the frame
+  sent, and the CPU of each look.
 
 **Glass effects.** Blur is expensive without a GPU. The layer for automatic login therefore turns on "Reduce
 transparency". WindowServer then needs only a fraction of the CPU time.

@@ -88,7 +88,7 @@ Nothing checks the tags at run time.
 | Entry | Context | Note |
 |---|---|---|
 | `dev_open`, `dev_close` | SLEEP | start or stop threads of the device |
-| `dev_notify` | SPIN for net0; else SLEEP | net0 only writes to an eventfd; the display can draw in the caller |
+| `dev_notify` | SPIN for net0; else SLEEP | net0, display0's queue 1: an eventfd write; display0's queue 0 may draw |
 | `pci_slot_info` | IRQ | |
 | `pci_mmio` | SPIN | far longer than any other SPIN entry: its turn plus up to 250 ms by default |
 | `pci_msi_take` | IRQ | one atomic exchange |

@@ -102,6 +102,12 @@ struct umdisp_perf {
 	                                                guest took the input (not caused by it) */
 	uint64_t lat_by_pointer;                     /* lat=1: of the samples, moves answered by the pointer alone */
 	uint64_t look_scans, look_sent, look_cpu_ns; /* lookms: looks between vblanks, frames they sent, their CPU */
+	uint64_t fd_rings, fd_ignored;               /* frame done: the guest's rings; of them, with nobody looking */
+	uint64_t fd_looks, fd_sent, fd_vnc;          /* frame done: looks; of them, with a frame sent to the share
+	                                                viewer; with a VNC update due */
+	uint64_t fd_sum_ns, fd_max_ns, fd_cpu_ns;    /* frame done: ring seen -> share frame sent; CPU */
+	uint64_t fd_more, fd_flips;                  /* frame done: vblanks that found more after a look that sent;
+	                                                UMDISP_HOST_VIEWER changes */
 	uint64_t ref_ticks, ref_period_ns;           /* vbphase: vblanks placed after the guest's; its period last seen */
 	uint64_t frm_taken, frm_sent, frm_shown;     /* frames: entries taken (good), sent to the viewer, SHOWN
 	                                                answers */

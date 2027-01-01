@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/uio.h>
@@ -168,6 +169,15 @@ struct umdisp_dev {
 	   change not sent yet; scanned: the hashes are of the scanout as it is now (the emit need not hash again) */
 	uint64_t look_until, look_next, look_inputs;
 	int look_pend, look_scanned;
+	/* frame done (dev_display.h 1.4). The guest's ring only adds 1 to the eventfd fd_efd: it runs on a guest
+	   thread (in fast mode in a guest process), which must not wait for d->lock, held by a tick for a whole scan.
+	   The rest is the vsync thread's, under d->lock: it reads the count, notes when it saw the first ring in
+	   fd_ring_ns (0: none waits) and looks once, not before fd_next (UMDISP_FRAMEDONE_GAP_MS after the end of its
+	   last look, so a slow scan never runs back to back). fd_viewer: our own copy of UMDISP_HOST_VIEWER (the
+	   shared page is the guest's to write too; only this copy counts) */
+	int fd_viewer, fd_efd;
+	int fd_look_sent;                     /* a look sent a frame since the last vblank */
+	uint64_t fd_ring_ns, fd_next;
 	/* vbphase (cfg.vb_phase_ms), vsync thread only: the guest's vblanks as the device published them, checked */
 	uint32_t ref_seq;
 	uint64_t ref_time, ref_period;
@@ -1770,6 +1780,15 @@ static void perf_log(struct umdisp_dev *d, const char *when)
 		fprintf(stderr, "umdisplay: vbphase %s: %u ms after the guest's vblank: %llu of %llu vblanks placed so "
 		        "(the guest's period %llu us)\n", when, d->cfg.vb_phase_ms, (unsigned long long)p->ref_ticks,
 		        (unsigned long long)p->vblanks, (unsigned long long)(p->ref_period_ns / 1000));
+	if (p->fd_rings || p->fd_ignored || p->fd_flips)
+		fprintf(stderr, "umdisplay: framedone %s: %llu rings (%llu more with nobody looking, not looked at), %llu "
+		        "looks (cpu %llu us each), %llu with a frame sent, %llu with VNC due, %llu followed by a vblank that "
+		        "found more; ring seen -> sent avg %llu us max %llu us; %llu viewer bit changes\n", when,
+		        (unsigned long long)p->fd_rings, (unsigned long long)p->fd_ignored, (unsigned long long)p->fd_looks,
+		        (unsigned long long)(p->fd_looks ? p->fd_cpu_ns / p->fd_looks / 1000 : 0),
+		        (unsigned long long)p->fd_sent, (unsigned long long)p->fd_vnc, (unsigned long long)p->fd_more,
+		        (unsigned long long)(p->fd_sent ? p->fd_sum_ns / p->fd_sent / 1000 : 0),
+		        (unsigned long long)(p->fd_max_ns / 1000), (unsigned long long)p->fd_flips);
 	if (d->cfg.frames)
 		fprintf(stderr, "umdisplay: frames %s: %llu taken, %llu sent, %llu shown (%llu more with no share viewer), "
 		        "%llu dropped, %llu refused, %llu late (may have torn); guest done -> present returned avg %llu us max "
@@ -2097,6 +2116,9 @@ static void share_poll(struct umdisp_dev *d)
 	d->share_live = live;
 }
 
+static uint32_t fd_viewer_set(struct umdisp_dev *d);
+static void fd_vblank(struct umdisp_dev *d, int pre, int sent);
+
 void umdisp_tick(struct umdisp_dev *d)
 {
 	struct umdisp_shm *s = d->shm;
@@ -2165,15 +2187,19 @@ void umdisp_tick(struct umdisp_dev *d)
 	}
 	if (d->rs_on)
 		irq |= resize_tick(d, W, H);
+	irq |= fd_viewer_set(d);
 	if (d->vnc)   /* rate-capped: changes in between coalesce in the tiles, the guest's frames are never waited on */
 		d->vnc_ready = umdisp_vnc_ready(d->vnc, W, H, &d->vnc_full, &d->vnc_cpseudo) &&
 		               (t_latch >= d->vnc_next_ns || d->vnc_full);
 	if (d->vnc && s->clip.size)
 		clip_tick(d);
 	d->perf.vblanks++;
+	const uint64_t sent0 = d->perf.share_frames;
+	fd_vblank(d, 1, 0);
 	if ((d->sdl || png_due || d->share_live || d->vnc_ready || d->cfg.damage_stat) &&
 	    (d->pic ? pic_have(d) : !s->blank))
 		emit_frame(d, W, H, png_due, t_latch);
+	fd_vblank(d, 0, d->perf.share_frames != sent0);
 	if (d->look_pend) {   /* lookms: the change a look saw went out with this vblank, as without looks */
 		d->look_pend = 0;
 		d->look_until = 0;
@@ -2272,6 +2298,112 @@ static void look_now(struct umdisp_dev *d)
 	pthread_mutex_unlock(&d->lock);
 }
 
+/*
+ * Frame done (dev_display.h 1.4): the guest says a frame is completely drawn in the picture it writes in place (the
+ * primary plane, or a device's scanout). The vsync thread looks once at once, as the vblank would, and sends what
+ * changed to the share viewer and the SDL window, and to VNC when VNC's own rate lets it. Nothing else of the vblank
+ * (the guest's interrupt, plane latching, PNG) moves. A ring while nobody looks, or while the picture comes in
+ * frames or buffers, is only counted.
+ */
+static int fd_scanout(const struct umdisp_dev *d)
+{
+	return d->pic ? d->pic_src.src == UMPIC_SRC_REGION && pic_have(d) && d->pic_w == d->fw && d->pic_h == d->fh :
+	                !d->shm->blank;
+}
+
+/* the vsync thread, a ring waiting and its gap over */
+static void fd_look(struct umdisp_dev *d)
+{
+	pthread_mutex_lock(&d->lock);
+	const uint64_t rang = d->fd_ring_ns, c0 = thread_cpu_ns(), t = now_ns();
+	d->fd_ring_ns = 0;
+	d->perf.fd_looks++;
+	if (rang && d->fd_viewer && d->fw && d->fh && fd_scanout(d)) {
+		const uint64_t sent0 = d->perf.share_frames;
+		const int vr = d->vnc_ready;
+		d->vnc_ready = d->vnc && umdisp_vnc_ready(d->vnc, d->fw, d->fh, &d->vnc_full, &d->vnc_cpseudo) &&
+		               (t >= d->vnc_next_ns || d->vnc_full);
+		d->perf.fd_vnc += d->vnc_ready != 0;
+		d->clean_scans = 0;                      /* the guest drew: a whole scan, not the idle backoff's band */
+		emit_frame(d, d->fw, d->fh, 0, t);
+		d->vnc_ready = vr;
+		if (d->perf.share_frames != sent0) {
+			const uint64_t l = now_ns() - rang;
+			d->fd_look_sent = 1;
+			d->perf.fd_sent++;
+			d->perf.fd_sum_ns += l;
+			d->perf.fd_max_ns = l > d->perf.fd_max_ns ? l : d->perf.fd_max_ns;
+		}
+	}
+	d->perf.fd_cpu_ns += thread_cpu_ns() - c0;
+	d->fd_next = now_ns() + UMDISP_FRAMEDONE_GAP_MS * 1000000ull;   /* from the look's end */
+	pthread_mutex_unlock(&d->lock);
+}
+
+/* the guest's ring, on the guest's thread (in fast mode in a guest process): 1 added to the eventfd, nothing else.
+   A full count is a wake already; a failed write leaves the ring to the vblank. No vsync thread (no eventfd): the
+   driver's own doorbells and the vblank do it all */
+static void fd_ring(const struct umdisp_dev *d)
+{
+	const int efd = __atomic_load_n(&d->fd_efd, __ATOMIC_ACQUIRE);
+	const uint64_t one = 1;
+	if (efd >= 0) {
+		const ssize_t w = write(efd, &one, sizeof(one));
+		(void)w;
+	}
+}
+
+/* d->lock held, the vsync thread: the rings in the eventfd since the last read, counted. With somebody looking, the
+   first one waits for its look, at t (when the host saw it); else they are only counted */
+static void fd_take(struct umdisp_dev *d, uint64_t t)
+{
+	uint64_t v = 0;
+	const int efd = __atomic_load_n(&d->fd_efd, __ATOMIC_ACQUIRE);   /* -1 once the display closes */
+	if (efd < 0 || read(efd, &v, sizeof(v)) != (ssize_t)sizeof(v) || !v)
+		return;
+	if (!d->fd_viewer) {
+		d->perf.fd_ignored += v;
+		return;
+	}
+	d->perf.fd_rings += v;
+	if (!d->fd_ring_ns)
+		d->fd_ring_ns = t;
+}
+
+/* the vblank, d->lock held, before it reads the picture (pre) and after (sent: it sent a changed frame). Every ring
+   read before the picture is answered by the vblank; one after it is read next time. After a look that sent, a
+   vblank that finds more means the ring came before the frame was complete */
+static void fd_vblank(struct umdisp_dev *d, int pre, int sent)
+{
+	if (pre) {
+		fd_take(d, now_ns());
+		d->fd_ring_ns = 0;
+		return;
+	}
+	if (d->fd_look_sent && sent)
+		d->perf.fd_more++;
+	d->fd_look_sent = 0;
+}
+
+/* the vblank, d->lock held: UMDISP_HOST_VIEWER follows whether somebody looks at a picture the guest writes in
+   place. Rings are judged by our copy when they are read, so one the bit allowed just before it was cleared is
+   only counted, and the vblank shows its frame. A change raises UMDISP_IRQ_FLAGS (returned, for this vblank's
+   interrupt) */
+static uint32_t fd_viewer_set(struct umdisp_dev *d)
+{
+	const int inplace = d->pic ? d->pic_src.src == UMPIC_SRC_REGION : 1;
+	const int on = inplace && (d->share_live || d->sdl || umdisp_vnc_connected(d->vnc));
+	if (on == d->fd_viewer)
+		return 0;
+	d->fd_viewer = on;
+	if (on)
+		__atomic_fetch_or(&d->shm->host_flags, UMDISP_HOST_VIEWER, __ATOMIC_RELEASE);
+	else
+		__atomic_fetch_and(&d->shm->host_flags, ~UMDISP_HOST_VIEWER, __ATOMIC_RELEASE);
+	d->perf.fd_flips++;
+	return UMDISP_IRQ_FLAGS;
+}
+
 /* vbphase: the guest's vblanks as the device published them (picture.h ref_*), when it is not writing them. A
    period outside 240..10 Hz, or a time more than a period ahead or 10 minutes back, is not used: the device's
    values only place the host's own vblank, nothing else. 1 when usable */
@@ -2335,9 +2467,18 @@ static void *vsync_main(void *arg)
 				d->look_next = now_ns() + (uint64_t)d->cfg.look_ms * 1000000ull;
 				continue;
 			}
-			struct pollfd pf[2];
+			struct pollfd pf[3];
 			nfds_t n = 0;
 			uint64_t until = looking && d->look_next < next ? d->look_next : next;
+			if (d->fd_ring_ns) {            /* frame done: a ring waits for its look; more only add to the count */
+				if (t >= d->fd_next) {
+					fd_look(d);
+					continue;
+				}
+				until = d->fd_next < until ? d->fd_next : until;
+			} else if (d->fd_efd >= 0) {
+				pf[n++] = (struct pollfd){ .fd = d->fd_efd, .events = POLLIN };
+			}
 			if (t >= wake_ok) {
 				pthread_mutex_lock(&d->lock);
 				const int sfd = umdisp_share_fd(d->share);
@@ -2356,7 +2497,15 @@ static void *vsync_main(void *arg)
 			}
 			if (ppoll(pf, n, &ts, NULL) <= 0)
 				continue;
-			for (nfds_t i = 0; i < n; i++)
+			int other = 0;
+			for (nfds_t i = 0; i < n; i++) {
+				if (pf[i].fd == d->fd_efd && pf[i].revents) {   /* frame done: the guest's rings */
+					pthread_mutex_lock(&d->lock);
+					fd_take(d, now_ns());
+					pthread_mutex_unlock(&d->lock);
+					continue;
+				}
+				other |= pf[i].revents != 0;
 				if (pf[i].fd == d->pic_efd && pf[i].revents) {
 					/* never a blocking read: O_NONBLOCK belongs to the open file, which the device shares and can
 					   change, and the device can read the count itself between the ppoll and here */
@@ -2366,6 +2515,9 @@ static void *vsync_main(void *arg)
 						d->pic_efd = -1;    /* not a working eventfd: the vblank alone from now on */
 					d->pic_wakes++;
 				}
+			}
+			if (!other)
+				continue;                   /* only a ring: its look comes at the top of the loop */
 			wake_now(d);
 			wake_ok = now_ns() + (d->cfg.frames ? FRM_WAKE_GAP_NS : gap);   /* frames: a frame waits for no gap */
 		}
@@ -2401,6 +2553,7 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 	s->header_size = sizeof(*s);
 	d->pic_efd = -1;
 	d->frm_hefd = -1;
+	d->fd_efd = -1;
 	if (c.pic_map && ((struct umpic_hdr *)c.pic_map)->magic == UMPIC_MAGIC &&
 	    ((struct umpic_hdr *)c.pic_map)->size == UMPIC_SIZE && c.pic_fd >= 0) {
 		d->pic = c.pic_map;
@@ -2554,6 +2707,7 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 		        "at the end)%s\n", LAT_LOG_NS / 1000000000ull, d->share ? "" : "; no share viewer: nothing to split");
 	}
 	if (c.vsync_thread) {
+		d->fd_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);   /* frame done: the guest's rings wake the thread */
 		if (pthread_create(&d->thread, NULL, vsync_main, d) != 0) {
 			umdisp_destroy(d);
 			return -EAGAIN;
@@ -2566,7 +2720,10 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 
 void umdisp_notify(struct umdisp_dev *d, uint32_t queue)
 {
-	(void)queue;
+	if (queue == UMDISP_QUEUE_FRAMEDONE) {   /* the guest's thread: no lock taken here */
+		fd_ring(d);
+		return;
+	}
 	if (!d->thread_running)
 		umdisp_tick(d);   /* no vsync thread: latch immediately */
 }
@@ -2603,6 +2760,8 @@ void umdisp_destroy(struct umdisp_dev *d)
 {
 	if (!d)
 		return;
+	/* frame done: later rings write nowhere (one already past this load is the same race as a doorbell on d) */
+	const int fd_efd = __atomic_exchange_n(&d->fd_efd, -1, __ATOMIC_ACQ_REL);
 	atomic_store(&d->stop, 1);
 	if (d->thread_running)
 		pthread_join(d->thread, NULL);
@@ -2652,6 +2811,8 @@ void umdisp_destroy(struct umdisp_dev *d)
 	free(d->frame);
 	pages_unmap(d);
 	free(d->share_segs);
+	if (fd_efd >= 0)
+		close(fd_efd);
 	pthread_mutex_destroy(&d->lock);
 	free(d);
 }
