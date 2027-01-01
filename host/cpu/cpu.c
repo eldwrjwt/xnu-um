@@ -1444,11 +1444,11 @@ const struct um_slot_ops *um_slots_ops(void)
 		g_slot_ops.ip_as_create2 = um_skas_ip_as_create2;
 		g_slot_ops.ip_as_own = um_skas_ip_as_own;
 		/* the test ops self_cpu, self_slept and self_lk stay NULL; ip_heap_probe and fs_maps too, unless this is a
-		   test build (-DUM_IP_TESTOPS) */
+		   test build (XNU_UM_TESTS) */
 		g_slot_ops.kb_thread_create_as = op_kb_thread_create_as;
 		g_slot_ops.ip_kmem_unmap_lazy = um_kmem_unmap_lazy;
 		g_slot_ops.ip_heap_region = um_ip_heap_region;
-#ifdef UM_IP_TESTOPS
+#if XNU_UM_TESTS
 		g_slot_ops.ip_heap_probe = um_ip_heap_probe;
 #endif
 		g_slot_ops.ip_kmem_map_wait = um_ip_map_wait;
@@ -1473,7 +1473,7 @@ const struct um_slot_ops *um_slots_ops(void)
 		g_slot_ops.thread_use = op_thread_use;
 		g_slot_ops.fs_open = um_skas_fs_open;
 		g_slot_ops.fs_close = um_skas_fs_close;
-#ifdef UM_IP_TESTOPS
+#if XNU_UM_TESTS
 		g_slot_ops.fs_maps = um_skas_fs_maps;
 #endif
 #endif
