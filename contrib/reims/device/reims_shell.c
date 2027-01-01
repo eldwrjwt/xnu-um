@@ -22,6 +22,13 @@
  * Not given: guest RAM (the slot never gives it: no memory map), the Shared pool, BAR5 scanouts, a window
  * (headless, mode WxH).
  *
+ * The screen for the host (the slot's pic=1, include/um/picture.h): fd 5 is then the slot's picture memory. While the
+ * host has a viewer (its looking flag), a thread takes display 0's newest frame at most every 16 ms
+ * (rvg_graphics_device_display_frame_at, which does nothing when nothing changed) and copies it into a buffer of
+ * three the host does not read, then publishes it; with no viewer it copies nothing. The cursor is its own plane, from
+ * the library's cursor callbacks (cursor_glyph, cursor_show, cursor_move): the image premultiplied into one of two
+ * slots (its top-left 64x64 at most), the position and whether it shows. Without fd 5: one line, no copies.
+ *
  * Lines on stderr: one for the host devices in the root (render node, udmabuf, /dev/dxg), one for each Vulkan driver
  * the process loaded, and every 30 s and at the end "reims-shell: counts: frames N reads N writes N doorbells N
  * raises N" (frames: display 0's frame count moving; reads/writes: trapped BAR0 accesses; doorbells: BAR0 DOORBELL
@@ -66,6 +73,7 @@
 #include <unistd.h>
 #include "reims_vgpu.h"
 #include "vfu_server.h"
+#include "picture.h"
 
 #ifndef TMPFS_MAGIC
 #define TMPFS_MAGIC 0x01021994
@@ -178,6 +186,170 @@ static int find_region_fd(void *base, uint64_t size)
 		return -1;
 	}
 	return fcntl(found, F_DUPFD_CLOEXEC, 3);
+}
+
+/* ---- the picture memory (include/um/picture.h, the slot's pic=1): frames and cursor for the host's viewers ---- */
+static uint64_t now_ns(void);
+static struct umpic_hdr *g_pic;
+static uint64_t g_pic_frames, g_pic_glyphs, g_pic_glyphs_bad;
+static struct {
+	uint32_t show, have, slot, w, h, gen;
+	int32_t hot_x, hot_y, x, y;           /* hot spot in the image; its position on the screen */
+} g_cur;                                  /* the display thread's alone (its callbacks run one at a time) */
+
+/* fd 5, when the slot gave one: mapped if it is the slot's picture memory as picture.h lays it out, then closed */
+static void pic_open(void)
+{
+	struct stat st;
+	struct statfs sf;
+	if (fcntl(UMPIC_FD, F_GETFD) < 0) {
+		fprintf(stderr, "reims-shell: no picture memory (the slot's pic=1): the host's viewers get no frames\n");
+		return;
+	}
+	void *m = MAP_FAILED;
+	if (fstat(UMPIC_FD, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size == UMPIC_SIZE &&
+	    fstatfs(UMPIC_FD, &sf) == 0 && sf.f_type == TMPFS_MAGIC)
+		m = mmap(NULL, UMPIC_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, UMPIC_FD, 0);
+	const struct umpic_hdr *h = m;
+	if (m != MAP_FAILED && (h->magic != UMPIC_MAGIC || h->version != UMPIC_VERSION || h->size != UMPIC_SIZE ||
+	    h->nbuf != UMPIC_NBUF || h->buf_off != UMPIC_BUF_OFF || h->buf_size != UMPIC_BUF_SIZE ||
+	    h->cursor_off != UMPIC_CURSOR_OFF || h->cursor_size != UMPIC_CURSOR_SIZE)) {
+		munmap(m, UMPIC_SIZE);
+		m = MAP_FAILED;
+	}
+	close(UMPIC_FD);
+	if (m == MAP_FAILED) {
+		fprintf(stderr, "reims-shell: fd %d is not the picture memory of picture.h version %u: not used\n", UMPIC_FD,
+		    UMPIC_VERSION);
+		return;
+	}
+	g_pic = m;
+	fprintf(stderr, "reims-shell: picture memory: %u buffers of at most %ux%u, the cursor, copied at most every "
+	    "16 ms while the host has a viewer\n", UMPIC_NBUF, UMPIC_MAX_W, UMPIC_MAX_H);
+}
+
+/* the cursor fields, under the sequence count (odd while writing) */
+static void cur_publish(void)
+{
+	struct umpic_hdr *p = g_pic;
+	const uint32_t s = __atomic_load_n(&p->cur_seq, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->cur_seq, s + 1, __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	const uint32_t show = g_cur.show && g_cur.have;
+	__atomic_store_n(&p->cur_show, show, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->cur_slot, g_cur.slot, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->cur_w, g_cur.w, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->cur_h, g_cur.h, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->cur_x, g_cur.x - g_cur.hot_x, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->cur_y, g_cur.y - g_cur.hot_y, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->cur_gen, g_cur.gen, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->cur_seq, s + 2, __ATOMIC_RELEASE);
+}
+
+/* the guest's cursor image: straight-alpha RGBA, 1..256 a side, into the slot not shown now as premultiplied B,G,R,A,
+   its top-left UMPIC_CURSOR_MAX square at most */
+static void cb_cursor_glyph(void *ctx, uint32_t display, const RvgCursorGlyph *g)
+{
+	(void)ctx;
+	if (!g_pic || display != 0 || !g)
+		return;
+	if (g->struct_size < sizeof(*g) || g->width < 1 || g->width > 256 || g->height < 1 || g->height > 256 ||
+	    !g->rgba || g->rgba_length < (size_t)g->width * g->height * 4) {
+		g_pic_glyphs_bad++;
+		return;
+	}
+	const uint32_t slot = g_cur.slot ^ 1u, w = g->width < UMPIC_CURSOR_MAX ? g->width : UMPIC_CURSOR_MAX,
+	    h = g->height < UMPIC_CURSOR_MAX ? g->height : UMPIC_CURSOR_MAX;
+	uint8_t *img = (uint8_t *)g_pic + UMPIC_CURSOR_OFF + (size_t)slot * UMPIC_CURSOR_SIZE;
+	for (uint32_t y = 0; y < h; y++) {
+		const uint8_t *s = g->rgba + (size_t)y * g->width * 4;
+		uint8_t *o = img + (size_t)y * UMPIC_CURSOR_MAX * 4;
+		for (uint32_t x = 0; x < w; x++, s += 4, o += 4) {
+			const uint32_t a = s[3];
+			o[0] = (uint8_t)(s[2] * a / 255);
+			o[1] = (uint8_t)(s[1] * a / 255);
+			o[2] = (uint8_t)(s[0] * a / 255);
+			o[3] = (uint8_t)a;
+		}
+	}
+	g_cur.slot = slot;
+	g_cur.w = w;
+	g_cur.h = h;
+	g_cur.hot_x = g->hot_spot.x;
+	g_cur.hot_y = g->hot_spot.y;
+	g_cur.have = 1;
+	g_cur.gen++;
+	g_pic_glyphs++;
+	cur_publish();
+}
+
+static void cb_cursor_show(void *ctx, uint32_t display, uint8_t show)
+{
+	(void)ctx;
+	if (!g_pic || display != 0)
+		return;
+	g_cur.show = show != 0;
+	cur_publish();
+}
+
+static void cb_cursor_move(void *ctx, uint32_t display)
+{
+	(void)ctx;
+	RvgGraphicsDevice *dev = __atomic_load_n(&g_dev, __ATOMIC_ACQUIRE);
+	if (!g_pic || display != 0 || !dev)
+		return;
+	const RvgDisplayCoord c = rvg_graphics_device_cursor_position(dev, 0);
+	g_cur.x = c.x;
+	g_cur.y = c.y;
+	cur_publish();
+}
+
+/* while the host has a viewer: display 0's newest frame, at most every 16 ms, into a buffer neither the newest nor
+   the host's (picture.h), then published. Nothing is drawn or copied while nobody looks. */
+static void *pic_thread(void *a)
+{
+	(void)a;
+	uint64_t count = 0, seq = 0, next = now_ns();
+	int have = 0;
+	while (!__atomic_load_n(&g_done, __ATOMIC_ACQUIRE)) {
+		if (!__atomic_load_n(&g_pic->looking, __ATOMIC_ACQUIRE)) {
+			have = 0;                   /* the next viewer starts from the display as it is then */
+			const struct timespec t = { 0, 50000000 };
+			nanosleep(&t, NULL);
+			next = now_ns();
+			continue;
+		}
+		uint64_t c = have ? count : 0;
+		RvgDisplayFrame *f = NULL;
+		uint8_t *px = NULL;
+		uint32_t w = 0, h = 0;
+		if (rvg_graphics_device_display_frame_at(g_dev, 0, &c, &f, &px, &w, &h) == RVG_OK) {
+			if (f && px && w >= 1 && w <= UMPIC_MAX_W && h >= 1 && h <= UMPIC_MAX_H) {
+				const uint32_t L = __atomic_load_n(&g_pic->latest, __ATOMIC_SEQ_CST);
+				const uint32_t H = __atomic_load_n(&g_pic->hold, __ATOMIC_SEQ_CST);
+				uint32_t t = 0;
+				while (t == L || t == H)
+					t++;                /* t < UMPIC_NBUF: at most two of the three are taken */
+				memcpy((uint8_t *)g_pic + UMPIC_BUF_OFF + (size_t)t * UMPIC_BUF_SIZE, px, (size_t)w * h * 4);
+				g_pic->buf[t] = (struct umpic_buf){ .width = w, .height = h, .stride = w * 4,
+					.format = UMPIC_FMT_XRGB8888, .seq = ++seq };
+				__atomic_store_n(&g_pic->latest, t, __ATOMIC_SEQ_CST);
+				g_pic_frames++;
+			}
+			count = c;
+			have = 1;
+		}
+		rvg_display_frame_release(f);
+		next += 16000000ull;
+		const uint64_t t = now_ns();
+		if (next > t) {
+			const struct timespec ts = { 0, (long)(next - t) };
+			nanosleep(&ts, NULL);
+		} else {
+			next = t;
+		}
+	}
+	return NULL;
 }
 
 /* ---- /cache: the shader cache and the pictures ---- */
@@ -515,7 +687,10 @@ int main(int argc, char **argv)
 	}
 	for (uint32_t i = 0; i < VFU_SRV_MAX_VEC; i++)
 		g_vd.irqfd[i] = -1;     /* a raise before vfu_init (during create) is dropped */
-	const RvgGraphicsCallbacks cb = { .struct_size = sizeof(cb), .ctx = NULL, .raise_interrupt = cb_raise };
+	pic_open();                 /* before the create: the cursor callbacks may come from then on */
+	const RvgGraphicsCallbacks cb = { .struct_size = sizeof(cb), .ctx = NULL, .raise_interrupt = cb_raise,
+		.cursor_glyph = g_pic ? cb_cursor_glyph : NULL, .cursor_show = g_pic ? cb_cursor_show : NULL,
+		.cursor_move = g_pic ? cb_cursor_move : NULL };
 	const RvgGraphicsDeviceConfig cfg = {
 		.struct_size = sizeof(cfg), .callbacks = &cb, .window = NULL, .memory_map = NULL, .memory_files = NULL,
 		.guest_arch = g_arch == RVG_GUEST_ARCH_ARM64 ? RVG_GUEST_ARCH_ARM64 : RVG_GUEST_ARCH_X86_64,
@@ -563,12 +738,18 @@ int main(int argc, char **argv)
 	}
 	fprintf(stderr, "reims-shell: %04x:%04x, region %llu MiB mapped, headless %ux%u, serving vfio-user on fd %d\n",
 	    d->vendor, d->device, (unsigned long long)(rsize >> 20), mw, mh, d->sock);
-	pthread_t ct;
+	pthread_t ct, pt;
 	const int have_ct = pthread_create(&ct, NULL, counter_thread, NULL) == 0;
+	const int have_pt = g_pic && pthread_create(&pt, NULL, pic_thread, NULL) == 0;
 	const int rc = vfu_run(d);              /* until the slot closes its end (0) or the stream breaks */
 	__atomic_store_n(&g_done, 1, __ATOMIC_RELEASE);
 	if (have_ct)
 		pthread_join(ct, NULL);
+	if (have_pt)
+		pthread_join(pt, NULL);
+	if (g_pic)
+		fprintf(stderr, "reims-shell: end: picture memory: %llu frames copied, %llu cursor images (%llu refused)\n",
+		    (unsigned long long)g_pic_frames, (unsigned long long)g_pic_glyphs, (unsigned long long)g_pic_glyphs_bad);
 	frame_poll(1);
 	print_counts();
 	fprintf(stderr, "reims-shell: end: vfu_run %d, irqs_dropped %llu\n", rc, (unsigned long long)g_vd.irqs_dropped);

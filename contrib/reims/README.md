@@ -109,9 +109,13 @@ macOS 26, fast mode, desktop, lavapipe (Mesa's software Vulkan driver of the gue
     mkdir -m 0700 "$WORK/scratch/reims1-cache"
     XNU_UM_JOB_MB=7168 tools/bootslot.sh env RUN=reims1 FAST=1 GUI=1 OSK=1 AUTOLOGIN=1 VIEW=1 \
         KEXT_BUNDLES="$O/kext/ReimsGraphics.kext" KEXTS_ADD=com.apple.iokit.IOPCIFamily \
-        PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,cache=/k/scratch/reims1-cache,arg=1280x800/30" \
+        PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,cache=/k/scratch/reims1-cache,pic=1,arg=1280x800/30" \
         tools/run-macos.sh
 
+- `pic=1` shows the device's screen live in the viewer of `VIEW=1` or `VIEW=window`, with the mouse and keyboard
+  ([docs/display.md](../../docs/display.md#a-gpu-devices-screen)). The device copies each new frame of its display into
+  the slot's picture memory, at most every 16 ms and only while a viewer is connected; the cursor goes there as its
+  own plane. Without `pic=1` the viewers show nothing of the device.
 - `OUT` must lie below `$WORK`: the launcher takes kexts only from there, and `$WORK` is `/k` in the container,
   so `cache=` names its folder as `/k/...`.
 - `arg=` is the device's one argument: the display mode, then `/S` for a picture of the screen every S seconds in
@@ -225,6 +229,8 @@ the one of `PR_SET_MDWE` needs Linux 6.3 or later.
 - x86_64 hosts and macOS 26 guests only (the slot is x86_64 only). Run by us in the fast mode only.
 - The launcher's container has no GPU node, except with `wsl=1`: in a boot elsewhere, only a software Vulkan driver
   runs.
-- No Shared pool, no scanout BARs, no window: the device is headless, and its picture is the file in `cache`.
+- No Shared pool, no scanout BARs, no window of the library's own: the device is headless. Its screen reaches the
+  viewers through the slot's `pic=1`, a copy of each new frame.
+- The display's size is fixed by `arg=WxH` for the whole boot.
 - Not run by us: any hardware Vulkan driver in the slot, Microsoft's Direct3D 12 driver (dzn), NVIDIA's driver,
   WSL2, arm64 guests, macOS 27.
