@@ -129,6 +129,10 @@ macOS 26, fast mode, desktop, lavapipe (Mesa's software Vulkan driver of the gue
   presents is copied into the slot's picture memory, only when it changed, at most about 60 times a second and only
   while a viewer is connected. The device wakes the host at once for each. The cursor is its own plane. Without
   `pic=1` the viewers show nothing of the device.
+- `FRAMES=1` (off by default; not yet tried in a desktop boot) sends each surface the guest presents to the viewer
+  as soon as it is complete, and tells the library when the viewer showed it (lib patch 0007). A scanout the guest
+  writes itself is still read at the host's vblank. With `VIEW=window` and `LAT=1` the launcher prints the
+  `umview --window --lag X,Y` command that measures the picture's lag ([docs/display.md](../../docs/display.md)).
 - `GLASS=1` keeps macOS's glass effects (blur, transparency), as a Mac with a GPU shows them. Without it the
   automatic login turns on "Reduce transparency", as for software drawing. It takes effect only on a fresh upper
   layer (a new `RUN`, or `OVL_FRESH=1`). WindowServer still composites in software here (above), so the effects are

@@ -107,11 +107,11 @@ fd 6 (the device wakes the host) and another as its fd 7 (the host wakes the dev
 - The cursor is its own plane: an image of at most 64x64, its position, its hot spot and whether it shows.
 - The host checks every value the device writes: the source (a scanout must lie wholly inside the memory BAR), buffer
   index, size, stride, format and the cursor's fields. A wrong value shows nothing; the next good one shows again.
-- **Frames** (with `--display frames=1`, off by default): the device names each complete frame in a small ring,
-  a surface in the memory BAR or in the buffers, and the host reads it there in place. The host answers each frame
-  in a second ring: when the viewer showed it, and when the surface is the device's again. The host then adds 1 to
-  fd 7. Each entry is copied once and checked before anything of it is read; a wrong one is refused and answered
-  as such.
+- **Frames** (with `--display frames=1`, off by default, not yet tried in a desktop boot): the device names each
+  complete frame in a small ring, a surface in the memory BAR or in the buffers, and the host reads it there in
+  place. The host answers each frame in a second ring: when the viewer showed it, and when the surface is the
+  device's again. The host then adds 1 to fd 7. Each entry is copied once and checked before anything of it is
+  read; a wrong one is refused and answered as such.
 
 `--display pic=1` shows this memory instead of the guest framebuffer ([display.md](display.md)). `run-macos.sh` adds
 it when `PCI_SLOT` has `pic=1`. The memory stays mapped as long as the host runs, also after the device ends.

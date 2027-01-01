@@ -84,7 +84,8 @@
 #   FRAMES   [0] with PCI_SLOT pic=1: 1 = the device (reims-shell) names each complete frame in the picture memory's
 #            ring; the host shows it at once and answers when the viewer showed it (--display frames=1)
 #   HZ       [60] the host display's refresh, 10..240 (--display refresh=N). A PCI_SLOT device keeps its own:
-#            reims-shell takes arg=WxH+hz=N (the guest's vblanks); give both for N Hz end to end
+#            reims-shell takes arg=WxH+hz=N (the guest's vblanks); give both for N Hz end to end.
+#            LOOKMS, VBPHASE, FRAMES, HZ and umview --lag have not yet been tried in a desktop boot
 #   LAYERS_ONLY=1  print the overlay stack this run would mount (a pinned upper's own, else the current layers)
 #            and stop; nothing is written (tools/macos-root/test_run_macos_layers.py)
 #   TMO      seconds before `timeout` stops the run [150; CMD mode 360; SHELL=1 0]; 0 = no timeout

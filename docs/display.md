@@ -54,7 +54,8 @@ default. `umview --events FILE` plays a timed script (`wait MS`,
 
 **The picture's lag (`umview --window --lag X,Y`).** This measures what you see. Open a window (a Terminal window
 is best, as the keys then type into it) and give a point in its title bar, in the guest's screen pixels; with `LAT=1`
-the launcher prints the command. Keep your hands off the window for about 20 s. umview then:
+the launcher prints the command. Keep your hands off the window for about 20 s. It has a test in `tests/gpu`
+(check-window) but has not yet been tried in a desktop boot. umview then:
 
 - first drags 12 pixels and checks that what is there follows: enough points near the grab point must move with the
   pointer exactly. If they do not (no window there, or a desktop icon, whose drag image is translucent), it stops
@@ -73,7 +74,8 @@ half, or covered) are counted on their own. `--lag-save DIR` also writes the pic
 test and the first two frames where the window was not found, as `DIR/lag-*.ppm`.
 
 **Switches against the lag (each off by default).** With `PCI_SLOT` `pic=1` the host looks at the device's scanout at
-its own vblank, and the guest draws at the device's vblank; the two grids have no fixed phase.
+its own vblank, and the guest draws at the device's vblank; the two grids have no fixed phase. These switches, and
+`FRAMES=1` below, have not yet been tried in a desktop boot.
 
 - `LOOKMS=N` (1..16): for 250 ms after each window input the host also looks every N ms between its vblanks, and sends
   a change once the next look finds it settled. Each look hashes the whole scanout; its cost is in the
@@ -114,16 +116,18 @@ hidd         <- UMHID (kext)               <- event ring                        
 - **Wake.** The device wakes the host with an eventfd after each frame and each change of what it shows; the host then
   sends the frame at once instead of at its next vertical blank. The host also takes the viewer's input and
   acknowledgements as they come.
-- **Complete frames** (`--display frames=1`, off by default; devices that do not use it work as before). The device
-  says "frame N is complete, in surface S" in a ring in the picture memory; S lies in the memory BAR or in the
-  picture memory's buffers. The host sends the newest frame to the viewer at once, from where it is, with no copy and
-  no hashing: all of it counts as changed, so a frame dropped before it loses nothing. It then answers in a second
-  ring: SHOWN with the time the viewer's present call returned (the window system has the picture; this is not the
-  time light leaves the screen), and FREE when the host and its viewers let go of the surface. A frame waiting
-  behind the one being sent is dropped when a newer one comes, so the host holds at most two. A viewer that leaves
-  holds nothing; one that does not answer for 500 ms is passed over, and that one frame may tear. VNC keeps its own
-  copy, as before. The viewer sends SHOWN after each present when the host asks for it. The display's log has a
-  `umdisplay: frames` line with the counts and the time from the guest's done to the viewer's present.
+- **Complete frames** (`--display frames=1`, `FRAMES=1`, off by default; devices that do not use it work as before;
+  not yet tried in a desktop boot). The device says "frame N is complete, in surface S" in a ring in the picture
+  memory; S lies in the memory BAR or in the picture memory's buffers. reims-shell uses it for the surfaces the guest
+  presents; a scanout the guest writes itself is still read at the host's vblank. The host sends the newest frame to
+  the viewer at once, from where it is, with no copy and no hashing: all of it counts as changed, so a frame dropped
+  before it loses nothing. It then answers in a second ring: SHOWN with the time the viewer's present call returned
+  (the window system has the picture; this is not the time light leaves the screen), and FREE when the host and its
+  viewers let go of the surface. A frame waiting behind the one being sent is dropped when a newer one comes, so the
+  host holds at most two. A viewer that leaves holds nothing; one that does not answer for 500 ms is passed over, and
+  that one frame may tear. VNC keeps its own copy, as before. The viewer sends SHOWN after each present when the host
+  asks for it. The display's log has a `umdisplay: frames` line with the counts and the time from the guest's done to
+  the viewer's present.
 - The cursor is drawn by the viewer as its own plane, as with UMFramebuffer. The window viewer draws it at its own
   pointer as soon as the mouse moves, with the guest's hot spot.
 - **What the window viewer sees.** It gets two fds, both read-only: the device's memory BAR (where the scanout is) and
