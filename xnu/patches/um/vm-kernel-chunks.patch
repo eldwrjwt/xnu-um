@@ -54,7 +54,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  
  		if (mem->vmp_realtime) {
  			mem->vmp_realtime = false;
-@@ -5558,6 +5573,572 @@
+@@ -5558,6 +5573,573 @@
  }
  #endif /* XNU_UM */
  
@@ -467,7 +467,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +	}
 +	cp = kb / (PAGE_SIZE >> 10);
 +	first = VM_PAGE_GET_PHYS_PAGE(vm_page_get(0)) & ~(cp - 1);
-+	last = VM_PAGE_GET_PHYS_PAGE(vm_page_get(vm_pages_count - 1)) + 1;
++	last = VM_PAGE_GET_PHYS_PAGE(vm_page_get(0)) + vm_pages_count;   /* the heap file may have moved the last page */
 +#if XNU_VM_HAS_DELAYED_PAGES
 +	last += vm_delayed_count;
 +#endif
@@ -495,7 +495,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
 +	os_atomic_thread_fence(seq_cst);
 +	vm_um_kc_ready = true;
 +	printf("xnu-um kchunk: %u KiB identity chunks for wired kernel memory, %u physical chunks from pnum 0x%x, "
-+	    "tables %lu KiB\n", kb, np, first, (unsigned long)(size >> 10));
++	    "tables %lu KiB, last page 0x%x\n", kb, np, first, (unsigned long)(size >> 10),
++	    VM_PAGE_GET_PHYS_PAGE(vm_page_get(vm_pages_count - 1)));
 +}
 +STARTUP(ZALLOC, STARTUP_RANK_LAST, vm_um_kchunk_init);
 +
@@ -627,7 +628,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under A
  #if HAS_MTE
  /*!
   * @function _vm_page_wait_wakeup_fill_thread()
-@@ -7501,6 +8082,11 @@
+@@ -7501,6 +8083,11 @@
  boolean_t
  vm_page_is_relocatable(vm_page_t m, vm_relocate_reason_t reloc_reason)
  {
