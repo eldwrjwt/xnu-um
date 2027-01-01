@@ -87,7 +87,9 @@ Tests: `make -C tests/hostfs`.
 
 - A write through a mapping can be lost when another program uses `write` on the same page at the same moment.
 - Pages that a program locked in memory are not updated by a `write` of another program.
-- Symbolic links have no owner, mode or attributes of their own.
+- Symbolic links have no extended attributes. Their owner, mode and flags are in `.xnu-um/link` of the shared folder,
+  not on the link: a copy of the folder made on the host loses them, and its links belong to the default owner.
+  A link that the host removes leaves its small record there; no later link can get it.
 - A listing shows devices as ordinary files; `stat` shows the real type.
 - A file can be found by its number only while XNU has it in memory.
 - A file with two hard links, one inside and one outside a writable folder, can be changed through the writable name.

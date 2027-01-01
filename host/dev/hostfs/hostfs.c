@@ -11,6 +11,7 @@
  *   st_flags, btime, device-node type + rdev) lives in the xattr user.xnu-um.meta.
  * - Darwin xattrs live in user.xnu-um.x.<name>; large values in a sidecar store
  *   <export>/.xnu-um/xattr/<id> referenced by user.xnu-um.r.<name>.
+ * - Linux has no user.* xattrs on symlinks: their metadata is in <export>/.xnu-um/link (see link_store).
  * - Optional case-insensitive mode with a per-directory folded-name cache.
  * All results: >= 0 success, < 0 = -(Darwin errno).
  *
@@ -79,6 +80,7 @@ struct hexport {
 	uint64_t mnt_id;           /* statx stx_mnt_id of the export root (mnt_ok: the host reports it) */
 	int      mnt_ok;
 	int      storefd;          /* O_PATH on <root>/.xnu-um/xattr, -1 until first use */
+	atomic_int linkfd;         /* O_PATH on <root>/.xnu-um/link, -1 not looked for yet, -2 there is none */
 	uint32_t tree_id;          /* fixed at hostfs_export_add (hostfs_statfs reports it) */
 	struct hostfs_export_opts o;
 };
@@ -628,7 +630,7 @@ meta_get_fd(int fd, uint32_t hmode, struct hostfs_meta *m)
 	ssize_t r;
 	memset(m, 0, sizeof(*m));
 	if (!S_ISREG(hmode) && !S_ISDIR(hmode)) {
-		return 0;           /* Linux forbids user.* xattrs on symlinks: defaults */
+		return 0;           /* symlinks: link_meta_get */
 	}
 	procpath(fd, pp);
 	r = getxattr(pp, HOSTFS_XA_META, buf, sizeof(buf));
@@ -710,6 +712,129 @@ ts_ns(const struct statx_timestamp *t)
 	return (int64_t)t->tv_sec * 1000000000LL + t->tv_nsec;
 }
 
+/*
+ * Metadata of symlinks. Linux allows no user.* xattrs on them, so the record (the text of HOSTFS_XA_META) is in
+ * <export>/.xnu-um/link, as the target of a symlink named "<inode>.<birth time>": one call reads it, and a rename
+ * replaces it whole, so no lock is needed. A new file that gets an old inode number has another birth time and never
+ * finds the old record. A symlink without a record has the export's default owner and mode 0755. Returns the
+ * folder's fd or -errno; only with create is a missing one made.
+ */
+static int
+link_store(struct hexport *e, int create)
+{
+	int d, x, er, was = atomic_load(&e->linkfd);
+	if (was >= 0) {
+		return was;
+	}
+	if (was == -2 && !create) {
+		return -ENOENT;
+	}
+	if (create) {
+		(void)mkdirat(e->rootfd, HOSTFS_STORE_DIR, 0700);
+	}
+	d = openat(e->rootfd, HOSTFS_STORE_DIR, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	er = errno;
+	x = -1;
+	if (d >= 0) {
+		if (create) {
+			(void)mkdirat(d, "link", 0700);
+		}
+		x = openat(d, "link", O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		er = errno;
+		close(d);
+	}
+	if (x < 0) {
+		if (er == ENOENT) {
+			was = -1;
+			(void)atomic_compare_exchange_strong(&e->linkfd, &was, -2);
+		}
+		return -er;
+	}
+	was = atomic_load(&e->linkfd);
+	while (was < 0 && !atomic_compare_exchange_weak(&e->linkfd, &was, x)) {
+	}
+	if (was >= 0) {
+		close(x);                       /* another thread was first */
+		return was;
+	}
+	if (create) {
+		for (uint32_t i = 0; i < HOSTFS_MAX_EXPORTS; i++) {
+			int none = -2;          /* other exports of this folder look again */
+			if (g_exp[i].used && g_exp[i].dev == e->dev && g_exp[i].ino == e->ino) {
+				(void)atomic_compare_exchange_strong(&g_exp[i].linkfd, &none, -1);
+			}
+		}
+	}
+	return x;
+}
+
+#define LINK_NAME 48
+/* the record's name; 0 if the host file system keeps no birth time: such symlinks have no record */
+static int
+link_name(const struct statx *st, char nm[LINK_NAME])
+{
+	if (!(st->stx_mask & STATX_BTIME)) {
+		return 0;
+	}
+	snprintf(nm, LINK_NAME, "%llx.%llx", (unsigned long long)st->stx_ino, (unsigned long long)ts_ns(&st->stx_btime));
+	return 1;
+}
+
+static void
+link_meta_get(struct hexport *e, const struct statx *st, struct hostfs_meta *m)
+{
+	char nm[LINK_NAME], buf[256];
+	ssize_t r;
+	int s = link_store(e, 0);
+	memset(m, 0, sizeof(*m));
+	if (s < 0 || !link_name(st, nm)) {
+		return;
+	}
+	r = readlinkat(s, nm, buf, sizeof(buf));
+	if (r > 0 && hostfs_meta_decode(buf, (size_t)r, m) != 0) {
+		memset(m, 0, sizeof(*m));
+	}
+}
+
+static int
+link_meta_put(struct hexport *e, const struct statx *st, const struct hostfs_meta *m)
+{
+	static _Atomic unsigned tmpno;
+	static _Atomic int said;
+	char nm[LINK_NAME], tmp[LINK_NAME], buf[256];
+	int er, len, s;
+	s = link_name(st, nm) ? link_store(e, 1) : -ENOTSUP;
+	if (s < 0) {
+		/* nowhere to keep it (a read-only export root, no birth times): accepted, the defaults stay */
+		if (!atomic_exchange(&said, 1)) {
+			fprintf(stderr, "hostfs: owner and mode of symbolic links are not kept in this folder (%s)\n", strerror(-s));
+		}
+		return 0;
+	}
+	len = hostfs_meta_encode(m, buf, sizeof(buf) - 1);
+	if (len < 0) {
+		return -EOVERFLOW;
+	}
+	buf[len] = 0;
+	if (symlinkat(buf, s, nm) == 0) {
+		return 0;
+	}
+	if (errno != EEXIST) {
+		return -errno;
+	}
+	snprintf(tmp, sizeof(tmp), "t%d.%u", (int)getpid(), atomic_fetch_add(&tmpno, 1));
+	(void)unlinkat(s, tmp, 0);              /* left by an earlier run that was ended here */
+	if (symlinkat(buf, s, tmp) < 0) {
+		return -errno;
+	}
+	if (renameat(s, tmp, s, nm) < 0) {
+		er = errno;
+		(void)unlinkat(s, tmp, 0);
+		return -er;
+	}
+	return 0;
+}
+
 static void
 fill_attr(struct hexport *e, const struct statx *st, const struct hostfs_meta *m, struct um_hfs_attr *a)
 {
@@ -720,7 +845,7 @@ fill_attr(struct hexport *e, const struct statx *st, const struct hostfs_meta *m
 	a->nlink = st->stx_nlink;
 	a->mode = hostfs_compose_mode(st->stx_mode, m);
 	if (S_ISLNK(st->stx_mode)) {
-		a->mode = D_S_IFLNK | 0755;
+		a->mode = D_S_IFLNK | ((m->have & HM_MODE) ? m->mode & D_ALLPERMS : 0755);
 	}
 	a->uid = (m->have & HM_UID) ? m->uid : e->o.default_uid;
 	a->gid = (m->have & HM_GID) ? m->gid : e->o.default_gid;
@@ -752,7 +877,13 @@ attr_of_fd2(struct hexport *e, int fd, struct um_hfs_attr *a, struct statx *pst,
 	if (xstatx(fd, &st) < 0) {
 		return derr(errno);
 	}
-	r = (byfd && (S_ISREG(st.stx_mode) || S_ISDIR(st.stx_mode))) ? meta_get_iofd(fd, &m) : meta_get_fd(fd, st.stx_mode, &m);
+	if (S_ISLNK(st.stx_mode)) {
+		link_meta_get(e, &st, &m);
+		r = 0;
+	} else {
+		r = (byfd && (S_ISREG(st.stx_mode) || S_ISDIR(st.stx_mode))) ? meta_get_iofd(fd, &m) :
+		    meta_get_fd(fd, st.stx_mode, &m);
+	}
 	if (r < 0) {
 		return derr(-r);
 	}
@@ -1687,6 +1818,7 @@ sidecar_unlink(struct hexport *e, const char *id)
 /* collect sidecar ids referenced by an inode (to drop them when its last link goes away) */
 #define SC_MAX 64
 struct sclist {
+	char link[LINK_NAME];                   /* a symlink: the name of its record, else "" */
 	int n;
 	char id[SC_MAX][17];
 };
@@ -1720,19 +1852,24 @@ sidecars_of(int fd, struct sclist *l)
 	free(names);
 }
 
-/* if dir/name is the last link of a regular file, return its sidecars in l */
+/* if dir/name is the last link of a regular file or symlink, return its sidecars in l */
 static void
 sidecars_if_last(struct hexport *e, int dirfd, const char *name, struct sclist *l)
 {
 	struct statx st;
 	int fd;
 	l->n = 0;
+	l->link[0] = 0;
 	fd = open_beneath(e, dirfd, name, O_PATH, 0);
 	if (fd < 0) {
 		return;
 	}
-	if (xstatx(fd, &st) == 0 && S_ISREG(st.stx_mode) && st.stx_nlink == 1) {
-		sidecars_of(fd, l);
+	if (xstatx(fd, &st) == 0 && st.stx_nlink == 1) {
+		if (S_ISREG(st.stx_mode)) {
+			sidecars_of(fd, l);
+		} else if (S_ISLNK(st.stx_mode)) {
+			(void)link_name(&st, l->link);
+		}
 	}
 	close(fd);
 }
@@ -1742,6 +1879,12 @@ sidecars_drop(struct hexport *e, const struct sclist *l)
 {
 	for (int i = 0; i < l->n; i++) {
 		sidecar_unlink(e, l->id[i]);
+	}
+	if (l->link[0]) {
+		int s = link_store(e, 0);
+		if (s >= 0) {
+			(void)unlinkat(s, l->link, 0);
+		}
 	}
 }
 
@@ -1784,6 +1927,7 @@ hostfs_export_add(uint32_t id, const char *path, const struct hostfs_export_opts
 	g_exp[id].mnt_ok = (st.stx_mask & STATX_MNT_ID) != 0 && !getenv("XNU_UM_HOSTFS_NO_OPENAT2");
 	g_exp[id].mnt_id = st.stx_mnt_id;
 	g_exp[id].storefd = -1;
+	atomic_store(&g_exp[id].linkfd, -1);
 	/* an export with the same root and options as a live one shares its tree id; any other gets a new
 	   one. Fixed here, so an unexport and a later export elsewhere can never give two trees one id. */
 	g_exp[id].tree_id = 0;
@@ -1845,6 +1989,9 @@ hostfs_export_remove(uint32_t id)
 	close(g_exp[id].rootfd);
 	if (g_exp[id].storefd >= 0) {
 		close(g_exp[id].storefd);
+	}
+	if (atomic_load(&g_exp[id].linkfd) >= 0) {
+		close(atomic_load(&g_exp[id].linkfd));
 	}
 	g_exp[id].used = 0;
 	pthread_mutex_unlock(&g_exp_lock);
@@ -2154,11 +2301,6 @@ hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 		struct hostfs_meta m;
 		struct statx st;
 		int rr;
-		if (S_ISLNK(n->hmode)) {
-			/* Linux has no user.* xattrs on symlinks: symlink owner/mode/flags are not persisted
-			   (reported as default uid/gid, 0755). Accepted silently, see docs/hostfs.md. */
-			RET(n, 0);
-		}
 		/* a regular file that already has an I/O fd (opened, created): fd-based xattr and chmod calls instead of
 		   paths through /proc/self/fd (xattrs and the mode do not depend on the fd's access mode) */
 		int iofd = -1;
@@ -2170,17 +2312,31 @@ hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 		if (xstatx(n->fd, &st) < 0) {
 			RET(n, derr(errno));
 		}
-		rr = iofd >= 0 ? meta_get_iofd(iofd, &m) : meta_get_fd(n->fd, n->hmode, &m);
+		if (S_ISLNK(n->hmode)) {
+			/* set the modification time it has: this moves the change time, as chmod does, and on an overlay it
+			   copies a lower symlink up first, which would change the birth time in the record's name later.
+			   Before Linux 5.8 this call fails: then a later copy-up loses the record (the defaults come back) */
+			struct timespec ts[2] = { { .tv_nsec = UTIME_OMIT },
+			    { .tv_sec = st.stx_mtime.tv_sec, .tv_nsec = st.stx_mtime.tv_nsec } };
+			(void)UM_SIGHELD(utimensat(n->fd, "", ts, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW));
+			if (xstatx(n->fd, &st) < 0) {
+				RET(n, derr(errno));
+			}
+			link_meta_get(nexp(n), &st, &m);
+			rr = 0;
+		} else {
+			rr = iofd >= 0 ? meta_get_iofd(iofd, &m) : meta_get_fd(n->fd, n->hmode, &m);
+		}
 		if (rr < 0) {
 			RET(n, derr(-rr));
 		}
 		if (!(m.have & HM_MODE)) {
-			m.mode = st.stx_mode & (S_IFMT | 07777);
+			m.mode = S_ISLNK(n->hmode) ? (D_S_IFLNK | 0755) : st.stx_mode & (S_IFMT | 07777);
 			m.have |= HM_MODE;
 		}
 		if (mask & UM_HFS_SET_MODE) {
 			m.mode = (m.mode & D_S_IFMT) | (a->mode & D_ALLPERMS);
-			if (UM_SIGHELD(iofd >= 0 ? fchmod(iofd, hostfs_host_perms(a->mode, 0)) :
+			if (!S_ISLNK(n->hmode) && UM_SIGHELD(iofd >= 0 ? fchmod(iofd, hostfs_host_perms(a->mode, 0)) :
 			    chmod(pp, hostfs_host_perms(a->mode, S_ISDIR(n->hmode)))) < 0) {
 				RET(n, derr(errno));
 			}
@@ -2205,7 +2361,8 @@ hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 			m.rdev = a->rdev;
 			m.have |= HM_RDEV;
 		}
-		rr = iofd >= 0 ? meta_put_iofd(iofd, &m) : meta_put_fd(n->fd, &m);
+		rr = S_ISLNK(n->hmode) ? link_meta_put(nexp(n), &st, &m) :
+		    iofd >= 0 ? meta_put_iofd(iofd, &m) : meta_put_fd(n->fd, &m);
 		if (rr < 0) {
 			r = derr(-rr);
 		}
@@ -2476,6 +2633,7 @@ hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
 	}
 	nm = ci_resolve(n, name, act);
 	sc.n = 0;
+	sc.link[0] = 0;
 	if (!is_dir) {
 		sidecars_if_last(e, n->fd, nm, &sc);
 	}
@@ -2553,6 +2711,7 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 
 	fnm = ci_resolve(f, from, fact);
 	sc.n = 0;
+	sc.link[0] = 0;
 	if (e->o.case_insensitive) {
 		r = fold_find(t, to, tact);
 		if (r == 1 && strcmp(tact, to) != 0) {
@@ -2866,6 +3025,8 @@ fastlist_ent(struct hexport *e, const char *name, struct um_hfs_attr *at)
 		    s2.stx_ctime.tv_sec != st.stx_ctime.tv_sec || s2.stx_ctime.tv_nsec != st.stx_ctime.tv_nsec) {
 			return -1;
 		}
+	} else if (S_ISLNK(st.stx_mode)) {
+		link_meta_get(e, &st, &m);
 	}
 	fill_attr(e, &st, &m, at);
 	return 0;
