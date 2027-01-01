@@ -1143,10 +1143,17 @@ static void hf_noguard(int who, int e)
 	atomic_store(&st_hf_errno[who], e);
 }
 /* the guard of the ranges in mask: a new mapping has none, and a clone does not inherit it. Goes on after a failure; the first one */
+#if XNU_UM_TESTS
+static int g_hf_gfail;                         /* XNU_UM_INPROC_HFGUARD_FAIL=1: the guard fails at boot (tests) */
+#endif
 static int hf_guard(int *ufd, unsigned mask)
 {
 	if (!g_hf_guard || !mask)
 		return 0;
+#if XNU_UM_TESTS
+	if (g_hf_gfail)
+		return EPERM;
+#endif
 	const uint64_t t0 = um_now_ns();
 	if (*ufd < 0) {
 		const int u = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
@@ -1248,6 +1255,10 @@ int64_t um_ip_heap_region(struct um_heap_region *hr)
 	if (!n) {
 		const char *g = getenv("XNU_UM_INPROC_HFGUARD");
 		g_hf_guard = !g || atoi(g);
+#if XNU_UM_TESTS
+		g = getenv("XNU_UM_INPROC_HFGUARD_FAIL");
+		g_hf_gfail = g && atoi(g);
+#endif
 		g_hf_fd = memfd_create("xnu-um-heap", MFD_CLOEXEC);
 		if (g_hf_fd < 0)
 			return -12;
@@ -1278,6 +1289,14 @@ int64_t um_ip_heap_region(struct um_heap_region *hr)
 	hf_rng(r);
 	const int e = hf_map_out(&g_hf_sfd, r, 1u << n | (!n && g_hf_rosz ? 1u << HF_ALIAS : 0));
 	if (e) {
+		/* refused: XNU goes on with its old pages, so the server must not keep the file there (a failed guard leaves it
+		   mapped, a failed mapping a bare hole). The reservation comes back, as lz_drop makes it; the next touch maps the
+		   old page from the table, whose entries stay */
+		const int rf = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE;
+		if (UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, v, size, PROT_NONE, rf, -1, 0)) == -1)
+			kwin_fail("heap file refused: mmap");
+		if (!n && g_hf_rosz)
+			(void)UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, IP_HFA, g_hf_rosz));
 		__atomic_store_n(&g_hf_n, n, __ATOMIC_RELEASE);
 		__atomic_store_n(&um_ip_hf_size[n], 0, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_hf_len, off, __ATOMIC_RELEASE);
