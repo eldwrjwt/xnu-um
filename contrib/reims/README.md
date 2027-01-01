@@ -90,7 +90,7 @@ is still a plain link: the loader binds the class's base in the System collectio
 checks that they are there. A display pipe
 serves only WindowServer's Metal compositor, so `AGDC=1` brings nothing where WindowServer does not load the bundle;
 there, with the accelerator registered, WindowServer may instead end itself over and over as it brings the display up.
-Boot it only once a boot with `AGDC=0` shows the bundle loaded into WindowServer.
+It is the kext for a boot in which WindowServer loads the bundle ("The Metal bundle", below).
 
 ## The Metal bundle
 
@@ -108,12 +108,19 @@ again:
 
 Its files belong to root in the guest ([docs/hostfs.md](../../docs/hostfs.md)). RgfxGate on a Mac also marks the
 bundle as protected by System Integrity Protection; here it is not marked. The kext finds it and registers its
-accelerator, but WindowServer does not draw through it: so far macOS has refused to load the bundle's executable
+accelerator, but by default WindowServer does not draw through it: macOS refuses to load the bundle's executable
 into WindowServer (the log reads "mapping process is a platform binary, but mapped file is not"), which is macOS's
 own library validation, and this build does nothing about it. WindowServer then composites in software on the
 framebuffer, and without the device control (`AGDC=0`) CoreDisplay finds no display pipe for the framebuffer
 ("Unable to find display pipe for IOFB service"). The guest's writes to the scanout reach the host through the
 region, as any framebuffer's.
+
+macOS's own boot argument `amfi_get_out_of_my_way=1`, given as an extra boot argument to `tools/run-macos.sh`, lets
+WindowServer load the bundle. It weakens the guest's code-signing checks for every program: use it only in a VM you
+use for testing; it is off unless you give it. With it, WindowServer has a Metal device but, with the `AGDC=0` kext,
+still no display pipe, and it aborts as it composites ("Assertion failed: (found != slist->end ()), function
+push_surface, file ogl-context.cpp"), again at each start. So a boot with the argument takes the kext built with
+`AGDC=1`, whose device control gives WindowServer its display pipe.
 
 ## The boot
 
