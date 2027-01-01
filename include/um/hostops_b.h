@@ -50,6 +50,23 @@ struct um_heap_region {
 struct um_fs_map {
 	uint64_t va, end, pa, prot;
 };
+/* slot_where: what the host thread that has a CPU slot does, in Linux's terms */
+#define UM_WHERE_PC 20u
+struct um_slot_where {
+	uint32_t slot;           /* in: a slot, or a vCPU's number */
+	int32_t cpu;             /* the Linux CPU it is or was last on, -1: not known */
+	uint64_t lo, hi;         /* in: the kernel stack of the thread that has the slot */
+	uint64_t who;            /* process << 32 | thread. 0: not known, or the slot has changed hands between the two calls */
+	uint64_t look_ns;        /* time between the two calls, and in it: */
+	uint64_t run_ns, ready_ns, faults;   /* on a CPU; ready to run without one; page faults */
+	uint64_t call_ns;        /* it is in the call named in call for so long */
+	uint64_t ask_ns;         /* n != 0: it answered after so long; n == 0: it has not answered for so long, 0: was not asked */
+	uint64_t host;           /* where the host program is loaded, to name addresses of its own code in pc */
+	uint64_t pc[UM_WHERE_PC];            /* its call chain when it answered, the innermost first; host code too */
+	uint32_t n;
+	uint8_t state;           /* R runs or is ready, S sleeps, D sleeps and cannot be interrupted, '?' not known */
+	char call[27];           /* the change of a memory map it is in, "": none */
+};
 struct um_slot_ops_b1 {
 	/* = struct um_slot_ops (include/um/hostops.h) */
 	uint32_t size;                   /* sizeof(struct um_slot_ops_b1) as built by the host */
@@ -192,6 +209,10 @@ struct um_slot_ops_b1 {
 	/* how many mappings Linux allows one process. The host gives back those that the kernel can ask for again (its own
 	   pages) when a process reaches it, so only the pieces of host-owned memory have to stay well below it */
 	uint64_t (*map_limit)(void);
+	/* For the record of long waits. ask 1: take the first look at the n slots of w and ask their threads for their call chains, by a
+	   signal. Then, after some milliseconds, the same w with ask 0 for the answers. The first call ever turns the marks on
+	   that slots need for it; n can be 0. One caller at a time. 0 or a negative errno */
+	int64_t (*slot_where)(struct um_slot_where *w, uint32_t n, uint32_t ask); /* [SLEEP] */
 };
 #define UM_FS_PA         (1ull << 52)
 #define UM_FS_PRIV       (1ull << 53)

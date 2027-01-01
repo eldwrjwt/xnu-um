@@ -110,6 +110,7 @@ The host offers this table only when shape B or fast mode is on.
 | `kb_futex_wait` | SLEEP, no slot | the caller has given its slot back |
 | `kb_thread_create`, `kb_thread_create_as` | SLEEP | |
 | `uthread_run_b` | SLEEP | |
+| `slot_where` | SLEEP | for the record of long waits only; sends a signal to the threads it asks |
 | `uthread_cpu_ns` | SLEEP | only by the thread that runs that user thread |
 
 ## Slot table: fast mode

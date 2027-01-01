@@ -30,6 +30,7 @@
 #include "runtime_int.h"
 #include "inproc.h"
 #include "iplk.h"
+#include "where.h"
 #include "um_skas.h"
 #include "loader.h"
 #include <um/hostops_b.h>
@@ -675,6 +676,7 @@ static void vcpu_thread_setup(uint32_t cpu)
 		}
 	}
 	atomic_store(&g_vcpu[cpu].tid, (int)syscall(SYS_gettid));
+	um_where_claim(cpu);
 	stack_t ss;
 	ss.ss_sp = mmap(NULL, ALTSTACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	ss.ss_size = ALTSTACK_SIZE;
@@ -1001,6 +1003,8 @@ static uint32_t op_slot_claim(uint32_t flags)
 				}
 				t_slot_prev = t_cpu;
 				t_cpu = s;
+				if (__builtin_expect(um_where_on, 0))
+					um_where_claim(s);
 				return s;
 			}
 		}
@@ -1016,6 +1020,8 @@ static uint32_t op_slot_claim(uint32_t flags)
 				}
 				t_slot_prev = t_cpu;
 				t_cpu = s;
+				if (__builtin_expect(um_where_on, 0))
+					um_where_claim(s);
 				return s;
 			}
 		}
@@ -1074,6 +1080,8 @@ static int op_slot_reclaim(uint32_t slot)
 	atomic_fetch_add_explicit(&g_slot_reclaims, 1, memory_order_relaxed);
 	t_slot_prev = t_cpu;
 	t_cpu = slot;
+	if (__builtin_expect(um_where_on, 0))
+		um_where_claim(slot);
 	return 1;
 }
 
@@ -1411,6 +1419,7 @@ static struct um_slot_ops_b1 g_slot_ops = {   /* struct um_slot_ops, then the sh
 	.slot_keep = op_slot_keep,
 	.slot_reclaim = op_slot_reclaim,
 	.uthread_cpu_ns = op_uthread_cpu_ns,
+	.slot_where = um_where,
 };
 
 /* bootext.c: the um_boot_ext slot fields; 0 slots = shape B off */
@@ -1609,7 +1618,7 @@ int um_cpus_init(uint32_t ncpus, uint64_t stack)
 		return -1;
 	sa.sa_sigaction = iret_signal;
 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-	if (sigaction(g_sig_iret, &sa, NULL))
+	if (sigaction(g_sig_iret, &sa, NULL) || um_where_init())
 		return -1;
 	pthread_t t;
 	if (pthread_create(&t, NULL, timer_thread, NULL))

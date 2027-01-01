@@ -6,6 +6,7 @@
 #define UM_IPLK_H
 #include <errno.h>
 #include <stdint.h>
+#include "where.h"
 enum { LK_KMMAP, LK_KREMAP, LK_KPROT, LK_KUNMAP, LK_UMMAP, LK_UPROT, LK_UUNMAP, LK_UOTHER, LK_TMOVE, LK_TUNMAP, LK_TDROP, LK_TMISC,
        LK_SCAN, LK_QUERY, LK_CLONE, LK_UFFD, LK_PUNCH, LK_EXIT, LK_N };
 extern int um_ip_lk_on;
@@ -16,7 +17,10 @@ struct um_ip_lk um_ip_lk_begin(int kind, uint64_t len);
 void um_ip_lk_end(struct um_ip_lk b);
 #define UM_IP_LK(kind, len, call) __extension__({ \
 	struct um_ip_lk lk_ = um_ip_on && um_ip_lk_on ? um_ip_lk_begin(kind, len) : (struct um_ip_lk){ 0 }; \
+	const int lkw_ = um_ip_on && __builtin_expect(um_where_on, 0) ? um_where_call(kind) : -2; \
 	const long lkr_ = (long)(call); \
+	if (lkw_ != -2) \
+		(void)um_where_call(lkw_); \
 	if (lk_.r) { \
 		const int lke_ = errno; \
 		um_ip_lk_end(lk_); \

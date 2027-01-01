@@ -3355,8 +3355,11 @@ void um_ip_sigc(int sig, siginfo_t *si, void *ucv, struct ipthr *h, uint32_t was
 			errno = e;
 			return;
 		}
-		if (sig == KICK_SIG)
+		if (sig == KICK_SIG) {
+			if (__builtin_expect(um_where_on, 0))
+				um_where_sig(uc);
 			return;                      /* not in user code: the flag is seen before the next entry */
+		}
 		uint64_t a[6] = { 0 };
 		if (sig == SIGSYS && si->si_syscall == SYS_futex)
 			ia_sys_args(si, uc, h, a);
