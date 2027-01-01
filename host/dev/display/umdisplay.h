@@ -107,6 +107,7 @@ struct umdisp_perf {
 	                                                answers */
 	uint64_t frm_dropped, frm_bad, frm_late;     /* frames: FREE without a send; refused entries; FREE after the
 	                                                500 ms wait (may tear) */
+	uint64_t frm_shown_here;                     /* frames: SHOWN by the host (no share viewer to say it) */
 	uint64_t frm_present_n, frm_present_sum_ns, frm_present_max_ns; /* frames: device done_ns -> the viewer's
 	                                                present returned */
 };

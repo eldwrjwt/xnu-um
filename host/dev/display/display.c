@@ -1428,6 +1428,19 @@ static const char *frm_check(const struct umdisp_dev *d, const struct umpic_fram
 	return NULL;
 }
 
+/* with no share viewer to say when it showed a frame (VNC and PNG read the picture at their own times, or nothing
+   does), a frame is shown when it becomes the picture: SHOWN now, once. The device waits for SHOWN before it
+   answers the guest's present, so a frame nobody will report must not wait. The time is read here: the tick's
+   time may lie before the device wrote the entry */
+static void frm_shown_here(struct umdisp_dev *d, struct frm *f)
+{
+	if (!f->have || f->shown)
+		return;
+	f->shown = 1;
+	d->perf.frm_shown_here++;
+	frm_done(d, f, UMPIC_DONE_SHOWN, now_ns());
+}
+
 /* a good frame: with no viewer it is kept at once (the one before is let go); else it is sent next (the one kept is
    let go), or waits behind the one being sent (replacing an older one waiting, which is dropped) */
 static void frm_put(struct umdisp_dev *d, const struct umpic_frame *e, uint64_t now)
@@ -1437,6 +1450,7 @@ static void frm_put(struct umdisp_dev *d, const struct umpic_frame *e, uint64_t 
 	if (!d->share_live) {
 		frm_keep(d, &f);
 		frm_is_picture(d, &d->frm_front);
+		frm_shown_here(d, &d->frm_front);
 	} else if (!d->frm_flight.have) {
 		frm_fly(d, &f, now);
 	} else {
@@ -1528,6 +1542,8 @@ static void frm_settle(struct umdisp_dev *d, uint64_t now)
 			f->late = 1;
 			d->perf.frm_late++;
 		}
+		if (!d->share_live)           /* the viewer left: nobody else will say it was shown */
+			frm_shown_here(d, f);
 		frm_keep(d, f);
 	}
 }
@@ -1755,9 +1771,10 @@ static void perf_log(struct umdisp_dev *d, const char *when)
 		        "(the guest's period %llu us)\n", when, d->cfg.vb_phase_ms, (unsigned long long)p->ref_ticks,
 		        (unsigned long long)p->vblanks, (unsigned long long)(p->ref_period_ns / 1000));
 	if (d->cfg.frames)
-		fprintf(stderr, "umdisplay: frames %s: %llu taken, %llu sent, %llu shown, %llu dropped, %llu refused, %llu "
-		        "late (may have torn); guest done -> present returned avg %llu us max %llu us (%llu)\n", when,
-		        (unsigned long long)p->frm_taken, (unsigned long long)p->frm_sent, (unsigned long long)p->frm_shown,
+		fprintf(stderr, "umdisplay: frames %s: %llu taken, %llu sent, %llu shown (%llu more with no share viewer), "
+		        "%llu dropped, %llu refused, %llu late (may have torn); guest done -> present returned avg %llu us max "
+		        "%llu us (%llu)\n", when, (unsigned long long)p->frm_taken, (unsigned long long)p->frm_sent,
+		        (unsigned long long)p->frm_shown, (unsigned long long)p->frm_shown_here,
 		        (unsigned long long)p->frm_dropped, (unsigned long long)p->frm_bad, (unsigned long long)p->frm_late,
 		        (unsigned long long)(p->frm_present_n ? p->frm_present_sum_ns / p->frm_present_n / 1000 : 0),
 		        (unsigned long long)(p->frm_present_max_ns / 1000), (unsigned long long)p->frm_present_n);

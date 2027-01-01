@@ -126,8 +126,10 @@ hidd         <- UMHID (kext)               <- event ring                        
   viewers let go of the surface. A frame waiting behind the one being sent is dropped when a newer one comes, so the
   host holds at most two. A viewer that leaves holds nothing; one that does not answer for 500 ms is passed over, and
   that one frame may tear. VNC keeps its own copy, as before. The viewer sends SHOWN after each present when the host
-  asks for it. The display's log has a `umdisplay: frames` line with the counts and the time from the guest's done to
-  the viewer's present.
+  asks for it. With no such viewer (VNC, PNG or nobody), the host says SHOWN itself when a frame becomes the picture,
+  so the guest's presents are answered. When the display shows the guest's scanout again, reims-shell sets the source
+  back to the scanout: the host lets go of every frame and reads the scanout at its vblank. The display's log has a
+  `umdisplay: frames` line with the counts and the time from the guest's done to the viewer's present.
 - The cursor is drawn by the viewer as its own plane, as with UMFramebuffer. The window viewer draws it at its own
   pointer as soon as the mouse moves, with the guest's hot spot.
 - **What the window viewer sees.** It gets two fds, both read-only: the device's memory BAR (where the scanout is) and

@@ -1222,6 +1222,16 @@ int main(int argc, char **argv)
 		CHECK(fs_out() == 1 && !(fd_flags[n3] & UMPIC_DONE_FREE), "no viewer: %d frames out, want 1 (the last, "
 		      "kept)", fs_out());
 		CHECK(fs_wakes(hefd) > 0, "no wake of the device (fd 7) after its done entries");
+		/* with no share viewer nobody reports a frame shown: the host says SHOWN when it becomes the picture, so
+		   the device answers each present (else the guest waits on them for ever) */
+		int nv_shown = 0;
+		const uint64_t nv[3] = { n1, n2, n3 };
+		for (int i = 0; i < 3; i++)
+			nv_shown += fs_wait(nv[i], UMPIC_DONE_SHOWN, 300) && fd_present[nv[i]] >= fd_done_ns[nv[i]];
+		umdisp_perf_get(d, &fq1);
+		CHECK(nv_shown == 3 && fq1.frm_shown_here - fq0.frm_shown_here == 3, "no viewer: %d of 3 frames SHOWN "
+		      "(after their done), %llu SHOWN by the host (want 3)", nv_shown,
+		      (unsigned long long)(fq1.frm_shown_here - fq0.frm_shown_here));
 
 		/* a viewer: the frame kept comes first, whole, from the picture memory's fd, in place */
 		struct umshare_hello hl5;
@@ -1483,6 +1493,45 @@ int main(int argc, char **argv)
 		dev_src(UMPIC_SRC_BUF, 0, 0, 0, 0, 0);
 		CHECK(fs_wait(r2, UMPIC_DONE_FREE, 300) && fs_out() == 0, "source changed: %d frames out (want 0)",
 		      fs_out());
+
+		/* frames, then the display shows the scanout again: the source goes back to REGION, every frame is let go
+		   of, and the viewer sees what is written in the scanout from then on, read at the vblank */
+		dev_src(UMPIC_SRC_SURF, 0, 0, 0, 0, 0);
+		fs_drain(c5);          /* what the buffer source showed (a stale buffer of the tests before) is not checked */
+		int sc_frames = 0;
+		uint64_t sc_last = 0;
+		for (int i = 0; i < 4; i++) {
+			sc_last = fs_frame();
+			sc_frames += sc_last && fs_view(c5, fs_colour(sc_last), 1000, &fbad, 0, NULL, NULL);
+		}
+		fbad += fs_drain(c5);
+		struct umdisp_perf sv0, sv1;
+		umdisp_perf_get(d, &sv0);
+		fill_region(bar + REG_OFF, RW, RH, RST, 0x00a00000u);
+		dev_src(UMPIC_SRC_REGION, REG_OFF, RW, RH, RST, UMPIC_FMT_XRGB8888);
+		const int sc_free = fs_wait(sc_last, UMPIC_DONE_FREE, 300) && fs_out() == 0;
+		int sc_seen = 0;
+		for (uint32_t i = 0; i < 3; i++) {
+			const uint32_t want = 0x00a00000u + i;
+			fill_region(bar + REG_OFF, RW, RH, RST, want);
+			for (int k = 0; k < 40; k++) {
+				struct umshare_frame rf;
+				int rb = 0;
+				uint32_t rcol = 0;
+				if (raw_frame(c5, &rf, 50, &rb, &rcol) == 0 && rcol == want && rf.px_fd == 0 &&
+				    rf.px_off == (uint64_t)BAR_OFF + REG_OFF) {
+					fbad += rb;
+					sc_seen++;
+					break;
+				}
+			}
+		}
+		umdisp_perf_get(d, &sv1);
+		CHECK(sc_frames == 4 && sc_free && sc_seen == 3 && sv1.vblanks > sv0.vblanks, "back to the scanout: %d of 4 "
+		      "frames shown, all let go of %d, %d of 3 scanout writes seen, %llu vblanks", sc_frames, sc_free, sc_seen,
+		      (unsigned long long)(sv1.vblanks - sv0.vblanks));
+		printf("frames: 4 frames, then the scanout: the frames let go of, 3 scanout writes seen in the memory BAR\n");
+		fbad += fs_drain(c5);
 		umdisp_perf_get(d, &fq1);
 		CHECK(!fbad, "frames: %d torn frames", fbad);
 		CHECK(fq1.frm_late - fq0.frm_late == 1, "frames: %llu LATE, want 1 (the late case)",

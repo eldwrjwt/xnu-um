@@ -448,7 +448,7 @@ static int pic_copy(uint64_t *count, uint64_t *seq)
 _Static_assert(FRM_NSURF <= UMPIC_NSURF, "the surfaces have names the host takes");
 static uint64_t g_pres_newest;            /* display 0's newest present left to the thread (atomic) */
 static uint64_t g_pres_raw;               /* its show time, CLOCK_MONOTONIC_RAW (atomic) */
-static uint64_t g_frm_drawn, g_frm_answered, g_frm_at_once, g_frm_refused;
+static uint64_t g_frm_drawn, g_frm_answered, g_frm_at_once, g_frm_refused, g_frm_unshown;
 
 static int frames_mode(void)
 {
@@ -591,6 +591,12 @@ static void frames_run(void)
 			    rvg_graphics_device_display_shown(g_dev, 0, rec[i].present, mono_to_raw(o.present_ns)) == RVG_OK) {
 				answered = rec[i].present;
 				g_frm_answered++;
+			}
+			/* let go of, or refused, with no SHOWN: it will not be shown; its present is answered now */
+			if ((o.flags & (UMPIC_DONE_FREE | UMPIC_DONE_BAD)) && rec[i].seq == o.seq && rec[i].present > answered) {
+				rvg_graphics_device_display_shown(g_dev, 0, rec[i].present, clock_ns(CLOCK_MONOTONIC_RAW));
+				answered = rec[i].present;
+				g_frm_unshown++;
 			}
 		}
 		/* what display 0 shows; a change is published first */
@@ -1163,9 +1169,10 @@ int main(int argc, char **argv)
 		    (unsigned long long)g_pic_glyphs, (unsigned long long)g_pic_glyphs_bad);
 	if (g_pic)
 		fprintf(stderr, "reims-shell: end: frames: %llu presents drawn into the ring, %llu answered by the host's "
-		    "SHOWN, %llu answered at once (scanout, no viewer or no frames_on), %llu refused by the host\n",
-		    (unsigned long long)g_frm_drawn, (unsigned long long)g_frm_answered,
-		    (unsigned long long)__atomic_load_n(&g_frm_at_once, __ATOMIC_RELAXED), (unsigned long long)g_frm_refused);
+		    "SHOWN, %llu answered at once (scanout, no viewer or no frames_on), %llu answered when let go of without "
+		    "SHOWN, %llu refused by the host\n", (unsigned long long)g_frm_drawn, (unsigned long long)g_frm_answered,
+		    (unsigned long long)__atomic_load_n(&g_frm_at_once, __ATOMIC_RELAXED), (unsigned long long)g_frm_unshown,
+		    (unsigned long long)g_frm_refused);
 	frame_poll(1);
 	print_counts();
 	fprintf(stderr, "reims-shell: end: vfu_run %d, irqs_dropped %llu\n", rc, (unsigned long long)g_vd.irqs_dropped);

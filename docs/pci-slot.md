@@ -109,8 +109,9 @@ fd 6 (the device wakes the host) and another as its fd 7 (the host wakes the dev
   index, size, stride, format and the cursor's fields. A wrong value shows nothing; the next good one shows again.
 - **Frames** (with `--display frames=1`, off by default, not yet tried in a desktop boot): the device names each
   complete frame in a small ring, a surface in the memory BAR or in the buffers, and the host reads it there in
-  place. The host answers each frame in a second ring: when the viewer showed it, and when the surface is the
-  device's again. The host then adds 1 to fd 7. Each entry is copied once and checked before anything of it is
+  place. The host answers each frame in a second ring: when the viewer showed it (with no share viewer, when it
+  became the picture), and when the surface is the device's again; the device answers a frame let go of with no
+  SHOWN at once. The host then adds 1 to fd 7. Each entry is copied once and checked before anything of it is
   read; a wrong one is refused and answered as such.
 
 `--display pic=1` shows this memory instead of the guest framebuffer ([display.md](display.md)). `run-macos.sh` adds
