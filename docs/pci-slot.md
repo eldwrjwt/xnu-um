@@ -85,9 +85,9 @@ not given through `drv=` (that key refuses a mount's root). With `wsl=1` the dev
 - `LD_LIBRARY_PATH=/usr/lib/wsl/lib` in its fixed environment.
 
 A render node and `/dev/udmabuf` are taken when the host has them, as with `gpu=1` alone; neither is needed. Without
-the key the root and the environment are as described above. The launcher's container has no `/dev/dxg` and no
-`/usr/lib/wsl`, so with `run-macos.sh` the device does not start with this key (the slot stays empty); it is meant
-for a host program that runs where they are.
+the key the root and the environment are as described above. With this key in `PCI_SLOT`, `run-macos.sh` gives the
+guest's container `/dev/dxg` and `/usr/lib/wsl` (read-only), and refuses to start when the host has no `/dev/dxg`. The
+host program in that container can then reach the GPU too, not only the device program.
 
 ## The memory BAR
 

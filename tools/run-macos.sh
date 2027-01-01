@@ -245,7 +245,8 @@
 #            (docs/pci-slot.md). x86_64 only. The host program gets --pci-slot dev=PROGRAM and your keys (listed in
 #            host/dev/pci/pcislot_module.c; letters, digits and ._/:+@=- in the values), the kernel um_pcislot=1, and
 #            with um_inproc=1 the host also gets XNU_UM_INPROC_PCIMEM=1 (the memory BAR in the fast mode). PROGRAM's
-#            file alone is mounted, read-only, at /pci-slot/NAME. The container has no GPU node.
+#            file alone is mounted, read-only, at /pci-slot/NAME. The container has no GPU node, except with the key
+#            wsl=1 (WSL2 only): it then also gets the device /dev/dxg and /usr/lib/wsl, read-only.
 #            Refused: a file that is missing or not executable, the key file, a dev= key, um_pcislot=0, a kernel or host
 #            program without the slot, a HOSTBIN wrapper that gives --pci-slot itself. To see the device a guest needs
 #            UMPCIBridge.kext and com.apple.iokit.IOPCIFamily
@@ -496,7 +497,7 @@ if [ "${GUI:-0}" = 1 ] && [ "$OS27" = 0 ]; then
 	echo "run-macos: GUI=1: kexts$GK; $GPUO" >&2
 fi
 # PCI_SLOT (header): the checks; the boot-arg, the mount and the fast mode's variable follow below
-PCIF=; PCIO=; PCIE=()
+PCIF=; PCIO=; PCIE=(); PCIG=()
 pcino() { echo "run-macos: PCI_SLOT: $*"; exit 1; }
 if [ -n "${PCI_SLOT:-}" ]; then
 	[ "$(uname -m)" = x86_64 ] || pcino "x86_64 only, this is $(uname -m)"
@@ -514,6 +515,11 @@ if [ -n "${PCI_SLOT:-}" ]; then
 		kv='[a-z0-9_]+=[A-Za-z0-9._/:+@=-]+'
 		[[ $o =~ ^$kv(,$kv)*$ ]] || pcino "not key=value,...: $o"
 		case ",$o" in *,dev=*) pcino "the program comes first, without dev=: $o" ;; esac
+		case ",$o," in *,wsl=1,*)      # WSL2's GPU: the host program gives it on to the device (docs/pci-slot.md)
+			[ -c /dev/dxg ] || pcino "wsl=1: no character device /dev/dxg on this host"
+			[ -d /usr/lib/wsl/lib ] || pcino "wsl=1: no folder /usr/lib/wsl/lib on this host"
+			PCIG=(--device /dev/dxg --mount "type=bind,src=/usr/lib/wsl,dst=/usr/lib/wsl,readonly") ;;
+		esac
 		PCIO="$PCIO,$o" ;;
 	esac
 	case " $* " in *" um_pcislot=0 "*) pcino "not possible with um_pcislot=0" ;; esac
@@ -1041,7 +1047,7 @@ case "$HOSTBIN" in
 /*) KMNT+=(-v "$(dirname "$HOSTBIN")":/hbin:ro); HOSTBIN=/hbin/$(basename "$HOSTBIN") ;;
 esac
 if [ -n "$PCIF" ]; then
-	KMNT+=(--mount "type=bind,src=$PCIF,dst=/pci-slot/${PCIF##*/},readonly")
+	KMNT+=(--mount "type=bind,src=$PCIF,dst=/pci-slot/${PCIF##*/},readonly" "${PCIG[@]}")
 	BOOTID="${BOOTID}run-macos: id pci-slot $(sha256sum < "$PCIF" | cut -c1-64) $PCIF"$'\n'
 fi
 HOPT="root=$CROOT,ci=1"

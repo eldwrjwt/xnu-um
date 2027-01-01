@@ -21,6 +21,7 @@
 #                  a kernel build made (QUICKSTART.md, section 3)
 #   ICD=FILE DRV=DIR RENDER=NODE  [none] for test: the driver's loader file; a folder of the host with that driver,
 #                  mounted read-only at the same path; a GPU's render node (/dev/dri/renderD<N>) given to the container
+#   WSL=1          [0] for test, on WSL2: the container gets /dev/dxg and /usr/lib/wsl, read-only
 #   JOBS=N [4]  MB=N [6144]  compile jobs and the memory cap of each container in MiB
 set -euo pipefail
 C=$(cd "$(dirname "$0")" && pwd)
@@ -28,7 +29,7 @@ R=$(cd "$C/../.." && pwd)
 . "$C/pin.sh"
 IMAGE=xnu-um-reims-build
 JOBS=${JOBS:-4} MB=${MB:-6144}
-[ $# -gt 0 ] || { sed -n '3,24p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '3,25p' "$0"; exit 2; }
 abs() { case "$1" in /*) printf '%s\n' "$1" ;; *) echo "build.sh: $2 must be an absolute path" >&2; exit 2 ;; esac; }
 need_build() { [ -n "${BUILD:-}" ] || { echo "build.sh: BUILD= a folder of yours for the build"; exit 2; }; BUILD=$(abs "$BUILD" BUILD); mkdir -p "$BUILD"; }
 need_out() { [ -n "${OUT:-}" ] || { echo "build.sh: OUT= the output folder"; exit 2; }; OUT=$(abs "$OUT" OUT); mkdir -p "$OUT"; }
@@ -65,6 +66,10 @@ for step in "$@"; do
 		if [ -n "${RENDER:-}" ]; then
 			[ -c "$RENDER" ] || { echo "build.sh: RENDER=$RENDER is not a character device"; exit 2; }
 			m+=(--device "$RENDER" --group-add "$(stat -c %g "$RENDER")")
+		fi
+		if [ "${WSL:-0}" = 1 ]; then
+			[ -c /dev/dxg ] || { echo "build.sh: WSL=1: no character device /dev/dxg on this host"; exit 2; }
+			m+=(--device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro -e LD_LIBRARY_PATH=/usr/lib/wsl/lib)
 		fi
 		run test none "$IMAGE" "${m[@]}" -- bash /r/contrib/reims/build-lib.sh test ;;
 	kext)

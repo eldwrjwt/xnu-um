@@ -128,16 +128,17 @@ with the device's `icd=` setting:
 
     PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,cache=/k/scratch/reims1-cache,drv=/k/scratch/vkdrv/lvp,arg=1280x800/30+icd=/k/scratch/vkdrv/lvp/lvp_icd.json"
 
-The guest's container has no GPU node (docs/pci-slot.md), so only a software driver runs there; a driver for real
-hardware needs its render node in that container, which the launcher does not give.
+Except with `wsl=1` below, the guest's container has no GPU node (docs/pci-slot.md), so only a software driver runs
+there; a driver for real hardware needs its render node in that container, which the launcher does not give.
 
 **WSL2** (not run by us): the slot's `wsl=1` key ([docs/pci-slot.md](../../docs/pci-slot.md#wsl2s-gpu)) gives the
 device `/dev/dxg`, `/usr/lib/wsl/lib` and `/usr/lib/wsl/drivers`, for Mesa's dzn with `icd=` its loader file:
 
     PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,wsl=1,cache=/k/scratch/reims1-cache,drv=/k/scratch/vkdrv/dzn,arg=1280x800/30+icd=/k/scratch/vkdrv/dzn/dzn_icd.json"
 
-The launcher's container has neither `/dev/dxg` nor `/usr/lib/wsl`, so there the device does not start (one line
-says why, and the slot stays empty); it needs a host program started where they are. dzn must also meet the floor below.
+With `wsl=1` the launcher gives the container `/dev/dxg` and `/usr/lib/wsl`, and stops with one line when this host has
+none. The driver runs with the container's C library, so build dzn in `xnu-um-dev` or against an equal or older one.
+dzn must also meet the floor below.
 
 ## What the device needs of a Vulkan driver
 
@@ -209,12 +210,14 @@ not required: without them the device copies.
 runs upstream's device tests (cargo-nextest, upstream's `ci` profile, the tests its default filter leaves out) on
 lavapipe of the build image, which is `xnu-um-dev`'s. Another driver: `ICD=` its loader file, `DRV=` a host folder
 with the driver (mounted read-only at the same path), and for a GPU `RENDER=/dev/dri/renderD<N>` (given to the test
-container alone, with its group). Run after `fetch`; the step has no network.
+container alone, with its group). On WSL2, `WSL=1` gives it `/dev/dxg` and `/usr/lib/wsl` instead, with
+`LD_LIBRARY_PATH=/usr/lib/wsl/lib`. Run after `fetch`; the step has no network.
 
 ## Known limits
 
 - x86_64 hosts and macOS 26 guests only (the slot is x86_64 only). Run by us in the fast mode only.
-- The launcher's container has no GPU node: in a boot, only a software Vulkan driver runs.
+- The launcher's container has no GPU node, except with `wsl=1`: in a boot elsewhere, only a software Vulkan driver
+  runs.
 - The bundle is not marked as protected as RgfxGate marks it on a Mac.
 - No Shared pool, no scanout BARs, no window: the device is headless, and its picture is the file in `cache`.
 - Not run by us: any hardware Vulkan driver in the slot, Microsoft's Direct3D 12 driver (dzn), NVIDIA's driver,

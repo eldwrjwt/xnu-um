@@ -171,7 +171,7 @@ else:
         cmd = a[-1] if a else ""
         check(t + "starts", rc == 0 and " --pci-slot dev=/pci-slot/my-device " in cmd and
               cmd.count("um_pcislot=1") == 1, msg[-600:])
-        check(t + "only the file, read-only", [x for x in a if K + "/dev" in x] == [mount], a)
+        check(t + "only the file, read-only", [x for x in a if K + "/dev" in x] == [mount] and "wsl" not in " ".join(a), a)
         check(t + "no fast mode, no variable", "XNU_UM_INPROC_PCIMEM=1" not in a, a)
         check(t + "still no network, no port", "--network=none" in a and
               not [x for x in a if x in ("-p", "-P") or x.startswith("--publish")], a)
@@ -195,6 +195,8 @@ else:
                 ("not key=value", (), {"PCI_SLOT": dev + ",arg=a;b"}),
                 ("not key=value", (), {"PCI_SLOT": dev + ",arg=a b"}),
                 ("without dev=", (), {"PCI_SLOT": dev + ",gpu=1,dev=/x"}),
+                *([] if os.path.exists("/dev/dxg") else
+                  [("no character device /dev/dxg", (), {"PCI_SLOT": dev + ",gpu=1,wsl=1"})]),
                 ("um_pcislot=0", ("um_pcislot=0",), {"PCI_SLOT": dev}),
                 ("holds a secret", (), {"PCI_SLOT": K + "/key/osk.txt", "XNU_UM_OSK_FILE": K + "/key/osk.txt"}),
                 ("gives --pci-slot itself", (), {"PCI_SLOT": dev, "HOSTBIN": K + "/bin/slot-wrapper"}),
