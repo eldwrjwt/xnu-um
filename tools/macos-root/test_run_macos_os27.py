@@ -64,13 +64,14 @@ LAYERS = ("data27", "sec27", "lang27", "desk27", "cx27e", "cx27d", "cx27", "full
 for d in LAYERS + ("other",):
     os.makedirs(os.path.join(K, "macos27/layer", d))
 SCRIPT = os.path.join(T, "tools/run-macos.sh")
+put("mmc", b"1048576\n")   # the launcher's vm.max_map_count, the same on every machine
 
 
 def run(*extra, **env):
     out = os.path.join(K, "docker-args")
     open(out, "w").close()
     e = {"PATH": os.path.join(K, "bin") + ":/usr/sbin:/usr/bin:/sbin:/bin", "HOME": K, "FAKE_DOCKER_OUT": out,
-         "RUN": "t", "PLATFORM_UUID": "random", "XNU_UM_JOB_MB": "8192"}
+         "RUN": "t", "PLATFORM_UUID": "random", "XNU_UM_JOB_MB": "8192", "XNU_UM_MMC_FILE": os.path.join(K, "mmc")}
     e.update(env)
     r = subprocess.run(["bash", SCRIPT] + list(extra), env={k: v for k, v in e.items() if v is not None},
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
@@ -208,7 +209,7 @@ else:
 
     # FAST=1, with macOS 26 and 27
     fast_ba = ("um_shape_b=2 um_inproc=1 um_kb_user=* um_heapf=3 um_sysrw=1 um_pvlock=0 um_ip_prewait=1 um_kb_keep=1 "
-               "um_kb_light=1 um_spin_yield=1").split()
+               "um_kb_light=1 um_spin_yield=1 um_hosted=1 um_lock_one=1 um_lock_sleep=50 um_enter_share=1").split()
     fast_env = ["XNU_UM_%s=1" % x for x in ("SHAPE_B", "GSBASE_INSN", "SLOT_WAKE1", "INPROC", "INPROC_SYSRW")]
     fast_host = " host/build/x86_64/fast/xnu-um "
     put("bin/fast-wrapper", b"#!/bin/sh\nexec /k/xnu-um/host/build/x86_64/fast/xnu-um \"$@\"\n", 0o755)
@@ -235,7 +236,7 @@ else:
         check(t + "host program", a and fast_host in a[-1], a)
         check(t + "boot-args, each once", all(ba.count(x) == 1 for x in fast_ba) and
               len({x.split("=")[0] for x in ba}) == len(ba), ba)
-        more = "um_(fs|fs_ro|fs_priv|native_anon|hand|shm|hosted|ip_reuse)="
+        more = "um_(fs|fs_ro|fs_priv|native_anon|hand|shm|ip_reuse)="
         check(t + "nothing that is not proven", not re.search(more, " ".join(ba)), ba)
         check(t + "host variables, no other", sorted(fastenv(a)) == sorted(fast_env), fastenv(a))
         check(t + "still no network", "--network=none" in a, a)
@@ -286,7 +287,7 @@ else:
                       ({"SLIDE_SHARE": "1"}, "SLIDE_SHARE=1"), ({"K_RO": "0"}, "K_RO=1"),
                       ({"RUN": None, "RUNROOT": K + "/macos27/root"}, "RUNROOT"), ({"OS27": "2"}, "0 or 1"),
                       ({"XNU_UM_JOB_MB": "2048"}, "XNU_UM_JOB_MB=3072"), ({"XNU_UM_JOB_MB": None}, "XNU_UM_JOB_MB=3072"),
-                      ({"GUI": "1", "XNU_UM_JOB_MB": "8191"}, "XNU_UM_JOB_MB=8192"),
+                      ({"GUI": "1", "XNU_UM_JOB_MB": "6655"}, "XNU_UM_JOB_MB=6656"),
                       ({"OS27_LAYERS": "none"}, "no folder"), ({"OS27_LAYERS": "/usr/lib"}, "must be under"),
                       ({"KC_ROOT": "/usr"}, "must be under"), ({"KC_ROOT": K + "/macos27/root"}, "BootKernelExtensions"),
                       ({"GUI": "1", "GUI_KEXT_DIR": K + "/bin"}, "UMPCIBridge.kext"),
