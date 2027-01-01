@@ -41,7 +41,7 @@ Pass boot switches as extra arguments: `tools/run-macos.sh um_ufault_log=20`.
 | `um_sctrace=NAME` | log failed system calls of this program; `um_sctrace_all=1` all of them |
 | `um_cs_log=1` | log decisions of the code signing checks |
 | `um_pslog=N` | list all processes every N seconds |
-| `um_stall=MS` | print each wait of over MS milliseconds for a lock, a page, memory, a CPU or a reply, and who owes it; when a native thread waits that long for a CPU slot, also who has the slots. The lines hold kernel addresses. |
+| `um_stall=MS` | print each wait of over MS milliseconds for a lock, a page, memory, a CPU or a reply, and who owes it; with it, or when a native thread waits that long for a CPU slot, every thread that is in the kernel: its state in Linux, the map call it is in, its call chain. The lines hold kernel addresses. |
 | `um_hangdump=N` | list all threads after N idle seconds |
 | `um_pslog_cpu=1` | with `um_pslog`: also the CPU time of each process |
 | `um_pslog_who=NAME,NAME` | with `um_pslog`: also each thread of these programs with its kernel stack. The lines hold kernel addresses. |
