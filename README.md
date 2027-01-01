@@ -78,7 +78,7 @@ With macOS 26.6.2 (25G83):
 | ✅ | Display over VNC, keyboard, mouse, clipboard, screen resize |
 | ✅ | Outgoing network through NAT, no incoming connections |
 | 🚧 | **Fast mode:** programs and kernel in one address space. Boots to a shell and runs programs; [`FAST=1`](#fast-mode), off by default, isolation is weak |
-| 🚧 | **Memory owned by Linux:** in fast mode Linux can keep the programs' memory and file mappings itself. [Its switches](docs/architecture.md#memory-that-linux-owns), all off by default |
+| 🚧 | **Memory owned by Linux:** in fast mode Linux keeps the programs' private memory itself, and with more [switches](docs/architecture.md#memory-that-linux-owns), off by default, also shared memory and file mappings |
 | 🚧 | **arm64 programs** on an x86_64 host through a [translator](translator/README.md). In the tree, for test guests only |
 | 🚧 | **macOS 27.** The [kernel's part](docs/macos27.md), the launcher's (`OS27=1`) and a [display driver](docs/iomfb.md) are in this tree, off by default. The root and the graphics driver it needs are not; no desktop yet |
 | 🚧 | **PCI slot:** a device program that you name can show the guest [one PCI device](docs/pci-slot.md). Off by default, x86_64 only; no device program is included |

@@ -144,14 +144,14 @@ are most likely to need:
 | `um_ip_lazy` | 1 | fast mode: other processes drop a removed kernel mapping later; 0: at once |
 | `um_rw_barge_us` | 20 | fast mode: a reader goes past a writer that has waited this long for the page map lock; 0: never |
 | `um_spin_yield` | 0 | fast mode: a wait for the page map lock or one of its small locks gives up its Linux CPU after 5 us |
-| `um_lock_sleep` | 0 | fast mode: a wait for the page map lock sleeps in the host after this many us; the end of the lock wakes it |
-| `um_enter_share` | 0 | fast mode: threads that go back to user code while another one sends the page map changes wait for that send, not for the lock |
-| `um_lock_one` | 0 | only one thread at a time spins for a mutex, and one writer for a read/write lock; the others block at once |
+| `um_lock_sleep` | 0 | fast mode (`FAST=1` sets 50): a wait for the page map lock sleeps in the host after this many us; the end of the lock wakes it |
+| `um_enter_share` | 0 | fast mode (`FAST=1` sets 1): threads that go back to user code while another one sends the page map changes wait for that send, not for the lock |
+| `um_lock_one` | 0 | `FAST=1` sets 1: only one thread at a time spins for a mutex, and one writer for a read/write lock; the others block at once |
 | `um_pvlock` | 0, launcher 1 | a CPU that waits for a kernel lock sleeps; never with the fast mode |
 | `um_sysrw` | 0, launcher 1 | allow the system call rewrite |
 | `um_cow_priv` | 0, launcher 1 | see above |
 | `um_shm` | 0 | shared and purgeable memory belongs to Linux; only with the in-process mode (`um_inproc=1`) |
-| `um_hosted` | 0 | private anonymous memory belongs to Linux alone, from its creation on, and comes on top of `MEM`; only with the in-process mode (`um_inproc=1`) |
+| `um_hosted` | 0 | `FAST=1` sets 1: private anonymous memory belongs to Linux alone, from its creation on, and comes on top of `MEM`; only with the in-process mode (`um_inproc=1`) |
 | `um_hosted_fork` | 0 | with `um_hosted=1`: fork lets Linux copy that memory on write |
 | `um_fs` | 0 | in-process mode: shared, writable mappings of unsigned files belong to Linux |
 | `um_fs_ro` | 0 | the same for mappings that cannot be written |
