@@ -1,0 +1,1426 @@
+Subject: a callback for each present shown, rvg_graphics_device_display_shown, presents answered by the host
+
+What: two parts, over 0001, 0002 and 0006.
+- RvgGraphicsCallbacks gets `presented(ctx, const RvgPresented *)` at its end
+  (GraphicsCallbacks::presented, PresentedFn). It is called once for each present a display shows,
+  in order: when every command buffer that writes the surface has finished, and the surface's
+  device-cache fill where the present waits for one. So from then on, a read of the display
+  (display_frame_at) gives that present or a later one. RvgPresented (40 bytes) holds the display,
+  the present's number from 1, the IOSurface id (0 for the scanout), RVG_PRESENTED_KEPT for a
+  colour-only present, the CPU generation where the present carried one (RVG_PRESENTED_GENERATION),
+  and the show time on the library's clock (that of RvgDisplayRefresh's host_time_ns). It runs on
+  the library thread that showed the present: the last writer's completion handler thread or a
+  ring-0 thread. It holds no library lock; the notices are given after the presents' lock is let
+  go. It must not block, and may call rvg_graphics_device_display_shown.
+- rvg_graphics_device_display_shown(device, display, present, shown_ns)
+  (GraphicsDevice::display_shown). The host says it showed `present`, and every earlier present, at
+  shown_ns. With the callback set, a display with no window owes each present's answer to the
+  guest's display pipe until then. The answers go oldest first, and each frees the surfaces of the
+  presents before it, as before. A present the host never reports is answered at the display's first
+  refresh at least one period after its show, with one info line per display. The display keeps
+  refreshing while an answer is owed, so a host that shows nothing holds the guest back by at most
+  one period. An answered present is not answered again (RVG_OK). Present 0, a present not yet
+  shown, or a display past the count gives RVG_ERR_INVALID_ARGUMENT. The host's time goes into the
+  presents' timing lines ("shown by the host N us after its show").
+
+Compatibility: with the callback NULL, nothing changes. A display with no window answers each
+present at its show, and a window's display keeps its own rule (answer at the first refresh after
+the show). With the callback set, a window's display also keeps its own rule; the callback only
+informs. The library also takes the callback table's size from before `presented`
+(RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED, 96) and 0006's 88; the table grows from 96 to 104
+bytes. A new host on an old library gets RVG_ERR_INVALID_ARGUMENT for the new size, and finds
+rvg_graphics_device_display_shown missing (a weak symbol).
+
+Tests: PresentAnswers' tests check that host-owed presents are numbered in order and owed until
+the host's word, which answers that present and the ones before it. A refresh within a period
+answers none. A word on a present already answered does nothing, and a word on one not yet shown
+is refused. A refresh a period after an unreported show answers it. The host's word stops at the
+first present of the library's own rule. The device tests use a headless device whose host
+answers from inside the callback: the notices' fields and order, the timing line, and each refusal.
+A second device test has a host that says nothing, and its presents are still answered once the
+device clock passes a period (one info line). The C test creates a device with the 104-, 96- and
+88-byte tables, with and without the callback, checks each refusal of display_shown, and refuses
+another size.
+
+Why: a host that shows the frames itself (the headless device program) could learn of a present
+only by polling display_source, and the guest's display pipe was answered at the show, before the
+host had put anything on its glass. The host can now show each frame the moment it is finished,
+and the guest's next frame follows the host's real show, not a grid.
+
+Layout: as cargo fmt lays it out (rustfmt's defaults). Three places of 0001 and 0002 that
+cargo fmt --check asks for are laid out here too (the order of two uses in reims-vgpu-vulkan's
+os.rs and in reims-vgpu's graphics.rs, and three asserts of 0002's C test), so that the check
+passes with 0001, 0002, 0006 and 0007 applied.
+
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
+beside these patches).
+---
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -183,11 +183,23 @@
+ // The most displays a graphics device has (RvgGraphicsDeviceConfig's `display_count`).
+ #define RVG_GRAPHICS_DISPLAYS_MAX 4
+ 
++// RvgPresented's `flags`: the present kept what the display shows and changed only its colour.
++#define RVG_PRESENTED_KEPT 1
++
++// RvgPresented's `flags`: the present carried the surface's CPU generation, in `generation`.
++#define RVG_PRESENTED_GENERATION 2
++
+ // `struct_size` of an RvgGraphicsCallbacks as a host built before its `refresh` has it, which the
+ // library takes too, with no refresh: a host built with this header that may meet such a library
+ // gives it where the create refuses sizeof(RvgGraphicsCallbacks) with RVG_ERR_INVALID_ARGUMENT.
+ #define RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH 88
+ 
++// `struct_size` of an RvgGraphicsCallbacks as a host built before its `presented` has it, which
++// the library takes too, with no presented: a host built with this header that may meet such a
++// library gives it where the create refuses sizeof(RvgGraphicsCallbacks) with
++// RVG_ERR_INVALID_ARGUMENT.
++#define RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED 96
++
+ // An x86-64 guest: the default.
+ #define RVG_GUEST_ARCH_X86_64 0
+ 
+@@ -580,6 +592,45 @@
+                                      uint64_t period_ns,
+                                      bool vblank);
+ 
++// A present a display showed (RvgGraphicsPresentedFn): the display pipe's `PRESENT_SURFACE`
++// once every command buffer that writes its surface has finished, and the fill of the surface's
++// device cache where it waits for one.
++typedef struct {
++  // sizeof(RvgPresented) as the library was built: the host reads no byte past it.
++  uint32_t struct_size;
++  // The display that shows it.
++  uint32_t display;
++  // The display's presents shown so far, this one's included, from 1: the number
++  // rvg_graphics_device_display_shown takes back.
++  uint64_t present;
++  // The IOSurface's global ID it shows; 0 shows the scanout again. A present with
++  // RVG_PRESENTED_KEPT names the one the display shows already.
++  uint32_t iosurface_id;
++  // RVG_PRESENTED_KEPT and RVG_PRESENTED_GENERATION, or 0.
++  uint32_t flags;
++  // With RVG_PRESENTED_GENERATION, the surface's CPU generation the present carried (a
++  // surface with a device cache shows its pages as of it); else 0.
++  uint64_t generation;
++  // When the display showed it, in nanoseconds on the library's clock
++  // (RvgDisplayRefresh's `host_time_ns`'s).
++  uint64_t shown_ns;
++} RvgPresented;
++
++// `presented(ctx, presented)`: display `presented->display` shows the present `*presented`
++// describes, so the host may show it at once: a read of the display
++// (rvg_graphics_device_display_frame_at) after this call returns it or a later one. `*presented`
++// lives for the call. Once for each present a display shows, in the order shown. With it, the
++// presents of a display with no window are answered as the host says it showed them
++// (rvg_graphics_device_display_shown), or at the display's first refresh at least one period
++// after their show where it says nothing; a window's are answered by the window's own rule.
++//
++// Thread: the library's thread that showed it (the thread that runs the completion handler of
++// the surface's last writer, or a ring 0 thread, `reims-vgpu.graphics-ring0-<i>`), with no lock
++// of the library's held. It must not block: a read, which waits for the GPU, goes on the host's
++// own thread, which the call only wakes. May call: rvg_graphics_device_display_shown. Without
++// it nothing is told, and a display with no window answers each present at its show.
++typedef void (*RvgGraphicsPresentedFn)(void *ctx, const RvgPresented *presented);
++
+ // The graphics device's callbacks.
+ //
+ // The cursor's three tell the host the guest's cursor on each of the device's displays, which
+@@ -623,6 +674,11 @@
+   // RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH bytes, a host's built before the field, has
+   // none.
+   RvgGraphicsRefreshFn refresh;
++  // Each present a display shows; with it the host answers the presents of a display with no
++  // window (rvg_graphics_device_display_shown). A table of
++  // RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED bytes, a host's built before the field, has
++  // none.
++  RvgGraphicsPresentedFn presented;
+ } RvgGraphicsCallbacks;
+ 
+ // `pointer(ctx, x, y, width, height, buttons)`: the pointer is at (`x`, `y`) in the guest's
+@@ -1657,6 +1713,29 @@
+                                               uint32_t display,
+                                               RvgDisplayRefresh *out);
+ 
++// The host showed display `display`'s present `present` (RvgPresented's `present`, from 1), and
++// each before it, at `shown_ns` on the library's clock (RvgPresented's `shown_ns`'s): a device
++// made with RvgGraphicsCallbacks' `presented` answers the guest's display pipe for each of them
++// whose answer it still owes, on a display with no window, oldest first, so the guest draws into
++// the surfaces of the presents before them again. A present it answered already is answered
++// never again (RVG_OK), and a present the host passed over needs no call of its own: a later
++// one's answers it. `shown_ns` goes into the presents' timing lines; a host converts its own
++// clock's times to the library's.
++//
++// RVG_ERR_INVALID_ARGUMENT for a NULL `device`, a display at or past the device's count, and a
++// present of 0 or past the display's last shown. Uses no GPU and waits for nothing but the
++// display's presents' lock, held a moment, one no callback of the device's holds. On any
++// thread, the host's lock held or not, and inside the `presented` callback. Calls back: never.
++// A library built before it has no such function, which a host that may meet one looks for (a
++// weak symbol).
++//
++// # Safety
++// `device` is NULL or a live graphics device handle.
++RvgStatus rvg_graphics_device_display_shown(RvgGraphicsDevice *device,
++                                            uint32_t display,
++                                            uint64_t present,
++                                            uint64_t shown_ns);
++
+ // Where the guest last put display `display`'s cursor's hot spot, in that display's pixels, each
+ // axis kept to 0 to 65535: (0, 0) before the guest moved it, after a reset, and for a display at or
+ // past the device's count. The host reads it at its cursor_move (RvgGraphicsCallbacks). On any
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -12,9 +12,9 @@
+ use std::sync::Arc;
+ 
+ use reims_vgpu::{
+-    DisplayFrame, DisplaySource, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn,
+-    GuestArch, GuestSetsClockFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refresh,
+-    RefreshFn, Refused, ScanoutWrittenFn,
++    DisplayFrame, DisplaySource, GraphicsCallbacks, GraphicsConfig, GraphicsDevice,
++    GraphicsRaiseFn, GuestArch, GuestSetsClockFn, PoolAddFn, PoolConfig, PoolRemoveFn, PresentedFn,
++    RawDoorbell, Refresh, RefreshFn, Refused, ScanoutWrittenFn, ShownPresent,
+ };
+ #[cfg(not(windows))]
+ use reims_vgpu::{DoorbellAt, GraphicsRouteDoorbellFn};
+@@ -349,6 +349,53 @@
+     ),
+ >;
+ 
++/// RvgPresented's `flags`: the present kept what the display shows and changed only its colour.
++pub const RVG_PRESENTED_KEPT: u32 = 1;
++/// RvgPresented's `flags`: the present carried the surface's CPU generation, in `generation`.
++pub const RVG_PRESENTED_GENERATION: u32 = 2;
++
++/// A present a display showed (RvgGraphicsPresentedFn): the display pipe's `PRESENT_SURFACE`
++/// once every command buffer that writes its surface has finished, and the fill of the surface's
++/// device cache where it waits for one.
++#[repr(C)]
++#[derive(Debug, Clone, Copy, Default)]
++pub struct RvgPresented {
++    /// sizeof(RvgPresented) as the library was built: the host reads no byte past it.
++    pub struct_size: u32,
++    /// The display that shows it.
++    pub display: u32,
++    /// The display's presents shown so far, this one's included, from 1: the number
++    /// rvg_graphics_device_display_shown takes back.
++    pub present: u64,
++    /// The IOSurface's global ID it shows; 0 shows the scanout again. A present with
++    /// RVG_PRESENTED_KEPT names the one the display shows already.
++    pub iosurface_id: u32,
++    /// RVG_PRESENTED_KEPT and RVG_PRESENTED_GENERATION, or 0.
++    pub flags: u32,
++    /// With RVG_PRESENTED_GENERATION, the surface's CPU generation the present carried (a
++    /// surface with a device cache shows its pages as of it); else 0.
++    pub generation: u64,
++    /// When the display showed it, in nanoseconds on the library's clock
++    /// (RvgDisplayRefresh's `host_time_ns`'s).
++    pub shown_ns: u64,
++}
++
++/// `presented(ctx, presented)`: display `presented->display` shows the present `*presented`
++/// describes, so the host may show it at once: a read of the display
++/// (rvg_graphics_device_display_frame_at) after this call returns it or a later one. `*presented`
++/// lives for the call. Once for each present a display shows, in the order shown. With it, the
++/// presents of a display with no window are answered as the host says it showed them
++/// (rvg_graphics_device_display_shown), or at the display's first refresh at least one period
++/// after their show where it says nothing; a window's are answered by the window's own rule.
++///
++/// Thread: the library's thread that showed it (the thread that runs the completion handler of
++/// the surface's last writer, or a ring 0 thread, `reims-vgpu.graphics-ring0-<i>`), with no lock
++/// of the library's held. It must not block: a read, which waits for the GPU, goes on the host's
++/// own thread, which the call only wakes. May call: rvg_graphics_device_display_shown. Without
++/// it nothing is told, and a display with no window answers each present at its show.
++pub type RvgGraphicsPresentedFn =
++    Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, presented: *const RvgPresented)>;
++
+ /// The graphics device's callbacks.
+ ///
+ /// The cursor's three tell the host the guest's cursor on each of the device's displays, which
+@@ -398,6 +445,11 @@
+     /// RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH bytes, a host's built before the field, has
+     /// none.
+     pub refresh: RvgGraphicsRefreshFn,
++    /// Each present a display shows; with it the host answers the presents of a display with no
++    /// window (rvg_graphics_device_display_shown). A table of
++    /// RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED bytes, a host's built before the field, has
++    /// none.
++    pub presented: RvgGraphicsPresentedFn,
+ }
+ 
+ /// `struct_size` of an RvgGraphicsCallbacks as a host built before its `refresh` has it, which the
+@@ -405,18 +457,30 @@
+ /// gives it where the create refuses sizeof(RvgGraphicsCallbacks) with RVG_ERR_INVALID_ARGUMENT.
+ pub const RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH: u32 = 88;
+ 
+-// SAFETY: repr(C), a u32 first; a pointer and optional function pointers. A table of its earlier
+-// size holds every field before `refresh`, whole.
++/// `struct_size` of an RvgGraphicsCallbacks as a host built before its `presented` has it, which
++/// the library takes too, with no presented: a host built with this header that may meet such a
++/// library gives it where the create refuses sizeof(RvgGraphicsCallbacks) with
++/// RVG_ERR_INVALID_ARGUMENT.
++pub const RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED: u32 = 96;
++
++// SAFETY: repr(C), a u32 first; a pointer and optional function pointers. A table of either
++// earlier size holds every field before `refresh`, or before `presented`, whole.
+ unsafe impl HostStruct for RvgGraphicsCallbacks {
+-    const EARLIER: &'static [(u32, usize)] =
+-        &[sized::earlier::<Self>(offset_of!(RvgGraphicsCallbacks, refresh))];
++    const EARLIER: &'static [(u32, usize)] = &[
++        sized::earlier::<Self>(offset_of!(RvgGraphicsCallbacks, refresh)),
++        sized::earlier::<Self>(offset_of!(RvgGraphicsCallbacks, presented)),
++    ];
+ }
+ 
+-// The header's number is the struct's on every host the library builds for (8-byte pointers).
++// The header's numbers are the struct's on every host the library builds for (8-byte pointers).
+ #[cfg(target_pointer_width = "64")]
+ const _: () = assert!(
+     sized::earlier::<RvgGraphicsCallbacks>(offset_of!(RvgGraphicsCallbacks, refresh)).0
+         == RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH
++        && sized::earlier::<RvgGraphicsCallbacks>(offset_of!(RvgGraphicsCallbacks, presented)).0
++            == RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED
++        && size_of::<RvgGraphicsCallbacks>() == 104
++        && size_of::<RvgPresented>() == 40
+ );
+ 
+ /// The architecture of the macOS guest a graphics device serves: one of RVG_GUEST_ARCH_*.
+@@ -800,6 +864,7 @@
+             scanout_written: scanout_written(t, callbacks.scanout_written),
+             guest_sets_clock: guest_sets_clock(t, callbacks.guest_sets_clock),
+             refresh: refresh(t, callbacks.refresh),
++            presented: presented(t, callbacks.presented),
+         },
+         window: window.is_some().then(|| window_configs.next()).flatten(),
+         display_count: c.display_count,
+@@ -900,6 +965,32 @@
+     Some(refresh)
+ }
+ 
++/// The host's presented, called with the table's ctx.
++fn presented(t: Ctx, f: RvgGraphicsPresentedFn) -> Option<PresentedFn> {
++    let f = f?;
++    let presented: PresentedFn = Arc::new(move |p: ShownPresent| {
++        let mut flags = 0;
++        if p.kept {
++            flags |= RVG_PRESENTED_KEPT;
++        }
++        if p.generation.is_some() {
++            flags |= RVG_PRESENTED_GENERATION;
++        }
++        let told = RvgPresented {
++            struct_size: sized::size_u32::<RvgPresented>(),
++            display: p.display,
++            present: p.present,
++            iosurface_id: p.iosurface_id,
++            flags,
++            generation: p.generation.unwrap_or(0),
++            shown_ns: p.shown_ns,
++        };
++        // SAFETY: the host's function over its ctx; `told` lives for the call.
++        ffi::host_call("presented", || unsafe { f(t.get(), &raw const told) });
++    });
++    Some(presented)
++}
++
+ /// The BAR, the offset in it and the length scanout_written names a span at a region offset by,
+ /// as [`scanout_written`] says; `None`, a watch's end, as `(0, 0, 0)`.
+ fn scanout_bar(span: Option<(u64, u64)>) -> (u32, u64, u64) {
+@@ -1811,6 +1902,43 @@
+     })
+ }
+ 
++/// The host showed display `display`'s present `present` (RvgPresented's `present`, from 1), and
++/// each before it, at `shown_ns` on the library's clock (RvgPresented's `shown_ns`'s): a device
++/// made with RvgGraphicsCallbacks' `presented` answers the guest's display pipe for each of them
++/// whose answer it still owes, on a display with no window, oldest first, so the guest draws into
++/// the surfaces of the presents before them again. A present it answered already is answered
++/// never again (RVG_OK), and a present the host passed over needs no call of its own: a later
++/// one's answers it. `shown_ns` goes into the presents' timing lines; a host converts its own
++/// clock's times to the library's.
++///
++/// RVG_ERR_INVALID_ARGUMENT for a NULL `device`, a display at or past the device's count, and a
++/// present of 0 or past the display's last shown. Uses no GPU and waits for nothing but the
++/// display's presents' lock, held a moment, one no callback of the device's holds. On any
++/// thread, the host's lock held or not, and inside the `presented` callback. Calls back: never.
++/// A library built before it has no such function, which a host that may meet one looks for (a
++/// weak symbol).
++///
++/// # Safety
++/// `device` is NULL or a live graphics device handle.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_graphics_device_display_shown(
++    device: *mut RvgGraphicsDevice,
++    display: u32,
++    present: u64,
++    shown_ns: u64,
++) -> RvgStatus {
++    ffi::export(|| {
++        // SAFETY: the caller's contract.
++        let Some(d) = (unsafe { handle::get(device) }) else {
++            return RVG_ERR_INVALID_ARGUMENT;
++        };
++        match d.device.display_shown(display, present, shown_ns) {
++            Ok(()) => RVG_OK,
++            Err(e) => status(e),
++        }
++    })
++}
++
+ /// Where the guest last put display `display`'s cursor's hot spot, in that display's pixels, each
+ /// axis kept to 0 to 65535: (0, 0) before the guest moved it, after a reset, and for a display at or
+ /// past the device's count. The host reads it at its cursor_move (RvgGraphicsCallbacks). On any
+--- a/crates/reims-vgpu-c/src/graphics/tests.rs
++++ b/crates/reims-vgpu-c/src/graphics/tests.rs
+@@ -18,6 +18,7 @@
+         scanout_written: None,
+         guest_sets_clock: None,
+         refresh: None,
++        presented: None,
+     }
+ }
+ 
+@@ -717,11 +718,17 @@
+         assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
+         for _ in 0..2 {
+             let mut source = unset(size);
+-            assert_eq!(rvg_graphics_device_display_source(device, 0, &mut source), RVG_OK);
++            assert_eq!(
++                rvg_graphics_device_display_source(device, 0, &mut source),
++                RVG_OK
++            );
+             let (shown, count) = (source.shown, source.count);
+             assert_eq!((shown, count), (RVG_DISPLAY_SHOWS_NOTHING, 1));
+             let rest = (source.offset, source.width, source.height, source.stride);
+-            assert_eq!((rest, source._pad, source.struct_size), ((0, 0, 0, 0), 0, size));
++            assert_eq!(
++                (rest, source._pad, source.struct_size),
++                ((0, 0, 0, 0), 0, size)
++            );
+         }
+         for (d, display, struct_size) in [
+             (std::ptr::null_mut(), 0, size),
+@@ -732,7 +739,11 @@
+             let mut source = unset(struct_size);
+             let refused = rvg_graphics_device_display_source(d, display, &mut source);
+             assert_eq!(refused, RVG_ERR_INVALID_ARGUMENT, "{display} {struct_size}");
+-            assert_eq!((source.shown, source.count), (7, 7), "{display} {struct_size}");
++            assert_eq!(
++                (source.shown, source.count),
++                (7, 7),
++                "{display} {struct_size}"
++            );
+         }
+         let refused = rvg_graphics_device_display_source(device, 0, std::ptr::null_mut());
+         assert_eq!(refused, RVG_ERR_INVALID_ARGUMENT);
+@@ -837,6 +848,67 @@
+     }
+ }
+ 
++unsafe extern "C-unwind" fn presented(_ctx: *mut c_void, _presented: *const RvgPresented) {}
++
++/// A callback table of each size a host may be built with, the one before `presented` and the one
++/// before `refresh` among them, makes a device, with or without the callback, and any other
++/// size refuses the create; a display's show is refused for a NULL device, a display past the
++/// count, present 0 and a present not shown yet
++#[test]
++fn a_graphics_device_takes_a_presented_callback_and_a_host_s_word_of_a_show() {
++    assert_eq!(size_of::<RvgPresented>(), 40);
++    assert_eq!(size_of::<RvgGraphicsCallbacks>(), 104);
++    let with = RvgGraphicsCallbacks {
++        presented: Some(presented),
++        ..callbacks()
++    };
++    for (table, struct_size) in [
++        (&with, size_of::<RvgGraphicsCallbacks>() as u32),
++        (&with, RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED),
++        (&with, RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH),
++        (&callbacks(), size_of::<RvgGraphicsCallbacks>() as u32),
++    ] {
++        let table = RvgGraphicsCallbacks {
++            struct_size,
++            ..*table
++        };
++        let c = config(&table);
++        let mut device = std::ptr::null_mut();
++        // SAFETY: a live config and out-pointer; then a live device or NULL; the device is
++        // released.
++        unsafe {
++            assert_eq!(
++                rvg_graphics_device_create(&c, &mut device),
++                RVG_OK,
++                "{struct_size}"
++            );
++            for (d, display, present) in [
++                (std::ptr::null_mut(), 0, 1),
++                (device, 1, 1),
++                (device, 0, 0),
++                (device, 0, 1),
++            ] {
++                let refused = rvg_graphics_device_display_shown(d, display, present, 0);
++                assert_eq!(
++                    refused, RVG_ERR_INVALID_ARGUMENT,
++                    "{struct_size} {display} {present}"
++                );
++            }
++            rvg_graphics_device_release(device);
++        }
++    }
++    let table = RvgGraphicsCallbacks {
++        struct_size: RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED + 4,
++        ..with
++    };
++    let c = config(&table);
++    let mut device = std::ptr::null_mut();
++    // SAFETY: a live config and out-pointer.
++    let refused = unsafe { rvg_graphics_device_create(&c, &mut device) };
++    assert_eq!(refused, RVG_ERR_INVALID_ARGUMENT);
++    assert!(device.is_null());
++}
++
+ /// What the pool's host callbacks were asked, for [`a_pool_s_pieces_reach_the_host_and_back`].
+ static POOL_ASKS: parking_lot::Mutex<Vec<(bool, u64, u64)>> = parking_lot::Mutex::new(Vec::new());
+ 
+--- a/crates/reims-vgpu-vulkan/src/os.rs
++++ b/crates/reims-vgpu-vulkan/src/os.rs
+@@ -140,13 +140,13 @@
+ /// more is followed by a trim of the heap on another, which hands back to Linux the memory the
+ /// make's translation left free (`os/linux/heap_trim.rs`). Nothing on other hosts.
+ pub use host_os::make_ended;
+-/// A command buffer's GPU run ended after `took`: with glibc, a run of 250 ms or more is followed by
+-/// the same trim of the heap as a heavy make (`os/linux/heap_trim.rs`). Nothing on other hosts.
+-pub use host_os::run_ended;
+ /// How many files the process may have open, which a dma-buf's import takes one of for as long as it
+ /// lives (`os/linux.rs`).
+ #[cfg(target_os = "linux")]
+ pub(crate) use host_os::open_file_limit;
++/// A command buffer's GPU run ended after `took`: with glibc, a run of 250 ms or more is followed by
++/// the same trim of the heap as a heavy make (`os/linux/heap_trim.rs`). Nothing on other hosts.
++pub use host_os::run_ended;
+ /// The calling thread, one on the guest's wake path, asks the scheduler for the shortest CPU slice
+ /// it grants, on Linux (`os/linux/hints.rs`, "The wake slice"); and the slice it asks.
+ #[cfg(target_os = "linux")]
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -183,8 +183,8 @@
+ use crate::graphics::device_info::device_info;
+ use crate::graphics::fault_walk::HostObject;
+ use crate::graphics::present::{Drawing, LetGo, PresentAnswers, PresentQueue};
+-pub use crate::graphics::read::{DisplayFrame, DisplaySource};
+ use crate::graphics::read::DisplayRead;
++pub use crate::graphics::read::{DisplayFrame, DisplaySource};
+ use crate::graphics::slow_answers::{
+     CloseFrees, CloseMarks, Freed, ReleaseMarks, Split, answering, writing_back,
+ };
+@@ -333,6 +333,44 @@
+ /// nothing of the device's.
+ pub type RefreshFn = Arc<dyn Fn(u32, Refresh) + Send + Sync>;
+ 
++/// A present a display showed ([`PresentedFn`]): the display pipe's `PRESENT_SURFACE` once every
++/// command buffer that writes its surface has finished, and the fill of its surface's device
++/// cache where it waits for one, so what the display shows from then is that surface as the
++/// guest finished it.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct ShownPresent {
++    /// The display that shows it.
++    pub display: u32,
++    /// The display's presents shown so far, this one's included, from 1: the number
++    /// [`GraphicsDevice::display_shown`] takes back. Counted from the device's creation, the
++    /// device's reset among it.
++    pub present: u64,
++    /// The IOSurface's global ID it shows; 0 shows the scanout again. A present that only sets
++    /// the display's colour (`kept`) names the one the display shows already.
++    pub iosurface_id: u32,
++    /// It kept what the display shows and changed only its colour (`RGFX_PRESENT_KEEP`).
++    pub kept: bool,
++    /// The surface's CPU generation the present carried, where it carried one: a surface whose
++    /// GPU copy is the host's device cache shows its pages as of it.
++    pub generation: Option<u64>,
++    /// When the display showed it, in nanoseconds on the device's clock
++    /// ([`Refresh::host_time_ns`]'s).
++    pub shown_ns: u64,
++}
++
++/// `(present)`: display `present.display` shows the present ([`ShownPresent`]), so the host may
++/// show it at once, a read of the display ([`GraphicsDevice::display_frame_at`]) after this call
++/// returning it or a later one. Called once for each present a display shows, in the order shown,
++/// on the library's thread that showed it (the platform's thread that runs the completion handler
++/// of its last writer, or the thread that carried out the present: a ring 0 thread), with no lock
++/// of the device's held. It must not block: a read, which waits for the GPU, goes on the host's
++/// own thread, which the call only wakes. It may call [`GraphicsDevice::display_shown`].
++///
++/// With it, the presents of a display with no window of the library's are answered as the host
++/// says it showed them ([`GraphicsDevice::display_shown`]), or at the display's first refresh
++/// at least one period after their show where it says nothing; a window's keeps its own rule.
++pub type PresentedFn = Arc<dyn Fn(ShownPresent) + Send + Sync>;
++
+ /// Whether the device offers `DOORBELL_ASKS`, on which it routes its queues' plain doorbells to
+ /// the host ([`GraphicsCallbacks::route_doorbell`]): where the host gives the route function, on
+ /// Linux, whose eventfds the queues' threads sleep on and KVM's `ioeventfd` writes. A host on
+@@ -403,6 +441,9 @@
+     pub guest_sets_clock: Option<GuestSetsClockFn>,
+     /// Hands the host each refresh of a display before its `VBLANK` ([`RefreshFn`]).
+     pub refresh: Option<RefreshFn>,
++    /// Hands the host each present a display shows ([`PresentedFn`]); with it the host answers
++    /// the presents of a display with no window ([`GraphicsDevice::display_shown`]).
++    pub presented: Option<PresentedFn>,
+ }
+ 
+ /// A graphics device's config.
+@@ -1414,7 +1455,8 @@
+                 .map(|display| {
+                     let clock = Arc::clone(&platform);
+                     let now = Box::new(move || clock.clock().now_mono());
+-                    Arc::new(Presented::new(now, display))
++                    let notify = config.callbacks.presented.clone();
++                    Arc::new(Presented::new(now, display, notify))
+                 })
+                 .collect();
+             // No surface's image moves under a texture over it that a display holds
+@@ -1937,6 +1979,27 @@
+         entry::run(|| (self.device.display_refresh(display)).ok_or(Error::InvalidArgument))
+     }
+ 
++    /// The host showed display `display`'s present `present` ([`ShownPresent::present`], from 1),
++    /// and each before it, at `shown_ns` on the device's clock ([`ShownPresent::shown_ns`]'s): a
++    /// device made with [`GraphicsCallbacks::presented`] answers the guest's display pipe for
++    /// each of them whose answer it still owes, on a display with no window, oldest first, so the
++    /// guest draws into the surfaces of the presents before them again. A present it answered
++    /// already is answered never again, and a present the host passed over needs no call of its
++    /// own: a later one's answers it. `shown_ns` goes into the presents' timing lines.
++    /// [`Error::InvalidArgument`] for a display at or past the device's count, and for a present
++    /// of 0 or past the display's last shown. Any thread, and inside [`PresentedFn`]; waits for
++    /// nothing but the display's presents' lock, held a moment.
++    pub fn display_shown(&self, display: u32, present: u64, shown_ns: u64) -> Result<(), Error> {
++        entry::run(|| {
++            let read = (self.reads.get(display as usize)).ok_or(Error::InvalidArgument)?;
++            if read.host_showed(present, shown_ns) {
++                Ok(())
++            } else {
++                Err(Error::InvalidArgument)
++            }
++        })
++    }
++
+     /// How many displays the device has: 1 to `RGFX_DISPLAYS_MAX`
+     /// ([`GraphicsConfig::display_count`]).
+     pub fn display_count(&self) -> u32 {
+@@ -3629,6 +3692,12 @@
+     /// The display's view of the copy it shows, or showed last, by which a release finds that
+     /// copy among the textures it showed before (`retired`) ([`Self::copy_for_release`]).
+     copy_view: Mutex<Weak<ShownView<P>>>,
++    /// The display's number, for the host's notices of its shows.
++    display: u32,
++    /// The host's callback for each present shown ([`GraphicsCallbacks::presented`]); with it,
++    /// the host answers the presents while the display has no window
++    /// ([`PresentAnswers::shown_for_host`]).
++    notify: Option<PresentedFn>,
+ }
+ 
+ /// For the tests: the timing lines' clock stays at 0.
+@@ -3638,14 +3707,30 @@
+         Presented::new(
+             Box::new(reims_vgpu_vulkan::core::platform::os::clock::MonoTime::default),
+             0,
++            None,
+         )
+     }
+ }
+ 
++/// The host's notice of a present shown ([`PresentedFn`]), given once the presents' state is let
++/// go of (`present`'s `ShownReady`).
++pub(crate) struct PresentNotice {
++    to: PresentedFn,
++    present: ShownPresent,
++}
++
++impl PresentNotice {
++    /// Gives it, with no lock of the device's held.
++    pub(crate) fn give(self) {
++        (self.to)(self.present);
++    }
++}
++
+ impl<P: Platform> Presented<P> {
+     /// Nothing shown yet on display `display`: the scanout, with every colour stage off; the
+-    /// presents' timing lines read `now`, the platform's monotonic clock.
+-    fn new(now: compile::Now, display: usize) -> Self {
++    /// presents' timing lines read `now`, the platform's monotonic clock. `notify` is the host's
++    /// callback for each present shown ([`GraphicsCallbacks::presented`]).
++    fn new(now: compile::Now, display: usize, notify: Option<PresentedFn>) -> Self {
+         Presented {
+             texture: Mutex::new(None),
+             retired: Mutex::default(),
+@@ -3660,6 +3745,8 @@
+             color: Mutex::new((0, Arc::default())),
+             copies: OnceLock::new(),
+             copy_view: Mutex::new(Weak::new()),
++            display: u32::try_from(display).unwrap_or(u32::MAX),
++            notify,
+         }
+     }
+ 
+@@ -4000,9 +4087,12 @@
+     /// the display first shows it ([`PresentAnswers`]), or at once without a window to draw it (a
+     /// headless device, or a window with no sink: [`PresentAnswers::answered_at_show`]), and the
+     /// present's timing, from when it was `taken`, logged there at debug and counted in the host's
+-    /// summary. The hold of
++    /// summary. Where the host takes each present shown ([`GraphicsCallbacks::presented`]), a
++    /// display with no window owes the answer until the host says it showed it
++    /// ([`PresentAnswers::shown_for_host`]), and the host's notice of it is returned. The hold of
+     /// the texture shown before is returned, for the caller to let go of with no lock held: a
+-    /// release waiting for it may be answered there.
++    /// release waiting for it may be answered there; then the notice is given, with no lock held.
++    /// `generation` is the CPU generation the present carried, where it carried one.
+     #[must_use]
+     fn show(
+         &self,
+@@ -4010,7 +4100,8 @@
+         color: Option<ColorChange>,
+         answer: PresentAnswer,
+         taken: present::Taken,
+-    ) -> Option<Arc<DisplayHold>> {
++        generation: Option<u64>,
++    ) -> (Option<Arc<DisplayHold>>, Option<PresentNotice>) {
+         if let Some(change) = color {
+             let mut shown = self.color.lock();
+             let mut next = DisplayColor::clone(&shown.1);
+@@ -4050,9 +4141,9 @@
+             .as_ref()
+             .is_some_and(|hold| hold.hand_over_if_awaited());
+         let window = self.window.lock().clone();
+-        match window {
+-            Some(window) => {
+-                let shown = self.answers.shown_as(answer, taken, anew);
++        let shown = match (window, &self.notify) {
++            (Some(window), _) => {
++                let (number, shown) = self.answers.shown_as(answer, taken, anew);
+                 if let Some(stamped) = stamped {
+                     stamped.stamps.shown(taken.at(), shown);
+                 }
+@@ -4061,10 +4152,30 @@
+                 if handed {
+                     window.look_now();
+                 }
++                Some((number, shown))
+             }
+-            None => self.answers.answered_at_show(answer, taken),
+-        }
+-        hold
++            (None, Some(_)) => Some(self.answers.shown_for_host(answer, taken, anew)),
++            (None, None) => {
++                self.answers.answered_at_show(answer, taken);
++                None
++            }
++        };
++        // The host's times are the device's clock's, as its refreshes' are, not the platform's.
++        let notice = match (&self.notify, shown) {
++            (Some(to), Some((number, _))) => Some(PresentNotice {
++                to: Arc::clone(to),
++                present: ShownPresent {
++                    display: self.display,
++                    present: number + 1,
++                    iosurface_id: self.surface_id.load(Ordering::Acquire),
++                    kept: !anew,
++                    generation,
++                    shown_ns: reims_vgpu_graphics::trip::now_ns(),
++                },
++            }),
++            _ => None,
++        };
++        (hold, notice)
+     }
+ 
+     /// The display shows `texture` (the surface `id`'s), or the scanout for `None`: the hold of
+@@ -7298,7 +7409,7 @@
+         if iosurface_id == 0 {
+             let color = staging.lock().take();
+             self.presents
+-                .present(display, 0, None, color, answer, Vec::new(), None);
++                .present(display, 0, None, color, answer, Vec::new(), None, None);
+             return;
+         }
+         let decoder = self.decoder();
+@@ -7349,6 +7460,7 @@
+                     answer,
+                     writers,
+                     fill,
++                    generation,
+                 );
+             }
+             None => {
+--- a/crates/reims-vgpu/src/graphics/gpu_check/display.rs
++++ b/crates/reims-vgpu/src/graphics/gpu_check/display.rs
+@@ -87,7 +87,7 @@
+     let bytes = PITCH * u64::from(SIDE);
+     gpu.run(|cb| gpu.blit(cb, vec![copy_in(&source, (PITCH, bytes), &picture)]))?;
+     let region = Region::new(REGION).ok_or("the host refused the memory")?;
+-    let presented = Arc::new(Presented::new(Box::new(MonoTime::default), 0));
++    let presented = Arc::new(Presented::new(Box::new(MonoTime::default), 0, None));
+     *presented.texture.lock() = Some(ShownTexture {
+         texture: picture.clone_ref(),
+         view: Arc::default(),
+--- a/crates/reims-vgpu/src/graphics/present.rs
++++ b/crates/reims-vgpu/src/graphics/present.rs
+@@ -87,6 +87,17 @@
+ //! presented 10.2 frames a second against its own 26.4 (**measured** 2026-11-21, job
+ //! 63530).
+ //!
++//! **A host that shows the presents itself.** Where the host takes each present shown
++//! (`GraphicsCallbacks::presented`) on a display with no window, the host, not a window, puts
++//! the picture on its glass: each show is handed to it with its number (`ShownReady`, once the
++//! presents' state is let go of), and its answer is owed until the host says it showed it
++//! ([`PresentAnswers::host_showed`], `GraphicsDevice::display_shown`), which answers it and each
++//! before it, so the guest's next frame follows the host's real show, not the display's grid. A
++//! present the host says nothing of is answered at the display's first refresh a period or more
++//! after its show ([`PresentAnswers::refreshed`]), the display refreshing while an answer is
++//! owed, so a host that shows nothing (no viewer) holds the guest back a period at most. The
++//! order of the answers, and what each frees, are those above.
++//!
+ //! **Where a present's time goes.** Each answer is logged at debug, on [`TIMING`]'s target:
+ //! how long after the device's last refresh its `PRESENT_SURFACE` was taken, how long it waited
+ //! for its writers and fill to be shown, how long after its show the window's first draw of it
+@@ -137,7 +148,7 @@
+ use super::color::ColorChange;
+ use super::compile::Now;
+ use super::decode::FillWait;
+-use super::{DisplayHold, Presented, ShownTexture, Shows};
++use super::{DisplayHold, PresentNotice, Presented, ShownTexture, Shows};
+ 
+ /// How long a display's first present waits, in its display's refreshes, before its window says
+ /// that the picture stands (the module doc). A frame of a second is slow, not a stand; past this a
+@@ -194,6 +205,26 @@
+     late: Late,
+ }
+ 
++/// What [`PresentQueue::show_ready`] hands its caller, to drop once it has let go of the
++/// presents' state: the holds of the textures the shows replaced, let go of first, then the
++/// host's notices of the shows, given in the order shown ([`PresentNotice`]), so the host's
++/// callback runs with no lock of the device's held.
++#[must_use]
++#[derive(Default)]
++struct ShownReady {
++    holds: Vec<Arc<DisplayHold>>,
++    notices: Vec<PresentNotice>,
++}
++
++impl Drop for ShownReady {
++    fn drop(&mut self) {
++        drop(std::mem::take(&mut self.holds));
++        for notice in self.notices.drain(..) {
++            notice.give();
++        }
++    }
++}
++
+ /// One present not yet shown.
+ struct Waiting<P: Platform> {
+     /// What it shows: the IOSurface's texture, its block held, by its id (0 and `None` for the
+@@ -207,6 +238,9 @@
+     writers: Vec<RgfxSurfaceWriter>,
+     /// The fill of its surface's device cache it waits for, where it asked one.
+     fill: Option<FillWait>,
++    /// The surface's CPU generation the present carried, where it carried one, for the host's
++    /// notice of its show.
++    generation: Option<u64>,
+     /// When it was taken.
+     taken: Taken,
+     /// How long it has been the display's first not shown, in the display's refreshes.
+@@ -323,10 +357,11 @@
+     /// Shows IOSurface `id`'s `texture` (`None`: the scanout) on display `display`, with the
+     /// colour stages `color` sets, once each command buffer in `writers` has finished, and
+     /// `fill`, its surface's device cache's fill, where it has one, and every present of the
+-    /// display made before it is shown; `answer` goes as [`Presented`] gives it. A writer of a
+-    /// queue the host does not hold, or past what its queue's ring has published, holds nothing
+-    /// (the module doc). Called with no lock of the decoder's held: what a ring has published is
+-    /// read with the ring held. `display` is one the queue shows.
++    /// display made before it is shown; `answer` goes as [`Presented`] gives it, and
++    /// `generation`, the surface's CPU generation the present carried, to the host's notice of
++    /// its show. A writer of a queue the host does not hold, or past what its queue's ring has
++    /// published, holds nothing (the module doc). Called with no lock of the decoder's held: what
++    /// a ring has published is read with the ring held. `display` is one the queue shows.
+     #[expect(
+         clippy::too_many_arguments,
+         reason = "a present's parts, as the device hands them"
+@@ -340,6 +375,7 @@
+         answer: PresentAnswer,
+         writers: Vec<RgfxSurfaceWriter>,
+         fill: Option<FillWait>,
++        generation: Option<u64>,
+     ) {
+         let Some(presented) = self.presented.get(display) else {
+             return;
+@@ -353,6 +389,7 @@
+                 answer,
+                 writers,
+                 fill,
++                generation,
+                 taken,
+                 first_for: Duration::ZERO,
+                 last: None,
+@@ -383,6 +420,7 @@
+                 answer,
+                 writers: Vec::new(),
+                 fill: None,
++                generation: None,
+                 taken,
+                 first_for: Duration::ZERO,
+                 last: None,
+@@ -700,10 +738,10 @@
+ 
+     /// Shows each display's presents at its front whose writers have finished, oldest first. The
+     /// holds of the textures they replace are returned, for the caller to let go of once it has
+-    /// let go of the state: a release waiting for one is answered there, off the present's path.
+-    #[must_use]
+-    fn show_ready(&self, state: &mut State<P>) -> Vec<Arc<DisplayHold>> {
+-        let mut gone = Vec::new();
++    /// let go of the state: a release waiting for one is answered there, off the present's path;
++    /// and with them the host's notices of the shows, given then ([`ShownReady`]).
++    fn show_ready(&self, state: &mut State<P>) -> ShownReady {
++        let mut gone = ShownReady::default();
+         let now = late_lines().then(|| self.now()).flatten();
+         let State {
+             finished,
+@@ -748,7 +786,15 @@
+                 if matches!(shown.shows, Shows::Surface(..)) {
+                     reims_vgpu_vulkan::pacing::presented(display);
+                 }
+-                gone.extend(presented.show(shown.shows, shown.color, shown.answer, shown.taken));
++                let (hold, notice) = presented.show(
++                    shown.shows,
++                    shown.color,
++                    shown.answer,
++                    shown.taken,
++                    shown.generation,
++                );
++                gone.holds.extend(hold);
++                gone.notices.extend(notice);
+             }
+         }
+         gone
+@@ -859,6 +905,8 @@
+     came: [Option<(MonoTime, MonoTime)>; CAME],
+     /// The number of the first present no frame of the window's has shown ([`PresentAnswers::fresh`]).
+     fresh: u64,
++    /// A refresh answered a present whose host said nothing of its show, which is logged once.
++    said_unsaid: bool,
+ }
+ 
+ /// The presents whose take and show are kept for the window's frames ([`PresentAnswers::fresh`]).
+@@ -881,6 +929,21 @@
+     taken: Taken,
+     shown: MonoTime,
+     drawn: Option<(MonoTime, LetGo)>,
++    /// Whether the host says when it showed it.
++    host: HostShow,
++}
++
++/// Whether a present shown is answered as its host says ([`PresentAnswers::shown_for_host`]),
++/// and what the host said.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum HostShow {
++    /// The library's own rule answers it: at a refresh, or at its show.
++    No,
++    /// The host is to say when it showed it ([`PresentAnswers::host_showed`]); a refresh a period
++    /// or more after its show answers it where the host said nothing.
++    Owed,
++    /// The host showed it then, on the platform's monotonic clock.
++    Shown(MonoTime),
+ }
+ 
+ /// How a window draw let go of the answers it held ([`PresentAnswers::let_go`]), which its
+@@ -1290,6 +1353,9 @@
+     window: bool,
+     taken_by_draw: bool,
+     drawn: Option<(MonoTime, LetGo)>,
++    /// Whether its host was to say when it showed it, and what it said: `Owed` where a refresh
++    /// answered it, the host having said nothing.
++    host: HostShow,
+     /// The refresh that answered it, and when: where its display has no window, the last refresh
+     /// before its show, which it was answered at.
+     refresh: u64,
+@@ -1305,17 +1371,24 @@
+             Some(since) => format!("{} us after refresh {}", since.as_micros(), taken.refreshes),
+             None => "before the first refresh".to_owned(),
+         };
+-        let drawn = match (self.drawn, self.taken_by_draw) {
++        let drawn = match (self.drawn, self.taken_by_draw, self.host) {
++            (_, _, HostShow::Shown(host)) => {
++                format!(
++                    "shown by the host {} us after its show",
++                    us(self.shown, host)
++                )
++            }
++            (_, _, HostShow::Owed) => "its host said nothing of its show".to_owned(),
+             _ if !self.window => "no window to draw it".to_owned(),
+-            (Some((drawn, how)), _) => {
++            (Some((drawn, how)), _, _) => {
+                 let how = match how {
+                     LetGo::Scheduled => "scheduled",
+                     LetGo::Finished => "done",
+                 };
+                 format!("its draw {how} {} us after its show", us(self.shown, drawn))
+             }
+-            (None, true) => "its draw under way".to_owned(),
+-            (None, false) => "undrawn".to_owned(),
++            (None, true, _) => "its draw under way".to_owned(),
++            (None, false, _) => "undrawn".to_owned(),
+         };
+         log::debug!(
+             target: TIMING,
+@@ -1371,6 +1444,7 @@
+                 held: None,
+                 came: [None; CAME],
+                 fresh: 0,
++                said_unsaid: false,
+             }),
+             now,
+         }
+@@ -1405,19 +1479,34 @@
+     /// [`Self::shown_as`], of a present that shows a surface.
+     #[cfg(test)]
+     pub(crate) fn shown(&self, answer: A, taken: Taken) -> MonoTime {
+-        self.shown_as(answer, taken, true)
++        self.shown_as(answer, taken, true).1
+     }
+ 
+     /// A present `taken` then is shown; the window will draw it. It shows a surface or the scanout
+-    /// where `anew`, else what the display showed ([`Shows::Kept`]). When it is shown, as its
+-    /// timing line reads it.
+-    pub(crate) fn shown_as(&self, answer: A, taken: Taken, anew: bool) -> MonoTime {
++    /// where `anew`, else what the display showed ([`Shows::Kept`]). Its number, from 0, and when
++    /// it is shown, as its timing line reads it.
++    pub(crate) fn shown_as(&self, answer: A, taken: Taken, anew: bool) -> (u64, MonoTime) {
++        self.push_shown(answer, taken, anew, HostShow::No)
++    }
++
++    /// A present `taken` then is shown, as [`Self::shown_as`], on a display with no window, whose
++    /// host takes each present shown and says when it showed it ([`Self::host_showed`]): its
++    /// answer is owed until then, or until the display's first refresh a period or more after its
++    /// show where the host says nothing ([`Self::refreshed`]). Its number, from 0, and when it is
++    /// shown.
++    pub(crate) fn shown_for_host(&self, answer: A, taken: Taken, anew: bool) -> (u64, MonoTime) {
++        self.push_shown(answer, taken, anew, HostShow::Owed)
++    }
++
++    /// A present shown, owed its answer as `host` says.
++    fn push_shown(&self, answer: A, taken: Taken, anew: bool, host: HostShow) -> (u64, MonoTime) {
+         let shown = (self.now)();
+         let mut state = self.state.lock();
+         let at = (state.next % CAME.to_u64()).to_usize();
+         if let Some(came) = state.came.get_mut(at) {
+             *came = anew.then_some((taken.at, shown));
+         }
++        let number = state.next;
+         state.next += 1;
+         state.owed.push_back(Owed {
+             answer,
+@@ -1425,8 +1514,71 @@
+             taken,
+             shown,
+             drawn: None,
++            host,
+         });
+-        shown
++        (number, shown)
++    }
++
++    /// The host showed the present of number `number` (from 0), and each before it, at `at`
++    /// ([`Self::shown_for_host`]): those owed their answer are answered, oldest first, up to the
++    /// first that the library's own rule answers ([`Self::refreshed`]) or that a window draw
++    /// holds, and each one's timing line says when the host showed it. False, with nothing
++    /// answered, where no present of that number was shown yet; a present answered before is
++    /// answered again never.
++    pub(crate) fn host_showed(&self, number: u64, at: MonoTime) -> bool {
++        let now = (self.now)();
++        let timed = log::log_enabled!(target: TIMING, log::Level::Debug);
++        let summed = super::summary::on();
++        let mut timings = Vec::new();
++        let mut summary = Vec::new();
++        let answers: Vec<A> = {
++            let mut state = self.state.lock();
++            if number >= state.next {
++                return false;
++            }
++            let held_after = state.reading.iter().copied().min();
++            let refresh = state.refreshes;
++            let mut next = state.next - state.owed.len().to_u64();
++            let mut answers = Vec::new();
++            while next <= number
++                && held_after.is_none_or(|r| next <= r)
++                && state
++                    .owed
++                    .front()
++                    .is_some_and(|owed| owed.host == HostShow::Owed)
++            {
++                if let Some(owed) = state.owed.pop_front() {
++                    if summed {
++                        summary.push((owed.taken.at, owed.shown));
++                    }
++                    if timed {
++                        timings.push(Timing {
++                            taken: owed.taken,
++                            shown: owed.shown,
++                            window: false,
++                            taken_by_draw: false,
++                            drawn: None,
++                            host: HostShow::Shown(at),
++                            refresh,
++                            at: now,
++                        });
++                    }
++                    answers.push(owed.answer);
++                }
++                next += 1;
++            }
++            answers
++        };
++        for answer in answers {
++            answer.answer_ok();
++        }
++        for timing in timings {
++            timing.log();
++        }
++        for (taken, shown) in summary {
++            super::summary::answered(taken, shown, now);
++        }
++        true
+     }
+ 
+     /// A present `taken` then is shown on a display with no window to draw it (a headless
+@@ -1444,6 +1596,7 @@
+                 window: false,
+                 taken_by_draw: false,
+                 drawn: None,
++                host: HostShow::No,
+                 refresh,
+                 at,
+             };
+@@ -1588,8 +1741,16 @@
+             let held_after = state.reading.iter().copied().min();
+             let mut number = state.next - state.owed.len().to_u64();
+             let mut answers = Vec::new();
+-            while !state.owed.is_empty() && held_after.is_none_or(|r| number <= r) {
++            // A present the host owes the word of its show is answered here once a period has
++            // passed since its show with no word (`shown_for_host`); at a stop, at once.
++            let due = |owed: &Owed<A>| {
++                owed.host != HostShow::Owed
++                    || period.is_none_or(|p| at.saturating_duration_since(owed.shown) >= p)
++            };
++            let mut unsaid = false;
++            while state.owed.front().is_some_and(due) && held_after.is_none_or(|r| number <= r) {
+                 if let Some(owed) = state.owed.pop_front() {
++                    unsaid |= owed.host == HostShow::Owed;
+                     if summed {
+                         summary.push((owed.taken.at, owed.shown));
+                     }
+@@ -1597,9 +1758,10 @@
+                         timings.push(Timing {
+                             taken: owed.taken,
+                             shown: owed.shown,
+-                            window: true,
++                            window: owed.host == HostShow::No,
+                             taken_by_draw: owed.taken_by_draw,
+                             drawn: owed.drawn,
++                            host: owed.host,
+                             refresh: now,
+                             at,
+                         });
+@@ -1608,10 +1770,21 @@
+                 }
+                 number += 1;
+             }
++            if unsaid && period.is_some() && !state.said_unsaid {
++                state.said_unsaid = true;
++                log::info!(
++                    "the host said nothing of a present's show within a refresh of it: such \
++                     presents are answered at the display's refresh"
++                );
++            }
+             if !answers.is_empty() || state.owed.is_empty() {
+                 state.held = None;
+             }
+-            if !state.owed.is_empty() {
++            if state
++                .owed
++                .front()
++                .is_some_and(|owed| owed.host != HostShow::Owed)
++            {
+                 let held = (state.held).get_or_insert_with(|| OpenWait::new("present-draw"));
+                 if held.due() {
+                     held.say("a present's answer waits for the window's draw before it".to_owned());
+@@ -2159,6 +2332,85 @@
+         );
+     }
+ 
++    /// Presents whose host says when it showed them are numbered from 0 in the order shown and
++    /// owed their answers until it says so: a refresh within a period of their show answers none,
++    /// the host's word of one answers it and each before it, a word of one answered already
++    /// answers nothing, one of a present not shown yet is refused, and a refresh a period or more
++    /// after a show the host said nothing of answers it
++    #[test]
++    fn a_host_s_word_of_a_show_answers_that_present_and_those_before_it() {
++        let clock = Arc::new(AtomicU64::new(1_000_000));
++        let answers = PresentAnswers::<Recorded>::new(Box::new({
++            let clock = Arc::clone(&clock);
++            move || MonoTime::from_nanos(clock.load(Ordering::SeqCst))
++        }));
++        let log = Arc::new(Mutex::new(Vec::new()));
++        let refresh = Arc::new(Mutex::new(0u64));
++        let rec = |frame| Recorded {
++            frame,
++            log: Arc::clone(&log),
++            refresh: Arc::clone(&refresh),
++        };
++        for (frame, expected) in [(0, 0), (1, 1), (2, 2)] {
++            let (number, shown) = answers.shown_for_host(rec(frame), answers.taken(), true);
++            assert_eq!(number, expected);
++            assert_eq!(shown, MonoTime::from_nanos(1_000_000));
++        }
++        // Within a period of their show: no answer.
++        clock.store(1_000_000 + 16_000_000, Ordering::SeqCst);
++        *refresh.lock() = 1;
++        answers.refreshed(PERIOD);
++        assert!(log.lock().is_empty());
++        let at = MonoTime::from_nanos(1_500_000);
++        assert!(answers.host_showed(1, at));
++        assert_eq!(*log.lock(), [(0, 1), (1, 1)]);
++        assert!(
++            answers.host_showed(0, at),
++            "answered already: nothing again"
++        );
++        assert_eq!(log.lock().len(), 2);
++        assert!(!answers.host_showed(3, at), "not shown yet");
++        assert_eq!(log.lock().len(), 2);
++        // The host said nothing of the third: a refresh a period after its show answers it.
++        clock.store(1_000_000 + 16_666_667, Ordering::SeqCst);
++        *refresh.lock() = 2;
++        answers.refreshed(PERIOD);
++        assert_eq!(*log.lock(), [(0, 1), (1, 1), (2, 2)]);
++        assert!(answers.host_showed(2, at), "answered already");
++        assert_eq!(log.lock().len(), 3);
++    }
++
++    /// A present of the library's own rule before one the host owes is answered at a refresh as
++    /// ever, and the host's word answers none of the library's: the words stop at the first
++    /// present the host does not owe
++    #[test]
++    fn the_host_s_word_answers_only_the_presents_it_owes() {
++        let clock = Arc::new(AtomicU64::new(0));
++        let answers = PresentAnswers::<Recorded>::new(Box::new({
++            let clock = Arc::clone(&clock);
++            move || MonoTime::from_nanos(clock.load(Ordering::SeqCst))
++        }));
++        let log = Arc::new(Mutex::new(Vec::new()));
++        let refresh = Arc::new(Mutex::new(0u64));
++        let rec = |frame| Recorded {
++            frame,
++            log: Arc::clone(&log),
++            refresh: Arc::clone(&refresh),
++        };
++        assert_eq!(answers.shown_as(rec(0), answers.taken(), true).0, 0);
++        assert_eq!(answers.shown_for_host(rec(1), answers.taken(), true).0, 1);
++        assert!(answers.host_showed(1, MonoTime::from_nanos(0)));
++        assert!(
++            log.lock().is_empty(),
++            "the first is the refresh's to answer"
++        );
++        *refresh.lock() = 1;
++        answers.refreshed(PERIOD);
++        assert_eq!(*log.lock(), [(0, 1)], "the second waits a period");
++        assert!(answers.host_showed(1, MonoTime::from_nanos(0)));
++        assert_eq!(*log.lock(), [(0, 1), (1, 1)]);
++    }
++
+     /// A present's late-show line fires where a refresh of its display came between its take and
+     /// its show, though it waited no longer than the median, and gives its last writer's walk and
+     /// commit, its GPU run, its completed handler's entry and its wait for its surface's fill; a
+--- a/crates/reims-vgpu/src/graphics/read.rs
++++ b/crates/reims-vgpu/src/graphics/read.rs
+@@ -364,6 +364,20 @@
+         }))
+     }
+ 
++    /// The host showed the display's present `present` (from 1, `ShownPresent::present`), and
++    /// each before it, at `shown_ns` on the device's clock: those whose answer the host owes are
++    /// answered (`PresentAnswers::host_showed`), their timing lines reading that time on the
++    /// platform's clock, as long before now as it is on the device's (now, for a time past now).
++    /// False where the display showed no such present.
++    pub(crate) fn host_showed(&self, present: u64, shown_ns: u64) -> bool {
++        use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
++
++        let answers = &self.presented.answers;
++        let ago = reims_vgpu_graphics::trip::now_ns().saturating_sub(shown_ns);
++        let at = MonoTime::from_nanos(answers.now().as_nanos().saturating_sub(ago));
++        (present.checked_sub(1)).is_some_and(|number| answers.host_showed(number, at))
++    }
++
+     /// What the display shows now ([`DisplaySource`]), black while the device `awaits` its load,
+     /// and its count: from 1, one past the last call's where the display changed since, as a
+     /// frame's does ([`Seen`]: a present shown, a colour, a scanout set, the panel's going off or
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -4184,7 +4184,7 @@
+         let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
+         let shown = Arc::new(Shown::default());
+         *shown.scanout.lock() = Some(SCANOUT);
+-        let presented = Arc::new(Presented::<FakePlatform>::new(Box::new(clock), 0));
++        let presented = Arc::new(Presented::<FakePlatform>::new(Box::new(clock), 0, None));
+         let draw = ScanoutDraw::new(Arc::clone(&platform), &region, &shown, &presented).unwrap();
+         presented
+             .answers
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -3074,6 +3074,138 @@
+     }
+ }
+ 
++/// What [`headless_presenting`] makes: the device, its platform and the presents the host was
++/// told of.
++type Presenting = (
++    Arc<GraphicsDevice<FakePlatform>>,
++    Arc<FakePlatform>,
++    Arc<Mutex<Vec<ShownPresent>>>,
++);
++
++/// A headless device whose host takes each present shown ([`GraphicsCallbacks::presented`]):
++/// the callback records each, and where `answers` it says at once that it showed it at its show
++/// ([`GraphicsDevice::display_shown`]), from inside the callback.
++fn headless_presenting(raised: &Arc<AtomicU32>, answers: bool) -> Presenting {
++    let raised = Arc::clone(raised);
++    let told: Arc<Mutex<Vec<ShownPresent>>> = Arc::default();
++    let by: Arc<OnceLock<Weak<GraphicsDevice<FakePlatform>>>> = Arc::default();
++    let presented: PresentedFn = Arc::new({
++        let (told, by) = (Arc::clone(&told), Arc::clone(&by));
++        move |present: ShownPresent| {
++            told.lock().push(present);
++            if answers && let Some(device) = by.get().and_then(Weak::upgrade) {
++                let (display, number) = (present.display, present.present);
++                assert!(matches!(
++                    device.display_shown(display, number, present.shown_ns),
++                    Ok(())
++                ));
++            }
++        }
++    });
++    let config = GraphicsConfig {
++        callbacks: GraphicsCallbacks {
++            raise_interrupt: Some(Arc::new(move |_| {
++                raised.fetch_add(1, Ordering::SeqCst);
++            })),
++            presented: Some(presented),
++            ..GraphicsCallbacks::default()
++        },
++        window: None,
++        memory_map: None,
++        guest_arch: GuestArch::X86_64,
++        ..GraphicsConfig::default()
++    };
++    let platform = Arc::new(FakePlatform::new());
++    let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
++    let device = Arc::new(device);
++    assert!(by.set(Arc::downgrade(&device)).is_ok());
++    (device, platform, told)
++}
++
++/// A headless device whose host takes each present shown tells it of each, in order: its
++/// display, its number from 1, the surface it shows and when. The present is answered as the host
++/// says it showed it, here from inside the callback, and its timing line says when; a word of a
++/// present answered already answers nothing again, and one of present 0, of a present not shown
++/// yet or of a display past the device's count is refused
++#[test]
++fn a_host_that_takes_each_present_shown_answers_it_by_its_word() {
++    let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
++    let raised = Arc::new(AtomicU32::new(0));
++    let (held, _platform, told) = headless_presenting(&raised, true);
++    let device = &*held;
++    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
++    let mut guest = Guest::new(device);
++    for _ in 0..2 {
++        assert_eq!(
++            answered(device, &mut guest, present_surface(0)),
++            RGFX_STATUS_OK
++        );
++    }
++    let told = told.lock().clone();
++    let seen: Vec<_> = (told.iter())
++        .map(|p| (p.display, p.present, p.iosurface_id, p.kept, p.generation))
++        .collect();
++    assert_eq!(seen, [(0, 1, 0, false, None), (0, 2, 0, false, None)]);
++    assert!(told[0].shown_ns <= told[1].shown_ns);
++    let mut timed = Vec::new();
++    let logged = eventually(|| {
++        timed.extend(
++            (logs.take().into_iter())
++                .filter(|(level, target, _)| {
++                    *level == log::Level::Debug && target == present::TIMING
++                })
++                .map(|(_, _, line)| line),
++        );
++        timed.len() >= 2
++    });
++    assert!(logged, "{timed:?}");
++    assert!(
++        (timed.iter()).all(|line| line.contains("shown by the host 0 us after its show")),
++        "{timed:?}"
++    );
++    assert!(
++        matches!(device.display_shown(0, 1, 0), Ok(())),
++        "answered already"
++    );
++    for (display, present) in [(0, 0), (0, 3), (1, 1)] {
++        assert!(
++            matches!(
++                device.display_shown(display, present, 0),
++                Err(Error::InvalidArgument)
++            ),
++            "display {display}, present {present}"
++        );
++    }
++    // The device is let go of here, not on the thread of a callback that still holds it.
++    assert!(eventually(|| Arc::strong_count(&held) == 1));
++}
++
++/// A headless device whose host takes each present shown and says nothing of their shows still
++/// answers each: at the display's first refresh a period or more after its show on the device's
++/// clock (here virtual, moved past the period once the show is told), the first such answer
++/// logged once at info
++#[test]
++fn a_present_whose_host_says_nothing_of_its_show_is_answered_at_a_refresh() {
++    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Info);
++    let raised = Arc::new(AtomicU32::new(0));
++    let (device, platform, told) = headless_presenting(&raised, false);
++    let device = &*device;
++    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
++    let mut guest = Guest::new(device);
++    for n in 1..=2 {
++        guest.send(device, present_surface(0));
++        let seqno = guest.seqno;
++        assert!(eventually(|| told.lock().len() == n), "present {n} told");
++        platform.virtual_clock().advance(Duration::from_millis(20));
++        assert_eq!(answer_of(&mut guest, seqno), RGFX_STATUS_OK, "present {n}");
++    }
++    let lines = lines.end();
++    let said = (lines.iter())
++        .filter(|line| line.contains("the host said nothing of a present's show"))
++        .count();
++    assert_eq!(said, 1, "{lines:?}");
++}
++
+ /// A present of a surface whose last texture was destroyed is answered invalid with nothing
+ /// shown, as before, and counted ([`PRESENT_SURFACE_NO_TEXTURE`]): once for one, twice for two,
+ /// and logged at WARN once a boot, the rest at debug
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -52,8 +52,8 @@
+ pub use graphics::{
+     DisplayFrame, DisplaySource, GraphicsCallbacks, GraphicsConfig, GraphicsDevice,
+     GraphicsRaiseFn, GraphicsRouteDoorbellFn, GraphicsVideo, GraphicsVideoSession, GuestArch,
+-    GuestSetsClockFn, LET_GO_BOUND, PlanePages, RefreshFn, ScanoutWrittenFn, VideoDecode,
+-    VideoPlane,
++    GuestSetsClockFn, LET_GO_BOUND, PlanePages, PresentedFn, RefreshFn, ScanoutWrittenFn,
++    ShownPresent, VideoDecode, VideoPlane,
+ };
+ #[cfg(any(target_os = "linux", windows))]
+ pub use graphics::{VideoLanding, video_landing_check};
