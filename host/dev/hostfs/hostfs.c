@@ -1098,11 +1098,12 @@ struct fold_dir {
 /*
  * One lock for each set of tables, so programs that work in different folders do not wait for each other. It is
  * held over the whole of a change: resolve the name, look at the folder's stamp, change the folder on the host,
- * update the table. So nobody of this process gets between two of these steps, and a stamp that is not the table's
- * means that somebody outside changed the folder: then the table goes. It also keeps two names that differ in case
- * only from both being created. Order: a rename takes the sets of its two folders by address; fold_trim only tries
- * the others; nothing else is taken inside. Rebuilding a table and the copy of a lower file by a rename happen
- * under it: those who wait are changes in, and lookups of missing names in, folders of the same set.
+ * update the table. So no change of names by this process comes between two of these steps, and a stamp that is
+ * not the table's means that somebody outside changed the folder, or that its mode or attributes changed: then the
+ * table goes. It also keeps two names that differ in case only from both being created. Order: a rename takes the
+ * sets of its two folders by address; fold_trim only tries the others; nothing else is taken inside. Rebuilding a
+ * table and the copy of a lower file by a rename happen under it: those who wait are changes in, and lookups of
+ * missing names in, folders of the same set.
  */
 static struct fold_dir g_fold[FOLD_DIRS];
 static pthread_mutex_t g_fold_lock[FOLD_SETS];   /* all zero is PTHREAD_MUTEX_INITIALIZER */
@@ -1740,7 +1741,9 @@ fold_del(struct fold_dir *d, const char *name, const char *fbuf, size_t fl)
 /*
  * The table of folder n just before a change of n (the lock of n held until fold_note_names): NULL if there is
  * none, or if its stamp is not the folder's, for then somebody outside has changed the folder and the table goes
- * now. Without this look the change would give the table a new stamp and hide what the other one did.
+ * now. Without this look the change would give the table a new stamp and hide what the other one did. What somebody
+ * outside does between this look and the one in fold_note_names stays hidden until the folder changes again; that is
+ * the time of the change itself, for a rename that copies a file up the time of the copy.
  */
 static struct fold_dir *
 fold_pre_get(const struct hnode *n)
