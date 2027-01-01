@@ -6,7 +6,7 @@
 #define S(n) void n(void) {}
 S(open) S(close) S(read) S(write) S(fsync) S(mkdir) S(pipe) S(dup2) S(fork) S(execve) S(_exit) S(getpid)
 S(getppid) S(kill) S(waitpid) S(usleep) S(mmap) S(munmap) S(_NSGetEnviron) S(posix_spawn)
-S(ftruncate) S(shm_open) S(shm_unlink) S(pread) S(pwrite) S(msync)
+S(unlink) S(rename) S(rmdir) S(ftruncate) S(shm_open) S(shm_unlink) S(pread) S(pwrite) S(msync)
 S(sysctlbyname) S(proc_pidinfo) S(proc_name) S(proc_listallpids) S(proc_pid_rusage)
 S(setuid) S(setgid) S(gettimeofday) S(dlopen) S(dlsym)
 S(posix_spawn_file_actions_init) S(posix_spawn_file_actions_addopen) S(posix_spawn_file_actions_destroy)
