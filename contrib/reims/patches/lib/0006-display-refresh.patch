@@ -1,0 +1,1293 @@
+Subject: a headless refresh rate, a refresh callback before VBLANK, rvg_graphics_device_display_refresh
+
+What: three parts, over 0001 and 0002.
+- RvgGraphicsDeviceConfig gets `headless_refresh_mhz` and `reserved_104` at its end (GraphicsConfig's
+  `headless_refresh_mhz` in Rust). Where there is no window, every display's modes are offered at that
+  rate alone, and its refresh thread and VBLANKs run at it: 10000 to 240000 (10 to 240 Hz), 0 for 60 Hz
+  as before. Any other rate, or a nonzero `reserved_104`, refuses the create with
+  RVG_ERR_INVALID_ARGUMENT. The crate's test-only `headless_refresh_mhz` becomes `paced_refresh_mhz`,
+  which still overrides the rate unchecked for the tests.
+- RvgGraphicsCallbacks gets `refresh(ctx, display, count, host_time_ns, period_ns, vblank)` at its end
+  (GraphicsCallbacks::refresh, Host::refreshing). The display's refresh thread calls it at each
+  refresh, with no lock of the library's held, right before that refresh's VBLANK is posted, so the
+  host may look at the scanout before the guest starts its next frame. `count` and `host_time_ns` are
+  the ones the VBLANK carries, on the library's clock (CLOCK_MONOTONIC_RAW on Linux and macOS);
+  `vblank` says whether a VBLANK follows.
+- rvg_graphics_device_display_refresh(device, display, out) (GraphicsDevice::display_refresh,
+  Device::display_refresh) writes an RvgDisplayRefresh: vblank_on, the last refresh's count and tick,
+  and the period the grid steps by now. It uses no GPU and waits for nothing, as display_source.
+
+Compatibility: the library took only its own struct_size until now. It now also takes each struct's
+size from before these fields (RVG_GRAPHICS_DEVICE_CONFIG_SIZE_BEFORE_REFRESH, 104;
+RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH, 88). It reads only the fields such a host wrote and
+takes the new ones as zero, so an old host runs at 60 Hz with no refresh callback. A u32 alone at the
+config's end would sit in its 4 bytes of padding and leave sizeof at 104, so `reserved_104` makes it
+112. A new host on an old library gets RVG_ERR_INVALID_ARGUMENT for the new sizes and may give the
+earlier ones; it finds rvg_graphics_device_display_refresh missing there (a weak symbol).
+
+Tests: the device test checks that the host is handed a refresh before its VBLANK is posted, with the
+count, stamp and period the VBLANK carries, and with no VBLANK to follow before the guest turns it on,
+and that Device::display_refresh then gives the same. The Rust device test checks 0, 10, 120 and
+240 Hz on both displays of a headless device and the refusal of 1, 9999, 240001 and u32::MAX mHz.
+The C test checks 120 Hz, 60 Hz, the earlier sizes (at 60 Hz, whatever sits in the old padding),
+each refusal of display_refresh, and the refusal of bad rates and a nonzero reserved word. sized.rs
+checks an earlier size, read up to its first new field.
+
+Why: a host that shows the guest's scanout headless was held at 60 Hz, and could learn neither when
+the guest's vblank comes nor its period. It can now run the display at its own screen's rate and
+look at the picture between the guest's frames.
+
+Layout: as cargo fmt lays it out (rustfmt's defaults), so that cargo fmt --check passes with
+0001, 0002, 0006 and 0007 applied.
+
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
+beside these patches).
+---
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -183,12 +183,23 @@
+ // The most displays a graphics device has (RvgGraphicsDeviceConfig's `display_count`).
+ #define RVG_GRAPHICS_DISPLAYS_MAX 4
+ 
++// `struct_size` of an RvgGraphicsCallbacks as a host built before its `refresh` has it, which the
++// library takes too, with no refresh: a host built with this header that may meet such a library
++// gives it where the create refuses sizeof(RvgGraphicsCallbacks) with RVG_ERR_INVALID_ARGUMENT.
++#define RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH 88
++
+ // An x86-64 guest: the default.
+ #define RVG_GUEST_ARCH_X86_64 0
+ 
+ // An arm64 guest.
+ #define RVG_GUEST_ARCH_ARM64 1
+ 
++// `struct_size` of an RvgGraphicsDeviceConfig as a host built before its `headless_refresh_mhz`
++// has it, which the library takes too, at 60 Hz: a host built with this header that may meet
++// such a library gives it where the create refuses sizeof(RvgGraphicsDeviceConfig) with
++// RVG_ERR_INVALID_ARGUMENT, and its displays then run at 60 Hz.
++#define RVG_GRAPHICS_DEVICE_CONFIG_SIZE_BEFORE_REFRESH 104
++
+ // RvgDisplaySource's `shown`: nothing, black (no scanout and no presented surface, the panel
+ // off, or the device waits for its load).
+ #define RVG_DISPLAY_SHOWS_NOTHING 0
+@@ -544,6 +555,31 @@
+ // the guest is told of the time all the same.
+ typedef void (*RvgGraphicsGuestSetsClockFn)(void *ctx, bool sets);
+ 
++// `refresh(ctx, display, count, host_time_ns, period_ns, vblank)`: a refresh of display
++// `display`, before its `VBLANK` is posted, so the host may look at what the display shows (its
++// scanout's bytes in the BAR) before the guest, which the `VBLANK` wakes, draws its next frame.
++// `count` is the ticks of the display's refresh grid its refreshes counted since the device's
++// creation or reset, this one's included, and `host_time_ns` this tick's time, as the `VBLANK`
++// carries them: on the library's clock, in nanoseconds (CLOCK_MONOTONIC_RAW on Linux and macOS,
++// the performance counter on Windows). `period_ns` is the period the grid stepped by, in
++// nanoseconds. `vblank` is whether a `VBLANK` follows (the guest has it on, the display is
++// plugged in and the guest sees it), which a full completion ring may still drop. At each
++// refresh of the display: a display with nothing to refresh has none, as while `VBLANK` is off
++// and nothing else is owed, and its grid's ticks meanwhile count at its next refresh. As
++// rvg_graphics_device_display_refresh reads them.
++//
++// Thread: the display's refresh thread (`reims-vgpu.graphics-refresh`, and
++// `reims-vgpu.graphics-refresh-<i>` for display i from 1), with no lock of the library's held,
++// never inside a call of the host's; the displays' threads may call it at once, each for its own.
++// It must not block: the display's `VBLANK` waits for it. May call: nothing of the library's.
++// Without it nothing is told.
++typedef void (*RvgGraphicsRefreshFn)(void *ctx,
++                                     uint32_t display,
++                                     uint64_t count,
++                                     uint64_t host_time_ns,
++                                     uint64_t period_ns,
++                                     bool vblank);
++
+ // The graphics device's callbacks.
+ //
+ // The cursor's three tell the host the guest's cursor on each of the device's displays, which
+@@ -583,6 +619,10 @@
+   RvgGraphicsScanoutWrittenFn scanout_written;
+   // Whether the guest sets its wall clock itself after a stop and after the host's sleep.
+   RvgGraphicsGuestSetsClockFn guest_sets_clock;
++  // A display's refresh, before its `VBLANK`. A table of
++  // RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH bytes, a host's built before the field, has
++  // none.
++  RvgGraphicsRefreshFn refresh;
+ } RvgGraphicsCallbacks;
+ 
+ // `pointer(ctx, x, y, width, height, buttons)`: the pointer is at (`x`, `y`) in the guest's
+@@ -773,14 +813,14 @@
+   // NULL is a table with every callback absent.
+   const RvgGraphicsCallbacks *callbacks;
+   // NULL is no window: the display offers its headless mode (`headless_modes`, else
+-  // `headless_mode_width` x `headless_mode_height`) at 60 Hz and shows nothing. Otherwise the
+-  // library opens a window for the display, with its input as the window's callbacks, sized
+-  // for its mode (1920 x 1080 where it has none). The window keeps its size: the display
+-  // offers the guest the window's size in pixels and smaller ones, at the refresh rates of the
+-  // host screen it is on, and tells the guest when the person resizes it. While the display
+-  // shows no presented surface, the guest's scanout is blitted out of the region into the
+-  // window's drawables on the GPU as the guest writes it (scanout_written), at most 60 times a
+-  // second.
++  // `headless_mode_width` x `headless_mode_height`) at `headless_refresh_mhz`'s rate and shows
++  // nothing. Otherwise the library opens a window for the display, with its input as the
++  // window's callbacks, sized for its mode (1920 x 1080 where it has none). The window keeps
++  // its size: the display offers the guest the window's size in pixels and smaller ones, at
++  // the refresh rates of the host screen it is on, and tells the guest when the person resizes
++  // it. While the display shows no presented surface, the guest's scanout is blitted out of
++  // the region into the window's drawables on the GPU as the guest writes it
++  // (scanout_written), at most 60 times a second.
+   const RvgWindowConfig *window;
+   // The guest's RAM, or NULL. With it, where the host's page is the guest's 4 KiB, or 16 KiB
+   // for a guest that lays its pages out in 16 KiB (`RGFX_FEATURE_PAGES_16K`), the GPU uses an
+@@ -861,8 +901,8 @@
+   uint32_t pool_host_memory;
+   // Where `window` is NULL, the mode each display offers the guest first, in pixels, as a
+   // window config's `mode_width` gives the mode its window opens for: its width rounded down
+-  // to a multiple of 16 and its height to even, at 60 Hz (no host screen shows the display,
+-  // so none sets its rate), sized to each display's scanout room on a device of several. 0 in
++  // to a multiple of 16 and its height to even, at `headless_refresh_mhz`'s rate (no host
++  // screen shows the display), sized to each display's scanout room on a device of several. 0 in
+   // either is 1920 x 1080. Unread where `window` is given: the window's size is then the mode.
+   uint16_t headless_mode_width;
+   // As `headless_mode_width`.
+@@ -901,6 +941,16 @@
+   // through each move in several processes, which takes an emulated guest much CPU time. At
+   // 0 it is sent each move as it comes. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
+   uint32_t guest_cpu_emulated;
++  // Where `window` is NULL, the refresh rate of each display's modes, in thousandths of a hertz:
++  // 10000 to 240000 (10 to 240 Hz), or 0 for 60 Hz. Each display's refreshes and VBLANKs run at
++  // it, and the guest is offered every headless mode at it alone. Refused
++  // (RVG_ERR_INVALID_ARGUMENT): any other value, whether `window` is given or not; otherwise
++  // unread where it is, as the window's displays run at the rates of the host's screens. A
++  // config of RVG_GRAPHICS_DEVICE_CONFIG_SIZE_BEFORE_REFRESH bytes, a host's built before the
++  // field, is at 60 Hz.
++  uint32_t headless_refresh_mhz;
++  // 0. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
++  uint32_t reserved_104;
+ } RvgGraphicsDeviceConfig;
+ 
+ // What a display shows, with no draw (rvg_graphics_device_display_source).
+@@ -927,6 +977,27 @@
+   uint64_t count;
+ } RvgDisplaySource;
+ 
++// Where a display's refresh grid stands (rvg_graphics_device_display_refresh).
++typedef struct {
++  // sizeof(RvgDisplayRefresh) as the host was compiled, which the host sets.
++  uint32_t struct_size;
++  // 1 while the display sends VBLANK (the guest has it on, the display is plugged in and the
++  // guest sees it), else 0.
++  uint32_t vblank_on;
++  // The ticks of the display's refresh grid its refreshes counted since the device's creation
++  // or reset, the last refresh's included: the last VBLANK's count. Ticks that pass while the
++  // display has nothing to refresh count at its next refresh.
++  uint64_t count;
++  // The last refresh's tick, as the last VBLANK carried it, in nanoseconds on the library's
++  // clock: CLOCK_MONOTONIC_RAW on Linux and macOS, the performance counter on Windows. 0
++  // before the display's first refresh since the device's creation, a reset or a load.
++  uint64_t host_time_ns;
++  // The period the display's grid steps by now, in nanoseconds: of its headless rate
++  // (RvgGraphicsDeviceConfig's `headless_refresh_mhz`), or of its window's screen, or the rate
++  // the guest set where the display offers it.
++  uint64_t period_ns;
++} RvgDisplayRefresh;
++
+ // `write(ctx, data, length)`: take the next `length` bytes of a snapshot, at `data`, which the
+ // library may use again once the call returns. Return false where the host takes no more (its
+ // file failed or its disk is full): the save then ends, refused, with no further call.
+@@ -1564,6 +1635,28 @@
+                                              uint32_t display,
+                                              RvgDisplaySource *out);
+ 
++// Where display `display`'s refresh grid stands, written to `*out` (RvgDisplayRefresh): the
++// count and tick of its last refresh, as its last VBLANK carried them and the refresh callback
++// (RvgGraphicsCallbacks' `refresh`) was handed them, the period it steps by now, and whether it
++// sends VBLANK now. Its refreshes' ticks lie one period apart on the grid, whose phase they keep
++// however late the refresh thread wakes: the display's next tick is `host_time_ns` and a whole
++// number of periods, where the period did not change since.
++//
++// RVG_ERR_INVALID_ARGUMENT for a NULL `device` or `out`, an `out->struct_size` other than the
++// library's, and a display at or past the device's count: nothing is written then. The library
++// writes no byte past `struct_size`. Uses no GPU and waits for nothing: it asks the display's
++// screen for its mode and holds the display's lock a moment, one no callback of the device's
++// holds while it waits. On any thread, the host's lock held or not. Calls back: never. A library
++// built before it has no such function, which a host that may meet one looks for (a weak
++// symbol).
++//
++// # Safety
++// `device` is NULL or a live graphics device handle; `out` is NULL or writable for
++// `out->struct_size` bytes, its first 4 bytes readable.
++RvgStatus rvg_graphics_device_display_refresh(RvgGraphicsDevice *device,
++                                              uint32_t display,
++                                              RvgDisplayRefresh *out);
++
+ // Where the guest last put display `display`'s cursor's hot spot, in that display's pixels, each
+ // axis kept to 0 to 65535: (0, 0) before the guest moved it, after a reset, and for a display at or
+ // past the device's count. The host reads it at its cursor_move (RvgGraphicsCallbacks). On any
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -8,12 +8,13 @@
+ //! (`reims_graphics_wire.h`); this API needs none of it.
+ 
+ use std::ffi::{c_char, c_void};
++use std::mem::offset_of;
+ use std::sync::Arc;
+ 
+ use reims_vgpu::{
+     DisplayFrame, DisplaySource, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn,
+-    GuestArch, GuestSetsClockFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused,
+-    ScanoutWrittenFn,
++    GuestArch, GuestSetsClockFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refresh,
++    RefreshFn, Refused, ScanoutWrittenFn,
+ };
+ #[cfg(not(windows))]
+ use reims_vgpu::{DoorbellAt, GraphicsRouteDoorbellFn};
+@@ -319,6 +320,35 @@
+ pub type RvgGraphicsGuestSetsClockFn =
+     Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, sets: bool)>;
+ 
++/// `refresh(ctx, display, count, host_time_ns, period_ns, vblank)`: a refresh of display
++/// `display`, before its `VBLANK` is posted, so the host may look at what the display shows (its
++/// scanout's bytes in the BAR) before the guest, which the `VBLANK` wakes, draws its next frame.
++/// `count` is the ticks of the display's refresh grid its refreshes counted since the device's
++/// creation or reset, this one's included, and `host_time_ns` this tick's time, as the `VBLANK`
++/// carries them: on the library's clock, in nanoseconds (CLOCK_MONOTONIC_RAW on Linux and macOS,
++/// the performance counter on Windows). `period_ns` is the period the grid stepped by, in
++/// nanoseconds. `vblank` is whether a `VBLANK` follows (the guest has it on, the display is
++/// plugged in and the guest sees it), which a full completion ring may still drop. At each
++/// refresh of the display: a display with nothing to refresh has none, as while `VBLANK` is off
++/// and nothing else is owed, and its grid's ticks meanwhile count at its next refresh. As
++/// rvg_graphics_device_display_refresh reads them.
++///
++/// Thread: the display's refresh thread (`reims-vgpu.graphics-refresh`, and
++/// `reims-vgpu.graphics-refresh-<i>` for display i from 1), with no lock of the library's held,
++/// never inside a call of the host's; the displays' threads may call it at once, each for its own.
++/// It must not block: the display's `VBLANK` waits for it. May call: nothing of the library's.
++/// Without it nothing is told.
++pub type RvgGraphicsRefreshFn = Option<
++    unsafe extern "C-unwind" fn(
++        ctx: *mut c_void,
++        display: u32,
++        count: u64,
++        host_time_ns: u64,
++        period_ns: u64,
++        vblank: bool,
++    ),
++>;
++
+ /// The graphics device's callbacks.
+ ///
+ /// The cursor's three tell the host the guest's cursor on each of the device's displays, which
+@@ -364,10 +394,30 @@
+     pub scanout_written: RvgGraphicsScanoutWrittenFn,
+     /// Whether the guest sets its wall clock itself after a stop and after the host's sleep.
+     pub guest_sets_clock: RvgGraphicsGuestSetsClockFn,
++    /// A display's refresh, before its `VBLANK`. A table of
++    /// RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH bytes, a host's built before the field, has
++    /// none.
++    pub refresh: RvgGraphicsRefreshFn,
+ }
+ 
+-// SAFETY: repr(C), a u32 first; a pointer and optional function pointers.
+-unsafe impl HostStruct for RvgGraphicsCallbacks {}
++/// `struct_size` of an RvgGraphicsCallbacks as a host built before its `refresh` has it, which the
++/// library takes too, with no refresh: a host built with this header that may meet such a library
++/// gives it where the create refuses sizeof(RvgGraphicsCallbacks) with RVG_ERR_INVALID_ARGUMENT.
++pub const RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH: u32 = 88;
++
++// SAFETY: repr(C), a u32 first; a pointer and optional function pointers. A table of its earlier
++// size holds every field before `refresh`, whole.
++unsafe impl HostStruct for RvgGraphicsCallbacks {
++    const EARLIER: &'static [(u32, usize)] =
++        &[sized::earlier::<Self>(offset_of!(RvgGraphicsCallbacks, refresh))];
++}
++
++// The header's number is the struct's on every host the library builds for (8-byte pointers).
++#[cfg(target_pointer_width = "64")]
++const _: () = assert!(
++    sized::earlier::<RvgGraphicsCallbacks>(offset_of!(RvgGraphicsCallbacks, refresh)).0
++        == RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH
++);
+ 
+ /// The architecture of the macOS guest a graphics device serves: one of RVG_GUEST_ARCH_*.
+ pub type RvgGuestArch = u32;
+@@ -390,14 +440,14 @@
+     /// NULL is a table with every callback absent.
+     pub callbacks: *const RvgGraphicsCallbacks,
+     /// NULL is no window: the display offers its headless mode (`headless_modes`, else
+-    /// `headless_mode_width` x `headless_mode_height`) at 60 Hz and shows nothing. Otherwise the
+-    /// library opens a window for the display, with its input as the window's callbacks, sized
+-    /// for its mode (1920 x 1080 where it has none). The window keeps its size: the display
+-    /// offers the guest the window's size in pixels and smaller ones, at the refresh rates of the
+-    /// host screen it is on, and tells the guest when the person resizes it. While the display
+-    /// shows no presented surface, the guest's scanout is blitted out of the region into the
+-    /// window's drawables on the GPU as the guest writes it (scanout_written), at most 60 times a
+-    /// second.
++    /// `headless_mode_width` x `headless_mode_height`) at `headless_refresh_mhz`'s rate and shows
++    /// nothing. Otherwise the library opens a window for the display, with its input as the
++    /// window's callbacks, sized for its mode (1920 x 1080 where it has none). The window keeps
++    /// its size: the display offers the guest the window's size in pixels and smaller ones, at
++    /// the refresh rates of the host screen it is on, and tells the guest when the person resizes
++    /// it. While the display shows no presented surface, the guest's scanout is blitted out of
++    /// the region into the window's drawables on the GPU as the guest writes it
++    /// (scanout_written), at most 60 times a second.
+     pub window: *const RvgWindowConfig,
+     /// The guest's RAM, or NULL. With it, where the host's page is the guest's 4 KiB, or 16 KiB
+     /// for a guest that lays its pages out in 16 KiB (`RGFX_FEATURE_PAGES_16K`), the GPU uses an
+@@ -478,8 +528,8 @@
+     pub pool_host_memory: u32,
+     /// Where `window` is NULL, the mode each display offers the guest first, in pixels, as a
+     /// window config's `mode_width` gives the mode its window opens for: its width rounded down
+-    /// to a multiple of 16 and its height to even, at 60 Hz (no host screen shows the display,
+-    /// so none sets its rate), sized to each display's scanout room on a device of several. 0 in
++    /// to a multiple of 16 and its height to even, at `headless_refresh_mhz`'s rate (no host
++    /// screen shows the display), sized to each display's scanout room on a device of several. 0 in
+     /// either is 1920 x 1080. Unread where `window` is given: the window's size is then the mode.
+     pub headless_mode_width: u16,
+     /// As `headless_mode_width`.
+@@ -518,10 +568,43 @@
+     /// through each move in several processes, which takes an emulated guest much CPU time. At
+     /// 0 it is sent each move as it comes. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
+     pub guest_cpu_emulated: u32,
++    /// Where `window` is NULL, the refresh rate of each display's modes, in thousandths of a hertz:
++    /// 10000 to 240000 (10 to 240 Hz), or 0 for 60 Hz. Each display's refreshes and VBLANKs run at
++    /// it, and the guest is offered every headless mode at it alone. Refused
++    /// (RVG_ERR_INVALID_ARGUMENT): any other value, whether `window` is given or not; otherwise
++    /// unread where it is, as the window's displays run at the rates of the host's screens. A
++    /// config of RVG_GRAPHICS_DEVICE_CONFIG_SIZE_BEFORE_REFRESH bytes, a host's built before the
++    /// field, is at 60 Hz.
++    pub headless_refresh_mhz: u32,
++    /// 0. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
++    pub reserved_104: u32,
++}
++
++/// `struct_size` of an RvgGraphicsDeviceConfig as a host built before its `headless_refresh_mhz`
++/// has it, which the library takes too, at 60 Hz: a host built with this header that may meet
++/// such a library gives it where the create refuses sizeof(RvgGraphicsDeviceConfig) with
++/// RVG_ERR_INVALID_ARGUMENT, and its displays then run at 60 Hz.
++pub const RVG_GRAPHICS_DEVICE_CONFIG_SIZE_BEFORE_REFRESH: u32 = 104;
++
++// SAFETY: repr(C), a u32 first; pointers and u32s. A config of its earlier size holds every field
++// before `headless_refresh_mhz`, whole; its last 4 bytes, there the struct's padding, are not read.
++unsafe impl HostStruct for RvgGraphicsDeviceConfig {
++    const EARLIER: &'static [(u32, usize)] = &[sized::earlier::<Self>(offset_of!(
++        RvgGraphicsDeviceConfig,
++        headless_refresh_mhz
++    ))];
+ }
+ 
+-// SAFETY: repr(C), a u32 first; pointers and u32s.
+-unsafe impl HostStruct for RvgGraphicsDeviceConfig {}
++// The header's number is the struct's on every host the library builds for (8-byte pointers).
++#[cfg(target_pointer_width = "64")]
++const _: () = assert!(
++    sized::earlier::<RvgGraphicsDeviceConfig>(offset_of!(
++        RvgGraphicsDeviceConfig,
++        headless_refresh_mhz
++    ))
++    .0 == RVG_GRAPHICS_DEVICE_CONFIG_SIZE_BEFORE_REFRESH
++        && size_of::<RvgGraphicsDeviceConfig>() == 112
++);
+ 
+ /// The graphics device.
+ pub struct RvgGraphicsDevice {
+@@ -643,6 +726,10 @@
+         1 => true,
+         _ => return RVG_ERR_INVALID_ARGUMENT,
+     };
++    // The rate itself the device's make checks (GraphicsConfig::headless_refresh_mhz).
++    if c.reserved_104 != 0 {
++        return RVG_ERR_INVALID_ARGUMENT;
++    }
+     let pool_host_memory = match c.pool_host_memory {
+         0 => false,
+         1 => true,
+@@ -712,6 +799,7 @@
+             pool_remove: pool_remove(t, callbacks.pool_remove),
+             scanout_written: scanout_written(t, callbacks.scanout_written),
+             guest_sets_clock: guest_sets_clock(t, callbacks.guest_sets_clock),
++            refresh: refresh(t, callbacks.refresh),
+         },
+         window: window.is_some().then(|| window_configs.next()).flatten(),
+         display_count: c.display_count,
+@@ -725,6 +813,7 @@
+         headless_modes,
+         connected_displays: (c.connected_displays != 0).then_some(c.connected_displays),
+         loads_snapshot,
++        headless_refresh_mhz: c.headless_refresh_mhz,
+     };
+     match GraphicsDevice::with_platform(<Plat as reims_vgpu::ApiPlatform>::process(), config) {
+         Ok(d) => {
+@@ -792,6 +881,25 @@
+     Some(sets_clock)
+ }
+ 
++/// The host's refresh, called with the table's ctx.
++fn refresh(t: Ctx, f: RvgGraphicsRefreshFn) -> Option<RefreshFn> {
++    let f = f?;
++    let refresh: RefreshFn = Arc::new(move |display, r: Refresh| {
++        // SAFETY: the host's function over its ctx.
++        ffi::host_call("refresh", || unsafe {
++            f(
++                t.get(),
++                display,
++                r.count,
++                r.host_time_ns,
++                r.period_ns,
++                r.vblank,
++            )
++        });
++    });
++    Some(refresh)
++}
++
+ /// The BAR, the offset in it and the length scanout_written names a span at a region offset by,
+ /// as [`scanout_written`] says; `None`, a watch's end, as `(0, 0, 0)`.
+ fn scanout_bar(span: Option<(u64, u64)>) -> (u32, u64, u64) {
+@@ -1627,6 +1735,82 @@
+     })
+ }
+ 
++/// Where a display's refresh grid stands (rvg_graphics_device_display_refresh).
++#[repr(C)]
++#[derive(Debug, Clone, Copy)]
++pub struct RvgDisplayRefresh {
++    /// sizeof(RvgDisplayRefresh) as the host was compiled, which the host sets.
++    pub struct_size: u32,
++    /// 1 while the display sends VBLANK (the guest has it on, the display is plugged in and the
++    /// guest sees it), else 0.
++    pub vblank_on: u32,
++    /// The ticks of the display's refresh grid its refreshes counted since the device's creation
++    /// or reset, the last refresh's included: the last VBLANK's count. Ticks that pass while the
++    /// display has nothing to refresh count at its next refresh.
++    pub count: u64,
++    /// The last refresh's tick, as the last VBLANK carried it, in nanoseconds on the library's
++    /// clock: CLOCK_MONOTONIC_RAW on Linux and macOS, the performance counter on Windows. 0
++    /// before the display's first refresh since the device's creation, a reset or a load.
++    pub host_time_ns: u64,
++    /// The period the display's grid steps by now, in nanoseconds: of its headless rate
++    /// (RvgGraphicsDeviceConfig's `headless_refresh_mhz`), or of its window's screen, or the rate
++    /// the guest set where the display offers it.
++    pub period_ns: u64,
++}
++
++/// Where display `display`'s refresh grid stands, written to `*out` (RvgDisplayRefresh): the
++/// count and tick of its last refresh, as its last VBLANK carried them and the refresh callback
++/// (RvgGraphicsCallbacks' `refresh`) was handed them, the period it steps by now, and whether it
++/// sends VBLANK now. Its refreshes' ticks lie one period apart on the grid, whose phase they keep
++/// however late the refresh thread wakes: the display's next tick is `host_time_ns` and a whole
++/// number of periods, where the period did not change since.
++///
++/// RVG_ERR_INVALID_ARGUMENT for a NULL `device` or `out`, an `out->struct_size` other than the
++/// library's, and a display at or past the device's count: nothing is written then. The library
++/// writes no byte past `struct_size`. Uses no GPU and waits for nothing: it asks the display's
++/// screen for its mode and holds the display's lock a moment, one no callback of the device's
++/// holds while it waits. On any thread, the host's lock held or not. Calls back: never. A library
++/// built before it has no such function, which a host that may meet one looks for (a weak
++/// symbol).
++///
++/// # Safety
++/// `device` is NULL or a live graphics device handle; `out` is NULL or writable for
++/// `out->struct_size` bytes, its first 4 bytes readable.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_graphics_device_display_refresh(
++    device: *mut RvgGraphicsDevice,
++    display: u32,
++    out: *mut RvgDisplayRefresh,
++) -> RvgStatus {
++    ffi::export(|| {
++        // SAFETY: the caller's contract.
++        let Some(d) = (unsafe { handle::get(device) }) else {
++            return RVG_ERR_INVALID_ARGUMENT;
++        };
++        if out.is_null() {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        // SAFETY: the caller's contract: the struct's first 4 bytes, its size, are readable.
++        if unsafe { out.cast::<u32>().read() } != sized::size_u32::<RvgDisplayRefresh>() {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        let refresh = match d.device.display_refresh(display) {
++            Ok(refresh) => refresh,
++            Err(e) => return status(e),
++        };
++        let answer = RvgDisplayRefresh {
++            struct_size: sized::size_u32::<RvgDisplayRefresh>(),
++            vblank_on: u32::from(refresh.vblank),
++            count: refresh.count,
++            host_time_ns: refresh.host_time_ns,
++            period_ns: refresh.period_ns,
++        };
++        // SAFETY: the caller's contract: `out` is writable for its size, the library's.
++        unsafe { out.write(answer) };
++        RVG_OK
++    })
++}
++
+ /// Where the guest last put display `display`'s cursor's hot spot, in that display's pixels, each
+ /// axis kept to 0 to 65535: (0, 0) before the guest moved it, after a reset, and for a display at or
+ /// past the device's count. The host reads it at its cursor_move (RvgGraphicsCallbacks). On any
+--- a/crates/reims-vgpu-c/src/graphics/tests.rs
++++ b/crates/reims-vgpu-c/src/graphics/tests.rs
+@@ -17,6 +17,7 @@
+         pool_remove: None,
+         scanout_written: None,
+         guest_sets_clock: None,
++        refresh: None,
+     }
+ }
+ 
+@@ -39,6 +40,8 @@
+         connected_displays: 0,
+         loads_snapshot: 0,
+         guest_cpu_emulated: 0,
++        headless_refresh_mhz: 0,
++        reserved_104: 0,
+     }
+ }
+ 
+@@ -737,6 +740,103 @@
+     }
+ }
+ 
++/// A headless device's display refreshes at the config's headless rate, 60 Hz for a config and a
++/// callback table of the sizes before it, and sends no VBLANK before a guest turns it on; a rate
++/// outside 10 to 240 Hz and a reserved word other than 0 refuse the create; a NULL device or
++/// struct, a size other than the library's and a display past the count are
++/// RVG_ERR_INVALID_ARGUMENT, with nothing written
++#[test]
++fn a_headless_graphics_device_refreshes_at_its_config_s_rate() {
++    let period = |mhz: u64| 1_000_000_000_000 / mhz;
++    let size = size_of::<RvgDisplayRefresh>() as u32;
++    let unset = |struct_size| RvgDisplayRefresh {
++        struct_size,
++        vblank_on: 7,
++        count: 7,
++        host_time_ns: 7,
++        period_ns: 7,
++    };
++    let mut old_cb = callbacks();
++    old_cb.struct_size = RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH;
++    let cb = callbacks();
++    for (made, runs) in [
++        (
++            (&cb, 120_000, size_of::<RvgGraphicsDeviceConfig>() as u32),
++            120_000,
++        ),
++        (
++            (&cb, 0, size_of::<RvgGraphicsDeviceConfig>() as u32),
++            60_000,
++        ),
++        (
++            (&old_cb, 0, RVG_GRAPHICS_DEVICE_CONFIG_SIZE_BEFORE_REFRESH),
++            60_000,
++        ),
++        // A host built before the field leaves its padding as it is: not read.
++        (
++            (
++                &old_cb,
++                240_000,
++                RVG_GRAPHICS_DEVICE_CONFIG_SIZE_BEFORE_REFRESH,
++            ),
++            60_000,
++        ),
++    ] {
++        let (table, headless_refresh_mhz, struct_size) = made;
++        let c = RvgGraphicsDeviceConfig {
++            struct_size,
++            headless_refresh_mhz,
++            ..config(table)
++        };
++        let mut device = std::ptr::null_mut();
++        // SAFETY: a live config and out-pointer; then a live device and live structs, or NULL;
++        // the device is released.
++        unsafe {
++            assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
++            let mut refresh = unset(size);
++            assert_eq!(
++                rvg_graphics_device_display_refresh(device, 0, &mut refresh),
++                RVG_OK
++            );
++            let (vblank_on, period_ns) = (refresh.vblank_on, refresh.period_ns);
++            assert_eq!(
++                (vblank_on, period_ns),
++                (0, period(runs)),
++                "{struct_size} {runs}"
++            );
++            for (d, display, struct_size) in [
++                (std::ptr::null_mut(), 0, size),
++                (device, 0, size - 8),
++                (device, 0, size + 8),
++                (device, 1, size),
++            ] {
++                let mut refresh = unset(struct_size);
++                let refused = rvg_graphics_device_display_refresh(d, display, &mut refresh);
++                assert_eq!(refused, RVG_ERR_INVALID_ARGUMENT, "{display} {struct_size}");
++                assert_eq!((refresh.count, refresh.period_ns), (7, 7));
++            }
++            let refused = rvg_graphics_device_display_refresh(device, 0, std::ptr::null_mut());
++            assert_eq!(refused, RVG_ERR_INVALID_ARGUMENT);
++            rvg_graphics_device_release(device);
++        }
++    }
++    for (headless_refresh_mhz, reserved_104) in [(9_999, 0), (240_001, 0), (1, 0), (60_000, 1)] {
++        let c = RvgGraphicsDeviceConfig {
++            headless_refresh_mhz,
++            reserved_104,
++            ..config(&cb)
++        };
++        let mut device = std::ptr::null_mut();
++        // SAFETY: a live config and out-pointer.
++        let refused = unsafe { rvg_graphics_device_create(&c, &mut device) };
++        assert_eq!(
++            refused, RVG_ERR_INVALID_ARGUMENT,
++            "{headless_refresh_mhz} {reserved_104}"
++        );
++        assert!(device.is_null());
++    }
++}
++
+ /// What the pool's host callbacks were asked, for [`a_pool_s_pieces_reach_the_host_and_back`].
+ static POOL_ASKS: parking_lot::Mutex<Vec<(bool, u64, u64)>> = parking_lot::Mutex::new(Vec::new());
+ 
+--- a/crates/reims-vgpu-c/src/sized.rs
++++ b/crates/reims-vgpu-c/src/sized.rs
+@@ -1,6 +1,8 @@
+ //! Reading a struct the host wrote, headed by `uint32_t struct_size` (docs/api.md section 1): a
+ //! size that is not the library's is `RVG_ERR_INVALID_ARGUMENT`. The one host is built with the
+-//! library's header, from the same tree, so another size is a build gone wrong.
++//! library's header, from the same tree, so another size is a build gone wrong; but for the
++//! earlier sizes a struct names ([`HostStruct::EARLIER`]), a host's built before fields were added
++//! at its end, whose added fields the library reads as zero.
+ 
+ use std::mem::MaybeUninit;
+ 
+@@ -10,8 +12,24 @@
+ ///
+ /// # Safety
+ /// The struct is `#[repr(C)]`, starts with a `u32`, and every field is valid all-zero (integers,
+-/// floats, `bool`, raw pointers, `Option` of a function pointer).
+-pub(crate) unsafe trait HostStruct: Copy {}
++/// floats, `bool`, raw pointers, `Option` of a function pointer). Each of [`Self::EARLIER`]'s
++/// byte counts ends a field, is at most its size and at most the struct's.
++pub(crate) unsafe trait HostStruct: Copy {
++    /// The earlier sizes the library takes too ([`earlier`]), each with the bytes of the struct
++    /// such a host wrote: those before the first field added since, which the library reads,
++    /// every later byte zero. None by default.
++    const EARLIER: &'static [(u32, usize)] = &[];
++}
++
++/// An earlier size of `T` ([`HostStruct::EARLIER`]) whose fields end at `end`, the offset of the
++/// first field added since: `end` rounded up to `T`'s alignment, as a compiler lays such a struct
++/// out, and `end`.
++pub(crate) const fn earlier<T>(end: usize) -> (u32, usize) {
++    let size = end.next_multiple_of(align_of::<T>());
++    // At most the struct's size, far below u32::MAX: a const fn has no try_from.
++    assert!(size <= size_of::<T>());
++    (size as u32, end)
++}
+ 
+ /// Reads `*p`: `Ok(None)` for NULL.
+ ///
+@@ -22,11 +40,23 @@
+         return Ok(None);
+     }
+     // SAFETY: the caller's contract: the struct starts with its `u32` size.
+-    if unsafe { p.cast::<u32>().read() } != size_u32::<T>() {
++    let size = unsafe { p.cast::<u32>().read() };
++    if size == size_u32::<T>() {
++        // SAFETY: the caller's contract: the whole struct is readable.
++        return Ok(Some(unsafe { p.read() }));
++    }
++    let Some(&(_, written)) = T::EARLIER.iter().find(|&&(given, _)| given == size) else {
+         return Err(RVG_ERR_INVALID_ARGUMENT);
++    };
++    let mut taken = MaybeUninit::<T>::zeroed();
++    // SAFETY: the caller's contract: `size` readable bytes, of which `written` are at most
++    // (`HostStruct`'s contract), as `taken` holds that many; they are whole fields, so each is one
++    // such a host wrote, and the bytes after them stay zero, which `HostStruct`'s contract makes
++    // valid.
++    unsafe {
++        std::ptr::copy_nonoverlapping(p.cast::<u8>(), taken.as_mut_ptr().cast::<u8>(), written);
++        Ok(Some(taken.assume_init()))
+     }
+-    // SAFETY: the caller's contract: the whole struct is readable.
+-    Ok(Some(unsafe { p.read() }))
+ }
+ 
+ /// Reads `*p`, where NULL is the struct with every field zero (a callback table with every
+@@ -77,4 +107,64 @@
+             }
+         }
+     }
++
++    /// A struct that grew at its end: `added` and `more` came after a host built with `a` last,
++    /// whose struct was 24 bytes, its last 4 padding.
++    #[repr(C)]
++    #[derive(Clone, Copy, Debug, PartialEq)]
++    struct Grown {
++        struct_size: u32,
++        p: u64,
++        a: u32,
++        added: u32,
++        more: u64,
++    }
++    // SAFETY: repr(C), a u32 first, integers only; its earlier size's bytes end at `added`.
++    unsafe impl HostStruct for Grown {
++        const EARLIER: &'static [(u32, usize)] =
++            &[earlier::<Self>(std::mem::offset_of!(Grown, added))];
++    }
++
++    /// An earlier size is read up to the first field added since, the rest zero, whatever the
++    /// earlier host left in its padding; the struct's own size is read whole, and any other is
++    /// refused
++    #[test]
++    fn earlier_sizes() {
++        assert_eq!(Grown::EARLIER, [(24_u32, 20_usize)]);
++        // 24 bytes as a host built before `added` writes them, with its padding set.
++        let mut old = [0u64; 4];
++        let bytes = old.as_mut_ptr().cast::<u8>();
++        // SAFETY: each write is within the 32 bytes of `old`.
++        unsafe {
++            bytes.cast::<u32>().write(24);
++            bytes.add(8).cast::<u64>().write(0x1234);
++            bytes.add(16).cast::<u32>().write(7);
++            bytes.add(20).cast::<u32>().write(u32::MAX);
++        }
++        let grown = Grown {
++            struct_size: 24,
++            p: 0x1234,
++            a: 7,
++            added: 0,
++            more: 0,
++        };
++        let new = Grown {
++            struct_size: 32,
++            added: 5,
++            more: 6,
++            ..grown
++        };
++        // SAFETY: the buffer holds the 24 bytes its size names; a live struct.
++        unsafe {
++            assert_eq!(read(old.as_ptr().cast::<Grown>()), Ok(Some(grown)));
++            assert_eq!(read(&new), Ok(Some(new)));
++            for size in [0, 20, 28, 40] {
++                let sized = Grown {
++                    struct_size: size,
++                    ..new
++                };
++                assert_eq!(read(&sized), Err(RVG_ERR_INVALID_ARGUMENT), "{size}");
++            }
++        }
++    }
+ }
+--- a/crates/reims-vgpu-graphics/src/device.rs
++++ b/crates/reims-vgpu-graphics/src/device.rs
+@@ -34,7 +34,9 @@
+ //! one, the screen shows it ([`Screen::shows_scanout`]) and the host's dirty log of its pages says
+ //! the guest wrote it since the scanout last showed ([`Host::scanout_written`], a watch the
+ //! refreshes keep only while the screen shows the scanout), at most
+-//! [`SCANOUT_REDRAWS_A_SECOND`] times a second ([`ScanoutWatch`]), sends `VBLANK` while the guest
++//! [`SCANOUT_REDRAWS_A_SECOND`] times a second ([`ScanoutWatch`]), hands the host the refresh's
++//! count, tick and period ([`Host::refreshing`]), which may look at the scanout there, sends
++//! `VBLANK` while the guest
+ //! has it on, whatever the log said and whether the scanout showed, stamped with the refresh's
+ //! time on its grid (`RefreshGrid`) as a panel's hardware stamps its vblank (dropping one the
+ //! completion ring has no room for), sends
+@@ -972,6 +974,17 @@
+         let _ = (display, period_ns);
+     }
+ 
++    /// A refresh of display `display`, on its refresh thread, before its `VBLANK` is posted
++    /// (where `refresh.vblank` says one follows) and before [`Self::refreshed`]: the host may look
++    /// at what the display shows, its scanout's pages, before the guest, which the `VBLANK`
++    /// wakes, draws its next frame. At each refresh of the display, of which a display with
++    /// nothing to refresh has none (the module doc), so none while `VBLANK` is off and nothing
++    /// else is owed. With no lock of the device's held; it must not block, as the `VBLANK`
++    /// waits for it, and calls nothing of the device's. The default does nothing.
++    fn refreshing(&self, display: u32, refresh: Refresh) {
++        let _ = (display, refresh);
++    }
++
+     /// Whether the guest may have written any of the `span.1` bytes at region offset `span.0`
+     /// (display `display`'s scanout: in BAR 2, or in BAR 5 from [`RGFX_SCANOUTS_OFFSET`]) since
+     /// the display's last ask, from the host's dirty log of those pages: the device shows the
+@@ -1216,6 +1229,26 @@
+     }
+ }
+ 
++/// Where a display's refresh grid stands ([`Host::refreshing`], [`Device::display_refresh`]).
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Refresh {
++    /// The ticks of its grid its refreshes counted since the device's make or reset, the last
++    /// refresh's included: `VBLANK`'s count. Ticks that pass while the display waits with no
++    /// timer count at its next refresh.
++    pub count: u64,
++    /// The last refresh's tick on the device's clock, in nanoseconds, as `VBLANK`'s `host_time_ns`
++    /// (`CLOCK_MONOTONIC_RAW` on Linux and macOS, the performance counter on Windows); 0 before
++    /// the display's first refresh since the device's make, a reset or a snapshot's load.
++    pub host_time_ns: u64,
++    /// The display's period in nanoseconds (`Shared::refresh_period_ns`): at a refresh the one
++    /// its grid stepped by, asked of [`Device::display_refresh`] the one it steps by now.
++    pub period_ns: u64,
++    /// Whether the display sends `VBLANK`: the guest has it on (`SET_VBLANK`), the display is
++    /// plugged in and the guest sees it. At a refresh, whether a `VBLANK` follows, which a full
++    /// completion ring may still drop.
++    pub vblank: bool,
++}
++
+ /// Where the guest writes a command queue's doorbell, which the host routes there
+ /// ([`Host::route_doorbell`]).
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -2863,6 +2896,9 @@
+     /// The ticks of its refresh grid since the last reset, as its refreshes counted them
+     /// ([`Shared::refresh_ticks`]): `VBLANK`'s count.
+     refreshes: u64,
++    /// The last refresh's tick on the host's clock ([`Refresh::host_time_ns`]), 0 before the
++    /// first.
++    refreshed_at: u64,
+     /// The modes the guest was last told, in a `DISPLAYS` or a `DISPLAY_CHANGED`'s wake.
+     pub(crate) told: Option<Vec<Mode>>,
+     /// The rate of the mode the guest set, in thousandths of a hertz, as its last
+@@ -3224,6 +3260,25 @@
+         Some(display.connected.load(Ordering::Acquire))
+     }
+ 
++    /// Where display `id`'s refresh grid stands ([`Refresh`]): its last refresh's count and
++    /// tick, the period it steps by now, and whether it sends `VBLANK` now; `None` for no such
++    /// display. On any thread: it asks the display's screen for its mode and holds the display's
++    /// lock a moment, as the refresh thread does, and waits for nothing else.
++    pub fn display_refresh(&self, id: u32) -> Option<Refresh> {
++        let shared = &self.shared;
++        let display = shared.displays.get(id as usize)?;
++        let period_ns = shared.refresh_period_ns(display);
++        let seen = id < shared.displays_seen();
++        let plugged = display.connected.load(Ordering::Acquire);
++        let state = display.state.lock();
++        Some(Refresh {
++            count: state.refreshes,
++            host_time_ns: state.refreshed_at,
++            period_ns,
++            vblank: seen && plugged && state.vblank_since.is_some(),
++        })
++    }
++
+     /// The scanouts' tail ([`Self::scanouts`]) for the host's read of its bytes into a snapshot, or
+     /// its write of a snapshot's into it, its pages committed: `None` for a device without a
+     /// connected state, or where the host refuses the memory. A snapshot's bytes of it go beside
+@@ -4494,6 +4549,8 @@
+                         vblank_time: _,
+                     asleep,
+                     refreshes,
++                    // A time on this host's clock: the load's grid starts anew.
++                    refreshed_at: _,
+                     told,
+                     rate_mhz,
+                     changed,
+@@ -4617,6 +4674,7 @@
+                 st.vblank_since = ds.vblank.then_some(0);
+                 st.asleep = ds.asleep;
+                 st.refreshes = ds.refreshes;
++                st.refreshed_at = 0;
+                 st.told = ds.told.clone();
+                 st.rate_mhz = ds.rate_mhz;
+                 st.changed = ds.changed;
+@@ -8447,10 +8505,11 @@
+         let seen = id < self.displays_seen();
+         // Read under the display's lock, which a plug or an unplug changes it under.
+         let connected = &display.connected;
+-        let (scanout, vblank, changed, plugs) = {
++        let (scanout, vblank, refreshes, changed, plugs) = {
+             let mut display = display.state.lock();
+             display.presented = false;
+             display.refreshes = display.refreshes.wrapping_add(ticks);
++            display.refreshed_at = now;
+             if settled && !Self::told_modes(&display, &modes) {
+                 display.told = Some(modes);
+                 display.changed = true;
+@@ -8460,6 +8519,7 @@
+                 display.scanout,
+                 (seen && plugged && display.vblank_since.is_some_and(|since| now >= since))
+                     .then_some(display.refreshes),
++                display.refreshes,
+                 display.changed && seen,
+                 display.plugs,
+             )
+@@ -8467,6 +8527,14 @@
+         if self.redraws_scanout(id, display, scanout, now) {
+             display.screen.present();
+         }
++        // With no lock held, before the `VBLANK` that has the guest draw its next frame.
++        let refresh = Refresh {
++            count: refreshes,
++            host_time_ns: now,
++            period_ns: period,
++            vblank: vblank.is_some(),
++        };
++        self.host.refreshing(id, refresh);
+         if let Some(count) = vblank {
+             let event = RgfxVblank {
+                 header: event_header(RGFX_EVT_VBLANK),
+--- a/crates/reims-vgpu-graphics/src/device/tests.rs
++++ b/crates/reims-vgpu-graphics/src/device/tests.rs
+@@ -1506,6 +1506,85 @@
+     assert_eq!(*told.lock(), [(0, PERIOD); 3]);
+ }
+ 
++/// The host is handed each refresh before its `VBLANK` is posted, with the count and stamp the
++/// `VBLANK` carries and the grid's period, and with no `VBLANK` to follow before the guest turns
++/// it on; asked after it, the device gives the last refresh's count and tick, the period, and
++/// that it sends `VBLANK`
++#[test]
++fn a_refresh_is_handed_to_the_host_before_its_vblank() {
++    const PERIOD: u64 = 16_666_667;
++    /// Each refresh a host was handed, with the completion ring's count as it was handed it.
++    type Handed = Arc<Mutex<Vec<(u32, Refresh, u64)>>>;
++    /// A host that records each refresh it is handed.
++    struct Looks {
++        handed: Handed,
++        region: Arc<OnceLock<Arc<Region>>>,
++    }
++    impl Host for Looks {
++        fn raise_interrupt(&self, _vector: u32) {}
++        fn refreshing(&self, display: u32, refresh: Refresh) {
++            let posted = (self.region.get()).map_or(0, |r| {
++                r.atomic_u64(RGFX_CONTROL_COMPLETE_OFFSET)
++                    .load(Ordering::SeqCst)
++            });
++            self.handed.lock().push((display, refresh, posted));
++        }
++    }
++    let handed: Handed = Arc::default();
++    let region = Arc::new(OnceLock::new());
++    let mut rig = Rig::with_host(Box::new(Looks {
++        handed: Arc::clone(&handed),
++        region: Arc::clone(&region),
++    }));
++    assert!(region.set(Arc::clone(&rig.device.shared.region)).is_ok());
++    rig.start();
++    rig.send(scanout(16, 4, 128, RGFX_ALLOCATIONS_OFFSET));
++    rig.complete();
++    rig.device.shared.refresh_ticks(0, 1000, 1, PERIOD);
++    let first = handed.lock().last().copied().expect("the first refresh");
++    assert_eq!(first.0, 0);
++    assert_eq!(
++        (first.1.host_time_ns, first.1.period_ns, first.1.vblank),
++        (1000, PERIOD, false)
++    );
++    let s = rig.send(vblank(1));
++    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
++    let posted = (rig.region())
++        .atomic_u64(RGFX_CONTROL_COMPLETE_OFFSET)
++        .load(Ordering::SeqCst);
++    rig.device.shared.refresh_ticks(0, 4000, 3, PERIOD);
++    let (display, refresh, posted_then) = handed.lock().last().copied().expect("the second");
++    assert_eq!(display, 0);
++    assert_eq!(
++        refresh,
++        Refresh {
++            count: first.1.count + 3,
++            host_time_ns: 4000,
++            period_ns: PERIOD,
++            vblank: true,
++        }
++    );
++    assert_eq!(posted_then, posted, "handed before its VBLANK was posted");
++    let v = loop {
++        let bytes = rig.event().expect("the VBLANK");
++        if let Ok(v) = RgfxVblank::read_from_bytes(&bytes)
++            && v.header.r#type == RGFX_EVT_VBLANK
++        {
++            break v;
++        }
++    };
++    assert_eq!((v.count, v.host_time_ns), (refresh.count, 4000));
++    let shared = &rig.device.shared;
++    assert_eq!(
++        rig.device.display_refresh(0),
++        Some(Refresh {
++            period_ns: shared.refresh_period_ns(&shared.displays[0]),
++            ..refresh
++        })
++    );
++    assert_eq!(rig.device.display_refresh(1), None);
++}
++
+ /// The refresh thread's step (`Shared::refresh_on_grid`) hands its grid's ticks to the refresh:
+ /// asked three and a half periods after the grid's last tick, it refreshes once, stamped with the
+ /// grid's last tick not after the ask, and that one `VBLANK`'s count moves on by the three ticks
+--- a/crates/reims-vgpu-graphics/src/lib.rs
++++ b/crates/reims-vgpu-graphics/src/lib.rs
+@@ -49,7 +49,7 @@
+ pub use device::{
+     CompleteAnswer, CompletionPoster, ConnectRefusal, DOORBELL_BUFFERS, Device, DoorbellAt,
+     GuestBundle, HoldWaker, Host, PointerLink, PoolAnswer, PresentAnswer, PrivateAnswer,
+-    QueueClaim, QuiesceRefused, REGION_SIZE, RingDegradation, SLOW_ANSWER_NS, ScreenWake,
++    QueueClaim, QuiesceRefused, REGION_SIZE, Refresh, RingDegradation, SLOW_ANSWER_NS, ScreenWake,
+     ScrollStep, Spot, Then, Touch, VtAnswer, VtLink, VtMessage, VtSurface, raise_elsewhere,
+ };
+ pub use display::{CursorImage, FixedScreen, Mode, Scanout, ScanoutRoom, Screen};
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -125,8 +125,8 @@
+ };
+ use reims_vgpu_graphics::{
+     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
+-    PresentAnswer, PrivateAnswer, QueueClaim, RawDoorbell, RingDegradation, Scanout, ScanoutRoom,
+-    Screen, ScreenWake, VtAnswer, VtLink, VtMessage, VtSurface,
++    PresentAnswer, PrivateAnswer, QueueClaim, RawDoorbell, Refresh, RingDegradation, Scanout,
++    ScanoutRoom, Screen, ScreenWake, VtAnswer, VtLink, VtMessage, VtSurface,
+ };
+ use reims_vgpu_video::paravirt;
+ use reims_vgpu_vulkan::core::host::HostPtr;
+@@ -322,6 +322,17 @@
+ /// held; it must not wait for a lock the host holds around that call.
+ pub type GuestSetsClockFn = Arc<dyn Fn(bool) + Send + Sync>;
+ 
++/// `(display, refresh)`: a refresh of display `display` ([`Refresh`]: its count and tick, as the
++/// `VBLANK` that follows carries them, its period, and whether a `VBLANK` follows), before that
++/// `VBLANK` is posted, so the host may look at what the display shows, its scanout's pages,
++/// before the guest draws its next frame. At each refresh of the display: none while the display
++/// has nothing to refresh, as while `VBLANK` is off and nothing else is owed
++/// (`reims-vgpu-graphics`' `device` module doc). Called on the display's refresh thread
++/// (`reims-vgpu.graphics-refresh`, `reims-vgpu.graphics-refresh-<i>` for display `i` from 1),
++/// with no lock of the device's held; it must not block, as the `VBLANK` waits for it, and calls
++/// nothing of the device's.
++pub type RefreshFn = Arc<dyn Fn(u32, Refresh) + Send + Sync>;
++
+ /// Whether the device offers `DOORBELL_ASKS`, on which it routes its queues' plain doorbells to
+ /// the host ([`GraphicsCallbacks::route_doorbell`]): where the host gives the route function, on
+ /// Linux, whose eventfds the queues' threads sleep on and KVM's `ioeventfd` writes. A host on
+@@ -390,6 +401,8 @@
+     /// Whether the guest sets its wall clock itself ([`GuestSetsClockFn`]). Without it the guest is
+     /// told of every stop all the same.
+     pub guest_sets_clock: Option<GuestSetsClockFn>,
++    /// Hands the host each refresh of a display before its `VBLANK` ([`RefreshFn`]).
++    pub refresh: Option<RefreshFn>,
+ }
+ 
+ /// A graphics device's config.
+@@ -479,11 +492,18 @@
+     /// display's on a device without a connected state, opens at the load, and a host's read of a
+     /// display is black until then. A device made without it refuses a snapshot that has blocks.
+     pub loads_snapshot: bool,
++    /// The refresh rate of each display's modes where the device has no window, in thousandths
++    /// of a hertz, in [`HEADLESS_REFRESH_MHZ`] (10 to 240 Hz): 0 is 60 Hz, as a config made before
++    /// the field has. Each display's refresh thread, and its `VBLANK`s, run at it from its start,
++    /// and the guest is offered every headless mode at it alone. [`Error::InvalidArgument`] for
++    /// any other rate, with a window or without; otherwise unread where the device has a window,
++    /// whose displays run at the rates of the host's screens.
++    pub headless_refresh_mhz: u32,
+     /// For the tests: the refresh rate of each display where the device has no window, in
+-    /// thousandths of a hertz, in place of the headless modes' 60 Hz; `None` is 60 Hz. Each
+-    /// display's refresh thread paces its refreshes by it from its start.
++    /// thousandths of a hertz, in place of [`Self::headless_refresh_mhz`]'s, and unchecked;
++    /// `None` is that one. Each display's refresh thread paces its refreshes by it from its start.
+     #[cfg(test)]
+-    pub(crate) headless_refresh_mhz: Option<u32>,
++    pub(crate) paced_refresh_mhz: Option<u32>,
+     /// For the tests: the host's side of VideoToolbox's paravirtual path, in place of the one
+     /// over the platform's video, whose sessions the test opens itself.
+     #[cfg(test)]
+@@ -545,6 +565,21 @@
+     }
+ }
+ 
++/// The headless refresh rates a config may give ([`GraphicsConfig::headless_refresh_mhz`]), in
++/// thousandths of a hertz: 10 to 240 Hz.
++pub const HEADLESS_REFRESH_MHZ: std::ops::RangeInclusive<u32> = 10_000..=240_000;
++
++/// The refresh rate of the headless modes `config` gives
++/// ([`GraphicsConfig::headless_refresh_mhz`]): [`FALLBACK_MODE`]'s 60 Hz for 0;
++/// [`Error::InvalidArgument`] for a rate outside [`HEADLESS_REFRESH_MHZ`].
++fn headless_refresh_mhz(config: &GraphicsConfig) -> Result<u32, Error> {
++    match config.headless_refresh_mhz {
++        0 => Ok(FALLBACK_MODE.refresh_mhz),
++        mhz if HEADLESS_REFRESH_MHZ.contains(&mhz) => Ok(mhz),
++        _ => Err(Error::InvalidArgument),
++    }
++}
++
+ /// The mode a display offers before its window has a size, and without a window where the config
+ /// gives no headless mode: no screen shows it, so it has no scale.
+ const FALLBACK_MODE: Mode = Mode {
+@@ -928,6 +963,7 @@
+     pub fn with_platform(platform: Arc<P>, config: GraphicsConfig) -> Result<Self, Error> {
+         entry::run(|| {
+             let count = display_count(&config)?;
++            let headless_refresh_mhz = headless_refresh_mhz(&config)?;
+             let pool_host = pool_host(&config)?;
+             let pool_host_memory = config.pool_host_memory;
+             let guest_cpu_emulated = config.guest_cpu_emulated;
+@@ -1479,25 +1515,18 @@
+                 bundle_told: guest_drivers::Told::default(),
+             });
+             // Display 0's window, then those of displays 1 and up, or none, each display at its
+-            // headless mode.
++            // headless mode, at the headless rate.
++            #[cfg(test)]
++            let headless_refresh_mhz = config.paced_refresh_mhz.unwrap_or(headless_refresh_mhz);
+             let headless: Vec<Mode> = (0..count)
+-                .map(|display| {
+-                    headless_mode(match &config.headless_modes {
++                .map(|display| Mode {
++                    refresh_mhz: headless_refresh_mhz,
++                    ..headless_mode(match &config.headless_modes {
+                         Some(modes) => modes.get(display).copied(),
+                         None => config.headless_mode,
+                     })
+                 })
+                 .collect();
+-            #[cfg(test)]
+-            let headless: Vec<Mode> = match config.headless_refresh_mhz {
+-                Some(refresh_mhz) => (headless.into_iter())
+-                    .map(|mode| Mode {
+-                        refresh_mhz,
+-                        ..mode
+-                    })
+-                    .collect(),
+-                None => headless,
+-            };
+             let window_configs: Vec<Option<WindowConfig>> = match config.window {
+                 Some(first) => std::iter::once(first)
+                     .chain(config.display_windows)
+@@ -1899,6 +1928,15 @@
+         })
+     }
+ 
++    /// Where display `display`'s refresh grid stands ([`Refresh`]): its last refresh's count and
++    /// tick, as its last `VBLANK` carried them (0 and 0 before its first refresh), the period it
++    /// steps by now, and whether it sends `VBLANK` now. [`Error::InvalidArgument`] for a display
++    /// at or past the device's count. Uses no GPU, waits for nothing and calls back nothing: it
++    /// asks the display's screen for its mode and holds the display's lock a moment.
++    pub fn display_refresh(&self, display: u32) -> Result<Refresh, Error> {
++        entry::run(|| (self.device.display_refresh(display)).ok_or(Error::InvalidArgument))
++    }
++
+     /// How many displays the device has: 1 to `RGFX_DISPLAYS_MAX`
+     /// ([`GraphicsConfig::display_count`]).
+     pub fn display_count(&self) -> u32 {
+@@ -7517,6 +7555,12 @@
+             .is_none_or(|f| f(display, span))
+     }
+ 
++    fn refreshing(&self, display: u32, refresh: Refresh) {
++        if let Some(f) = &self.callbacks.refresh {
++            f(display, refresh);
++        }
++    }
++
+     fn unroute_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32) {
+         if let Some(f) = &self.callbacks.route_doorbell {
+             f(route, at, ring_id, None);
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -318,7 +318,7 @@
+ }
+ 
+ /// A headless device on `platform`, as [`headless_over`] makes one, its display refreshing at
+-/// `refresh_mhz` where given, else at 60 Hz ([`GraphicsConfig::headless_refresh_mhz`]).
++/// `refresh_mhz` where given, else at 60 Hz ([`GraphicsConfig::paced_refresh_mhz`]).
+ fn headless_paced(
+     raised: &Arc<AtomicU32>,
+     platform: Arc<FakePlatform>,
+@@ -336,13 +336,63 @@
+         window: None,
+         memory_map: None,
+         guest_arch: GuestArch::X86_64,
+-        headless_refresh_mhz: refresh_mhz,
++        paced_refresh_mhz: refresh_mhz,
+         ..GraphicsConfig::default()
+     };
+     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+     (device, platform)
+ }
+ 
++/// Each display of a headless device refreshes at the config's headless rate, 60 Hz where it
++/// gives 0, and sends no `VBLANK` before a guest turns it on; a rate outside 10 to 240 Hz is
++/// refused
++#[test]
++fn a_headless_device_s_displays_refresh_at_the_config_s_rate() {
++    let made = |headless_refresh_mhz| {
++        let config = GraphicsConfig {
++            window: None,
++            display_count: 2,
++            headless_refresh_mhz,
++            ..GraphicsConfig::default()
++        };
++        GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config)
++    };
++    let period = |refresh_mhz| {
++        Mode {
++            refresh_mhz,
++            ..FALLBACK_MODE
++        }
++        .period_ns()
++    };
++    for (mhz, runs) in [
++        (0, 60_000),
++        (10_000, 10_000),
++        (120_000, 120_000),
++        (240_000, 240_000),
++    ] {
++        let device = made(mhz).unwrap();
++        for display in 0..2 {
++            let refresh = device.display_refresh(display).unwrap();
++            assert!(!refresh.vblank, "no guest turned VBLANK on");
++            assert_eq!(
++                refresh.period_ns,
++                period(runs),
++                "{mhz} mHz, display {display}"
++            );
++        }
++        assert!(matches!(
++            device.display_refresh(2),
++            Err(Error::InvalidArgument)
++        ));
++    }
++    for mhz in [1, 9_999, 240_001, u32::MAX] {
++        assert!(
++            matches!(made(mhz), Err(Error::InvalidArgument)),
++            "{mhz} mHz"
++        );
++    }
++}
++
+ /// A device of [`headless_unrefreshed`] runs no refresh of its own: none in six periods at the
+ /// 60 Hz its display would otherwise refresh at
+ #[test]
+@@ -14673,7 +14723,7 @@
+ }
+ 
+ /// [`surface_device_taking_ext`], its display refreshing at `refresh_mhz` where given, else at
+-/// 60 Hz ([`GraphicsConfig::headless_refresh_mhz`]): at [`NEVER_MHZ`] it runs no refresh during a
++/// 60 Hz ([`GraphicsConfig::paced_refresh_mhz`]): at [`NEVER_MHZ`] it runs no refresh during a
+ /// test.
+ fn surface_device_paced(
+     pages: u64,
+@@ -14711,7 +14761,7 @@
+         window: None,
+         memory_map: Some(map),
+         guest_arch: GuestArch::X86_64,
+-        headless_refresh_mhz: refresh_mhz,
++        paced_refresh_mhz: refresh_mhz,
+         ..GraphicsConfig::default()
+     };
+     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -52,7 +52,8 @@
+ pub use graphics::{
+     DisplayFrame, DisplaySource, GraphicsCallbacks, GraphicsConfig, GraphicsDevice,
+     GraphicsRaiseFn, GraphicsRouteDoorbellFn, GraphicsVideo, GraphicsVideoSession, GuestArch,
+-    GuestSetsClockFn, LET_GO_BOUND, PlanePages, ScanoutWrittenFn, VideoDecode, VideoPlane,
++    GuestSetsClockFn, LET_GO_BOUND, PlanePages, RefreshFn, ScanoutWrittenFn, VideoDecode,
++    VideoPlane,
+ };
+ #[cfg(any(target_os = "linux", windows))]
+ pub use graphics::{VideoLanding, video_landing_check};
+@@ -62,7 +63,7 @@
+ pub use platform::ApiPlatform;
+ pub use pool::{BLOCK_LEN, PIECE_ALIGN, PoolAddFn, PoolConfig, PoolRemoveFn, RELEASE_DELAY};
+ pub use refused::Refused;
+-pub use reims_vgpu_graphics::{DoorbellAt, RawDoorbell};
++pub use reims_vgpu_graphics::{DoorbellAt, RawDoorbell, Refresh};
+ pub use reims_vgpu_vulkan::RtPlatform;
+ pub use snapshot_bytes::{SnapshotRead, SnapshotWrite};
+ 
