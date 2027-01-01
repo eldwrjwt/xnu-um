@@ -40,11 +40,14 @@
 #            kernel and the host program. ISOLATION IS WEAK: run only programs you trust. x86_64 only. It takes the host
 #            program FAST_HOSTBIN [host/build/x86_64/fast/xnu-um, from `make -C host`] and sets
 #              boot-args       um_shape_b=2 um_inproc=1 um_kb_user=* um_heapf=3 um_sysrw=1 um_pvlock=0 um_ip_prewait=1
-#                              um_kb_keep=1 um_kb_light=1 um_spin_yield=1
+#                              um_kb_keep=1 um_kb_light=1 um_spin_yield=1 um_hosted=1 um_lock_one=1
+#                              um_lock_sleep=50 um_enter_share=1
 #              host variables  XNU_UM_SHAPE_B=1 XNU_UM_INPROC=1 XNU_UM_INPROC_SYSRW=1 XNU_UM_GSBASE_INSN=1
 #                              XNU_UM_SLOT_WAKE1=1, and XNU_UM_SYSRW 0 instead of auto
 #            Each one can be given another value, a boot-arg as an extra argument, a variable in the environment; any
 #            other XNU_UM_INPROC_* variable is passed on too (XNU_UM_INPROC_STATS=20: counters in the log every 20 s).
+#            um_hosted=1: programs' private memory is Linux memory and comes on top of MEM; the container may then use
+#            80 % of the host's memory (XNU_UM_JOB_MB sets another cap)
 #            Works with OS27=1. Refused: arm64, no fast host program or a kernel without the mode, HOSTBIN, NET=1 (this
 #            host program has no network), another engine than ring, and values that turn the mode itself off
 #   XNU_UM_MODE  execution mode [ring]: ring = vCPU threads that spin briefly for a stub (default); coloc = each stub
@@ -394,7 +397,7 @@ case "${FAST:-0}" in
 	p=$KERNEL; case "$p" in /k/*) p=$K/${p#/k/} ;; /*) ;; *) p=$R/$p ;; esac
 	grep -aqF um_inproc "$p" 2>/dev/null || fastno "no fast mode in the kernel $p"
 	FASTBA=(um_shape_b=2 um_inproc=1 'um_kb_user=*' um_heapf=3 um_sysrw=1 um_pvlock=0 um_ip_prewait=1 um_kb_keep=1
-		um_kb_light=1 um_spin_yield=1)
+		um_kb_light=1 um_spin_yield=1 um_hosted=1 um_lock_one=1 um_lock_sleep=50 um_enter_share=1)
 	XNU_UM_SHAPE_B=1 XNU_UM_INPROC=1 XNU_UM_INPROC_SYSRW=${XNU_UM_INPROC_SYSRW-1} XNU_UM_SYSRW=${XNU_UM_SYSRW:-0}
 	XNU_UM_GSBASE_INSN=${XNU_UM_GSBASE_INSN-1} XNU_UM_SLOT_WAKE1=${XNU_UM_SLOT_WAKE1-1}
 	for v in XNU_UM_SHAPE_B XNU_UM_GSBASE_INSN XNU_UM_SLOT_WAKE1 "${!XNU_UM_INPROC@}"; do FASTE+=(-e "$v=${!v}"); done
@@ -1277,6 +1280,17 @@ if [ "$HOVMB" -gt 1024 ] && [ -n "${XNU_UM_JOB_MB:-}" ] && [ "$XNU_UM_JOB_MB" -l
 	    "start such boots as XNU_UM_JOB_MB=$CAPMB tools/bootslot.sh ..." >&2
 fi
 [ "${XNU_UM_JOB_MB:-0}" -gt "$CAPMB" ] && CAPMB=$XNU_UM_JOB_MB
+SWAPMB=${CAPMB}m
+# um_hosted=1: the programs' private memory is Linux memory and comes on top of MEM, so MEM says nothing about its size.
+# The cap is then 80 % of the host's memory, and the host's swap may be used; XNU ends the largest program before the
+# cap is reached. Started by tools/bootslot.sh, the job's own estimate stays the cap
+case " $BA " in *" um_hosted=1 "*)
+	if [ -z "${XNU_UM_JOB_MB:-}" ]; then
+		HMB=$(awk '/^MemTotal:/ {print int($2 / 1024 * 8 / 10)}' /proc/meminfo)
+		[ "$HMB" -gt "$CAPMB" ] && CAPMB=$HMB
+		SWAPMB=-1
+	fi ;;
+esac
 echo "run-macos: container memory cap ${CAPMB} MiB" >&2
 PREP_T1=$EPOCHREALTIME
 echo "run-macos: prep $(awk -v a="$PREP_T0" -v b="$PREP_T1" 'BEGIN{printf "%.2f", b-a}') s" >&2
@@ -1352,7 +1366,7 @@ run() {
 	# no container network unless the guest has one (NET=1)
 	local cnet=--network=none; [ "${NET:-0}" = 1 ] && cnet=--network=bridge
 	case " ${DXA[*]:-} " in *" --network=none "*) cnet= ;; esac    # the options file already says it
-	docker run --rm $cnet --memory=${CAPMB}m --memory-swap=${CAPMB}m --ulimit nice=20:20 --ulimit nofile=262144:262144 --ulimit core=$COREUL $CSA "${DXA[@]}" --name "${CNAME:-xnu-um-run-$RNAME-$$}" "${DI[@]}" -u "$(id -u):$(id -g)" \
+	docker run --rm $cnet --memory=${CAPMB}m --memory-swap=$SWAPMB --ulimit nice=20:20 --ulimit nofile=262144:262144 --ulimit core=$COREUL $CSA "${DXA[@]}" --name "${CNAME:-xnu-um-run-$RNAME-$$}" "${DI[@]}" -u "$(id -u):$(id -g)" \
 	    -e HOME=/tmp "${DOTE[@]}" -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" "${PCIE[@]}" "${FASTE[@]}" \
 	    ${SLSE:+-e "$SLSE"} ${XNU_UM_HOSTFS_TRACE_SEALED:+-e XNU_UM_HOSTFS_TRACE_SEALED=1} ${XNU_UM_HOSTFS_TRACE_ERR:+-e XNU_UM_HOSTFS_TRACE_ERR=$XNU_UM_HOSTFS_TRACE_ERR} ${XNU_UM_HOSTFS_OPSTATS:+-e XNU_UM_HOSTFS_OPSTATS=$XNU_UM_HOSTFS_OPSTATS} ${XNU_UM_DAX_GIVEBACK:+-e XNU_UM_DAX_GIVEBACK=$XNU_UM_DAX_GIVEBACK} \
 	    ${XNU_UM_SKAS_COLOC:+-e XNU_UM_SKAS_COLOC=$XNU_UM_SKAS_COLOC} ${XNU_UM_PIN_VCPUS:+-e XNU_UM_PIN_VCPUS=$XNU_UM_PIN_VCPUS} ${XNU_UM_SKAS_ASPIN:+-e XNU_UM_SKAS_ASPIN=$XNU_UM_SKAS_ASPIN} ${XNU_UM_SKAS_FAULT_SPIN:+-e XNU_UM_SKAS_FAULT_SPIN=$XNU_UM_SKAS_FAULT_SPIN} ${XNU_UM_SKAS_ASPIN_NS:+-e XNU_UM_SKAS_ASPIN_NS=$XNU_UM_SKAS_ASPIN_NS} ${XNU_UM_CPU_HALTPOLL_NS:+-e XNU_UM_CPU_HALTPOLL_NS=$XNU_UM_CPU_HALTPOLL_NS} ${XNU_UM_SKAS_STATS:+-e XNU_UM_SKAS_STATS=$XNU_UM_SKAS_STATS} ${XNU_UM_SKAS_ALLOC:+-e XNU_UM_SKAS_ALLOC=$XNU_UM_SKAS_ALLOC} ${XNU_UM_HOSTFS_FASTLIST:+-e XNU_UM_HOSTFS_FASTLIST=$XNU_UM_HOSTFS_FASTLIST} ${XNU_UM_HOSTFS_FOLD_MAX_KB:+-e XNU_UM_HOSTFS_FOLD_MAX_KB=$XNU_UM_HOSTFS_FOLD_MAX_KB} ${XNU_UM_AS_DEFER:+-e XNU_UM_AS_DEFER=$XNU_UM_AS_DEFER} ${XNU_UM_NAT_MB:+-e XNU_UM_NAT_MB=$XNU_UM_NAT_MB} \
