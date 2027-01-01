@@ -6,6 +6,7 @@
  *                     records must still hold the value of the round before.
  *   grow PROGRAMS N   each program has a few files. N times: open one by name, append a number, close. A second program
  *                     asks for the size by name all the time: it must never get smaller.
+ *   older 1 N         N files: what a private mapping shows while a shared one of the same file is written and locked.
  * In the end every byte is checked with pread, and for "map" in a new mapping too.
  * Lines: "@@MW ..."; the last one has PASS or FAIL.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -15,7 +16,12 @@ int unlink(const char *);
 int rmdir(const char *);
 ssize_t pread(int, void *, size_t, off_t);
 ssize_t pwrite(int, const void *, size_t, off_t);
+int mlock(const void *, size_t);
+int msync(void *, size_t, int);
 #define O_APPEND 0x0008
+#ifndef MS_SYNC
+#define MS_SYNC 0x0010
+#endif
 #define PAGE 4096ul
 #define PAGES 16ul
 #define MOST 128ul                      /* programs: two records of 16 bytes each fill a page */
@@ -185,25 +191,105 @@ static uint64_t check_grow(size_t programs, size_t n)
 	return bad;
 }
 
+/*
+ * One new file for each round, all its bytes at the host: a shared mapping s that stores, then two private ones, p that
+ * may be written and q that may not, and a shared one m that only reads. mlock on s makes XNU take the file's pages
+ * itself. A page of p and q may show each store at once or never, but not later, and never an older value than before.
+ * m must show each store at once.
+ */
+static uint64_t older(size_t n)
+{
+	static char one[PAGE];
+	uint64_t back = 0, late = 0, behind = 0, io = 0, seen[2] = { 0, 0 };
+	char a[128];
+
+	*(uint64_t *)(void *)one = 1;
+	for (size_t i = 0; i < n; i++) {
+		(void)snprintf(a, sizeof(a), "%s/o-%lu", top, i);
+		int fd = open(a, O_RDWR | O_CREAT | O_EXCL, 0600);
+		for (size_t k = 0; k < PAGES; k++)
+			io += fd < 0 || pwrite(fd, one, PAGE, (off_t)(k * PAGE)) != (ssize_t)PAGE;
+		(void)close(fd);
+		fd = open(a, O_RDWR);
+		const int ro = open(a, O_RDONLY);
+		char *const s = mmap(NULL, PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		for (size_t k = 0; k < PAGES && s != MAP_FAILED; k++)
+			*(volatile uint64_t *)(volatile void *)(s + k * PAGE) = 1;
+		const char *const v[2] = {
+			mmap(NULL, PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0),
+			mmap(NULL, PAGES * PAGE, PROT_READ, MAP_PRIVATE, ro, 0),
+		};
+		const char *const m = mmap(NULL, PAGES * PAGE, PROT_READ, MAP_SHARED, ro, 0);
+		uint64_t was[2][PAGES];
+
+		if (s == MAP_FAILED || v[0] == MAP_FAILED || v[1] == MAP_FAILED || m == MAP_FAILED)
+			return io + 1;
+		/* of four private pages two are read before the lock, one after it, one after the next store */
+		for (size_t k = 0; k < 2 * PAGES; k++)
+			was[k % 2][k / 2] = k / 2 % 2 == 0 ? look(v[k % 2], k / 2 * PAGE).round : 1;
+		io += mlock(s, PAGES * PAGE) != 0;
+		for (size_t k = 0; k < PAGES; k++) {
+			for (size_t w = 0; w < 2; w++)
+				back += was[w][k] != 1 || (k % 4 != 3 && look(v[w], k * PAGE).round != 1);
+			*(volatile uint64_t *)(volatile void *)(s + k * PAGE) = 2;
+			for (size_t w = 0; w < 2; w++) {
+				was[w][k] = look(v[w], k * PAGE).round;
+				back += was[w][k] < 1;
+			}
+		}
+		for (size_t k = 0; k < PAGES; k++)
+			behind += look(m, k * PAGE).round != 2;
+		io += msync(s, PAGES * PAGE, MS_SYNC) != 0;
+		for (size_t k = 0; k < PAGES; k++) {
+			for (size_t w = 0; w < 2; w++) {
+				const uint64_t now = look(v[w], k * PAGE).round;
+
+				back += now < was[w][k];
+				late += now > was[w][k];
+				seen[w] += now == 2;
+			}
+			behind += look(m, k * PAGE).round != 2;
+		}
+		for (size_t w = 0; w < 2; w++)
+			(void)munmap((void *)(uint64_t)v[w], PAGES * PAGE);
+		(void)munmap((void *)(uint64_t)m, PAGES * PAGE);
+		(void)munmap(s, PAGES * PAGE);
+		(void)close(fd);
+		(void)close(ro);
+		io += unlink(a) != 0;
+	}
+	dprintf(1, "@@MW private: older than before %lu, later than the store %lu, new in the end %lu and %lu of %lu; "
+	    "shared: late %lu; calls failed %lu\n", back, late, seen[0], seen[1], n * PAGES, behind, io);
+	return back + late + behind + io;
+}
+
 int main(int argc, char **argv)
 {
 	const size_t n = argc == 4 ? (size_t)strtol(argv[2], NULL, 10) : 0;
 	const size_t each = argc == 4 ? (size_t)strtol(argv[3], NULL, 10) : 0;
 	const int mapped = argc == 4 && strcmp(argv[1], "map") == 0;
+	const int old = argc == 4 && strcmp(argv[1], "older") == 0;
 	char path[96];
 	size_t started = 0;
 	uint64_t odd = 0, made = 0;
 	pid_t other = 0;
 
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-	if (argc != 4 || (!mapped && strcmp(argv[1], "grow") != 0) || n < 1 || n > MOST || each < 1 ||
+	if (argc != 4 || (!mapped && !old && strcmp(argv[1], "grow") != 0) || n < 1 ||
+	    n > (old ? 1 : MOST) || each < 1 ||
 	    each > 1u << 20 || g == MAP_FAILED) {
-		dprintf(2, "usage: mapwrite map|grow PROGRAMS N\n");
+		dprintf(2, "usage: mapwrite map|grow PROGRAMS N | older 1 N\n");
 		return 2;
 	}
 	(void)snprintf(top, sizeof(top), "/private/var/tmp/mapwrite-%d", getpid());
 	(void)snprintf(path, sizeof(path), "%s/map", top);
 	made += mkdir(top, 0700) != 0;
+	if (old) {
+		const uint64_t bad = made + older(each) + (rmdir(top) != 0);
+
+		dprintf(1, "@@MW older 1 %lu: %s\n", each, bad ? "FAIL" : "PASS");
+		return bad != 0;
+	}
 	for (size_t k = 0; k < (mapped ? 1 : n * FILES); k++) {
 		if (!mapped)
 			file_of(path, sizeof(path), k / FILES, k % FILES);

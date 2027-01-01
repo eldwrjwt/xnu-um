@@ -28,4 +28,4 @@ void stat_inode64(void) {}
 unsigned int mach_task_self_;
 S(mprotect) S(madvise) S(dup) S(sem_open) S(sem_post) S(sem_trywait) S(sem_unlink) S(kqueue) S(kevent) S(dispatch_apply_f)
 S(mach_port_mod_refs) S(setrlimit) S(pthread_threadid_np) S(pthread_mutex_init) S(pthread_mutex_lock)
-S(pthread_mutex_unlock) S(os_unfair_lock_lock) S(os_unfair_lock_unlock)
+S(pthread_mutex_unlock) S(os_unfair_lock_lock) S(os_unfair_lock_unlock) S(mlock)
