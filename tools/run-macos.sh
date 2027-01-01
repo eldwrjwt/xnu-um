@@ -251,7 +251,8 @@
 #            wsl=1 (WSL2 only): it then also gets the device /dev/dxg and /usr/lib/wsl, read-only.
 #            Refused: a file that is missing or not executable, the key file, a dev= key, um_pcislot=0, a kernel or host
 #            program without the slot, a HOSTBIN wrapper that gives --pci-slot itself. To see the device a guest needs
-#            UMPCIBridge.kext and com.apple.iokit.IOPCIFamily
+#            UMPCIBridge.kext and com.apple.iokit.IOPCIFamily. The key pic=1 also gives the host --display pic=1: VIEW,
+#            VIEW=window and SCREEN_PNG show the device's screen
 #   NET      guest networking, OFF by default. NET=1: host `--net slirp` (host/dev/net: outbound-only
 #            user-mode NAT, libslirp; guest 10.0.2.15 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3; no host listening
 #            socket, no port forward, docker publishes nothing), plus the UMNet kext (drivers/UMNet) as a KEXT_BUNDLES
@@ -592,6 +593,12 @@ if [ "${VIEW:-0}" = window ]; then
 	echo "run-macos: VIEW=window: in your desktop session on this machine: $UV --window $VS" >&2
 fi
 case "${VIEW:-0}" in 0|1|window) ;; *) echo "run-macos: VIEW=$VIEW: 0, 1 (VNC) or window"; exit 1 ;; esac
+# PCI_SLOT with pic=1: the device's picture memory is the picture of the viewers and of SCREEN_PNG (--display pic=1);
+# the guest framebuffer is then reported disconnected (docs/display.md)
+case ",${PCI_SLOT:-}," in *,pic=1,*)
+	if [ -n "$DISPO" ]; then DISPO="$DISPO,pic=1"; else DISPO="--display sink=headless,pic=1"; fi
+	echo "run-macos: PCI_SLOT pic=1: the viewers show the device's screen" >&2 ;;
+esac
 OSKE=()      # OSK=1: only the key file's path goes to the host; its contents are never touched here
 SMCO=
 if [ "${OSK:-0}" = 1 ]; then
