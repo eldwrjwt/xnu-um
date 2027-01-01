@@ -70,7 +70,7 @@ static uint64_t um_ho_live, um_ho_peak; /* charged bytes: the whole size of each
 static uint64_t um_ho_next = UM_HOSTED_PA;      /* next cookie; only goes up */
 static uint64_t um_ho_why[UM_HO_NWHY];  /* objects converted, by caller */
 static uint64_t um_ho_whyp[UM_HO_NWHY][2];      /* pages moved, by caller: all, of malloc zones */
-/* [0] open in all tasks, [1] all bytes ever opened (both um_nreg_lock), [2] bytes that left by a partial unmap, [3]
+/* [0] open in all tasks, [1] all bytes ever opened, [2] bytes that left by a partial unmap, [3]
    zone grants, [4] zone grants refused */
 static uint64_t um_ho_m1[5];
 /* [0] grants, [1] not used, [2] refused: page map, [3] pages copied, [4] pages found empty, [5] waits for free pages,
@@ -254,7 +254,7 @@ uint64_t um_pmap_pieces(pmap_t pmap);     /* um_pmap.c: how many native ranges i
 static uint64_t
 um_ho_open_all(void)
 {
-	return um_ho_m1[0] + (__improbable(um_hand_on) ? um_hand_bytes() : 0);
+	return os_atomic_load(&um_ho_m1[0], relaxed) + (__improbable(um_hand_on) ? um_hand_bytes() : 0);
 }
 
 /*
@@ -299,9 +299,8 @@ um_ho_charge(struct um_nobj *h, uint64_t size, uint64_t fresh)
 		a->peak[1] = um_ledger_max_raw(a->ledger, task_ledgers.phys_footprint, true);
 	}
 	h->charge += size;
-	um_ho_m1[0] += size;
-	um_ho_us[2] = MAX(um_ho_us[2], um_ho_m1[0]);
-	um_ho_m1[1] += size;
+	os_atomic_max(&um_ho_us[2], os_atomic_add(&um_ho_m1[0], size, relaxed), relaxed);
+	os_atomic_add(&um_ho_m1[1], size, relaxed);
 	a->gen++;
 	a->t_count = 0;
 	a->untouched += size;
@@ -332,7 +331,7 @@ um_ho_uncharge(struct um_nobj *h, pmap_t pmap, uint64_t bytes)
 	a->gen++;
 	a->t_count = 0;
 	a->bound -= bytes;
-	um_ho_m1[0] -= bytes;
+	os_atomic_sub(&um_ho_m1[0], bytes, relaxed);
 	a->untouched = MIN(a->untouched, a->bound);
 	a->notown = MIN(a->notown, a->bound);
 	um_ho_lazy_set(a, MIN(a->lazy, a->bound));
@@ -486,7 +485,7 @@ quick:
 		added0 = a->added;
 		if (__improbable(um_hand_on)) {
 			hb0 = um_hand_bytes_locked(pmap);
-			hg0 = um_hd_ungone;
+			hg0 = os_atomic_load(&um_hd_ungone, relaxed);
 		}
 		/*
 		 * Pages moved during two answers: the third stands. What is on its way before the question is added to what is after it: a
@@ -510,7 +509,7 @@ quick:
 				return NULL;
 			}
 		}
-		um_ho_qk[z < 0]++;
+		os_atomic_inc(&um_ho_qk[z < 0], relaxed);
 		if (z >= 0) {
 			if (a == from && a->t_count != 0 && a->t_asked > asked) {
 				return a;       /* another thread has a later answer, and nothing was opened since */
@@ -527,7 +526,7 @@ quick:
 		gone0 = os_atomic_load(&a->gone, relaxed);      /* what goes from here on counts for the next time */
 		if (__improbable(um_hand_on)) {
 			hb0 = um_hand_bytes_locked(a->pmap);
-			hg0 = um_hd_ungone;
+			hg0 = os_atomic_load(&um_hd_ungone, relaxed);
 		}
 		from = a;
 		bool again = false;
@@ -544,10 +543,10 @@ quick:
 		if (!again || try == 2) {
 			break;
 		}
-		um_ho_cs[8]++;
+		os_atomic_inc(&um_ho_cs[8], relaxed);
 	}
 	if (r < 0) {
-		um_ho_cs[3]++;
+		os_atomic_inc(&um_ho_cs[3], relaxed);
 		a->untouched = 0;               /* the bound, then */
 		return a;
 	}
@@ -576,7 +575,7 @@ figure:
 	   process: that only makes the figure higher). Left: a page unmapped at the host and not uncharged yet is one page too low, per
 	   thread, for that moment; its own charge still covers it */
 	if (__improbable(um_hand_on)) {
-		const uint64_t went = ptoa_64(um_hd_ungone - hg0);
+		const uint64_t went = ptoa_64(os_atomic_load(&um_hd_ungone, relaxed) - hg0);
 		sum -= MIN(sum, hb0 - MIN(hb0, went));
 	}
 	for (struct um_nobj *h = um_nreg_of_pmap(a->pmap); h != NULL; h = h->pnext) {
@@ -592,7 +591,7 @@ figure:
 	if (asked != 0 && tries < 2 && os_atomic_load(&um_ho_moves, relaxed) != moves) {
 		tries++;
 		moved = 0;
-		um_ho_cs[8]++;
+		os_atomic_inc(&um_ho_cs[8], relaxed);
 		goto quick;
 	}
 	const uint64_t now = mach_absolute_time();
@@ -609,11 +608,11 @@ figure:
 	}
 	um_ho_held(th);
 	absolutetime_to_nanoseconds(now - t0, &ns);
-	um_ho_cs[0]++;
-	um_ho_cs[1] = MAX(um_ho_cs[1], ns);
-	um_ho_cw[who][0]++;
-	um_ho_cw[who][1] += ns;
-	um_ho_cw[who][2] = MAX(um_ho_cw[who][2], ns);
+	os_atomic_inc(&um_ho_cs[0], relaxed);
+	os_atomic_max(&um_ho_cs[1], ns, relaxed);
+	os_atomic_inc(&um_ho_cw[who][0], relaxed);
+	os_atomic_add(&um_ho_cw[who][1], ns, relaxed);
+	os_atomic_max(&um_ho_cw[who][2], ns, relaxed);
 	return a;
 }
 
@@ -650,13 +649,13 @@ um_ho_count_at(ledger_t l, uint64_t t0, uint64_t held, const struct um_ho_acct *
 	a->t_asked = t0;
 	a->t_count = 0;                         /* no fresh figure for a reader: memory can have gone since */
 	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-	um_ho_qk[0]++;
-	um_ho_cs[0]++;
-	um_ho_cs[1] = MAX(um_ho_cs[1], ns);
-	um_ho_cs[9]++;
-	um_ho_cw[UM_HO_C_DELETE][0]++;
-	um_ho_cw[UM_HO_C_DELETE][1] += ns;
-	um_ho_cw[UM_HO_C_DELETE][2] = MAX(um_ho_cw[UM_HO_C_DELETE][2], ns);
+	os_atomic_inc(&um_ho_qk[0], relaxed);
+	os_atomic_inc(&um_ho_cs[0], relaxed);
+	os_atomic_max(&um_ho_cs[1], ns, relaxed);
+	os_atomic_inc(&um_ho_cs[9], relaxed);
+	os_atomic_inc(&um_ho_cw[UM_HO_C_DELETE][0], relaxed);
+	os_atomic_add(&um_ho_cw[UM_HO_C_DELETE][1], ns, relaxed);
+	os_atomic_max(&um_ho_cw[UM_HO_C_DELETE][2], ns, relaxed);
 }
 
 /*
@@ -766,7 +765,7 @@ um_hosted_before_delete(pmap_t pmap, uint64_t size, bool ending)
 	struct um_ho_acct *c = um_ho_count(l, UM_HO_C_DELETE);
 	if (c != NULL) {
 		c->ending = ending;
-		um_ho_cs[9]++;
+		os_atomic_inc(&um_ho_cs[9], relaxed);
 	}
 	um_nreg_drop();
 }
@@ -859,7 +858,7 @@ um_hosted_unmap(pmap_t pmap, uint64_t start, uint64_t end)
 			}
 			if (h != NULL) {
 				um_ho_uncharge(h, pmap, got);
-				um_ho_m1[2] += got;
+				os_atomic_add(&um_ho_m1[2], got, relaxed);
 			}
 			um_nreg_drop();
 		}
@@ -2609,9 +2608,8 @@ um_ho_pmap_gone(struct um_nobj *h)
 static void
 um_ho_lazy_set(struct um_ho_acct *a, uint64_t v)
 {
-	um_ho_lazy = um_ho_lazy - a->lazy + v;
+	os_atomic_max(&um_ho_lazy_peak, os_atomic_add(&um_ho_lazy, v - a->lazy, relaxed), relaxed);    /* modulo 2^64, v can be less */
 	a->lazy = v;
-	um_ho_lazy_peak = MAX(um_ho_lazy_peak, um_ho_lazy);
 }
 
 /* um_nreg_lock held, let go while the host looks: put l's figure right. What is given up meanwhile, or just now, counts whole */
@@ -2630,7 +2628,7 @@ um_ho_lazy_look(ledger_t l)
 	um_nreg_take();
 	um_pmap_unpin(pmap);
 	a = um_ho_acct(l, false);
-	um_ho_lz[1]++;
+	os_atomic_inc(&um_ho_lz[1], relaxed);
 	if (a != NULL && a->pmap == pmap && z >= 0) {
 		um_ho_lazy_set(a, MIN(a->bound, (uint64_t)z + fly + (a->lazyadd - added)));
 	}
@@ -2643,24 +2641,26 @@ um_ho_lazy_room(ledger_t l, uint64_t size)
 	const uint64_t cap = (uint64_t)um_hosted_lazy_mb << 20;
 	uint64_t ns = 0;
 
-	if (um_ho_lazy + size <= cap) {
+	if (os_atomic_load(&um_ho_lazy, relaxed) + size <= cap) {
 		return true;
 	}
 	if (size > cap) {
 		return false;
 	}
 	um_ho_lazy_look(l);
-	absolutetime_to_nanoseconds(mach_absolute_time() - um_ho_lazy_t, &ns);
-	if (um_ho_lazy + size > cap && (um_ho_lazy_t == 0 || ns > NSEC_PER_SEC)) {
-		um_ho_lazy_t = mach_absolute_time();
-		um_ho_lz[2]++;
-		for (uint32_t i = 0; i < UM_HO_AC && um_ho_lazy + size > cap; i++) {
+	const uint64_t last = os_atomic_load(&um_ho_lazy_t, relaxed);
+	absolutetime_to_nanoseconds(mach_absolute_time() - last, &ns);
+	/* a round over all programs once a second, by one thread */
+	if (os_atomic_load(&um_ho_lazy, relaxed) + size > cap && (last == 0 || ns > NSEC_PER_SEC) &&
+	    os_atomic_cmpxchg(&um_ho_lazy_t, last, mach_absolute_time(), relaxed)) {
+		os_atomic_inc(&um_ho_lz[2], relaxed);
+		for (uint32_t i = 0; i < UM_HO_AC && os_atomic_load(&um_ho_lazy, relaxed) + size > cap; i++) {
 			if (um_ho_ac[i].bound != 0 && um_ho_ac[i].lazy != 0 && um_ho_ac[i].ledger != l) {
 				um_ho_lazy_look(um_ho_ac[i].ledger);
 			}
 		}
 	}
-	return um_ho_lazy + size <= cap;
+	return os_atomic_load(&um_ho_lazy, relaxed) + size <= cap;
 }
 
 /*
@@ -2704,7 +2704,7 @@ um_hosted_free(vm_object_t object, uint64_t start, uint64_t size, bool reusable)
 	um_ho_stamp(split, sp[1]);
 	um_nreg_take();
 	if (!drop && !um_ho_lazy_room(l, size)) {
-		um_ho_lz[0]++;
+		os_atomic_inc(&um_ho_lz[0], relaxed);
 		drop = true;
 	}
 	/* the entry is locked, so its range keeps this account open until the end */

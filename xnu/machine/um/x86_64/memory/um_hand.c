@@ -88,7 +88,7 @@ static uint32_t um_hd_pass;
 static uint64_t um_hd_st[UM_HD_NST];
 static uint64_t um_hd_pages;            /* handed-over pages now (all records) */
 static uint64_t um_hd_chg;              /* pages charged now (all records): equal to um_hd_pages, 0 when no process has any */
-uint64_t um_hd_ungone;                  /* pages ever uncharged (um_nreg_lock), only grows: a count of um_hosted.c sees what went during it */
+uint64_t um_hd_ungone;                  /* pages ever uncharged, only grows: a count of um_hosted.c sees what went during it */
 static uint64_t um_hd_nlost;            /* lost offsets now (all records) */
 #define ST(i) os_atomic_inc(&um_hd_st[i], relaxed)
 
@@ -273,7 +273,7 @@ um_hd_forget(struct um_hd *h, vm_object_t object)
 	const pmap_t pmap = h->e.pmap;
 	const uint32_t c = h->charged;
 	h->charged = 0;
-	um_hd_ungone += c;
+	os_atomic_add(&um_hd_ungone, c, relaxed);
 	os_atomic_sub(&um_hd_chg, c, relaxed);
 	um_nreg_del_locked(&h->e);
 	if (pmap != PMAP_NULL) {
@@ -319,7 +319,7 @@ um_hd_uncharge(struct um_hd *h)
 	um_nreg_take();
 	if (h->charged != 0) {
 		h->charged--;
-		um_hd_ungone++;
+		os_atomic_inc(&um_hd_ungone, relaxed);
 		os_atomic_dec(&um_hd_chg, relaxed);
 		if (h->e.pmap != PMAP_NULL) {
 			um_pmap_hand_acct(h->e.pmap, -1);
@@ -514,7 +514,7 @@ um_hd_pmap_gone(struct um_nobj *e)
 	struct um_hd *h = (struct um_hd *)e;
 
 	for (; h->charged != 0; h->charged--) {
-		um_hd_ungone++;
+		os_atomic_inc(&um_hd_ungone, relaxed);
 		os_atomic_dec(&um_hd_chg, relaxed);
 		um_pmap_hand_acct(h->e.pmap, -1);
 	}

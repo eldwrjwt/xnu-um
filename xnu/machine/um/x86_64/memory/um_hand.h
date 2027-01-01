@@ -24,7 +24,7 @@ void um_hand_gone(pmap_t pmap, uint64_t start, uint64_t end);
 /* um_hosted.c, um_nreg_lock held: bytes of pmap's handed-over pages charged now. They are in the host's figures of the process and
    are charged by page here, so a count of the host's memory leaves them out */
 uint64_t um_hand_bytes_locked(pmap_t pmap);
-extern uint64_t um_hd_ungone;           /* pages ever uncharged, all records (um_nreg_lock); only grows */
+extern uint64_t um_hd_ungone;           /* pages ever uncharged, all records; only grows */
 /* um_w_vm_map.c, kill advice (vm_object_deactivate_pages with kill; entry and object locked): the range comes back first, stock decides */
 void um_hand_free(vm_object_t object, uint64_t offset, uint64_t size);
 /* um_w_vm_map.c, um_hosted_enter: a um_native object without a page at offset (locked): may a walk look below it? */
