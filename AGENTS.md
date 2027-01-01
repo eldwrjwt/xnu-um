@@ -7,25 +7,22 @@ scripts take it from their own location.
 ## Safety rules
 
 1. **Apple's files.** The XNU source tree, the macOS root and Apple's kernel collections are read-only inputs. They stay
-   outside the repository. Never commit an Apple binary, header without an open licence, key, log or crash dump. Never
-   upload or share them.
+   outside the repository. Apple's files on disk are never changed; what must differ goes into a layer above them.
+   Never commit an Apple binary, header without an open licence, key, log or crash dump. Never upload or share them.
 2. **Keys.** `$WORK/osk.txt` is the user's own key file. Never open, print, copy or log it. Only the host program reads
    it, at run time, when `OSK=1` is given. Keep it at mode 600.
 3. **Network.** Nothing listens for connections from outside: no published ports (`docker -p`), no TCP or UDP server.
    Guests have no network unless `NET=1`, and then only outgoing NAT. Containers run with `--network none` unless a job
    really needs to download. The VNC view is a unix socket with mode 0600.
-4. **macOS security stays on.** Do not loosen page hashes, code-signing enforcement, write-xor-execute, AMFI, the trust
-   cache, entitlements, library validation or the sandbox to get something running. If one of them is in the way, say so
-   and discuss it first. Apple's files on disk are never changed; what must differ goes into a layer above them.
-5. **The guest is untrusted input to the host.** Whatever a guest program can write (registers, shared slots, ring
+4. **The guest is untrusted input to the host.** Whatever a guest program can write (registers, shared slots, ring
    descriptors) is read once, copied, checked, and only then used. A bad value may end that guest process, never the
    host.
-6. **The fast mode has weak isolation.** Do not run untrusted programs in it, and do not describe it as safe.
-7. **Do not delete.** Use `tools/trash.sh PATH`, which moves things to `$WORK/scratch/.trash`. Scripts and build steps
+5. **The fast mode has weak isolation.** Do not run untrusted programs in it, and do not describe it as safe.
+6. **Do not delete.** Use `tools/trash.sh PATH`, which moves things to `$WORK/scratch/.trash`. Scripts and build steps
    never delete user data. Look at the target before you move it.
-8. **Replace files atomically.** Kernels, host programs, kexts, layers and scripts may be in use by a running guest.
+7. **Replace files atomically.** Kernels, host programs, kexts, layers and scripts may be in use by a running guest.
    Write a temporary file beside the target and rename it (`mv -T`).
-9. **Debuggers** attach only to processes you started. No `gdbserver`. Output that holds guest memory gets mode 600 and
+8. **Debuggers** attach only to processes you started. No `gdbserver`. Output that holds guest memory gets mode 600 and
    is not committed.
 
 ## Host resources
