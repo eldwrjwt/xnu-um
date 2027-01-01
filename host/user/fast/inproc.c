@@ -2901,7 +2901,7 @@ int64_t um_ip_anon(struct ipp *p)
 			fd = none;
 		}
 	}
-	const ssize_t n = pread(fd, b, sizeof b - 1, 0);
+	const ssize_t n = pread(fd, um_ip_touch_w(b, sizeof b), sizeof b - 1, 0);
 	if (n <= 0)
 		return n ? -errno : -ESRCH;
 	b[n] = 0;
