@@ -23,13 +23,18 @@
 #define XS_FULL_MAX 16384u
 #define XS_TILES (3ull << 17)           /* XTILECFG, XTILEDATA */
 
-/* how many bytes of a state of full bytes are used: all, or those below the tiles */
+/* how many bytes of a state of full bytes are used: all, or those below the tiles. CPUID is asked once: in a virtual
+   machine each one is an exit, and this runs at every stop of a traced thread */
 static inline uint32_t um_xs_used(uint32_t full)
 {
-	uint32_t a, b, c, d, end = 576;
+	static uint32_t known;
+	uint32_t a, b, c, d, end = __atomic_load_n(&known, __ATOMIC_RELAXED);
 
 	if (full <= XS_ROOM)
 		return full;
+	if (end != 0)
+		return end;
+	end = 576;
 	__cpuid_count(0xd, 0, a, b, c, d);
 	const uint64_t on = ((uint64_t)d << 32 | a) & ~XS_TILES;
 	for (uint32_t i = 2; i < 63; i++) {
@@ -39,6 +44,7 @@ static inline uint32_t um_xs_used(uint32_t full)
 		if (b + a > end && b + a <= XS_ROOM)
 			end = b + a;
 	}
+	__atomic_store_n(&known, end, __ATOMIC_RELAXED);
 	return end;
 }
 
