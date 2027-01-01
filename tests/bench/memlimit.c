@@ -14,6 +14,10 @@
  *   shared MB ROUNDS   (um_shm=1) each round a child takes shared memory, at most MB, 64 MiB every 100 ms, while the
  *                      second program has 128 MiB of private memory, more than the child has of that kind. XNU must end
  *                      the child and not the second program. MB: more than the container has left, less than the guest.
+ *   steps FILE_MB ROUNDS     XNU acts before the last resort (um_room=1): a file of FILE_MB is read, then a child takes
+ *                      memory until 560 MiB are left. Unused pages of files must go and macOS must report the critical
+ *                      level (kern.memorystatus_vm_pressure_level 4); the child must live. Once it has ended, the level
+ *                      must be 1 again, and the file must read back right.
  * In endless and twice the room at the host must never fall below half of the margin at which XNU acts.
  * Run it in a container whose limit is above MB plus what the guest needs, and below what the machine has free.
  * Lines: "@@ML ..."; the last one of a case has PASS or FAIL. Needs a test kernel for "used" (machdep.um.hosted).
@@ -327,21 +331,124 @@ static int shared(long mb, long rounds)
 	return bad;
 }
 
+static long level(void)
+{
+	int v = -1;
+	size_t n = sizeof(v);
+
+	return sysctlbyname("kern.memorystatus_vm_pressure_level", &v, &n, NULL, 0) == 0 ? v : -1;
+}
+
+/* the file, MiB by MiB: written, or read and checked. Number of wrong words, -1: an error */
+static long file(int fd, long mb, int wr)
+{
+	static uint64_t b[(1u << 20) / 8];
+	const size_t n = sizeof(b) / 8;
+	long bad = 0;
+
+	for (long k = 0; k < mb; k++) {
+		for (size_t i = 0; wr && i < n; i++)
+			b[i] = (uint64_t)k << 32 ^ i;
+		if ((wr ? write(fd, b, sizeof(b)) : read(fd, b, sizeof(b))) != (ssize_t)sizeof(b))
+			return -1;
+		for (size_t i = 0; !wr && i < n; i++)
+			bad += b[i] != ((uint64_t)k << 32 ^ i);
+	}
+	return bad;
+}
+
+static long file_at(const char *path, long mb, int wr)
+{
+	const int fd = open(path, wr ? O_RDWR | O_CREAT | O_TRUNC : O_RDONLY, 0600);
+	const long r = fd < 0 ? -1 : file(fd, mb, wr);
+
+	if (fd >= 0 && wr)
+		(void)fsync(fd);
+	if (fd >= 0)
+		(void)close(fd);
+	return r;
+}
+
+/* what the kernel does on the way, one line for each change; until the step is want, or for s seconds */
+static int watch(const char *when, long want, int s)
+{
+	long was = -2, lv = -2, st = -1;
+
+	for (int i = 0; i < s * 50; i++) {
+		st = figure("machdep.um.hosted_room", " step:");
+		const long l = level();
+		if (st != was || l != lv)
+			dprintf(1, "@@ML steps %s: %d ms room_mb %ld step %ld level %ld passes %ld dry %ld "
+			    "dropped %ld reported %ld\n", when, i * 20,
+			    figure("machdep.um.hosted_room", " now_mb:"), st, l, figure("machdep.um.hosted_room", " passes:"),
+			    figure("machdep.um.hosted_room", " dry:"), figure("machdep.um.hosted_room", " dropped:"),
+			    figure("machdep.um.freerep", "pages:"));
+		was = st;
+		lv = l;
+		if (st == want && l == (want ? 4 : 1))
+			return 1;
+		usleep(20000);
+	}
+	return 0;
+}
+
+static int steps(long mb, long rounds)
+{
+	static const char path[] = "/private/tmp/memlimit.steps";
+	int bad = 0;
+
+	if (figure("machdep.um.hosted_room", " step:") != 0 || level() != 1 || file_at(path, mb, 1) != 0) {
+		dprintf(1, "@@ML steps: the guest has to start with room enough, and with um_room=1\n");
+		return 1;
+	}
+	for (long r = 0; r < rounds; r++) {
+		int st = -1;
+		const long f0 = file_at(path, mb, 0), p0 = figure("machdep.um.freerep", "pages:");
+		const long n0 = figure("machdep.um.hosted_room", " dropped:");
+		g->stop = 0;
+		const pid_t c = fork();
+		if (c == 0) {
+			while (g->stop == 0) {
+				if (figure("machdep.um.hosted_room", " now_mb:") > 560) {
+					uint64_t *const p = mem(16u << 20);
+					for (size_t i = 0; i < (16u << 20) / 8; i += PG)
+						p[i] = 1;
+				}
+				usleep(20000);          /* at most 800 MiB in a second */
+			}
+			_exit(7);
+		}
+		const int up = watch("up", 3, 120);
+		usleep(3000000);
+		const long n1 = figure("machdep.um.hosted_room", " dropped:");
+		const long p1 = figure("machdep.um.freerep", "pages:");
+		g->stop = 1;
+		const int ok = c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 7;
+		const int down = watch("down", 0, 60);
+		const long f1 = file_at(path, mb, 0);
+		const int f = f0 != 0 || f1 != 0 || !up || !down || !ok || n1 <= n0 || p1 <= p0;
+		dprintf(1, "@@ML steps round %ld: critical %d, normal again %d, child %s (%d), "
+		    "file pages dropped %ld, pages to Linux %ld, file %ld %ld: %s\n", r, up, down, ok ? "lived" : "ENDED", st, n1 - n0, p1 - p0, f0, f1, f ? "FAIL" : "ok");
+		bad += f;
+	}
+	return bad;
+}
+
 int main(int argc, char **argv)
 {
 	const long a = argc == 4 ? strtol(argv[2], NULL, 10) : 0, n = argc == 4 ? strtol(argv[3], NULL, 10) : 0;
 	const int ov = argc == 4 && strcmp(argv[1], "over") == 0, tw = argc == 4 && strcmp(argv[1], "twice") == 0;
-	const int sh = argc == 4 && strcmp(argv[1], "shared") == 0;
+	const int sh = argc == 4 && strcmp(argv[1], "shared") == 0, sp = argc == 4 && strcmp(argv[1], "steps") == 0;
 
-	if (a < 1 || n < 1 || (!ov && !sh && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
+	if (a < 1 || n < 1 || (!ov && !sh && !sp && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
 		dprintf(2, "usage: memlimit over MB ROUNDS | endless THREADS ROUNDS | twice THREADS ROUNDS | "
-		    "shared MB ROUNDS\n");
+		    "shared MB ROUNDS | steps FILE_MB ROUNDS\n");
 		return 2;
 	}
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
 	if (g == MAP_FAILED)
 		return 3;
-	const int bad = ov ? over(a, n) : sh ? shared(a, n) : endless(a, n, tw);
+	const int bad = sp ? steps(a, n) : ov ? over(a, n) : sh ? shared(a, n) : endless(a, n, tw);
 	room();
 	dprintf(1, "@@ML %s %ld %ld: %s\n", argv[1], a, n, bad ? "FAIL" : "PASS");
 	return bad != 0;
