@@ -3524,8 +3524,11 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 		}
 		(void)UM_SIGHELD(removexattr(pp, xn));
 		if (xstatx(n->fd, &st) == 0) {          /* only now: the change above may have copied the file up */
-			if (link_name(&st, of)) {
-				(void)fsetxattr(sfd, HOSTFS_XA_OWNER, of, strlen(of), 0);
+			static _Atomic int said;
+			if ((!link_name(&st, of) || fsetxattr(sfd, HOSTFS_XA_OWNER, of, strlen(of), 0) < 0) &&
+			    !atomic_exchange(&said, 1)) {
+				fprintf(stderr, "hostfs: this folder's file system has no birth times or takes no mark: large "
+				    "extended attributes that are replaced or removed stay in its store\n");
 			}
 			if (have_old) {
 				sidecar_unlink(e, &st, oldid);
