@@ -97,6 +97,8 @@ device's one memfd is mapped there, and only within that window.
 
 ## GPU devices and their guest drivers
 
-A GPU device program and the guest driver that goes with it are external bundles. They are not part of this tree,
-are built and licensed on their own, and are named by the user at boot. The ReimsGraphics bundle is one: its device
-program runs in the slot, and its kext is handed to the host's kext binder like ours (`--kext-dir`).
+A GPU device program and the guest driver that goes with it are external bundles. No binary of them is part of this
+tree; they are built and licensed on their own, and are named by the user at boot. reims-vgpu's ReimsGraphics is
+one: its device program runs in the slot, and its kext is handed to the host's kext binder like ours
+(`KEXT_BUNDLES`, `--kext-bundle`). [contrib/reims](../contrib/reims/README.md) holds our device program for it, our
+patches to it and the build, and says how to boot macOS 26 with it.
