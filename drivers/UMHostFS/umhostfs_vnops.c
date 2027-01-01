@@ -653,6 +653,31 @@ umhfs_vnop_lookup(struct vnop_lookup_args *ap)
 	return umhfs_node_get(um, h, &a, gen, dvp, cnp, 0, ap->a_vpp);
 }
 
+/*
+ * A new object whose attributes could not be set is removed again. A lookup may have found it in between: its name
+ * goes from the name cache as in umhfs_vnop_remove. umhfs_inval(dvp) comes first, so an enter that is still on its
+ * way is skipped. No locks held.
+ */
+static void
+umhfs_create_undo(struct umhfs_mount *um, vnode_t dvp, const char *name, uint32_t vtype, uint64_t ino)
+{
+	int64_t r = um_ops->hfs_remove(UMHFS_DIRH(um, dvp, name), name, vtype == VDIR);
+	struct um_hfs_attr a;
+	vnode_t vp;
+
+	umhfs_inval(dvp);
+	vp = umhfs_node_find(um, ino);
+	if (vp == NULLVP) {
+		return;
+	}
+	umhfs_inval(vp);
+	umhfs_nc_purge(vp);
+	if (r == 0 && (vtype == VDIR || (umhfs_refresh(VTOUMN(vp), &a) == 0 && a.nlink == 0))) {
+		__atomic_store_n(&VTOUMN(vp)->n_deleted, 1, __ATOMIC_RELEASE);
+	}
+	vnode_put(vp);
+}
+
 static int
 umhfs_create_common(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, struct vnode_attr *vap,
     uint32_t vtype, const char *target)
@@ -662,7 +687,7 @@ umhfs_create_common(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, struct
 	char name[NAME_MAX + 1];
 	uint32_t mode = VATTR_IS_ACTIVE(vap, va_mode) ? (vap->va_mode & ALLPERMS) : (vtype == VDIR ? 0755 : 0644);
 	um_hfd_t h;
-	uint64_t gen;
+	uint64_t gen, ino;
 	int error, set = 0;
 
 	*vpp = NULLVP;
@@ -678,6 +703,7 @@ umhfs_create_common(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, struct
 		return error;
 	}
 	cache_purge_negatives(dvp);
+	ino = a.ino;
 	gen = umhfs_cache_gen(um);
 	error = umhfs_apply_new_attrs(h, vap, vtype, &a, &set, &na);
 	if (error == 0 && set == 2) {
@@ -687,7 +713,7 @@ umhfs_create_common(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, struct
 		error = umhfs_err(um_ops->hfs_getattr(h, &a));
 	}
 	if (error) {
-		(void)um_ops->hfs_remove(UMHFS_DIRH(um, dvp, name), name, vtype == VDIR);
+		umhfs_create_undo(um, dvp, name, vtype, ino);
 		(void)um_ops->hfs_close(h);
 		return error;
 	}
