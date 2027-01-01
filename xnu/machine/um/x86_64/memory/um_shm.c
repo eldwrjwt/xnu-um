@@ -42,6 +42,7 @@
 #include "um_private.h"
 #include "um_native_kind.h"
 #include "um_shm.h"
+#include "um_hosted.h"
 
 static TUNABLE(uint32_t, um_shm_arg, "um_shm", 0);
 extern uint32_t um_ip_on;               /* in-process mode */
@@ -1488,13 +1489,17 @@ um_shm_sweep(vm_map_t map)
 
 /* ---- start, report ---- */
 
-/* um_ip_enable, once the in-process mode is on; once */
+/* um_ip_enable, after um_hosted_enable; once */
 void
 um_shm_enable(const struct um_slot_ops_b1 *ops)
 {
 	thread_t th;
 
 	if (um_shm_arg == 0 || um_ip_on == 0) {
+		return;
+	}
+	if (!um_hosted_on) {            /* only the low-memory rule (um_hosted_room.c) bounds this memory */
+		printf("xnu-um shm: off (um_shm=1 needs um_hosted=1)\n");
 		return;
 	}
 	if (!um_native_use()) {

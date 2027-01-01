@@ -1556,8 +1556,8 @@ um_ip_enable(uint32_t *mask, const struct um_slot_ops_b1 *ops)
 	printf("xnu-um: inproc on: tasks %s run with this kernel mapped (WEAK isolation, development only)\n", um_kb_user_name);
 	/* parts that build on this mode are switched on here, one line each: um_<part>_enable(ops) */
 #if defined(__x86_64__)
-	um_shm_enable(ops);
 	um_hosted_enable(ops);
+	um_shm_enable(ops);             /* after um_hosted_enable: its low-memory rule bounds this memory, too */
 	um_hand_enable(ops);
 	um_ip_reuse_enable(ops);
 	um_fs_enable(ops);              /* after um_hosted_enable: its private kind builds on that */

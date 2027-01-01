@@ -152,7 +152,7 @@ boot-args, and all but the last need fast mode. `FAST=1` sets `um_hosted=1`; the
 |---|---|---|
 | `um_hosted=1` | private anonymous memory; `um_hosted_fork=1` lets Linux copy it at a fork | |
 | `um_hand=1` | written private copies of data pages of the shared library cache | `um_hosted=1` |
-| `um_shm=1` | shared anonymous memory, memory entries and purgeable memory | |
+| `um_shm=1` | shared anonymous memory, memory entries and purgeable memory | `um_hosted=1` |
 | `um_fs=1`, `um_fs_ro=1` | shared mappings of unsigned files on UMHostFS: writable ones, read-only ones | |
 | `um_fs_priv=1` | private writable mappings of such files | `um_hosted=1` |
 | `um_native_anon=1` | some anonymous memory (small malloc zones, stacks): whole ranges of one host file that Linux fills; works in the normal mode too | `um_native_demote` left at 1 |
