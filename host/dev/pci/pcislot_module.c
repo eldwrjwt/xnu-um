@@ -5,7 +5,7 @@
  *
  *   --pci-slot dev=<device executable>[,arg=<one argument>][,mem32=<base>][,pref=<base>][,limit_ms=<ms>][,msi_trace=<n>]
  *              [,gpu=1[,render=/dev/dri/renderD<N>][,wsl=1]][,proto=vfio-user[,start_ms=<ms>]][,cache=<dir>]
- *              [,drv=<dir>][,pic=1]
+ *              [,drv=<dir>][,pic=1][,guestram=1]
  *
  * The device program is not part of xnu-um: the user names it with dev=, there is no default. A key not in this
  * list, or an item that is not key=value, is refused with one line (slot stays empty): a typing error must not
@@ -51,19 +51,33 @@
  * pcislot_host.c): 0 /dev/null, 1-2 stderr, 3 one SOCK_SEQPACKET socketpair end (no path, no listening socket, no
  * TCP), nothing else; a fixed environment of four variables; PR_SET_PDEATHSIG(SIGKILL) on the helper's supervisor
  * thread with the parent check, so it dies with the host; RLIMIT_NOFILE 64, no core; its own user+net+ipc+mount
- * namespaces, required (no network), identity-mapped uid. It never gets guest RAM. Windows (guest-physical, below
- * 4 GiB, under RAM, which starts at phys_base >= 4 GiB; both end below 0xd0000000, clear of the 0xfec00000-4 GiB
- * range): mem32 256 MiB at 0xc0000000 (UMPCI_MEM32_SPAN, the trapped BARs' limit in HELLO), pref 1 GiB at 0x80000000
- * (UMPCI_MEMORY_MAX, for the memory BAR); each overridable, aligned to its length, the two apart. HELLO is checked
- * whole before the slot exists (umpci_host.c hello_ok). The register BARs (UM_PCI_BAR_TRAP) are placed in mem32 by
- * the kernel. The slot's irq line is reserved from the device registry (um_dev_reserve_line), so dev_open never
- * hands it to another device.
+ * namespaces, required (no network), identity-mapped uid. It gets no guest RAM, unless guestram=1 (below). Windows
+ * (guest-physical, below 4 GiB, under RAM, which starts at phys_base >= 4 GiB; both end below 0xd0000000, clear of the
+ * 0xfec00000-4 GiB range): mem32 256 MiB at 0xc0000000 (UMPCI_MEM32_SPAN, the trapped BARs' limit in HELLO), pref 1
+ * GiB at 0x80000000 (UMPCI_MEMORY_MAX, for the memory BAR); each overridable, aligned to its length, the two apart.
+ * HELLO is checked whole before the slot exists (umpci_host.c hello_ok). The register BARs (UM_PCI_BAR_TRAP) are
+ * placed in mem32 by the kernel. The slot's irq line is reserved from the device registry (um_dev_reserve_line), so
+ * dev_open never hands it to another device.
  *
- * The memory BAR (BAR2: the device's own memfd, at most 1 GiB; never guest RAM, and the device still gets no guest
- * memory): the memfd must be sealed F_SEAL_SHRINK and F_SEAL_SEAL, not F_SEAL_WRITE or F_SEAL_FUTURE_WRITE, on tmpfs,
- * at least the BAR's size (umpci_host.c). It is mapped RW, never executable, at the base of the runtime's PCI memory
- * window (mem/mem.c um_pcimem_attach: guest pa 0x80000000 + 1 GiB, below 4 GiB and below RAM, at the VA the kernel's
- * linear phystokv gives: macOS's PCI configurator places no BAR above 4 GiB when CPUID reports a VMM), and every stub
+ * guestram=1 (off by default; only with gpu=1 and proto=vfio-user, else refused): the device gets the guest's RAM, so
+ * that a GPU device can use the guest's own pages (an IOSurface's) in place instead of copies. The start sends it one
+ * vfio-user DMA_MAP right after VERSION (umpci_vfu.c R8): all of guest RAM, the RAM memfd itself (mem/mem.c) from
+ * offset 0, as readable and writable, never executable (the map's flags; how the device maps the file in its own
+ * process is the device's: the shell maps it read-write). The device can then read and write ALL of the guest's memory:
+ * every process's and the kernel's, the host-reserved device rings at the top of RAM, and, as it holds the file, the
+ * file's other parts too (the slide window past the RAM, the guest's slid shared-region pages). The kernel image's
+ * read-only pages are not in the file by default (main.c share_file, mem.c um_phys_alias_file punches them out), so
+ * the device neither reads nor changes those; with XNU_UM_SHARE_KERNEL=0 they are, and it can. The image's writable
+ * pages are in it. The map is made at the device's start, before the kernel is loaded, so it cannot leave out more
+ * than that. The file gets F_SEAL_SEAL first, so the device cannot seal it (a write seal would stop every new mapping
+ * of guest RAM). It is never taken back (no DMA_UNMAP); it ends with the device. The device's other rules are
+ * unchanged (root, namespaces, no network). A device that refuses the map is not started.
+ *
+ * The memory BAR (BAR2: the device's own memfd, at most 1 GiB; never guest RAM): the memfd must be sealed
+ * F_SEAL_SHRINK and F_SEAL_SEAL, not F_SEAL_WRITE or F_SEAL_FUTURE_WRITE, on tmpfs, at least the BAR's size
+ * (umpci_host.c). It is mapped RW, never executable, at the base of the runtime's PCI memory window (mem/mem.c
+ * um_pcimem_attach: guest pa 0x80000000 + 1 GiB, below 4 GiB and below RAM, at the VA the kernel's linear phystokv
+ * gives: macOS's PCI configurator places no BAR above 4 GiB when CPUID reports a VMM), and every stub
  * holds it (skas STUB_FD_PCI; so this module runs at priority 90, before skas at 100). The info gives it as memfd_pa =
  * the window base, and the pref window = that 1 GiB; pref= is then not used, and mem32 must be clear of it. Cache
  * type: write-back, coherent, everywhere (one MAP_SHARED tmpfs file; the kernel's cache attributes are not applied),
@@ -77,6 +91,8 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include "runtime.h"
@@ -198,7 +214,7 @@ static int parse_base(const char *o, const char *key, uint64_t len, uint64_t *v)
 static int pcislot_keys_ok(const char *o)
 {
 	static const char *const known[] = { "dev", "arg", "mem32", "pref", "limit_ms", "msi_trace", "gpu", "render",
-		"proto", "start_ms", "cache", "drv", "wsl", "pic" };
+		"proto", "start_ms", "cache", "drv", "wsl", "pic", "guestram" };
 	const size_t nk = sizeof(known) / sizeof(known[0]);
 
 	for (;;) {
@@ -215,7 +231,7 @@ static int pcislot_keys_ok(const char *o)
 			i++;
 		if (i == nk) {
 			um_log("pci-slot: unknown key \"%.*s\" refused (known: dev arg mem32 pref limit_ms msi_trace gpu render "
-			    "proto start_ms cache drv wsl pic): slot stays empty", (int)(q - o), o);
+			    "proto start_ms cache drv wsl pic guestram): slot stays empty", (int)(q - o), o);
 			return 0;
 		}
 		if (e == NULL)
@@ -275,7 +291,7 @@ static void pcislot_install(struct um_hostops *ops)
 		return;
 	}
 	char gb[4], rb[256];
-	struct umpci_open_opts oo = { 0, NULL, UMPCI_PROTO_OURS, 0, NULL, NULL, 0, 0 };
+	struct umpci_open_opts oo = { 0, NULL, UMPCI_PROTO_OURS, 0, NULL, NULL, 0, 0, -1, 0, 0, 0 };
 	if (um_opt_kv(o, "gpu", gb, sizeof(gb))) {
 		if (strcmp(gb, "0") && strcmp(gb, "1")) {
 			um_log("pci-slot: gpu=%s refused (0 or 1): slot stays empty", gb);
@@ -336,6 +352,31 @@ static void pcislot_install(struct um_hostops *ops)
 			return;
 		}
 		oo.drv = db;
+	}
+	char rab[4];
+	if (um_opt_kv(o, "guestram", rab, sizeof(rab))) {
+		if (strcmp(rab, "0") && strcmp(rab, "1")) {
+			um_log("pci-slot: guestram=%s refused (0 or 1): slot stays empty", rab);
+			return;
+		}
+		if (rab[0] == '1') {
+			if (!oo.gpu || oo.proto != UMPCI_PROTO_VFU) {
+				um_log("pci-slot: guestram=1 needs gpu=1 and proto=vfio-user: slot stays empty");
+				return;
+			}
+			/* all of the guest's RAM, file offset 0 (mem/mem.c): the device can read and write every page of it */
+			oo.ram_fd = um_physmem_fd();
+			oo.ram_pa = um_physmem_base();
+			oo.ram_off = 0;
+			oo.ram_len = um_physmem_size();
+			/* the device will hold the file: it must not add seals to it (a write seal would stop every new
+			   mapping of guest RAM, the host's and the stubs'). Nothing seals it later (mem.c seals it once) */
+			if (fcntl(oo.ram_fd, F_ADD_SEALS, F_SEAL_SEAL) != 0) {
+				um_log("pci-slot: guestram=1: the guest RAM file cannot be sealed against new seals (%s): slot "
+				    "stays empty", strerror(errno));
+				return;
+			}
+		}
 	}
 	const int has_arg = um_opt_kv(o, "arg", arg, sizeof(arg));
 	char *argv[3] = { dev, has_arg ? arg : NULL, NULL };
@@ -415,6 +456,9 @@ static void pcislot_install(struct um_hostops *ops)
 		else
 			um_log("pci-slot: pic=1: the picture memory could not be registered: the display will not show it");
 	}
+	if (g_slot.ram_given)
+		um_log("pci-slot: guestram=1: the device holds all guest RAM (%llu MiB), read and write: it can read and "
+		    "change any of the guest's memory", (unsigned long long)(g_slot.ram_given >> 20));
 	um_log("pci-slot: slot 0 %04x:%04x, %u vectors, irq line %u, mem32 +256 MiB, pref +1 GiB%s, memory BAR %llu MiB "
 	    "(write-back), limit %u ms", g_info.vendor, g_info.device, g_info.vectors, g_line,
 	    g_info.memfd_len ? " (the memory BAR's window)" : "", (unsigned long long)(g_info.memfd_len >> 20), limit);

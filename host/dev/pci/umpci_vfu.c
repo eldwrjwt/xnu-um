@@ -1,9 +1,10 @@
 /* xnu-um host: the slot's vfio-user client (proto=vfio-user), from the public spec (vfu_wire.h).
  * Included by umpci_host.c (shares its slot, turn, deadline and death code); not built alone.
  * One AF_UNIX SOCK_STREAM socketpair per slot: our end here, the device's as its fd 4 (no path, no listening socket).
- * Start (one fixed deadline, start_ms, R6): VERSION, GET_INFO, config space (region 7), GET_REGION_INFO for BARs 0-5,
- * the MSI-X capability, GET_IRQ_INFO, GET_REGION_IO_FDS, SET_IRQS (our eventfds). From that the slot's HELLO is built
- * and checked exactly as our own protocol's (hello_ok), so the kernel side sees no difference.
+ * Start (one fixed deadline, start_ms, R6): VERSION, DMA_MAP only with guest RAM (R8), GET_INFO, config space
+ * (region 7), GET_REGION_INFO for BARs 0-5, the MSI-X capability, GET_IRQ_INFO, GET_REGION_IO_FDS, SET_IRQS (our
+ * eventfds). From that the slot's HELLO is built and checked exactly as our own protocol's (hello_ok), so the kernel
+ * side sees no difference.
  * Rules:
  *   R1 a write that matches an ioeventfd goes as a signal only when nothing we posted is unanswered (the last posted
  *      message was sent before the last reply came); otherwise as a REGION_WRITE message;
@@ -14,7 +15,11 @@
  *      real eventfd (checked when it arrives), else the device is refused;
  *   R5 config accesses are ordinary accesses (turn, limit); DMA_READ/WRITE are refused (EPERM) while bus mastering is
  *      off, and otherwise too, as there is no DMA path;
- *   R7 umpci_reset: DEVICE_RESET, never also a config FLR; past 2000 ms the slot dies, logged by name.
+ *   R7 umpci_reset: DEVICE_RESET, never also a config FLR; past 2000 ms the slot dies, logged by name;
+ *   R8 guest RAM (opts ram_len, off by default; gpu devices only): one DMA_MAP right after VERSION, the RAM file with
+ *      it, READ_OK | WRITE_OK and nothing else; a refusal ends the start. It is not a DMA path through the slot:
+ *      DMA_READ/WRITE stay refused (R5), and the device reads and writes the pages through its own mapping, whatever
+ *      bus mastering says. No DMA_UNMAP: the map lasts as long as the device.
  * Seals (both protocols): a mappable region's fd must carry F_SEAL_SHRINK and F_SEAL_SEAL and neither WRITE nor
  * FUTURE_WRITE, on tmpfs, offset and size guest-page multiples within the file; seals checked again after our map.
  * Otherwise the device is refused. A BAR holding the MSI-X table always traps; the table and PBA are emulated here.
@@ -467,8 +472,29 @@ static int find_msix(const uint8_t *c, uint32_t *nvec, uint32_t *tbar, uint32_t 
 
 static int map_memfd(struct umpci_slot *s, int memfd, uint64_t len, uint64_t off);
 
-static int vfu_handshake(struct umpci_slot *s, uint32_t start_ms)
+/* R8: guest RAM is given only to a vfio-user GPU device, as whole host pages of a file that holds them; otherwise the
+   open is refused with one line */
+static int ram_opts_ok(const struct umpci_slot *s, const struct umpci_open_opts *o)
 {
+	const uint64_t pg = (uint64_t)sysconf(_SC_PAGESIZE);
+	struct stat st;
+	const char *why = NULL;
+
+	if (s->proto != UMPCI_PROTO_VFU || !s->gpu)
+		why = "only for a vfio-user device with gpu=1";
+	else if (o->ram_fd < 0 || fstat(o->ram_fd, &st) != 0 || !S_ISREG(st.st_mode))
+		why = "no guest RAM file";
+	else if ((o->ram_pa | o->ram_off | o->ram_len) & (pg - 1) || o->ram_pa + o->ram_len < o->ram_pa ||
+	    o->ram_off + o->ram_len < o->ram_off || (uint64_t)st.st_size < o->ram_off + o->ram_len)
+		why = "the range is not whole pages of the file";
+	if (why)
+		fprintf(stderr, "umpci: guest RAM for the device refused: %s; device not started\n", why);
+	return why == NULL;
+}
+
+static int vfu_handshake(struct umpci_slot *s, const struct umpci_open_opts *o)
+{
+	const uint32_t start_ms = o ? o->start_ms : 0;
 	const struct timespec dl = deadline_in(start_ms ? start_ms : VFU_START_MS_DEFAULT);
 	const char *why = NULL;
 	uint8_t rb[4096];                       /* the VERSION reply's capability text (room for long ones) */
@@ -488,6 +514,18 @@ static int vfu_handshake(struct umpci_slot *s, uint32_t start_ms)
 		fprintf(stderr, "umpci: vfio-user: the device speaks version %u.%u, not %u.x\n", v.major, v.minor,
 		    VFU_VERSION_MAJOR);
 		return -EPROTO;
+	}
+	/* R8: guest RAM, before anything else of the device is asked (a device builds its GPU side with it) */
+	if (o && o->ram_len) {
+		struct vfu_dma_map m = { sizeof(m), VFU_DMA_READ_OK | VFU_DMA_WRITE_OK, o->ram_off, o->ram_pa, o->ram_len };
+		const int fd = o->ram_fd;
+		rc = vfu_call(s, VFU_CMD_DMA_MAP, 1, &m, sizeof(m), NULL, 0, &fd, 1, NULL, 0, &rl, NULL, NULL, &dl, &why);
+		if (rc != 0) {
+			fprintf(stderr, "umpci: vfio-user: DMA_MAP of guest RAM %s: device not started\n",
+			    rc == -EIO ? "refused by the device (it takes no guest RAM)" : why ? why : "failed");
+			return -EPROTO;
+		}
+		s->ram_given = o->ram_len;
 	}
 	/* GET_INFO */
 	struct vfu_dev_info di = { sizeof(di), 0, 0, 0 };

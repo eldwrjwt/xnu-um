@@ -54,7 +54,8 @@ extern char **environ;
 struct umpci_msg;
 static int vfu_access(struct umpci_slot *s, struct umpci_msg *m, int wait, uint64_t *val);
 static int vfu_begin(struct umpci_slot *s);
-static int vfu_handshake(struct umpci_slot *s, uint32_t start_ms);
+static int vfu_handshake(struct umpci_slot *s, const struct umpci_open_opts *o);
+static int ram_opts_ok(const struct umpci_slot *s, const struct umpci_open_opts *o);
 static void vfu_end(struct umpci_slot *s);
 
 static struct timespec deadline_in(long ms)
@@ -566,6 +567,8 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 	slot_init(s);
 	s->gpu = o && o->gpu;
 	s->proto = o && o->proto == UMPCI_PROTO_VFU ? UMPCI_PROTO_VFU : UMPCI_PROTO_OURS;
+	if (o && o->ram_len && !ram_opts_ok(s, o))
+		return -EINVAL;
 	if (s->gpu) {
 		struct stat st;
 		if (o->render) {
@@ -666,7 +669,7 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		s->vsock = sv[0];
 		rc = vfu_begin(s);
 		if (rc == 0)
-			rc = vfu_handshake(s, o ? o->start_ms : 0);
+			rc = vfu_handshake(s, o);
 	} else {
 		struct timespec dl = deadline_in(2000);
 		pthread_mutex_lock(&s->lock);
@@ -825,6 +828,8 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 	slot_init(s);
 	s->gpu = o && o->gpu;
 	s->proto = o && o->proto == UMPCI_PROTO_VFU ? UMPCI_PROTO_VFU : UMPCI_PROTO_OURS;
+	if (o && o->ram_len && !ram_opts_ok(s, o))
+		return -EINVAL;
 	const int vfu = s->proto == UMPCI_PROTO_VFU;
 	/* vfio-user: a stream socket as the device's fd 4, /dev/null as its fd 3 (as the helper's unused control socket);
 	   pic=1: the picture memfd as its fd 5 */
@@ -879,7 +884,7 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		/* the reader ends the device and reaps it whenever the slot dies */
 		rc = vfu_begin(s);
 		if (rc == 0)
-			rc = vfu_handshake(s, o ? o->start_ms : 0);
+			rc = vfu_handshake(s, o);
 		if (rc == 0 && !__atomic_load_n(&s->dead, __ATOMIC_SEQ_CST))
 			return 0;
 		(void)mark_dead(s, "no valid start");

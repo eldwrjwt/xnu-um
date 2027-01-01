@@ -86,6 +86,7 @@ struct umpci_slot {
 	   with (frames), its fd 7, or -1. */
 	int pic_fd, pic_efd, pic_hefd;
 	void *pic_map;
+	uint64_t ram_given;             /* bytes of guest RAM the device took in its DMA_MAP (opts ram_len), else 0 */
 };
 
 /* Every device runs in a minimal root (the runtime's um_helper_root: its executable, the library directories,
@@ -103,6 +104,13 @@ struct umpci_open_opts {
 	const char *drv;                /* NULL, or one more read-only directory (um_helper.h ro_dir), at its own path */
 	int wsl;                        /* gpu only: WSL2's /dev/dxg and its two library folders (umpci_wsl.h); 0: off */
 	int pic;                        /* vfio-user only: the picture memory as the device's fd 5 (picture.h); 0: off */
+	/* Guest RAM for the device (off: ram_len 0, the default). vfio-user with gpu only, else the open is refused
+	   (-EINVAL). The start sends one DMA_MAP right after VERSION: guest-physical [ram_pa, ram_pa + ram_len) is file
+	   ram_fd from ram_off, readable and writable, never executable (flags READ_OK | WRITE_OK, nothing else), with
+	   ram_fd itself. The device holds that file from then on: it can read and write everything in it. A device that
+	   refuses the map ends the start (-EPROTO). No DMA_UNMAP is ever sent; the map ends with the device. */
+	int ram_fd;
+	uint64_t ram_pa, ram_off, ram_len;
 };
 
 /* Starts `argv[0]` with the slot's socket as fd 3, takes its HELLO and memfd. 0, or -errno (slot left empty; also when

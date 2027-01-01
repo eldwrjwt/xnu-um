@@ -35,7 +35,8 @@ launcher does not load UMPCIBridge for you, except with `OS27=1 GUI=1`; name it 
   `/dev/null`. If a mount or the switch of the root fails, it does not start. `gpu=1` adds the render node.
 - It talks over one socketpair, with no path and no listening socket: either the slot's own small protocol or a
   subset of vfio-user (`proto=vfio-user`).
-- It never gets guest RAM. The only memory it shares is its own memfd for the memory BAR, which must be sealed
+- It gets no guest RAM, unless you switch on `guestram=1` (below). Otherwise the only memory it shares is its own
+  memfd for the memory BAR, which must be sealed
   `F_SEAL_SHRINK` and `F_SEAL_SEAL` and not write-sealed; otherwise the device is refused. With vfio-user, the
   doorbell fds it hands over must be real eventfds; otherwise the device is refused.
 - Every register access has a time limit (`limit_ms`, 250 ms by default); past it the slot is dead. When the device
@@ -117,6 +118,42 @@ fd 6 (the device wakes the host) and another as its fd 7 (the host wakes the dev
 
 `--display pic=1` shows this memory instead of the guest framebuffer ([display.md](display.md)). `run-macos.sh` adds
 it when `PCI_SLOT` has `pic=1`. The memory stays mapped as long as the host runs, also after the device ends.
+
+## Guest RAM for a GPU device (`guestram=1`)
+
+`guestram=1` is a key of `--pci-slot` (and so of `PCI_SLOT`), off by default. It is taken only together with `gpu=1`
+and `proto=vfio-user`; otherwise the slot stays empty, with one line. With it, a GPU device can draw into the guest's
+own pages (an IOSurface's) in place, instead of into copies it keeps and writes back.
+
+**What it means: the device program can read and write all of the guest's memory.** Every process's memory, the
+kernel's data, disk and network buffers, keys and passwords in memory: all of it. Only switch it on for a device
+program you trust as much as the kernel itself.
+
+How it is given:
+
+- Right after the vfio-user version exchange, the host sends the device one `DMA_MAP`: all of guest RAM, readable
+  and writable, never executable, together with the guest RAM file itself. The device maps that file in its own
+  process. A device that refuses the map is not started.
+- The device holds the file, so it can reach all of it: the guest's RAM, the host-reserved device rings at the top
+  of RAM, and the slide window the file also holds (the guest's slid shared-region pages). It cannot reach the
+  host program's own memory, which is not in that file.
+- The kernel image's read-only pages are not in the file: by default the host maps them from the image file and
+  removes them from guest RAM, so the device neither reads nor changes them. With `XNU_UM_SHARE_KERNEL=0` they stay
+  in guest RAM, and the device can change them too. The image's writable pages are always in it.
+- The map is made when the device starts, before the kernel is loaded, so it cannot leave out more than that. It is
+  never taken back; it ends with the device.
+- The host seals the file against new seals before it hands it over, so the device cannot stop the guest's own
+  mappings of its RAM that way.
+- The host may still empty RAM pages the kernel has freed (free page reporting). A device that keeps using a page
+  after the guest has released its surface reads zeros there, and what it writes lands in whatever the kernel uses
+  the page for next.
+- Nothing else about the device changes: the same root, namespaces, no network, limits. The slot still has no DMA
+  path of its own: the device's DMA read and write requests are refused, as without the key.
+
+In fast mode the pages a device uses in place must stay where they are: the guest driver wires them before it names
+them to the device, and wired memory is the kernel's own (shared, host-owned and heap-file memory are taken back to
+the kernel first, or never handed out that way). A page outside guest RAM is not in the map, and the device refuses
+it; the guest driver then falls back to a copy for that surface.
 
 ## The memory BAR
 
