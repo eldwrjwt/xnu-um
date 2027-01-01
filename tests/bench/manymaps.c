@@ -10,6 +10,10 @@
  *   change N    two threads go over N scattered pages of shared memory again and again, so that mappings are given back
  *               all the time. Two others take a page of shared memory, give it back, and take private memory, mostly at
  *               the same address: what they write there must stay until they unmap it.
+ *   limit N     like change, but with a fixed amount of work and N mappings for certain: every other page of the shared
+ *               memory is read-only, so no two neighbours can be one mapping, however guest RAM was handed out. Two
+ *               threads go over all pages three times. With N well over the limit (80000), the host must give mappings back
+ *               in each pass; it says so in its log ("near Linux's limit of mappings").
  * Lines: "@@ML ..."; the last one of a case has PASS or FAIL.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -160,6 +164,65 @@ static int change(void)
 	return g->bad != 0 || g->same < g->turns / 10 || g->passes < 4;
 }
 
+/* thread k of 2: even pages are read, odd ones also written, in word k + 1 */
+static void *round_trip(void *arg)
+{
+	const size_t k = (size_t)arg, s = far_step();
+	uint64_t bad = 0;
+
+	for (uint64_t r = 1; r <= 3; r++) {
+		for (size_t i = 0, j = k * (n / 2); i < n; i++, j = (j + s) % n) {
+			uint64_t *const p = m + j * PG;
+			bad += p[0] != ~j || p[k + 1] != (j % 2 == 0 || r == 1 ? 0 : j * 8 + r - 1);
+			if (j % 2 != 0)
+				p[k + 1] = j * 8 + r;
+		}
+		__atomic_fetch_add(&g->passes, 1, __ATOMIC_RELAXED);
+	}
+	__atomic_fetch_add(&g->bad, bad, __ATOMIC_RELAXED);
+	return arg;
+}
+
+static int limit(void)
+{
+	pthread_t th[4];
+	uint64_t bad = 0;
+	int st = -1;
+
+	m = mmap(NULL, n * PG * 8, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	if (m == MAP_FAILED)
+		return 1;
+	const pid_t c = fork();         /* a child writes the pages: this process has no mapping of them yet */
+	if (c == 0) {
+		for (size_t i = 0; i < n; i++)
+			m[i * PG] = ~i;
+		_exit(0);
+	}
+	if (c < 0 || waitpid(c, &st, 0) != c || st != 0)
+		return 1;
+	for (size_t i = 0; i < n; i += 2)
+		if (mprotect(m + i * PG, PG * 8, PROT_READ) != 0)
+			return 1;
+	const uint64_t t0 = now_us();
+	for (size_t k = 0; k < 4; k++)
+		if (pthread_create(&th[k], NULL, k < 2 ? round_trip : swap, (void *)(k % 2)) != 0)
+			return 1;
+	for (int k = 0; k < 2; k++)
+		(void)pthread_join(th[k], NULL);
+	g->stop = 1;
+	for (int k = 2; k < 4; k++)
+		(void)pthread_join(th[k], NULL);
+	for (size_t i = 0; i < n; i++) {
+		const uint64_t *const p = m + i * PG;
+		const uint64_t want = i % 2 != 0 ? i * 8 + 3 : 0;
+		bad += p[0] != ~i || p[1] != want || p[2] != want;
+	}
+	dprintf(1, "@@ML limit: %lu passes in %lu ms, %lu turns, %lu at the same address, wrong %lu, at the end %lu\n",
+	    g->passes, (now_us() - t0) / 1000, g->turns, g->same, g->bad, bad);
+	(void)munmap(m, n * PG * 8);
+	return g->bad != 0 || bad != 0 || g->passes != 6 || g->turns == 0;
+}
+
 static int rights(void)
 {
 	uint64_t bad = 0;
@@ -212,7 +275,7 @@ int main(int argc, char **argv)
 	n = argc == 3 ? (size_t)strtol(argv[2], NULL, 10) : 0;
 	g = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
 	if (n < 16 || n > 1u << 20 || g == MAP_FAILED) {
-		dprintf(2, "usage: manymaps copies PAGES | rights PAGES | pieces PAGES | change PAGES\n");
+		dprintf(2, "usage: manymaps copies PAGES | rights PAGES | pieces PAGES | change PAGES | limit PAGES\n");
 		return 2;
 	}
 	if (strcmp(argv[1], "copies") == 0)
@@ -223,6 +286,8 @@ int main(int argc, char **argv)
 		bad = pieces();
 	else if (strcmp(argv[1], "change") == 0)
 		bad = change();
+	else if (strcmp(argv[1], "limit") == 0)
+		bad = limit();
 	dprintf(1, "@@ML %s %lu: %s\n", argv[1], n, bad ? "FAIL" : "PASS");
 	return bad != 0;
 }
