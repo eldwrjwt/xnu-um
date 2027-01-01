@@ -45,7 +45,7 @@ struct um_nprog {
 	uint32_t        owed_n;         /* on owed */
 	uint32_t        pend_n;         /* records with mhi or whole set, each counts once per kind */
 	uint64_t        moves;          /* atomic: pages moved into objects. A count under way starts again */
-};
+} __attribute__((aligned(64)));         /* two programs never write the same cache line */
 #define UM_NP_N 1024u
 extern struct um_nprog um_np[UM_NP_N];
 /* in the page map (um_pmap.c). Whoever reads it holds the map, the page map or a pin; all atomic */
