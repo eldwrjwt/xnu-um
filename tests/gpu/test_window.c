@@ -9,7 +9,8 @@
  *   window (needs libSDL2-2.0.so.0; SDL_VIDEODRIVER=dummy): umview --window --verify checks each frame's picture
  *     against guest memory, for a framebuffer plane and for a v2 segment list; an --events script makes the round trip
  *     SDL event -> INPUT message -> input0 (focus loss and a key held at close released); a second viewer reconnects;
- *     --lag drags a window the test draws where the pointer is and finds it in each presented frame.
+ *     --lag drags a window the test draws where the pointer is and finds it in each presented frame, and stops after
+ *     its 12 px test at a picture that does not follow the drag.
  *     Without SDL the window part is skipped (one line).
  *
  * Usage: test_window OUTDIR UMVIEW
@@ -248,9 +249,10 @@ static void lag_window(uint32_t *fb, uint32_t spx, int32_t gx, int32_t gy, int o
 		}
 }
 
-/* --lag: plays the guest until the viewer exits: the window follows the pointer while the left button is down, each
-   key press draws a box. The viewer's exit status, or -1 */
-static int lag_guest(pid_t pid, uint32_t *fb, uint32_t spx, int32_t gx, int32_t gy, int ms)
+/* --lag: plays the guest until the viewer exits: the window follows the pointer while the left button is down (with
+   follow; else it stays, as a picture that is not a window), each key press draws a box. The viewer's exit status,
+   or -1 */
+static int lag_guest(pid_t pid, uint32_t *fb, uint32_t spx, int32_t gx, int32_t gy, int ms, int follow)
 {
 	int32_t px = gx, py = gy;
 	int down = 0, keys = 0;
@@ -271,7 +273,7 @@ static int lag_guest(pid_t pid, uint32_t *fb, uint32_t spx, int32_t gx, int32_t 
 			fill(fb, spx, 4 + (keys % 40) * 14, H - 12, 10, 10, 0x00f0f0f0u);
 			keys++;
 		}
-		if (down && (px != gx || py != gy)) {
+		if (follow && down && (px != gx || py != gy)) {
 			lag_window(fb, spx, gx, gy, 0);
 			gx = px;
 			gy = py;
@@ -512,13 +514,26 @@ int main(int argc, char **argv)
 			;                                    /* the events of the parts before */
 		snprintf(vout, sizeof(vout), "%s/umview-lag.txt", run);
 		char *a5[] = { (char *)umview, "--window", "--quiet", "--lag", "200,100", sock, NULL };
-		int rc5 = lag_guest(spawn(vout, a5), fb, spx, 200, 100, 60000);
+		int rc5 = lag_guest(spawn(vout, a5), fb, spx, 200, 100, 60000, 1);
 		const double lag50 = line_num(vout, "umview: lag: drag", "lag p50 ");
+		const double lagpl = line_num(vout, "umview: lag: drag", "16.7 ms), ");
 		CHECK(rc5 == 0 && file_has(vout, "2 of 2 drags arrived") && file_has(vout, "keys: 20 of 20 answered") &&
-		      lag50 >= 0 && lag50 < 100, "umview --lag: exit %d, lag p50 %.1f ms; want both drags, all 20 keys and "
-		      "p50 < 100 ms (see %s)", rc5, lag50, vout);
+		      lag50 >= 0 && lag50 < 100 && lagpl > 30, "umview --lag: exit %d, lag p50 %.1f ms, %.1f places/s; want "
+		      "both drags, all 20 keys, p50 < 100 ms and > 30 places/s (see %s)", rc5, lag50, lagpl, vout);
 		fill(fb, spx, 0, 0, W, H, 0x00203040);
-		printf("window: --lag found the dragged window in the presented frames, lag p50 %.1f ms\n", lag50);
+		printf("window: --lag found the dragged window in the presented frames, lag p50 %.1f ms, %.1f places/s\n",
+		       lag50, lagpl);
+		/* --lag at a picture that does not follow a drag: it stops after the nudge, with the reason, exit 1 */
+		while (next(&le, 0) == 0)
+			;
+		snprintf(vout, sizeof(vout), "%s/umview-lag-still.txt", run);
+		char *a6[] = { (char *)umview, "--window", "--quiet", "--lag", "200,100", sock, NULL };
+		int rc6 = lag_guest(spawn(vout, a6), fb, spx, 200, 100, 30000, 0);
+		CHECK(rc6 == 1 && file_has(vout, "umview: lag: stopped: nothing at 200,100 follows a 12 px drag") &&
+		      !file_has(vout, "umview: lag: drag"), "umview --lag at a still picture: exit %d; want 1 and the "
+		      "\"stopped\" line (see %s)", rc6, vout);
+		fill(fb, spx, 0, 0, W, H, 0x00203040);
+		printf("window: --lag at a picture that does not follow stops after the 12 px test, exit 1\n");
 		umdisp_destroy(d);
 
 		/* frames, each checked against guest memory by readback. The viewer runs until display0 closes, and each

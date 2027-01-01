@@ -56,14 +56,21 @@ default. `umview --events FILE` plays a timed script (`wait MS`,
 is best, as the keys then type into it) and give a point in its title bar, in the guest's screen pixels; with `LAT=1`
 the launcher prints the command. Keep your hands off the window for about 20 s. umview then:
 
-- drags the window 300 x 200 pixels away and back, 3 s each way at 60 moves a second;
+- first drags 12 pixels and checks that what is there follows: enough points near the grab point must move with the
+  pointer exactly. If they do not (no window there, or a desktop icon, whose drag image is translucent), it stops
+  with one "stopped" line and exit status 1. The points that moved are the ones it looks for from then on; the
+  pointer's own place is left out;
+- drags the window 300 x 200 pixels away and back, 3 s each way at 60 moves a second, right and down where the
+  pointer stays on the screen, else left and up;
 - finds the window's place in each frame it presents, and takes the lag as the time the present call returned minus
   the time the pointer was sent to that place;
 - types 20 letters and times each one to the next presented change.
 
-It prints one line: p50/p90/p99/max of the lag (also in frames of 16.7 ms), window places per second, the longest
-stand-still, and the keys. The monitor's own delay is not in it. Frames where the window was not found (drawn half, or
-covered) are counted on their own.
+A run that ends early (the connection or the window closed) prints a "stopped" line and exits with status 1.
+Otherwise it prints one line: p50/p90/p99/max of the lag (also in frames of 16.7 ms), window places per second, the
+longest stand-still, and the keys. The monitor's own delay is not in it. Frames where the window was not found (drawn
+half, or covered) are counted on their own. `--lag-save DIR` also writes the picture before and after the 12 pixel
+test and the first two frames where the window was not found, as `DIR/lag-*.ppm`.
 
 **Switches against the lag (each off by default).** With `PCI_SLOT` `pic=1` the host looks at the device's scanout at
 its own vblank, and the guest draws at the device's vblank; the two grids have no fixed phase.
