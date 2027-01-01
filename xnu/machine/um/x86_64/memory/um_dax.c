@@ -130,6 +130,7 @@ static TUNABLE(uint32_t, um_dax_log, "um_dax_log", 0);
 uint64_t um_dax_st_pagers, um_dax_st_maps, um_dax_st_sr, um_dax_st_pages, um_dax_st_validated, um_dax_st_sidt,
     um_dax_st_eof, um_dax_st_trunc, um_dax_st_sigbus, um_dax_st_fallback, um_dax_st_zap;
 
+/* only to see whether the host has them: called through um_ops, whose entries um_kb_host_enable changes later */
 static int64_t (*um_dax_map_op)(um_hfd_t, uint64_t, uint64_t, uint64_t *);
 static int64_t (*um_dax_unmap_op)(uint64_t, uint64_t);
 static bool um_dax_on;
@@ -628,7 +629,7 @@ um_dax_pager_deallocate(memory_object_t mo)
 		}
 		um_dax_pv_release(p->pa, p->size, p->used);     /* before the host may reuse the range */
 		if (um_dax_unmap_op != NULL) {
-			(void)um_dax_unmap_op(p->pa, p->size);
+			(void)um_ops->hfs_dax_unmap(p->pa, p->size);
 		}
 		um_dax_tails_release(p->tail, p->ntail);
 		lck_mtx_destroy(&p->lock, &um_dax_lck_grp);
@@ -1087,11 +1088,11 @@ um_dax_grow_locked(um_dax_pager_t p, struct vnode *vp)
 	}
 	cover = um_dax_cover(p);
 	while (cover < size) {
-		if (p->ntail == UM_DAX_NTAIL || um_dax_map_op(hfd, cover, cover, &pa) != 0) {
+		if (p->ntail == UM_DAX_NTAIL || um_ops->hfs_dax_map(hfd, cover, cover, &pa) != 0) {
 			break;
 		}
 		if (!um_dax_pa_in(pa) || !um_dax_pa_in(pa + cover - 1)) {
-			(void)um_dax_unmap_op(pa, cover);
+			(void)um_ops->hfs_dax_unmap(pa, cover);
 			break;
 		}
 		um_dax_extent_hold(pa, cover);
@@ -1151,7 +1152,7 @@ um_dax_tails_release(struct um_dax_tail *t, uint32_t n)
 {
 	for (uint32_t i = 0; i < n; i++) {
 		um_dax_pv_release(t[i].pa, t[i].size, t[i].used);
-		(void)um_dax_unmap_op(t[i].pa, t[i].size);
+		(void)um_ops->hfs_dax_unmap(t[i].pa, t[i].size);
 	}
 	if (t != NULL) {
 		kfree_type(struct um_dax_tail, UM_DAX_NTAIL, t);
@@ -1398,12 +1399,12 @@ um_dax_alias_other(struct vnode *vp, um_hfd_t hfd, uint64_t size, um_dax_pager_t
 		return true;
 	}
 	os_atomic_inc(&um_dax_st_alias_ask, relaxed);
-	if (um_dax_map_op(hfd, 0, size, &pa) != 0) {
+	if (um_ops->hfs_dax_map(hfd, 0, size, &pa) != 0) {
 		os_atomic_inc(&um_dax_st_alias_noans, relaxed);
 		return false;
 	}
 	*aliasp = um_dax_alias_find(vp, pa, size);
-	(void)um_dax_unmap_op(pa, size);
+	(void)um_ops->hfs_dax_unmap(pa, size);
 	return true;
 }
 
@@ -1427,18 +1428,18 @@ um_dax_pager_create(struct vnode *vp, um_hfd_t hfd, uint64_t fsize, bool inode_o
 	if (size != pages && (!um_dax_alias_other(vp, hfd, pages, aliasp) || *aliasp != NULL)) {
 		return NULL;
 	}
-	if (um_dax_map_op(hfd, 0, size, &pa) != 0 || !um_dax_pa_in(pa) || !um_dax_pa_in(pa + size - 1)) {
+	if (um_ops->hfs_dax_map(hfd, 0, size, &pa) != 0 || !um_dax_pa_in(pa) || !um_dax_pa_in(pa + size - 1)) {
 		return NULL;
 	}
 	*aliasp = um_dax_alias_find(vp, pa, size);
 	if (*aliasp != NULL) {
-		(void)um_dax_unmap_op(pa, size);       /* our host reference; the alias pager holds its own */
+		(void)um_ops->hfs_dax_unmap(pa, size);       /* our host reference; the alias pager holds its own */
 		return NULL;
 	}
 	/* a signed vnode: an older unsigned pager of the file leaves the registry (or, if it got a signature, is used) */
 	if (size == pages && pages != slots &&
 	    (!um_dax_alias_other(vp, hfd, slots, aliasp) || *aliasp != NULL)) {
-		(void)um_dax_unmap_op(pa, size);
+		(void)um_ops->hfs_dax_unmap(pa, size);
 		return NULL;
 	}
 	um_dax_extent_hold(pa, size);
@@ -1823,7 +1824,7 @@ um_dax_zap(vnode_t vp, off_t start, off_t end)
 		e = MIN(round_page_64((uint64_t)end), e);
 	}
 	if (whole) {
-		if (umhfs_dax_info(vp, &hfd, &fsize) != 0 || um_dax_map_op(hfd, 0, p->size, &newpa) != 0 ||
+		if (umhfs_dax_info(vp, &hfd, &fsize) != 0 || um_ops->hfs_dax_map(hfd, 0, p->size, &newpa) != 0 ||
 		    !um_dax_pa_in(newpa) || !um_dax_pa_in(newpa + p->size - 1)) {
 			newpa = 0;      /* cannot map it again: nothing more comes from the window for this pager */
 		} else {
@@ -1870,7 +1871,7 @@ um_dax_zap(vnode_t vp, off_t start, off_t end)
 	if (newpa != 0) {
 		/* the host refcounts extents per (inode, range): an unchanged inode gave the same extent back */
 		um_dax_pv_release(oldpa, p->size, oldused);     /* frees nothing when oldpa == newpa: newpa is held */
-		(void)um_dax_unmap_op(oldpa, p->size);
+		(void)um_ops->hfs_dax_unmap(oldpa, p->size);
 	}
 	um_dax_tails_release(ot, ont);
 	um_dax_pager_deallocate((memory_object_t)p);

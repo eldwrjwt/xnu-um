@@ -12,8 +12,11 @@
  * but the thread keeps its slot and only leaves a mark for the stall record.
  *
  * A thread that may not sleep (preemption off, interrupts masked) and a thread on a vCPU make the call as before.
- * Calls that keep the slot although they can sleep: the work on page maps, which runs under spin locks, and the giving
- * back of memory.
+ * Calls that keep the slot although they can sleep: the work on page maps, which runs under spin locks, the giving
+ * back of memory, and the opening of a file that Linux maps for programs (um_fs=1), which is not in this table.
+ * A caller that keeps the address of a call from before the change goes past the copy: take it from um_ops each time.
+ *
+ * Not done: the CPU time of these calls is charged to nobody, so a program that works on files looks idle.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: osfmk
@@ -25,8 +28,10 @@
 #include <string.h>
 #include "um_private.h"
 #include "um_kb.h"
+#include "um_hostops_d.h"
 
-static struct um_hostops um_kb_host_ops;           /* what um_ops points to */
+static struct um_hostops_x um_kb_host_table;       /* what um_ops points to, with the calls of um_hostops_d.h */
+#define um_kb_host_ops um_kb_host_table.u.b
 static const struct um_hostops *um_kb_host_to;     /* the host's own table */
 
 #define UM_KB_HOST_CALL(name, params, args) \
@@ -90,9 +95,9 @@ um_kb_host_enable(void)
 	if (on == 0 && mark == 0) {
 		return;
 	}
-	size = um_ops->size < sizeof(um_kb_host_ops) ? (uint32_t)um_ops->size : (uint32_t)sizeof(um_kb_host_ops);
+	size = um_ops->size < sizeof(um_kb_host_table) ? (uint32_t)um_ops->size : (uint32_t)sizeof(um_kb_host_table);
 	um_kb_host_to = um_ops;
-	memcpy(&um_kb_host_ops, um_ops, size);
+	memcpy(&um_kb_host_table, um_ops, size);
 	um_kb_host_ops.size = size;
 	UM_KB_HOST_SET(hfs_root);
 	UM_KB_HOST_SET(hfs_lookup);
