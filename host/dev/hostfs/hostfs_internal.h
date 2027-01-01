@@ -13,6 +13,7 @@
 #define HOSTFS_XA_META     "user.xnu-um.meta"   /* Darwin metadata record, see hostfs_meta_encode() */
 #define HOSTFS_XA_DARWIN   "user.xnu-um.x."     /* + Darwin xattr name: value stored inline */
 #define HOSTFS_XA_SIDECAR  "user.xnu-um.r."     /* + Darwin xattr name: value is a sidecar id (hex) */
+#define HOSTFS_XA_OWNER    "user.xnu-um.of"     /* on a sidecar: the file it was written for (link_name) */
 #define HOSTFS_STORE_DIR   ".xnu-um"            /* hidden per-export store at the export root */
 
 /* Linux errno -> Darwin errno (both positive). */

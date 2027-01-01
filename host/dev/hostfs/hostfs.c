@@ -1825,13 +1825,23 @@ sidecar_id_ok(const char *id, size_t n)
 	return 1;
 }
 
+/*
+ * An overlay copies the sidecar ids of a lower file along with it. If that file had two names, each name is a file of its
+ * own afterwards, and both refer to one sidecar. So a sidecar only goes with the file it was written for. One without
+ * that mark (of an import, or older) stays: it costs room, never data. owner: the file as it is now.
+ */
 static void
-sidecar_unlink(struct hexport *e, const char *id)
+sidecar_unlink(struct hexport *e, const struct statx *owner, const char *id)
 {
-	int s = store_fd(e);
-	if (s >= 0) {
+	char nm[LINK_NAME], of[LINK_NAME];
+	int fd, s = store_fd(e);
+	if (s < 0 || !link_name(owner, nm) || (fd = openat(s, id, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0) {
+		return;
+	}
+	if (fgetxattr(fd, HOSTFS_XA_OWNER, of, sizeof(of)) == (ssize_t)strlen(nm) && !memcmp(of, nm, strlen(nm))) {
 		(void)unlinkat(s, id, 0);
 	}
+	close(fd);
 }
 
 /* collect sidecar ids referenced by an inode (to drop them when its last link goes away) */
@@ -1916,7 +1926,7 @@ sidecars_drop(struct hexport *e, struct sclist *l)
 		if (l->n > 0 || S_ISLNK(st.stx_mode)) {
 			pthread_mutex_lock(&g_xattr_lock);
 			for (int i = 0; i < l->n; i++) {
-				sidecar_unlink(e, l->id[i]);
+				sidecar_unlink(e, &st, l->id[i]);
 			}
 			if (S_ISLNK(st.stx_mode)) {
 				link_meta_drop(e, &st);
@@ -3420,6 +3430,7 @@ int64_t
 hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uint32_t flags)
 {
 	struct hexport *e;
+	struct statx st;
 	char pp[40], xn[160], rn[160], oldid[17], dummy[1];
 	int rr, exists, have_old;
 	GET(n, f);
@@ -3465,12 +3476,14 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 	if (rr == 0) {
 		if (have_old) {
 			(void)UM_SIGHELD(removexattr(pp, rn));
-			sidecar_unlink(e, oldid);
+			if (xstatx(n->fd, &st) == 0) {
+				sidecar_unlink(e, &st, oldid);
+			}
 		}
 	} else {
 		/* sidecar: write a new file, then switch the reference */
 		uint8_t rnd[8];
-		char id[17];
+		char id[17], of[LINK_NAME];
 		int s = store_fd(e), sfd;
 		uint64_t done = 0;
 		if (s < 0) {
@@ -3502,17 +3515,23 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 			}
 			done += (uint64_t)k;
 		}
-		close(sfd);
 		if (UM_SIGHELD(setxattr(pp, rn, id, 16, 0)) < 0) {
 			int er = errno;
+			close(sfd);
 			(void)unlinkat(s, id, 0);
 			pthread_mutex_unlock(&g_xattr_lock);
 			RET(n, derr(er));
 		}
 		(void)UM_SIGHELD(removexattr(pp, xn));
-		if (have_old) {
-			sidecar_unlink(e, oldid);
+		if (xstatx(n->fd, &st) == 0) {          /* only now: the change above may have copied the file up */
+			if (link_name(&st, of)) {
+				(void)fsetxattr(sfd, HOSTFS_XA_OWNER, of, strlen(of), 0);
+			}
+			if (have_old) {
+				sidecar_unlink(e, &st, oldid);
+			}
 		}
+		close(sfd);
 	}
 	pthread_mutex_unlock(&g_xattr_lock);
 	RET(n, 0);
@@ -3592,6 +3611,7 @@ int64_t
 hostfs_removexattr(um_hfd_t f, const char *name)
 {
 	struct hexport *e;
+	struct statx st;
 	char pp[40], xn[160], rn[160], id[17];
 	int rr, gone = 0;
 	GET(n, f);
@@ -3617,7 +3637,9 @@ hostfs_removexattr(um_hfd_t f, const char *name)
 	}
 	if (xa_sidecar_id(pp, rn, id) == 0) {
 		(void)UM_SIGHELD(removexattr(pp, rn));
-		sidecar_unlink(e, id);
+		if (xstatx(n->fd, &st) == 0) {
+			sidecar_unlink(e, &st, id);
+		}
 		gone = 1;
 	}
 	pthread_mutex_unlock(&g_xattr_lock);
