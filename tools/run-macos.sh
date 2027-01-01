@@ -517,7 +517,7 @@ if [ -n "${PCI_SLOT:-}" ]; then
 		case ",$o" in *,dev=*) pcino "the program comes first, without dev=: $o" ;; esac
 		case ",$o," in *,wsl=1,*)      # WSL2's GPU: the host program gives it on to the device (docs/pci-slot.md)
 			[ -c /dev/dxg ] || pcino "wsl=1: no character device /dev/dxg on this host"
-			[ -d /usr/lib/wsl/lib ] || pcino "wsl=1: no folder /usr/lib/wsl/lib on this host"
+			for f in lib drivers; do [ -d "/usr/lib/wsl/$f" ] || pcino "wsl=1: no folder /usr/lib/wsl/$f on this host"; done
 			PCIG=(--device /dev/dxg --mount "type=bind,src=/usr/lib/wsl,dst=/usr/lib/wsl,readonly") ;;
 		esac
 		PCIO="$PCIO,$o" ;;
