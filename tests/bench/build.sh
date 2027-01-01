@@ -53,6 +53,9 @@ mv -f "$O/darwin/memlimit.tmp" "$O/darwin/memlimit"
 $CC -c "$D/manymaps.c" -o "$O/darwin/manymaps.o"   # macOS only (more mappings than Linux allows a process)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/manymaps.tmp" "$O/darwin/manymaps.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/manymaps.tmp" "$O/darwin/manymaps"
+$CC -c "$D/holdlock.c" -o "$O/darwin/holdlock.o"   # macOS only (long waits for the record of um_stall=MS)
+$LD -execute -e _main -adhoc_codesign -o "$O/darwin/holdlock.tmp" "$O/darwin/holdlock.o" "$O/darwin/libSystem.B.dylib"
+mv -f "$O/darwin/holdlock.tmp" "$O/darwin/holdlock"
 clang-19 -O2 -Wall -Wextra -Werror -pthread -o "$O/linux/scorebench.tmp" "$D/scorebench.c"
 mv -f "$O/linux/scorebench.tmp" "$O/linux/scorebench"
 clang-19 -O2 -Wall -Wextra -Werror -pthread -o "$O/linux/hostcost.tmp" "$D/hostcost.c"   # host unit costs (Linux kernel split)
