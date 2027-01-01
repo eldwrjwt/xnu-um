@@ -3698,9 +3698,9 @@ uint64_t um_hosted_take_wait;            /* longest wait for the pmap lock below
 /*
  * Move one piece (part of one range, at most UM_HOSTED_TAKE pages) out of the process into the guest pages pa[]; bit i of
  * *present: page i was not all zero and is in pa[i]. On success no thread reaches the data at va and the record is gone;
- * on any failure nothing changed. Called with the object lock held: never sleeps for memory. The pmap lock is held across
- * the host call, so nobody sees the record without the memory or the reverse; so the caller must be a thread of the owning task
- * (KERN_FAILURE otherwise).
+ * on any failure nothing changed. Called with the object lock held: never sleeps for memory. The pmap's own lock is
+ * held across the host call (um_nr_lock), so nobody sees the record without the memory or the reverse. Other programs
+ * go on meanwhile, but whoever wants the global lock alone waits.
  */
 kern_return_t
 um_pmap_hosted_take(pmap_t pmap, uint64_t va, uint64_t cookie, uint64_t len, const uint64_t *pa, uint32_t *present)
@@ -3715,8 +3715,8 @@ um_pmap_hosted_take(pmap_t pmap, uint64_t va, uint64_t cookie, uint64_t len, con
 	}
 	(void)um_nr_room(x, false);
 	t0 = um_ops->now_ns();
-	UM_LOCK();
-	um_hosted_take_wait = MAX(um_hosted_take_wait, um_ops->now_ns() - t0);
+	const bool own = um_nr_lock(x);
+	os_atomic_max(&um_hosted_take_wait, um_ops->now_ns() - t0, relaxed);
 	if (!x->as_valid) {
 		kr = KERN_FAILURE;
 		goto out;
@@ -3755,13 +3755,13 @@ um_pmap_hosted_take(pmap_t pmap, uint64_t va, uint64_t cookie, uint64_t len, con
 		goto out;
 	}
 	t0 = um_ops->now_ns() - t0;
-	um_hosted_far += far;
-	um_nr_st[10] = MAX(um_nr_st[10], t0);
+	os_atomic_add(&um_hosted_far, far, relaxed);
+	os_atomic_max(&um_nr_st[10], t0, relaxed);
 	(void)umnr_hcut(&x->nr, i, va, va + len);       /* has room: checked above, under this hold */
 	kr = KERN_SUCCESS;
 out:
-	um_nr_st[kr == KERN_SUCCESS ? 8 : 9]++;
-	UM_UNLOCK();
+	os_atomic_inc(&um_nr_st[kr == KERN_SUCCESS ? 8 : 9], relaxed);
+	um_nr_unlock(x, own);
 	return kr;
 }
 
@@ -3774,7 +3774,7 @@ um_pmap_hosted_zdrop(pmap_t pmap, uint64_t va, uint64_t len)
 	bool ok = true;
 
 	(void)um_nr_room(x, false);
-	UM_LOCK();
+	const bool own = um_nr_lock(x);
 	const uint32_t i = umnr_first(&x->nr, va);
 	if (i < x->nr.n && x->nr.r[i].va <= va && x->nr.r[i].end >= va + len && (x->nr.r[i].flags & UMNR_ZERO) != 0) {  /* else unmapped meanwhile */
 		ok = !umnr_hneed(&x->nr, va, va + len) || x->nr.n < x->nr.cap;
@@ -3783,7 +3783,7 @@ um_pmap_hosted_zdrop(pmap_t pmap, uint64_t va, uint64_t len)
 			um_flush_tree_locked(x);
 		}
 	}
-	UM_UNLOCK();
+	um_nr_unlock(x, own);
 	return ok;
 }
 
@@ -3909,7 +3909,7 @@ um_pmap_hosted_fold(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t pa, uint64
 	uint32_t hw = 0;
 
 	(void)um_nr_room_n(x, UM_HOSTED_FOLD + 2, true);
-	UM_LOCK();
+	const bool own = um_nr_lock(x);
 	for (uint32_t i = umnr_first(&x->nr, *at); i < x->nr.n && x->nr.r[i].va < end && len == 0; i++) {
 		const struct umnr *r = &x->nr.r[i];
 		const uint64_t v = MAX(*at, r->va), c = r->pa + (v - r->va);
@@ -3920,7 +3920,7 @@ um_pmap_hosted_fold(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t pa, uint64
 		}
 	}
 	if (len == 0 || !x->as_valid || x->destroying) {
-		UM_UNLOCK();
+		um_nr_unlock(x, own);
 		return false;
 	}
 	*at = va + len;
@@ -3968,7 +3968,7 @@ um_pmap_hosted_fold(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t pa, uint64
 			}
 		}
 	}
-	UM_UNLOCK();
+	um_nr_unlock(x, own);
 	return true;
 }
 
