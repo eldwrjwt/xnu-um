@@ -1732,14 +1732,15 @@ static void perf_log(struct umdisp_dev *d, const char *when)
 	}
 	uint64_t c = p->consumed ? p->consumed : 1;
 	fprintf(stderr, "umdisplay: perf %s: vblanks %llu consumed %llu | per consumed frame: copied %llu B, scanned %llu B, "
-	        "encoded %llu B, damage %llu px, cpu %llu us (max %llu us) | share frames %llu busy %llu, viewer upload "
+	        "encoded %llu B, damage %llu px, cpu %llu us (max %llu us) | share frames %llu (%llu with damage, the "
+	        "others the cursor only) busy %llu, viewer upload "
 	        "%llu B/frame | latency vblank->viewer done avg %llu us max %llu us (n %llu), vblank->png written avg %llu us "
 	        "(n %llu) | guest damage rects %llu\n", when,
 	        (unsigned long long)p->vblanks, (unsigned long long)p->consumed, (unsigned long long)(p->copy_bytes / c),
 	        (unsigned long long)(p->scan_bytes / c), (unsigned long long)(p->encode_bytes / c),
 	        (unsigned long long)(p->damage_px / c), (unsigned long long)(p->cpu_ns / c / 1000),
 	        (unsigned long long)(p->cpu_ns_max / 1000), (unsigned long long)p->share_frames,
-	        (unsigned long long)p->share_busy,
+	        (unsigned long long)p->share_pictures, (unsigned long long)p->share_busy,
 	        (unsigned long long)(p->share_frames ? p->viewer_upload_bytes / p->share_frames : 0),
 	        (unsigned long long)(p->lat_n ? p->lat_sum_ns / p->lat_n / 1000 : 0),
 	        (unsigned long long)(p->lat_max_ns / 1000), (unsigned long long)p->lat_n,
@@ -1782,11 +1783,13 @@ static void perf_log(struct umdisp_dev *d, const char *when)
 		        (unsigned long long)p->vblanks, (unsigned long long)(p->ref_period_ns / 1000));
 	if (p->fd_rings || p->fd_ignored || p->fd_flips)
 		fprintf(stderr, "umdisplay: framedone %s: %llu rings (%llu more with nobody looking, not looked at), %llu "
-		        "looks (cpu %llu us each), %llu with a frame sent, %llu with VNC due, %llu followed by a vblank that "
-		        "found more; ring seen -> sent avg %llu us max %llu us; %llu viewer bit changes\n", when,
+		        "looks (cpu %llu us each), %llu with a frame of damage sent, %llu with a frame of the cursor only, "
+		        "%llu with VNC due, %llu followed by a vblank that found more damage; ring seen -> sent avg %llu us "
+		        "max %llu us; %llu viewer bit changes\n", when,
 		        (unsigned long long)p->fd_rings, (unsigned long long)p->fd_ignored, (unsigned long long)p->fd_looks,
 		        (unsigned long long)(p->fd_looks ? p->fd_cpu_ns / p->fd_looks / 1000 : 0),
-		        (unsigned long long)p->fd_sent, (unsigned long long)p->fd_vnc, (unsigned long long)p->fd_more,
+		        (unsigned long long)p->fd_sent, (unsigned long long)p->fd_cursor, (unsigned long long)p->fd_vnc,
+		        (unsigned long long)p->fd_more,
 		        (unsigned long long)(p->fd_sent ? p->fd_sum_ns / p->fd_sent / 1000 : 0),
 		        (unsigned long long)(p->fd_max_ns / 1000), (unsigned long long)p->fd_flips);
 	if (d->cfg.frames)
@@ -1955,6 +1958,7 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 				tiles_clear(d, DIRTY_SHARE);
 				d->cur_key_share = ck;
 				d->perf.share_frames++;
+				d->perf.share_pictures += f.ndamage != 0;
 				d->perf.damage_px += npx;
 				uint32_t i = (uint32_t)(f.seq % LAT_RING);
 				d->lat_seq[i] = f.seq;
@@ -2194,12 +2198,12 @@ void umdisp_tick(struct umdisp_dev *d)
 	if (d->vnc && s->clip.size)
 		clip_tick(d);
 	d->perf.vblanks++;
-	const uint64_t sent0 = d->perf.share_frames;
+	const uint64_t pict0 = d->perf.share_pictures;   /* frames with damage: a cursor-only one is no late write */
 	fd_vblank(d, 1, 0);
 	if ((d->sdl || png_due || d->share_live || d->vnc_ready || d->cfg.damage_stat) &&
 	    (d->pic ? pic_have(d) : !s->blank))
 		emit_frame(d, W, H, png_due, t_latch);
-	fd_vblank(d, 0, d->perf.share_frames != sent0);
+	fd_vblank(d, 0, d->perf.share_pictures != pict0);
 	if (d->look_pend) {   /* lookms: the change a look saw went out with this vblank, as without looks */
 		d->look_pend = 0;
 		d->look_until = 0;
@@ -2319,7 +2323,7 @@ static void fd_look(struct umdisp_dev *d)
 	d->fd_ring_ns = 0;
 	d->perf.fd_looks++;
 	if (rang && d->fd_viewer && d->fw && d->fh && fd_scanout(d)) {
-		const uint64_t sent0 = d->perf.share_frames;
+		const uint64_t sent0 = d->perf.share_frames, pict0 = d->perf.share_pictures;
 		const int vr = d->vnc_ready;
 		d->vnc_ready = d->vnc && umdisp_vnc_ready(d->vnc, d->fw, d->fh, &d->vnc_full, &d->vnc_cpseudo) &&
 		               (t >= d->vnc_next_ns || d->vnc_full);
@@ -2327,7 +2331,9 @@ static void fd_look(struct umdisp_dev *d)
 		d->clean_scans = 0;                      /* the guest drew: a whole scan, not the idle backoff's band */
 		emit_frame(d, d->fw, d->fh, 0, t);
 		d->vnc_ready = vr;
-		if (d->perf.share_frames != sent0) {
+		if (d->perf.share_pictures == pict0) {
+			d->perf.fd_cursor += d->perf.share_frames != sent0;   /* the cursor only: not the guest's frame */
+		} else {
 			const uint64_t l = now_ns() - rang;
 			d->fd_look_sent = 1;
 			d->perf.fd_sent++;
@@ -2370,9 +2376,10 @@ static void fd_take(struct umdisp_dev *d, uint64_t t)
 		d->fd_ring_ns = t;
 }
 
-/* the vblank, d->lock held, before it reads the picture (pre) and after (sent: it sent a changed frame). Every ring
-   read before the picture is answered by the vblank; one after it is read next time. After a look that sent, a
-   vblank that finds more means the ring came before the frame was complete */
+/* the vblank, d->lock held, before it reads the picture (pre) and after (sent: it sent a frame with damage; one of
+   the cursor only does not count). Every ring read before the picture is answered by the vblank; one after it is
+   read next time. After a look that sent damage, a vblank that finds more damage means the ring came before the
+   frame was complete, or the next frame was already drawn */
 static void fd_vblank(struct umdisp_dev *d, int pre, int sent)
 {
 	if (pre) {

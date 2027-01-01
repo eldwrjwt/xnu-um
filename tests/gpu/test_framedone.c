@@ -8,6 +8,7 @@
  *   a ring in mid-period: the change reaches the viewer within a few ms, long before the next vblank.
  *   no ring: the change waits for a vblank, as before.
  *   a ring, then more drawn without one: the next vblank finds more (counted).
+ *   a ring, then only the cursor moves: the next vblank's frame of the cursor alone is not counted as more.
  *   a storm of rings: at most one look per UMDISP_FRAMEDONE_GAP_MS.
  *   the viewer leaves: the bit is clear, UMDISP_IRQ_FLAGS raised, rings only counted; one that comes back starts
  *     the looks again.
@@ -300,6 +301,35 @@ int main(int argc, char **argv)
 	umdisp_perf_get(d, &p1);
 	CHECK(more_look && more_vb && p1.fd_more - p0.fd_more == 1, "more after the ring: the look's frame %d, the "
 	      "vblank's %d, %llu counted (want 1)", more_look, more_vb, (unsigned long long)(p1.fd_more - p0.fd_more));
+
+	/* ---- a ring, then only the cursor moves: the vblank's frame of the cursor alone is no late write ---- */
+	uint32_t *cimg = (uint32_t *)(void *)((uint8_t *)S + S->cursor_offset);
+	for (int y = 0; y < 16; y++)
+		for (int x = 0; x < 16; x++)
+			cimg[y * UMDISP_CURSOR_MAX + x] = 0xffffffffu;
+	struct umdisp_plane *cp = &S->planes[UMDISP_PLANE_CURSOR];
+	cp->width = 16; cp->height = 16; cp->x = 400; cp->y = 300; cp->format = UMDISP_FMT_ARGB8888; cp->enable = 1;
+	__atomic_fetch_add(&cp->req_gen, 1, __ATOMIC_RELEASE);
+	drain(c1, 250);                              /* the cursor's own first frame */
+	umdisp_perf_get(d, &p0);
+	after_vblank();
+	usleep_ns(30000000ull);
+	fill(fb, spx, 100, 100, 64, 64, ++col);
+	umdisp_notify(d, UMDISP_QUEUE_FRAMEDONE);
+	const int cur_look = raw_frame(c1, 200, NULL) == 0;
+	cp->x += 40;
+	__atomic_fetch_add(&cp->req_gen, 1, __ATOMIC_RELEASE);
+	const int cur_vb = raw_frame(c1, 1000, NULL) == 0;
+	drain(c1, 150);
+	umdisp_perf_get(d, &p1);
+	CHECK(cur_look && cur_vb && p1.fd_more == p0.fd_more && p1.share_pictures - p0.share_pictures == 1,
+	      "the cursor alone after the ring: the look's frame %d, the vblank's %d, %llu counted as more (want 0), "
+	      "%llu frames with damage (want 1) of %llu sent", cur_look, cur_vb,
+	      (unsigned long long)(p1.fd_more - p0.fd_more), (unsigned long long)(p1.share_pictures - p0.share_pictures),
+	      (unsigned long long)(p1.share_frames - p0.share_frames));
+	cp->enable = 0;
+	__atomic_fetch_add(&cp->req_gen, 1, __ATOMIC_RELEASE);
+	drain(c1, 250);
 
 	/* ---- a storm: a ring and a change every 0.2 ms for 100 ms: at most one look per gap ---- */
 	umdisp_perf_get(d, &p0);

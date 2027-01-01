@@ -87,6 +87,7 @@ struct umdisp_perf {
 	uint64_t lat_n, lat_sum_ns, lat_max_ns; /* share: vblank latch -> viewer ACK (presented) */
 	uint64_t png_n, png_sum_ns, png_max_ns; /* headless: vblank latch -> PNG file written */
 	uint64_t share_frames, share_busy; /* FRAME messages sent; vblanks the viewer was still busy */
+	uint64_t share_pictures;         /* of the FRAME messages, those with damage (the others moved the cursor only) */
 	uint64_t viewer_upload_bytes, viewer_cpu_ns; /* reported by the viewer in its ACKs */
 	uint64_t guest_damage_rects;     /* rects taken from the guest damage ring */
 	uint64_t tracked_frames, tracked_runs; /* frames whose damage came from env.dirty_pages (no pixel scan) */
@@ -103,11 +104,12 @@ struct umdisp_perf {
 	uint64_t lat_by_pointer;                     /* lat=1: of the samples, moves answered by the pointer alone */
 	uint64_t look_scans, look_sent, look_cpu_ns; /* lookms: looks between vblanks, frames they sent, their CPU */
 	uint64_t fd_rings, fd_ignored;               /* frame done: the guest's rings; of them, with nobody looking */
-	uint64_t fd_looks, fd_sent, fd_vnc;          /* frame done: looks; of them, with a frame sent to the share
-	                                                viewer; with a VNC update due */
+	uint64_t fd_looks, fd_sent, fd_vnc;          /* frame done: looks; of them, with a frame of damage sent to the
+	                                                share viewer; with a VNC update due */
+	uint64_t fd_cursor;                          /* frame done: looks that sent a frame of the cursor only */
 	uint64_t fd_sum_ns, fd_max_ns, fd_cpu_ns;    /* frame done: ring seen -> share frame sent; CPU */
-	uint64_t fd_more, fd_flips;                  /* frame done: vblanks that found more after a look that sent;
-	                                                UMDISP_HOST_VIEWER changes */
+	uint64_t fd_more, fd_flips;                  /* frame done: vblanks that found more damage after a look that
+	                                                sent damage; UMDISP_HOST_VIEWER changes */
 	uint64_t ref_ticks, ref_period_ns;           /* vbphase: vblanks placed after the guest's; its period last seen */
 	uint64_t frm_taken, frm_sent, frm_shown;     /* frames: entries taken (good), sent to the viewer, SHOWN
 	                                                answers */
