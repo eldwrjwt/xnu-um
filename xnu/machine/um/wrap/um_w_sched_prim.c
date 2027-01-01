@@ -1243,6 +1243,13 @@ um_kb_user_kick(thread_t t)
 	}
 }
 
+bool
+um_kb_in_program(thread_t t)
+{
+	struct um_kb_pair *p = um_kb_on ? um_kb_lookup(t) : NULL;
+	return p != NULL && os_atomic_load(&p->in_user, relaxed) != 0;
+}
+
 /* um_w_thread_act.c (act_set_ast_reset_pcs): t (locked, splsched, not current) is paired and runnable, so it runs
    or is about to run on its half (a slot or its stub) */
 bool um_kb_running_locked(thread_t t);

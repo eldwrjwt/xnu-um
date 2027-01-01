@@ -82,6 +82,8 @@ int      um_kb_user_cur(void);
 int64_t  um_kb_user_run(int idx, uint64_t ut, struct um_uregs *regs, struct um_uevent *ev, uint64_t *user_ns);
 /* um_w_thread_act.c AST hook: t locked at splsched, t != current_thread() */
 void     um_kb_user_kick(struct thread *t);
+/* t is a paired thread that is in its program now, or about to be: it runs, but on no XNU CPU */
+bool     um_kb_in_program(struct thread *t);
 /* adoption at the first return to user in a new address space (exec): want = filter etc.; adopt = move the current
    thread from its vCPU to a half (does not return when it blocks; returns if no adoption slot is free) */
 bool     um_kb_user_want(struct thread *th);

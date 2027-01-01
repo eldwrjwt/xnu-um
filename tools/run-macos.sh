@@ -74,7 +74,8 @@
 #   LAYERS_ONLY=1  print the overlay stack this run would mount (a pinned upper's own, else the current layers)
 #            and stop; nothing is written (tools/macos-root/test_run_macos_layers.py)
 #   TMO      seconds before `timeout` stops the run [150; CMD mode 360; SHELL=1 0]; 0 = no timeout
-#   DEBUG=1  add the machine layer's diagnostics: um_pslog=60 um_hangdump=60 (process list / idle thread dump)
+#   DEBUG=1  add the machine layer's diagnostics: um_pslog=60 um_hangdump=60 um_stall=1000 (process list,
+#            idle thread dump, waits over 1 s)
 #   PLATFORM_UUID [per run root]  um.uuid=<uuid>: the VM's system-id, so IOPlatformUUID, IOPlatformSerialNumber and
 #            kern.bootuuid stay the same across boots (xnu/machine/um/um_identity.c). Default: an
 #            overlay run root draws one random identity on its first boot and keeps it in $M/ovl/NAME/platform-uuid
@@ -1110,7 +1111,7 @@ case "${NOSCREENSAVER:-1}" in
 	0) ;;
 	*) echo "run-macos: NOSCREENSAVER must be 0 or 1"; exit 1 ;;
 esac
-[ "${DEBUG:-0}" = 1 ] && BA="$BA um_pslog=60 um_hangdump=60"
+[ "${DEBUG:-0}" = 1 ] && BA="$BA um_pslog=60 um_hangdump=60 um_stall=1000"
 # SHELL=1 on a terminal (docker -it): the guest console is this terminal (tests/tty).
 #  - boot-arg um_console_tty (xnu/machine/um/x86_64/um_serial.c): 1 = console tty bytes pass unchanged (zsh's line
 #    editor redraws with CR, curses with escape sequences); 2 = the same, and kernel printf is not shown (panics are).

@@ -21,8 +21,9 @@ A panic or crash prints the registers and the call chain through host program, k
 
 1. Send `SIGUSR2` to the `xnu-um` process. It prints where each virtual CPU is. With `XNU_UM_DUMP_ON_TERM=1` the time
    limit does the same.
-2. Boot with `DEBUG=1`: a list of processes every 60 seconds, and a list of all kernel threads when nothing has run for
-   60 seconds.
+2. Boot with `DEBUG=1`: a list of processes every 60 seconds, a list of all kernel threads when nothing has run for
+   60 seconds, and a record of every wait of over a second for something that another thread has: lines with
+   `xnu-um stall:` name the waiter, the lock, its owner and both kernel call chains.
 3. `python3 -I host/tests/vcpuexit.py LOG` tells whether a virtual CPU never worked (see
    [known-issues.md](known-issues.md)).
 4. The kernel itself reports a hold of its page table lock over 20 seconds.
@@ -37,6 +38,7 @@ Pass boot switches as extra arguments: `tools/run-macos.sh um_ufault_log=20`.
 | `um_sctrace=NAME` | log failed system calls of this program; `um_sctrace_all=1` all of them |
 | `um_cs_log=1` | log decisions of the code signing checks |
 | `um_pslog=N` | list all processes every N seconds |
+| `um_stall=MS` | print each wait of over MS milliseconds for a lock, a page, memory, a CPU or a reply, and who owes it. The lines hold kernel addresses. |
 | `um_hangdump=N` | list all threads after N idle seconds |
 | `um_pslog_cpu=1` | with `um_pslog`: also the CPU time of each process |
 | `um_pslog_who=NAME,NAME` | with `um_pslog`: also each thread of these programs with its kernel stack. The lines hold kernel addresses. |
