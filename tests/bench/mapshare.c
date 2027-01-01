@@ -54,8 +54,14 @@ static uint64_t now_us(void)
 static long figure(const char *name, const char *tag)
 {
 	size_t n = sizeof(text) - 1;
+	int e;
 
-	if (sysctlbyname(name, text, &n, NULL, 0) != 0)
+	/* one reader at a time: the kernel says EBUSY to the others */
+	for (int i = 0; (e = sysctlbyname(name, text, &n, NULL, 0)) != 0 && i < 200; i++) {
+		usleep(500);
+		n = sizeof(text) - 1;
+	}
+	if (e != 0)
 		return -1;
 	text[n] = 0;
 	for (const char *p = text; *p != 0; p++) {

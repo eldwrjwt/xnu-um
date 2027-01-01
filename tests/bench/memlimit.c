@@ -14,8 +14,9 @@
  *   shared MB ROUNDS   (um_shm=1) each round a child takes shared memory, at most MB, 64 MiB every 100 ms, while the
  *                      second program has 128 MiB of private memory, more than the child has of that kind. XNU must end
  *                      the child and not the second program. MB: more than the container has left, less than the guest.
- *   steps FILE_MB ROUNDS     XNU acts before the last resort (um_room=1): a file of FILE_MB is read, then a child takes
- *                      memory until 560 MiB are left. Unused pages of files must go and macOS must report the critical
+ *   steps FILE_MB ROUNDS     XNU acts before the last resort (um_room=1): a file of FILE_MB is read through a mapping, then
+ *                      a child takes memory until 560 MiB are left. Its unused pages must go (not with um_fs=1, where
+ *                      XNU has none) and macOS must report the critical
  *                      level (kern.memorystatus_vm_pressure_level 4); the child must live. Once it has ended, the level
  *                      must be 1 again, and the file must read back right.
  * In endless and twice the room at the host must never fall below half of the margin at which XNU acts.
@@ -24,6 +25,9 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include "darwin.h"
+
+int msync(void *, size_t, int);
+#define MS_SYNC 0x10
 #define PG 512u                         /* words of a page */
 #define LEAST_MB 192                    /* half of UM_HR_MARGIN (um_hosted_room.c) */
 int sysctlbyname(const char *, void *, size_t *, void *, size_t);
@@ -55,8 +59,14 @@ static uint64_t *mem(size_t sz)
 static long figure(const char *name, const char *tag)
 {
 	size_t n = sizeof(g_buf) - 1;
+	int e;
 
-	if (sysctlbyname(name, g_buf, &n, NULL, 0) != 0)
+	/* one reader at a time: the kernel says EBUSY to the others */
+	for (int i = 0; (e = sysctlbyname(name, g_buf, &n, NULL, 0)) != 0 && i < 200; i++) {
+		usleep(500);
+		n = sizeof(g_buf) - 1;
+	}
+	if (e != 0)
 		return -1;
 	g_buf[n] = 0;
 	for (const char *p = g_buf; *p != 0; p++) {
@@ -339,6 +349,31 @@ static long level(void)
 	return sysctlbyname("kern.memorystatus_vm_pressure_level", &v, &n, NULL, 0) == 0 ? v : -1;
 }
 
+/* the file through a shared mapping, written or read and checked. A file call alone leaves no page with XNU, this does, and
+   they stay when the mapping is gone. Not with um_fs=1: then they are Linux's */
+static long file_map(const char *path, long mb, int wr)
+{
+	const size_t len = (size_t)mb << 20, n = len / 8;
+	const int fd = open(path, O_RDWR, 0600);
+	uint64_t *const p = fd < 0 ? MAP_FAILED : mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	long bad = 0;
+
+	if (fd >= 0)
+		(void)close(fd);
+	if ((void *)p == MAP_FAILED)
+		return -1;
+	for (size_t i = 0; i < n; i++) {
+		const uint64_t v = (uint64_t)(i >> 17) << 32 ^ (i & 0x1ffff);
+		if (wr)
+			p[i] = v;
+		else
+			bad += p[i] != v;
+	}
+	if (wr && msync(p, len, MS_SYNC) != 0)
+		bad = -1;
+	return munmap(p, len) != 0 ? -1 : bad;
+}
+
 /* the file, MiB by MiB: written, or read and checked. Number of wrong words, -1: an error */
 static long file(int fd, long mb, int wr)
 {
@@ -397,13 +432,16 @@ static int steps(long mb, long rounds)
 	static const char path[] = "/private/tmp/memlimit.steps";
 	int bad = 0;
 
-	if (figure("machdep.um.hosted_room", " step:") != 0 || level() != 1 || file_at(path, mb, 1) != 0) {
+	const int fs = figure("machdep.um.fs", "on ") > 0;      /* no page of the file is XNU's: nothing to drop */
+
+	if (figure("machdep.um.hosted_room", " step:") != 0 || level() != 1 || file_at(path, mb, 1) != 0 ||
+	    file_map(path, mb, 1) != 0) {
 		dprintf(1, "@@ML steps: the guest has to start with room enough, and with um_room=1\n");
 		return 1;
 	}
 	for (long r = 0; r < rounds; r++) {
 		int st = -1;
-		const long f0 = file_at(path, mb, 0), p0 = figure("machdep.um.freerep", "pages:");
+		const long f0 = file_map(path, mb, 0), p0 = figure("machdep.um.freerep", "pages:");
 		const long n0 = figure("machdep.um.hosted_room", " dropped:");
 		g->stop = 0;
 		const pid_t c = fork();
@@ -426,9 +464,14 @@ static int steps(long mb, long rounds)
 		const int ok = c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 7;
 		const int down = watch("down", 0, 60);
 		const long f1 = file_at(path, mb, 0);
-		const int f = f0 != 0 || f1 != 0 || !up || !down || !ok || n1 <= n0 || p1 <= p0;
+		const int f = f0 != 0 || f1 != 0 || !up || !down || !ok || n0 < 0 || p0 < 0 || (!fs && (n1 <= n0 || p1 <= p0));
 		dprintf(1, "@@ML steps round %ld: critical %d, normal again %d, child %s (%d), "
 		    "file pages dropped %ld, pages to Linux %ld, file %ld %ld: %s\n", r, up, down, ok ? "lived" : "ENDED", st, n1 - n0, p1 - p0, f0, f1, f ? "FAIL" : "ok");
+		if (f) {
+			room();
+			(void)figure("machdep.um.freerep", "pages:");
+			dprintf(1, "@@ML freerep %s\n", g_buf);
+		}
 		bad += f;
 	}
 	return bad;
