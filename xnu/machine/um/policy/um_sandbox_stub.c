@@ -28,7 +28,10 @@
  *     open file, else EBADF. macOS 27's dirhelper takes a new cache folder away again when 0x105 fails. A process that
  *     was answered 0 to its own call 0 then counts as "in a sandbox" until it ends: a check (2) of its pid that names
  *     no operation gets 1. A check that names one stays "allowed". 0x4b, "register an app container" (secinitd, after
- *     it made the container folder): 0. The call hands nothing back; nothing is recorded or protected;
+ *     it made the container folder): 0. The call hands nothing back; nothing is recorded or protected. 0x1f, "use this
+ *     path pattern from now on" (sandboxd, for the rules about home folders): 0, the same way. Refused, sandboxd sends
+ *     the patterns again without end (over a million calls in ten minutes) and grows. Its question for the pattern in use
+ *     (0x20) stays refused: there is none;
  *   - everything else: ENOPOLICY, the same answer as before this policy existed.
  * If another policy named "Sandbox" with a policy syscall is registered later (the real kext loaded
  * as a kext), every call is forwarded to it, so this stand-in never shadows the real one. It is not
@@ -603,6 +606,19 @@ um_sandbox_app_container(user_addr_t arg)
 	return copyin(arg, &number, sizeof(number));
 }
 
+/*
+ * 0x1f: { which pattern, its address or 0 for none, its length }, read from 27's sandboxd (sandcastle_pattern_set), which
+ * takes only success or errno from it. No rule uses a pattern here, so nothing is kept.
+ * NOT checked: which pattern it is, what is in it, and whether the caller may set it.
+ */
+static int
+um_sandbox_pattern_set(user_addr_t arg)
+{
+	uint64_t q[3];
+
+	return copyin(arg, q, sizeof(q));
+}
+
 static int
 um_sandbox_policy_syscall(struct proc *p, int call, user_addr_t arg)
 {
@@ -646,12 +662,14 @@ um_sandbox_policy_syscall(struct proc *p, int call, user_addr_t arg)
 	case 0x6:               /* consume one */
 	case 0x7:               /* release one */
 	case 0xc:               /* may this open file be used for writing */
+	case 0x1f:              /* set a path pattern */
 	case 0x4b:              /* register an app container */
 	case 0x105:
 	case 0x108:
 		if (um_sandbox_answers) {
 			err = call == 0x5 ? um_sbx_issue(p, arg) : call == 0x6 ? um_sbx_consume(p, arg) :
 			    call == 0x7 ? um_sbx_release(p, arg) : call == 0xc ? um_sandbox_passthrough(arg) :
+			    call == 0x1f ? um_sandbox_pattern_set(arg) :
 			    call == 0x4b ? um_sandbox_app_container(arg) :
 			    um_rootless_class(call, arg);
 			um_stub_call_seen(um_sandbox_name, p, call, err);

@@ -105,7 +105,8 @@ Three switches add answers for test machines of macOS 27. All are off by default
 
 - `um_sandbox_answers=1` stores and compares the storage class of a folder (0x105, 0x108), issues, consumes and releases
   sandbox extensions (0x5, 0x6, 0x7), allows writing to a file that is open already (0xc), and answers 0 when secinitd
-  registers an app container (0x4b), without recording or protecting anything. Without it dirhelper cannot make the
+  registers an app container (0x4b) and when sandboxd sets a path pattern (0x1f), without recording or protecting
+  anything. Without 0x1f sandboxd sends its patterns again without end. Without the switch dirhelper cannot make the
   cache and temporary folders of a service. The services that need one before they enter their sandbox then end,
   WindowServer among them. An extension is a real token with a check value, but no sandbox stands behind it.
   A process that asked to enter its sandbox (0) counts as being in one until it ends: a check without an operation (2)
