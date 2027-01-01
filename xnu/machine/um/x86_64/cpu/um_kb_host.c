@@ -12,8 +12,9 @@
  * but the thread keeps its slot and only leaves a mark for the stall record.
  *
  * A thread that may not sleep (preemption off, interrupts masked) and a thread on a vCPU make the call as before.
- * Calls that keep the slot although they can sleep: the work on page maps, which runs under spin locks, the giving
- * back of memory, and the opening of a file that Linux maps for programs (um_fs=1), which is not in this table.
+ * The opening of a file that Linux maps for programs (um_fs=1) is not in this table; um_fs.c gives the slot back itself.
+ * Calls that keep the slot although they can sleep: the work on page maps, which runs under spin locks, and the
+ * giving back of memory.
  * A caller that keeps the address of a call from before the change goes past the copy: take it from um_ops each time.
  *
  * Not done: the CPU time of these calls is charged to nobody, so a program that works on files looks idle.

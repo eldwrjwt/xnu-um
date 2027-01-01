@@ -21,6 +21,7 @@
 #include <vm/pmap.h>
 #include <um/hostops.h>
 #include "um_private.h"
+#include "um_kb.h"
 #include <um/hostops_b.h>
 #include "um_hosted.h"
 #include "um_native_kind.h"
@@ -516,7 +517,11 @@ um_fs_prepare(struct vnode *vp, struct umhfs_fs_ref *r, bool write)
 				no = NO_PAGES;  /* a page could not be written: it stays, and the file with it */
 			}
 		}
-		slot = no != NO_NONE ? -1 : um_fs_ops->fs_open(r->hfd, write, &copied);
+		if (no == NO_NONE) {            /* may copy the whole file up: no slot meanwhile (um_kb_host=1) */
+			struct um_kb_pair *const p = um_kb_host_begin(__builtin_frame_address(0));
+			slot = um_fs_ops->fs_open(r->hfd, write, &copied);
+			um_kb_host_end(p);
+		}
 		if (no == NO_NONE && slot < 0) {
 			no = NO_HOST;
 		} else if (slot >= 0 && write) {
