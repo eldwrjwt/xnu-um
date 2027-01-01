@@ -479,6 +479,8 @@ static struct {
 	/* keys */
 	uint64_t key_t, klag[LAG_KEYS];
 	uint32_t nk, kpress, knone;
+	/* the tool's own cost: the copy (before the present, so inside the lag) and the search (after it) */
+	uint64_t copy_ns, copy_max, ncopy, find_ns, find_max, nframes;
 } LG = { .seg = -1 };
 
 static int win_init(int sock, const struct umshare_hello *hl)
@@ -661,6 +663,8 @@ static int64_t win_frame(const uint8_t *base, uint64_t size, const uint8_t *fb, 
 	if (px_ok) {
 		struct umdisp_rect all = { 0, 0, (int32_t)f->src_w, (int32_t)f->src_h };
 		uint32_t n = fresh ? 1 : (f->ndamage < UMSHARE_MAX_DAMAGE ? f->ndamage : UMSHARE_MAX_DAMAGE);
+		const uint64_t lc0 = LG.shadow ? mono_ns(CLOCK_MONOTONIC) : 0;
+		uint64_t lcopy = 0;                   /* --lag: time in the copy */
 		for (uint32_t i = 0; i < n; i++) {
 			struct umdisp_rect r = fresh ? all : f->damage[i];
 			/* in the plane, then on the screen */
@@ -680,14 +684,21 @@ static int64_t win_frame(const uint8_t *base, uint64_t size, const uint8_t *fb, 
 			const uint8_t *src = fb + f->px_off + (uint64_t)r.y0 * f->stride + (uint64_t)r.x0 * 4;
 			int pitch = (int)f->stride;
 			if (LG.shadow && LG.sw == WN.tw && LG.sh == WN.th) {   /* --lag: the pixels go through the copy */
+				const uint64_t c0 = mono_ns(CLOCK_MONOTONIC);
 				uint32_t *dst = LG.shadow + (size_t)d.y * LG.sw + (uint32_t)d.x;
 				for (int yy = 0; yy < d.h; yy++)
 					memcpy(dst + (size_t)yy * LG.sw, src + (uint64_t)yy * f->stride, (size_t)d.w * 4);
 				src = (const uint8_t *)dst;
 				pitch = (int)(LG.sw * 4);
+				lcopy += mono_ns(CLOCK_MONOTONIC) - c0;
 			}
 			WN.sdl.UpdateTexture(WN.tex, &d, src, pitch);
 			bytes += (int64_t)d.w * d.h * 4;
+		}
+		if (lc0) {
+			LG.copy_ns += lcopy;
+			LG.copy_max = lcopy > LG.copy_max ? lcopy : LG.copy_max;
+			LG.ncopy++;
 		}
 	}
 	/* the pointer plane: ARGB8888 premultiplied, UMDISP_CURSOR_MAX pixels a row */
@@ -866,10 +877,8 @@ static void lag_mark(int seg)
 }
 
 /* --lag: a frame with new pixels was presented at t */
-static void lag_frame(uint64_t t)
+static void lag_find(uint64_t t)
 {
-	if (!LG.on || !LG.shadow)
-		return;
 	if (LG.key_t) {                           /* the answer to a key press */
 		if (t - LG.key_t <= 1000000000ull && LG.nk < LAG_KEYS)
 			LG.klag[LG.nk++] = t - LG.key_t;
@@ -924,6 +933,17 @@ static void lag_frame(uint64_t t)
 	}
 }
 
+static void lag_frame(uint64_t t)
+{
+	if (!LG.on || !LG.shadow)
+		return;
+	lag_find(t);
+	const uint64_t d = mono_ns(CLOCK_MONOTONIC) - t;   /* the search, after the present */
+	LG.find_ns += d;
+	LG.find_max = d > LG.find_max ? d : LG.find_max;
+	LG.nframes++;
+}
+
 static double lag_ms(const uint64_t *v, uint32_t n, uint32_t pct)
 {
 	return n ? (double)v[(uint64_t)(n - 1) * pct / 100] / 1e6 : 0.0;
@@ -937,11 +957,15 @@ static void lag_report(void)
 	printf("umview: lag: drag %u frames, lag p50 %.1f p90 %.1f p99 %.1f max %.1f ms (p50 %.1f frames of 16.7 ms), "
 	       "%.1f window places/s (pointer 60/s), longest stand-still %.1f ms, %u of 2 drags arrived, %u frames not "
 	       "found, %u unclear | keys: %u of %u answered, p50 %.1f p90 %.1f max %.1f ms | time of present: "
-	       "SDL_RenderPresent returned (the monitor not in it)\n", LG.nlag, lag_ms(LG.lag, LG.nlag, 50),
-	       lag_ms(LG.lag, LG.nlag, 90), lag_ms(LG.lag, LG.nlag, 99), lag_ms(LG.lag, LG.nlag, 100),
-	       lag_ms(LG.lag, LG.nlag, 50) / 16.667, LG.move_ns ? (double)LG.positions * 1e9 / (double)LG.move_ns : 0.0,
-	       (double)LG.still_max / 1e6, LG.arrived, LG.unmatched, LG.ambiguous, LG.nk, LG.kpress,
-	       lag_ms(LG.klag, LG.nk, 50), lag_ms(LG.klag, LG.nk, 90), lag_ms(LG.klag, LG.nk, 100));
+	       "SDL_RenderPresent returned (the monitor not in it) | this tool per frame: copy avg %.0f max %.0f us "
+	       "(before the present: in the lag), search avg %.0f max %.0f us (after it)\n", LG.nlag,
+	       lag_ms(LG.lag, LG.nlag, 50), lag_ms(LG.lag, LG.nlag, 90), lag_ms(LG.lag, LG.nlag, 99),
+	       lag_ms(LG.lag, LG.nlag, 100), lag_ms(LG.lag, LG.nlag, 50) / 16.667,
+	       LG.move_ns ? (double)LG.positions * 1e9 / (double)LG.move_ns : 0.0, (double)LG.still_max / 1e6,
+	       LG.arrived, LG.unmatched, LG.ambiguous, LG.nk, LG.kpress, lag_ms(LG.klag, LG.nk, 50),
+	       lag_ms(LG.klag, LG.nk, 90), lag_ms(LG.klag, LG.nk, 100),
+	       LG.ncopy ? (double)LG.copy_ns / (double)LG.ncopy / 1e3 : 0.0, (double)LG.copy_max / 1e3,
+	       LG.nframes ? (double)LG.find_ns / (double)LG.nframes / 1e3 : 0.0, (double)LG.find_max / 1e3);
 	fflush(stdout);
 }
 
