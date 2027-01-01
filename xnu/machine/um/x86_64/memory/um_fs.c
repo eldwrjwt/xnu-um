@@ -1021,18 +1021,47 @@ um_fs_join(struct um_fs_map *m, uint32_t n)
 }
 
 #define UM_FC_MAX 256u
+bool um_pa_is_dax(uint64_t pa);         /* um_dax.c */
+extern uint64_t physmap_base;           /* where the kernel sees a physical address, the window too */
+
+/*
+ * XNU's own window (um_dax.c) maps the same files, read-only, and Linux's list can not tell the two apart. Takes out each piece that XNU's page
+ * table has page by page from the window, and the kernel's own view of the window, which is in every process of this mode; a range of um_fs has nothing in it, and a private piece is never the window. *out: how many. The rest stays in its order.
+ * Not seen: an old mapping of um_fs at an address where the page table now has the window of another file or offset
+ */
+static uint32_t
+um_fs_no_window(pmap_t p, struct um_fs_map *m, uint32_t n, uint32_t *out)
+{
+	uint32_t k = 0;
+
+	for (uint32_t i = 0; i < n; i++) {
+		const uint64_t pa = pmap_find_pa(p, m[i].va);
+		bool window = m[i].prot == UM_PROT_READ && !(m[i].pa & UM_FS_PRIV) && um_pa_is_dax(pa);
+		for (uint64_t va = m[i].va; window && va < m[i].end; va += PAGE_SIZE) {
+			window = pmap_find_pa(p, va) == pa + (va - m[i].va);
+		}
+		window = window || (m[i].prot == UM_PROT_READ && !(m[i].pa & UM_FS_PRIV) && um_pa_is_dax(m[i].va - physmap_base) &&
+		    um_pa_is_dax(m[i].end - 1 - physmap_base));
+		if (!window) {
+			m[k++] = m[i];
+		}
+	}
+	*out = n - k;
+	return k;
+}
 
 /*
  * The records against what Linux really maps, both ways, for every process, and each open file against XNU: no page in its object, no signature. A
  * running process can change between the two looks; so the records are taken again, and the look counts only when they did not change and no range was
- * made meanwhile: one that came and went would leave equal records and still be in Linux's list.
+ * made meanwhile: one that came and went would leave equal records and still be in Linux's list. XNU's own page table can change too:
+ * a difference counts when it is still there at the eighth look.
  */
 int
 um_fs_check_run(char *buf, size_t len)
 {
 	struct um_fs_map *a = kalloc_data(3 * UM_FC_MAX * sizeof(*a), Z_WAITOK), *b = a + UM_FC_MAX, *h = b + UM_FC_MAX;
 	vm_map_t *maps = kalloc_type(vm_map_t, UM_FS_MAPS, Z_WAITOK | Z_NOFAIL);
-	uint32_t nm, procs = 0, ranges = 0, busy = 0, over = 0, files = 0, bad = 0;
+	uint32_t nm, procs = 0, ranges = 0, busy = 0, over = 0, files = 0, bad = 0, window = 0;
 	int n = 0;
 
 	if (a == NULL) {
@@ -1052,7 +1081,7 @@ um_fs_check_run(char *buf, size_t len)
 	for (uint32_t i = 0; i < nm; i++) {
 		const pmap_t p = vm_map_pmap(maps[i]);
 		bool same = false;
-		uint32_t na = 0;
+		uint32_t na = 0, an = 0, hn = 0, w = 0;
 		int64_t nh = 0;
 		for (int t = 0; t < 8 && !same; t++) {
 			um_as_t as, as2;
@@ -1066,6 +1095,11 @@ um_fs_check_run(char *buf, size_t len)
 			same = nh >= 0 && as == as2 && na == nb && memcmp(a, b, MIN(na, UM_FC_MAX) * sizeof(*a)) == 0;
 			um_fs_craced += same && g != g2;
 			same = same && g == g2;
+			if (same && na <= UM_FC_MAX && nh <= UM_FC_MAX) {
+				an = um_fs_join(a, na);
+				hn = um_fs_join(h, um_fs_no_window(p, h, (uint32_t)nh, &w));
+				same = t == 7 || (an == hn && memcmp(a, h, an * sizeof(*a)) == 0);
+			}
 			if (!same) {
 				mutex_pause(t);
 			}
@@ -1081,15 +1115,15 @@ um_fs_check_run(char *buf, size_t len)
 		}
 		procs += na != 0;
 		ranges += na;
-		na = um_fs_join(a, na);
-		uint32_t hn = um_fs_join(h, (uint32_t)nh), x = 0, y = 0;
-		while (x < na || y < hn) {
-			if (x < na && y < hn && memcmp(&a[x], &h[y], sizeof(*a)) == 0) {
+		window += w;
+		uint32_t x = 0, y = 0;
+		while (x < an || y < hn) {
+			if (x < an && y < hn && memcmp(&a[x], &h[y], sizeof(*a)) == 0) {
 				x++;
 				y++;
 				continue;
 			}
-			const bool rec = y >= hn || (x < na && a[x].va <= h[y].va);
+			const bool rec = y >= hn || (x < an && a[x].va <= h[y].va);
 			const struct um_fs_map *m = rec ? &a[x] : &h[y];
 			um_fs_diff[rec ? UM_FD_NOMAP : UM_FD_EXTRA]++;
 			if (bad++ < 4) {
@@ -1141,7 +1175,8 @@ um_fs_check_run(char *buf, size_t len)
 		lck_mtx_unlock(&f->lock);
 	}
 	lck_mtx_unlock(&um_fs_slots_lock);
-	n += scnprintf(buf + n, len - (size_t)n, "procs %u ranges %u files %u busy %u over %u bad %u", procs, ranges, files, busy, over, bad);
+	n += scnprintf(buf + n, len - (size_t)n, "procs %u ranges %u window %u files %u busy %u over %u bad %u", procs, ranges, window,
+	    files, busy, over, bad);
 out:
 	kfree_type(vm_map_t, UM_FS_MAPS, maps);
 	kfree_data(a, 3 * UM_FC_MAX * sizeof(*a));
