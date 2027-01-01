@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
  * The heap file's ranges in one process: which of them it lacks, and mapping only those (user/fast/inproc.c).
  *
- * A process maps each range whole, with one call, or not at all, so its first page tells. A range the process has stays
+ * A process maps each range whole, with one call, or not at all, so its first page tells (not so where other mappings
+ * were there before the range: the server at boot, see um_ip_heap_region). A range the process has stays
  * as it is: another thread may be in a Linux call with a buffer there, and a new mapping over it (with no rights until
  * the caller sets them) would fail that call with EFAULT. A new mapping comes without rights: the caller sets them once
  * its guard is on.

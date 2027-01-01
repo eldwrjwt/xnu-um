@@ -1178,6 +1178,7 @@ static int hf_guard(int *ufd, unsigned mask)
    between */
 static _Atomic uint64_t st_hf_part;                    /* a fault found a range there and another missing (hf_fault) */
 static int hf_map1(int *ufd, const struct um_hf_rng *r, unsigned out, int *guard);
+static int hf_map_out(int *ufd, const struct um_hf_rng *r, unsigned out);
 /* part: counts a call that finds a range there and another missing, or NULL */
 static int hf_map(int *ufd, _Atomic uint64_t *part)
 {
@@ -1189,6 +1190,11 @@ static int hf_map(int *ufd, _Atomic uint64_t *part)
 		return 0;
 	if (part && out != all)
 		atomic_fetch_add_explicit(part, 1, memory_order_relaxed);
+	return hf_map_out(ufd, r, out);
+}
+/* maps the ranges of out, whatever is there now */
+static int hf_map_out(int *ufd, const struct um_hf_rng *r, unsigned out)
+{
 	int g = 0;
 	const int e = hf_map1(ufd, r, out, &g);
 	if (e) {
@@ -1266,7 +1272,11 @@ int64_t um_ip_heap_region(struct um_heap_region *hr)
 	__atomic_store_n(&g_hf_len, off + size, __ATOMIC_RELEASE);
 	__atomic_store_n(&um_ip_hf_size[n], size, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_hf_n, n + 1, __ATOMIC_RELEASE);             /* last: other processes now fault the range in (hf_fault) */
-	const int e = hf_map(&g_hf_sfd, NULL);      /* the server: only the new range (and the alias with the first) */
+	/* the server: the new range (and the alias with the first), without asking um_hf_lacks: the pages moved in are
+	   still mapped at the start of the range, as the kernel table had them, so the range would look there already */
+	struct um_hf_rng r[IP_HFN + 1];
+	hf_rng(r);
+	const int e = hf_map_out(&g_hf_sfd, r, 1u << n | (!n && g_hf_rosz ? 1u << HF_ALIAS : 0));
 	if (e) {
 		__atomic_store_n(&g_hf_n, n, __ATOMIC_RELEASE);
 		__atomic_store_n(&um_ip_hf_size[n], 0, __ATOMIC_RELEASE);
