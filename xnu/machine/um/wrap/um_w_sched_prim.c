@@ -775,6 +775,7 @@ um_kb_block(struct um_kb_pair *p, thread_continue_t continuation, void *paramete
 		should_terminate = true;
 		state |= TH_TERMINATE2;
 	}
+	self->last_run_time = now;      /* as in thread_invoke; sched_call below takes it as the time of the block */
 	timer_stop(&self->runnable_timer, now);
 	state &= ~TH_RUN;
 	self->state = state;
