@@ -7005,6 +7005,10 @@ static __attribute__((noinline)) void ip_look(struct skas_as *as)
 	const uint32_t n = um_drop_count();
 	atomic_fetch_add(&ip_looks, 1);
 	ip_look_again(as, n);
+#ifdef UM_IP_TESTOPS
+	if (n > 16384)
+		um_log("inproc: process %d has %u mappings", as->pid, n);
+#endif
 	if (n + 2048 >= ip_map_top())
 		ip_drop(as);
 }

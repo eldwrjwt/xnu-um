@@ -18,10 +18,12 @@
  *               its own range at a fixed address; one forks children that check what they got and map memory
  *               themselves, one in ten of them under a size limit that must refuse it; one frees 32 MiB and reads its
  *               footprint, which must fall within two seconds. At the end it must be what it was at the start.
- *   files N    N pages of a file that um_fs leaves to XNU (its first word is that of a fat Mach-O file), each mapped
- *               alone. Beside it a plain file, which belongs to Linux with um_fs=1, is mapped shared and changed: both
- *               must be right all the time, and the plain file when it is read, too. Needs a test kernel and um_fs=1:
- *               FAIL when the kernel does not say that only the plain file had a range of Linux.
+ *   files N     N pages of a file that um_fs leaves to XNU (its first word is that of a fat Mach-O file). The file is
+ *               mapped again and again, and every other page may not be touched: each page between two of these is a
+ *               mapping of its own for certain. Beside it a plain file, which belongs to Linux with um_fs=1, is mapped
+ *               shared and changed. Both must be right all the time, and the plain file when it is read, too. Needs a
+ *               test kernel and um_fs=1: FAIL when the kernel does not say that only the plain file had a range of
+ *               Linux.
  * Lines: "@@ML ..."; the last one of a case has PASS or FAIL.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -32,8 +34,8 @@ int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 int setrlimit(int, const uint64_t *);
 #define MAP_FIXED 0x10
 #define RLIMIT_AS 5
+#define PROT_NONE 0
 int unlink(const char *);
-int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 ssize_t pread(int, void *, size_t, off_t);
 ssize_t pwrite(int, const void *, size_t, off_t);
 #define PG 512ul                        /* words of a page */
@@ -476,37 +478,43 @@ static int newfile(const char *name, size_t pages, uint64_t first)
 
 static int files(void)
 {
-	const size_t fp = 4099, pp = 64;        /* pages of the two files; neighbours are not neighbours in the file */
+	const size_t fp = 8192, pp = 64;        /* pages of the two files */
+	const size_t maps = (2 * n + fp - 1) / fp, s = far_step();
 	const int a = newfile("/private/var/tmp/manymaps.a", fp, 0xbebafeca);
 	const int b = newfile("/private/var/tmp/manymaps.b", pp, 0);
-	uint64_t **const at = mmap(NULL, n * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	uint64_t **const at = mmap(NULL, maps * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	uint64_t *const q = mmap(NULL, pp * PG * 8, PROT_READ | PROT_WRITE, MAP_SHARED, b, 0);
 	uint64_t bad = 0, v = 0;
 	const uint64_t t0 = now_us();
 
 	if (a < 0 || b < 0 || (void *)at == MAP_FAILED || q == MAP_FAILED)
 		return 1;
-	for (size_t i = 0; i < n; i++) {
-		at[i] = mmap(NULL, PG * 8, PROT_READ, MAP_SHARED, a, (off_t)(i * 1009 % fp * PG * 8));
+	for (size_t i = 0; i < maps; i++) {
+		at[i] = mmap(NULL, fp * PG * 8, PROT_READ, MAP_SHARED, a, 0);
 		if (at[i] == MAP_FAILED)
 			return 1;
-		bad += at[i][1] != ~(i * 1009 % fp);
-		q[i % pp * PG + 2] = i;
+		for (size_t k = 1; k < fp; k += 2)
+			if (mprotect(at[i] + k * PG, PG * 8, PROT_NONE) != 0)
+				return 1;
 	}
+	for (size_t i = 0; i < pp; i++)
+		q[i * PG + 2] = i;
 	const uint64_t t1 = now_us();
-	for (int k = 0; k < 2; k++)
-		for (size_t i = 0; i < n; i++) {
-			bad += at[i][1] != ~(i * 1009 % fp);
+	for (int k = 0; k < 3; k++)
+		for (size_t i = 0, j = 0; i < n; i++, j = (j + s) % n) {
+			const size_t f = 2 * j % fp;
+			bad += at[2 * j / fp][f * PG + 1] != ~f;
 			bad += q[i % pp * PG + 1] != ~(i % pp) || q[i % pp * PG + 2] % pp != i % pp;
 			q[i % pp * PG + 2] = i;
 		}
+	const uint64_t t2 = now_us();
 	for (size_t i = 0; i < pp; i++)
 		bad += pread(b, &v, 8, (off_t)((i * PG + 2) * 8)) != 8 || v != q[i * PG + 2] || v + pp < n;
 	const long ra = ranges(a), rb = ranges(b);
-	dprintf(1, "@@ML files: mapped in %lu ms, read twice in %lu ms, wrong %lu, ranges of Linux: %ld, plain file %ld\n",
-	    (t1 - t0) / 1000, (now_us() - t1) / 1000, bad, ra, rb);
-	for (size_t i = 0; i < n; i++)
-		(void)munmap(at[i], PG * 8);
+	dprintf(1, "@@ML files: mapped in %lu ms, read three times in %lu ms, wrong %lu, ranges of Linux: %ld, plain file %ld\n",
+	    (t1 - t0) / 1000, (t2 - t1) / 1000, bad, ra, rb);
+	for (size_t i = 0; i < maps; i++)
+		(void)munmap(at[i], fp * PG * 8);
 	(void)unlink("/private/var/tmp/manymaps.a");
 	(void)unlink("/private/var/tmp/manymaps.b");
 	return bad != 0 || ra != 0 || rb < 1;
