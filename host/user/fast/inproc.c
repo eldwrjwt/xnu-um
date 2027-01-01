@@ -1283,6 +1283,11 @@ int64_t um_ip_heap_region(struct um_heap_region *hr)
 		__atomic_store_n(&g_hf_len, off, __ATOMIC_RELEASE);
 		if (!n)
 			g_hf_rosz = 0;
+	} else {
+		/* the moved pages' old entries go: a run that kmap_one maps around a fault below the range must not go on into
+		   it with the old RAM pages. Only now: after a failure the kernel goes on with those pages */
+		for (uint64_t o = 0; o < hr->moved; o += IP_PG)
+			atomic_store(kt(v + o), 0);
 	}
 	um_ip_kunlock();
 	if (e) {

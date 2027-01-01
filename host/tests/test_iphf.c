@@ -90,7 +90,13 @@ int main(void)
 	for (uint64_t i = 0; i < 2 * RN; i++)
 		if (pwrite(hf, &i, 8, (off_t)(i * P)) != 8)
 			return 2;
-	if (um_hf_lacks(r, 3) != 3 || um_hf_mmap(r, um_hf_lacks(r, 3), hf) || rights(3) || um_hf_lacks(r, 3) != 0)
+	/* a page mapped at the start before there was a range (the server at boot): the range looks there, so the first
+	   mapping must not ask um_hf_lacks; mapped without asking, the range is whole */
+	if (um_hf_lacks(r, 3) != 3 || mmap((void *)R0, P, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1,
+	    0) != (void *)R0 || um_hf_lacks(r, 3) != 2)
+		return printf("test_iphf: a page at the start is not seen\n"), 1;
+	if (um_hf_mmap(r, 3, hf) || rights(3) || um_hf_lacks(r, 3) != 0 || *(volatile uint64_t *)R0 != 0 ||
+	    *(volatile uint64_t *)(R0 + 5 * P) != 5 || *(volatile uint64_t *)(R1 + 5 * P) != RN + 5)
 		return printf("test_iphf: the first mapping is wrong\n"), 1;
 	unsigned bad = 0, oldbad = 0;
 	const unsigned n = rounds(0, N, &bad), nf = atomic_load(&efault), no = atomic_load(&other);
