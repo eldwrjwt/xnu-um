@@ -269,20 +269,10 @@ um_stall_who(thread_t th, struct um_stall_rec *r)
 }
 
 static void
-um_stall_chain(thread_t th, struct um_stall_rec *r)
+um_stall_walk(thread_t th, struct um_stall_rec *r, uint64_t fp)
 {
-	uint64_t fp, top = th->kernel_stack + kernel_stack_size;
-	struct um_kb_look l;
+	const uint64_t top = th->kernel_stack + kernel_stack_size;
 
-	if (th->kernel_stack == 0) {
-		return;
-	}
-	if (um_kb_look(th, mach_absolute_time(), &l)) {
-		fp = (uint64_t)l.frame;         /* it never leaves its stack: nothing is saved as for a switch */
-	} else {
-		r->pc[r->npc++] = STACK_IKS(th->kernel_stack)->k_rip;
-		fp = STACK_IKS(th->kernel_stack)->k_rbp;
-	}
 	while (r->npc < UM_STALL_PC && (fp & 7) == 0 && fp > th->kernel_stack && fp <= top - 16) {
 		const uint64_t *f = (const uint64_t *)fp;
 
@@ -291,6 +281,23 @@ um_stall_chain(thread_t th, struct um_stall_rec *r)
 			break;
 		}
 		fp = f[0];
+	}
+}
+
+/* the chain of a thread that waits, th locked */
+static void
+um_stall_chain(thread_t th, struct um_stall_rec *r)
+{
+	struct um_kb_look l;
+
+	if (th->kernel_stack == 0) {
+		return;
+	}
+	if (um_kb_look(th, mach_absolute_time(), &l)) {
+		um_stall_walk(th, r, (uint64_t)l.frame); /* never off its stack: nothing saved */
+	} else {
+		r->pc[r->npc++] = STACK_IKS(th->kernel_stack)->k_rip;
+		um_stall_walk(th, r, STACK_IKS(th->kernel_stack)->k_rbp);
 	}
 }
 
@@ -331,7 +338,10 @@ um_stall_slots(uint64_t now, struct um_stall_rec *w, uint32_t *n)
 		r->ms = um_stall_to_ms(now - l.since);
 		s = splsched();
 		thread_lock(th);
-		um_stall_chain(th, r);
+		/* again, locked: a native one keeps its stack until the unlock, one now on a vCPU may not */
+		if (um_kb_look(th, now, &l) && th->kernel_stack != 0) {
+			um_stall_walk(th, r, (uint64_t)l.frame);
+		}
 		thread_unlock(th);
 		splx(s);
 		if (++*n == UM_STALL_SLOTS) {
