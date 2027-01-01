@@ -1814,8 +1814,7 @@ umhfs_vnop_open(struct vnop_open_args *ap)
 	/* um_fs_priv: a write of no bytes, so the host opens the file for writing (a copy-up); an error waits for the first real write */
 	if (umhfs_fs != NULL && umhfs_fs->copy_at_open && (ap->a_mode & FWRITE) && vnode_isreg(vp) && !vnode_vfsisrdonly(vp) &&
 	    !__atomic_load_n(&np->n_zapped, __ATOMIC_SEQ_CST) && um_ops->hfs_write(np->n_hfd, 0, &none, 0) == 0) {
-		__atomic_store_n(&np->n_mutated, 1, __ATOMIC_SEQ_CST);
-		umhfs_dax_settle(vp);
+		umhfs_mutated(vp);      /* the copy-up gave the host file a new ctime */
 		umhfs_fs->after(vp);
 	}
 	return 0;

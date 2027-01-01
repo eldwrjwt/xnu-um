@@ -84,7 +84,8 @@ The full list is in [hostfs.md](hostfs.md#limits). The most important:
 - With `um_fs_priv` (off by default): a truncate that would cut changed pages of a private mapping fails with `EIO`
   when these pages cannot be saved in 100 tries: the guest stays short of memory, or programs keep mapping the file
   private. A file of the overlay's lower layer is copied up already when it is opened for writing, also when it is then
-  never written.
+  never written. When the host cannot open it for writing then (no space, no free descriptor) and a page-out of a
+  mapped write copies it up later, a private mapping made before can show the old bytes for a moment.
 
 ## Hosts without memory limits
 
