@@ -218,6 +218,8 @@ static int send_hello(struct umdisp_share *sh)
 	return sendmsg(sh->cfd, &m, MSG_NOSIGNAL) == (ssize_t)sizeof(sh->hello) ? 0 : -1;
 }
 
+enum { SHARE_POLL_MAX = 256 };
+
 int umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const struct umshare_ack *a), void *ctx)
 {
 	if (sh->cfd < 0) {
@@ -239,7 +241,9 @@ int umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const stru
 		fprintf(stderr, "umdisplay: share viewer connected (pid %d), guest RAM fd passed %s\n", (int)cr.pid,
 		        sh->hello.flags & UMSHARE_HELLO_RW ? "read-write" : "read-only");
 	}
-	for (;;) {
+	/* at most SHARE_POLL_MAX messages per call (the caller holds the display lock): a viewer that sends faster than
+	   we read cannot hold the vsync thread here; the rest waits in the socket for the next vblank */
+	for (int k = 0; k < SHARE_POLL_MAX; k++) {
 		/* MSG_TRUNC: n is the message's real length, so an oversized one is seen as such */
 		union { struct umshare_ack a; struct umshare_input in; uint8_t raw[64]; } m;
 		ssize_t n = recv(sh->cfd, &m, sizeof(m), MSG_DONTWAIT | MSG_TRUNC);
