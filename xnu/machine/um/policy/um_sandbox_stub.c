@@ -31,7 +31,7 @@
  *     it made the container folder): 0. The call hands nothing back; nothing is recorded or protected. 0x1f, "use this
  *     path pattern from now on" (sandboxd, for the rules about home folders): 0, the same way. Refused, sandboxd sends
  *     the patterns again without end (over a million calls in ten minutes) and grows. Its question for the pattern in use
- *     (0x20) stays refused: there is none;
+ *     (0x20) stays refused: there is none. The text security.mac.sandbox.sentinel can be read, see below;
  *   - everything else: ENOPOLICY, the same answer as before this policy existed.
  * If another policy named "Sandbox" with a policy syscall is registered later (the real kext loaded
  * as a kext), every call is forwarded to it, so this stand-in never shadows the real one. It is not
@@ -52,6 +52,7 @@
 #include <sys/vnode_internal.h>
 #include <sys/uio_internal.h>
 #include <sys/xattr.h>
+#include <sys/sysctl.h>
 #include <kern/kalloc.h>
 #include <kern/locks.h>
 #include <libkern/crypto/crypto_internal.h>
@@ -701,6 +702,45 @@ static struct mac_policy_conf um_sandbox_conf = {
 
 static mac_policy_handle_t um_sandbox_handle;
 
+/*
+ * um_sandbox_answers only: security.mac.sandbox.sentinel, a text the kext makes once per boot: ".sb-" and eight hex
+ * digits. libsystem_sandbox builds the name of a temporary file from it (NAME.sb-xxxxxxxx-XXXXXX). Without the text it
+ * gives no name, and the Security library, which writes every new keychain to such a file first, makes none. The text
+ * is part of a name and gives no right to anything.
+ */
+static LCK_MTX_DECLARE(um_sbx_sentinel_lock, &um_stub_grp);
+
+static int
+um_sysctl_sbx_sentinel SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	static char text[sizeof(".sb-XXXXXXXX")];
+	uint32_t r;
+
+	lck_mtx_lock(&um_sbx_sentinel_lock);
+	if (text[0] == 0) {
+		read_random(&r, sizeof(r));
+		snprintf(text, sizeof(text), ".sb-%08x", r);
+	}
+	lck_mtx_unlock(&um_sbx_sentinel_lock);
+	return SYSCTL_OUT(req, text, sizeof(text));
+}
+
+/* not SYSCTL_NODE and SYSCTL_PROC: these would be there without the switch too, and beside the real kext's */
+static struct sysctl_oid_list um_sbx_sysctl_children;
+static struct sysctl_oid um_sbx_sysctl_node = SYSCTL_STRUCT_INIT(_security_mac, OID_AUTO, sandbox,
+    CTLTYPE_NODE | CTLFLAG_RD | CTLFLAG_LOCKED, &um_sbx_sysctl_children, 0, NULL, "N", "Sandbox stand-in");
+static struct sysctl_oid um_sbx_sysctl_sentinel = {
+	.oid_parent  = &um_sbx_sysctl_children,
+	.oid_number  = OID_AUTO,
+	.oid_kind    = (int)(CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2),
+	.oid_name    = "sentinel",
+	.oid_handler = um_sysctl_sbx_sentinel,
+	.oid_fmt     = "A",
+	.oid_descr   = "part of the names of temporary files",
+	.oid_version = SYSCTL_OID_VERSION,
+};
+
 void
 um_sandbox_stub_register(void)
 {
@@ -720,7 +760,9 @@ um_sandbox_stub_register(void)
 	err = mac_policy_register(&um_sandbox_conf, &um_sandbox_handle, NULL);
 	printf("xnu-um: Sandbox stand-in MACF policy %s (err %d)\n", err ? "not registered" : "registered", err);
 	if (um_sandbox_answers) {
-		printf("xnu-um: um_sandbox_answers=1: storage classes, sandbox extensions and "
+		sysctl_register_oid(&um_sbx_sysctl_node);
+		sysctl_register_oid(&um_sbx_sysctl_sentinel);
+		printf("xnu-um: um_sandbox_answers=1: storage classes, sandbox extensions, the sentinel and "
 		    "\"in a sandbox\" are answered, "
 		    "no sandbox is in force\n");
 	}
