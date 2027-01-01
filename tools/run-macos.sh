@@ -47,7 +47,7 @@
 #            Each one can be given another value, a boot-arg as an extra argument, a variable in the environment; any
 #            other XNU_UM_INPROC_* variable is passed on too (XNU_UM_INPROC_STATS=20: counters in the log every 20 s).
 #            um_hosted=1: programs' private memory is Linux memory and comes on top of MEM; the container may then use
-#            80 % of the host's memory (XNU_UM_JOB_MB sets another cap)
+#            80 % of the host's memory (XNU_UM_JOB_MB sets another cap, at least MEM and its extra)
 #            Works with OS27=1. Refused: arm64, no fast host program or a kernel without the mode, HOSTBIN, NET=1 (this
 #            host program has no network), another engine than ring, and values that turn the mode itself off
 #   XNU_UM_MODE  execution mode [ring]: ring = vCPU threads that spin briefly for a stub (default); coloc = each stub

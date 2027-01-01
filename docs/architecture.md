@@ -130,7 +130,7 @@ mode itself off are refused, and so are:
 - an engine other than ring, a missing fast host program, and a kernel without the mode.
 
 Other limits: text guests are tested; the macOS 26 desktop starts and logs in, but has had few runs. The mode can be
-combined with `OS27=1`.
+combined with `OS27=1`, but macOS 27 has not been started with `um_hosted=1` and the new lock waits yet.
 
 The host half is `host/user/fast`. `make -C host` builds it with the rest, `make -C host fast` alone.
 
@@ -161,7 +161,8 @@ With `um_hosted=1` Linux alone manages a program's private memory, from the mome
 part of `MEM`: that is the memory XNU itself manages, and this comes on top, up to what the container or the machine
 has. XNU does not compress it, and memory pressure in the guest does not see it. It goes back to Linux when the program
 frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. The launcher lets
-the container use 80 % of the host's memory; `XNU_UM_JOB_MB` sets another cap in MiB. When less than 384 MiB is left, XNU ends the program that holds the most of it, as macOS does when memory runs out, and logs its name
+the container use 80 % of the host's memory; `XNU_UM_JOB_MB` sets another cap in
+MiB, but never less than `MEM` and its fixed extra. When less than 384 MiB is left, XNU ends the program that holds the most of it, as macOS does when memory runs out, and logs its name
 and size. If memory gets less still while that program's comes back, the next one is the program that has grown the most
 since then. `launchd` and programs with less than 64 MiB are never chosen.
 
