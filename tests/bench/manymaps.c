@@ -18,6 +18,9 @@
  *               its own range at a fixed address; one forks children that check what they got and map memory
  *               themselves, one in ten of them under a size limit that must refuse it; one frees 32 MiB and reads its
  *               footprint, which must fall within two seconds. At the end it must be what it was at the start.
+ *   files N    N pages of a file that um_fs leaves to XNU (its first word is that of a fat Mach-O file), each mapped
+ *               alone. Beside it a plain file, which belongs to Linux with um_fs=1, is mapped shared and changed: both
+ *               must be right all the time, and the plain file when it is read, too.
  * Lines: "@@ML ..."; the last one of a case has PASS or FAIL.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -28,6 +31,9 @@ int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 int setrlimit(int, const uint64_t *);
 #define MAP_FIXED 0x10
 #define RLIMIT_AS 5
+int unlink(const char *);
+ssize_t pread(int, void *, size_t, off_t);
+ssize_t pwrite(int, const void *, size_t, off_t);
 #define PG 512ul                        /* words of a page */
 static struct { volatile uint64_t bad, stop, turns, same, passes, late, late_us; } *g;
 static uint64_t *m;
@@ -445,6 +451,54 @@ static int rights(void)
 	return bad != 0;
 }
 
+static int newfile(const char *name, size_t pages, uint64_t first)
+{
+	const int fd = open(name, O_CREAT | O_RDWR | O_EXCL, 0600);
+
+	(void)unlink(name);
+	for (size_t i = 0; fd >= 0 && i < pages; i++) {
+		const uint64_t v[2] = { i == 0 ? first : 0, ~i };
+		if (pwrite(fd, v, 16, (off_t)(i * PG * 8)) != 16)
+			return -1;
+	}
+	return fd >= 0 && ftruncate(fd, (off_t)(pages * PG * 8)) == 0 ? fd : -1;
+}
+
+static int files(void)
+{
+	const size_t fp = 4099, pp = 64;        /* pages of the two files; neighbours are not neighbours in the file */
+	const int a = newfile("/private/var/tmp/manymaps.a", fp, 0xbebafeca);
+	const int b = newfile("/private/var/tmp/manymaps.b", pp, 0);
+	uint64_t **const at = mmap(NULL, n * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	uint64_t *const q = mmap(NULL, pp * PG * 8, PROT_READ | PROT_WRITE, MAP_SHARED, b, 0);
+	uint64_t bad = 0, v = 0;
+	const uint64_t t0 = now_us();
+
+	if (a < 0 || b < 0 || (void *)at == MAP_FAILED || q == MAP_FAILED)
+		return 1;
+	for (size_t i = 0; i < n; i++) {
+		at[i] = mmap(NULL, PG * 8, PROT_READ, MAP_SHARED, a, (off_t)(i * 1009 % fp * PG * 8));
+		if (at[i] == MAP_FAILED)
+			return 1;
+		bad += at[i][1] != ~(i * 1009 % fp);
+		q[i % pp * PG + 2] = i;
+	}
+	const uint64_t t1 = now_us();
+	for (int k = 0; k < 2; k++)
+		for (size_t i = 0; i < n; i++) {
+			bad += at[i][1] != ~(i * 1009 % fp);
+			bad += q[i % pp * PG + 1] != ~(i % pp) || q[i % pp * PG + 2] % pp != i % pp;
+			q[i % pp * PG + 2] = i;
+		}
+	for (size_t i = 0; i < pp; i++)
+		bad += pread(b, &v, 8, (off_t)((i * PG + 2) * 8)) != 8 || v != q[i * PG + 2] || v + pp < n;
+	dprintf(1, "@@ML files: mapped in %lu ms, read twice in %lu ms, wrong %lu\n", (t1 - t0) / 1000,
+	    (now_us() - t1) / 1000, bad);
+	for (size_t i = 0; i < n; i++)
+		(void)munmap(at[i], PG * 8);
+	return bad != 0;
+}
+
 static int pieces(void)
 {
 	int st = -1;
@@ -466,7 +520,7 @@ int main(int argc, char **argv)
 	g = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
 	if (n < 16 || n > 1u << 20 || g == MAP_FAILED) {
 		dprintf(2, "usage: manymaps copies PAGES | rights PAGES | pieces PAGES | change PAGES | limit PAGES |"
-		    " race ROUNDS\n");
+		    " race ROUNDS | files PAGES\n");
 		return 2;
 	}
 	if (strcmp(argv[1], "copies") == 0)
@@ -481,6 +535,8 @@ int main(int argc, char **argv)
 		bad = limit();
 	else if (strcmp(argv[1], "race") == 0)
 		bad = race();
+	else if (strcmp(argv[1], "files") == 0)
+		bad = files();
 	dprintf(1, "@@ML %s %lu: %s\n", argv[1], n, bad ? "FAIL" : "PASS");
 	return bad != 0;
 }
