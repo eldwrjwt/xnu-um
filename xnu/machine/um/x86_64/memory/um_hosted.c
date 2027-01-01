@@ -3816,6 +3816,7 @@ um_hosted_report(char *buf, size_t len)
 	static const char *const fn[UM_HOFK_ST] = { "clone", "away", "limits", "stuck", "converted", "entries", "nohost", "ranges", "setup", "n", "bytes",
 		                            "ns", "maxns", "noslot", "stock", "toomany", "room", "nearlimit", "fatal", "nospare", "oddpages", "oddentry", "oddrefs", "written",
 		                            "held", "heldn", "held_ns", "heldmax_ns", "nomem" };
+	n += scnprintf(buf + n, len - (size_t)n, " @@LB taken:%llu waited:%llu", um_nreg_bwait[0], um_nreg_bwait[1]);
 	n += scnprintf(buf + n, len - (size_t)n, " @@LH n:%llu sum_ns:%llu off1ms:%llu offmax_ns:%llu on1ms:%llu onmax_ns:%llu onat:%llu offat:%llu",
 	    um_nreg_st[0], um_nreg_st[1], um_nreg_st[2], um_nreg_st[3], um_nreg_st[4], um_nreg_st[5], um_nreg_st[6], um_nreg_st[7]);
 	for (int i = 0; i < 8 && um_nreg_at[i][0] != 0; i++) {

@@ -235,8 +235,17 @@ um_native_resident(uint64_t pa, uint64_t size, uint8_t *vec)
  */
 extern int proc_selfpid(void);
 extern pmap_t get_task_pmap(task_t task);
-#define UM_NREG_BUCKETS 1024u
-static struct um_nobj *um_nreg[UM_NREG_BUCKETS];
+/*
+ * By object. Each bucket has its own lock, a leaf: under it is one walk of a short chain, and no call, no allocation and no other lock. A record
+ * goes on and off with its object locked exclusively (or before anybody else knows the object), so what um_nreg_find returns stays there as long
+ * as the caller holds the object.
+ */
+#define UM_NREG_BUCKETS 4096u
+static struct um_nreg_b {
+	lck_spin_t      lock;
+	struct um_nobj *first;
+} um_nreg[UM_NREG_BUCKETS];
+uint64_t um_nreg_bwait[2];              /* test builds: times a bucket was taken, and was not free */
 static LCK_GRP_DECLARE(um_native_lck_grp, "um_native");
 LCK_MTX_DECLARE(um_nreg_lock, &um_native_lck_grp);
 uint64_t um_nreg_st[8];
@@ -299,10 +308,40 @@ static uint32_t um_nreg_n;             /* window ranges */
 #define UM_NREG_PBUCKETS 256u
 static struct um_nobj *um_nreg_p[UM_NREG_PBUCKETS];
 
-static inline uint32_t
-um_nreg_bucket(const void *object)
+static void
+um_nreg_init(void)
 {
-	return (uint32_t)(((uintptr_t)object >> 6) * 0x9E3779B1u) & (UM_NREG_BUCKETS - 1);
+	for (uint32_t i = 0; i < UM_NREG_BUCKETS; i++) {
+		lck_spin_init(&um_nreg[i].lock, &um_native_lck_grp, LCK_ATTR_NULL);
+	}
+}
+STARTUP(LOCKS, STARTUP_RANK_SECOND, um_nreg_init);
+
+static inline struct um_nreg_b *
+um_nreg_lock_bucket(const void *object)
+{
+	struct um_nreg_b *const b = &um_nreg[((uint32_t)(((uintptr_t)object >> 6) * 0x9E3779B1u) >> 16) % UM_NREG_BUCKETS];
+
+#if XNU_UM_TESTS
+	os_atomic_inc(&um_nreg_bwait[0], relaxed);
+	if (lck_spin_try_lock(&b->lock)) {
+		return b;
+	}
+	os_atomic_inc(&um_nreg_bwait[1], relaxed);
+#endif
+	lck_spin_lock(&b->lock);
+	return b;
+}
+
+static inline struct um_nobj *
+um_nreg_in(const struct um_nreg_b *b, const void *object)
+{
+	struct um_nobj *e = b->first;
+
+	while (e != NULL && e->object != object) {
+		e = e->next;
+	}
+	return e;
 }
 
 static inline struct um_nobj **
@@ -320,17 +359,19 @@ um_nreg_of_pmap(pmap_t pmap)
 void
 um_nreg_add_locked(struct um_nobj *e, int alias)
 {
-	struct um_nobj **b = &um_nreg[um_nreg_bucket(e->object)], **p = e->pmap != PMAP_NULL ? um_nreg_phead(e->pmap) : NULL;
+	struct um_nobj **p = e->pmap != PMAP_NULL ? um_nreg_phead(e->pmap) : NULL;
 
 	e->pid = proc_selfpid();
 	e->tag = ((uint32_t)alias & 0xffu) | (e->pmap != get_task_pmap(current_task()) ? 0x100u : 0u);
-	e->next = *b;
-	*b = e;
+	struct um_nreg_b *const b = um_nreg_lock_bucket(e->object);
+	e->next = b->first;
+	b->first = e;
+	lck_spin_unlock(&b->lock);
 	if (p != NULL) {                /* kind shm keeps its own list of page maps */
 		e->pnext = *p;
 		*p = e;
 	}
-	um_nreg_n += e->kind == &um_kind_window;
+	os_atomic_add(&um_nreg_n, e->kind == &um_kind_window, relaxed);
 }
 
 void
@@ -355,17 +396,22 @@ um_nreg_unpmap_locked(struct um_nobj *e)
 static void
 um_nreg_unobj_locked(struct um_nobj *e)
 {
-	struct um_nobj **pp = &um_nreg[um_nreg_bucket(e->object)];
+	struct um_nreg_b *const b = um_nreg_lock_bucket(e->object);
+	struct um_nobj **pp = &b->first;
 
 	while (*pp != NULL && *pp != e) {
 		pp = &(*pp)->next;
 	}
-	if (*pp == NULL) {
+	const bool there = *pp != NULL;
+	if (there) {
+		*pp = e->next;
+	}
+	lck_spin_unlock(&b->lock);
+	if (!there) {
 		panic("xnu-um native: record on no object chain");
 	}
-	*pp = e->next;
 	e->next = NULL;
-	um_nreg_n -= e->kind == &um_kind_window;
+	os_atomic_sub(&um_nreg_n, e->kind == &um_kind_window, relaxed);
 }
 
 void
@@ -378,38 +424,32 @@ um_nreg_del_locked(struct um_nobj *e)
 struct um_nobj *
 um_nreg_find(const void *object)
 {
-	um_nreg_take();
-	struct um_nobj *e = um_nreg[um_nreg_bucket(object)];
-	while (e != NULL && e->object != object) {
-		e = e->next;
-	}
-	um_nreg_drop();
+	struct um_nreg_b *const b = um_nreg_lock_bucket(object);
+	struct um_nobj *const e = um_nreg_in(b, object);
+
+	lck_spin_unlock(&b->lock);
 	return e;
 }
 
 bool
 um_nreg_is_plain(const void *object, const struct um_nkind *kind)
 {
-	um_nreg_take();
-	const struct um_nobj *e = um_nreg[um_nreg_bucket(object)];
-	while (e != NULL && e->object != object) {
-		e = e->next;
-	}
+	struct um_nreg_b *const b = um_nreg_lock_bucket(object);
+	const struct um_nobj *const e = um_nreg_in(b, object);
 	const bool r = e != NULL && e->kind == kind && e->fvp == NULL;
-	um_nreg_drop();
+
+	lck_spin_unlock(&b->lock);
 	return r;
 }
 
 const struct um_nkind *
 um_nreg_kind(const void *object)
 {
-	um_nreg_take();
-	const struct um_nobj *e = um_nreg[um_nreg_bucket(object)];
-	while (e != NULL && e->object != object) {
-		e = e->next;
-	}
+	struct um_nreg_b *const b = um_nreg_lock_bucket(object);
+	const struct um_nobj *const e = um_nreg_in(b, object);
 	const struct um_nkind *const k = e != NULL ? e->kind : NULL;
-	um_nreg_drop();
+
+	lck_spin_unlock(&b->lock);
 	return k;
 }
 
