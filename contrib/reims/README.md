@@ -129,10 +129,10 @@ macOS 26, fast mode, desktop, lavapipe (Mesa's software Vulkan driver of the gue
   presents is copied into the slot's picture memory, only when it changed, at most about 60 times a second and only
   while a viewer is connected. The device wakes the host at once for each. The cursor is its own plane. Without
   `pic=1` the viewers show nothing of the device.
-- `GLASS=1` keeps macOS's glass effects (blur, transparency). That is the normal case with a GPU device: the device
-  draws them, not the CPU. Without it the automatic login turns on "Reduce transparency", as for software drawing.
-  It takes effect only on a fresh upper layer (a new `RUN`, or `OVL_FRESH=1`). With lavapipe the effects are drawn on
-  the CPU again, so they are slow there.
+- `GLASS=1` keeps macOS's glass effects (blur, transparency), as a Mac with a GPU shows them. Without it the
+  automatic login turns on "Reduce transparency", as for software drawing. It takes effect only on a fresh upper
+  layer (a new `RUN`, or `OVL_FRESH=1`). WindowServer still composites in software here (above), so the effects are
+  drawn by the CPU and are slow, whatever the device's Vulkan driver.
 - `OUT` must lie below `$WORK`: the launcher takes kexts only from there, and `$WORK` is `/k` in the container,
   so `cache=` names its folder as `/k/...`.
 - `arg=` is the device's one argument: the display mode, then `/S` for a picture of the screen every S seconds in

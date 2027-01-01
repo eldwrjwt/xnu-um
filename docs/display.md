@@ -25,7 +25,7 @@ hidd         <- UMHID (kext)         <- event ring                   <- host: vi
 | `VIEW=window` | a window on this desktop: socket `$WORK/scratch/RUN/window.sock`; the launcher prints the `umview` command |
 | `SCREEN_PNG=DIR` | write each changed picture to a folder |
 | `INPUT_SCRIPT=FILE` | replay keys and mouse from a file (format: `host/dev/display/inscript.c`) |
-| `GLASS=1` | with `AUTOLOGIN=1`: macOS's normal glass effects (the normal case with a GPU device in the slot) |
+| `GLASS=1` | with `AUTOLOGIN=1`: macOS's normal glass effects (drawn by the CPU, also with a GPU device in the slot) |
 
 **Who can connect.** The viewer listens only on a unix socket, never on a network port. The socket is readable by you
 alone (mode 0600 in a folder with mode 0700), and connections of other users are closed. There is no password. For
