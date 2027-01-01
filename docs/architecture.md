@@ -118,7 +118,7 @@ are then real Linux threads.
 | `um_sysrw=1` | system calls of `libsystem_kernel` enter the kernel without a signal; in the host `XNU_UM_INPROC_SYSRW=1` |
 | `um_kb_keep=1 um_kb_light=1 um_spin_yield=1` | fewer hand-overs of CPU slots, shorter waits on a CPU |
 | `um_hosted=1` | programs' private memory belongs to Linux, see [below](#memory-that-linux-owns) |
-| `um_lock_one=1 um_lock_sleep=50 um_enter_share=1` | a wait for a kernel lock sleeps instead of spinning on many CPUs at once |
+| `um_lock_one=1 um_lock_sleep=50 um_enter_share=1` | a wait for the page map lock, or to write to a read/write lock, sleeps instead of spinning on many CPUs at once |
 | `um_pvlock=0 um_ip_prewait=1` | the kernel's defaults, named so that they stay |
 | `XNU_UM_GSBASE_INSN=1 XNU_UM_SLOT_WAKE1=1` | the host sets the CPU base with an instruction, and wakes threads that wait for a CPU slot one at a time |
 
@@ -195,6 +195,10 @@ Between macOS programs, XNU's own rules hold (users, code signing, sandbox), wit
 XNU's own locks work unchanged, with one addition: a virtual CPU that waits for a lock whose holder is not running can
 sleep in the host (`um_pvlock=1`, given by the launcher with the ring engine). Without it a guest can stand still while
 Linux keeps the holder off the CPU. It must not be combined with the fast mode; the launcher refuses that.
+
+A thread that waits for a mutex spins first, as long as the holder runs, and then sleeps. With native threads
+(`um_shape_b`) the holder can be on any CPU slot, and the longest spin goes by the number of CPUs shown to macOS.
+`kern.high_mutex_spin_abs` sets another one, in nanoseconds.
 
 | lock | protects | rule |
 |---|---|---|
