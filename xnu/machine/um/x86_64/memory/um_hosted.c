@@ -3864,9 +3864,9 @@ um_hosted_report(char *buf, size_t len)
 	    "direct:%llu", um_nr_st[4], um_nr_st[5], um_nr_st[6], um_nr_st[7], um_nr_st[8], um_nr_st[9], um_nr_st[10], um_nr_st[11]);
 	n += scnprintf(buf + n, len - (size_t)n, " @@CH count:%llu countmax_ns:%llu old:%llu countfail:%llu "
 	    "mapped:%llu noslot:%llu settled:%llu owed:%u counthold_ns:%llu again:%llu predelete:%llu foreign:%llu "
-	    "nocover:%llu/%llu", um_ho_cs[0], um_ho_cs[1], um_ho_cs[2], um_ho_cs[3], um_ho_cs[4],
+	    "nocover:%llu/%llu noaccount:%llu", um_ho_cs[0], um_ho_cs[1], um_ho_cs[2], um_ho_cs[3], um_ho_cs[4],
 	    um_ho_cs[5], um_ho_cs[6], um_ho_left(), um_ho_cs[7], um_ho_cs[8], um_ho_cs[9], um_ho_cs[10],
-	    um_ho_nocover[0], um_ho_nocover[1]);
+	    um_ho_nocover[0], um_ho_nocover[1], um_ho_lt[8]);
 	n += scnprintf(buf + n, len - (size_t)n, " @@CS over:%llu notover:%llu unclear:%llu later:%llu maxns:%llu", um_ho_ss[0], um_ho_ss[1],
 	    um_ho_ss[2], um_ho_ss[3], um_ho_ss[4]);
 	static const char *const fn[UM_HOFK_ST] = { "clone", "away", "limits", "stuck", "converted", "entries", "nohost", "ranges", "setup", "n", "bytes",
