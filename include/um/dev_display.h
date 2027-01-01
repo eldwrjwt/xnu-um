@@ -36,9 +36,19 @@
  *           the reader takes seq (acquire, even), copies len bytes, re-reads seq and retries if it moved. No
  *           doorbell and no interrupt: the host polls guest_seq at every vsync, the guest (UMDisplay user client,
  *           polled by the session's clipboard agent) polls host_seq. Text is not NUL-terminated, len <= size.
- * Host flags (1.3): host_flags, set once by the host. UMDISP_HOST_RESIZE: viewer resize is on; the guest driver
- *           publishes the preferred mode so the session's follower can switch to it (works with or without the
- *           clipboard).
+ * Host flags (1.3): host_flags, set by the host at the start (and see 1.4). UMDISP_HOST_RESIZE: viewer resize is on;
+ *           the guest driver publishes the preferred mode so the session's follower can switch to it (works with or
+ *           without the clipboard).
+ * Frame done (1.4): UMDISP_HOST_VIEWER in host_flags is the one bit that changes at run time (atomic or/and by the
+ *           host; read it each time). It is set while somebody looks (a VNC client, the window viewer, the SDL
+ *           window) at a picture the guest writes in place: the primary plane here, or a PCI slot device's scanout
+ *           (picture.h UMPIC_SRC_REGION). It is clear otherwise, also while the picture comes in a device's frames
+ *           or buffers. While it is set, the guest may ring dev_notify(dev_id, UMDISP_QUEUE_FRAMEDONE) when a frame
+ *           is completely drawn. The host then looks at the picture once at once (at most one look per
+ *           UMDISP_FRAMEDONE_GAP_MS; a ring inside that gap is looked at when it ends) and sends what changed to the
+ *           viewers, VNC at its own rate. No payload. The vblank and its look are unchanged. A ring while the bit is
+ *           clear is ignored. The host changes the bit at its vblank and then raises UMDISP_IRQ_FLAGS, if the guest
+ *           has it in irq_mask, so a guest that masks VSYNC still sees the change.
  */
 #ifndef UM_DEV_DISPLAY_H
 #define UM_DEV_DISPLAY_H
@@ -47,12 +57,14 @@
 
 #define UMDISP_DEV_TYPE     0x50534944u  /* 'DISP' */
 #define UMDISP_MAGIC        0x50534455u  /* "UDSP" */
-#define UMDISP_VERSION      0x00010003u  /* 1.3: host_flags (1.2: clipboard; 1.1: damage ring; all layout-compatible
-                                            with 1.0) */
+#define UMDISP_VERSION      0x00010004u  /* 1.4: frame done (1.3: host_flags; 1.2: clipboard; 1.1: damage ring; all
+                                            layout-compatible with 1.0) */
 #define UMDISP_ALIGN        16384u
 #define UMDISP_MAX_MODES    16u
 #define UMDISP_CURSOR_MAX   64u
 #define UMDISP_QUEUE_CTRL   0u
+#define UMDISP_QUEUE_FRAMEDONE 1u        /* 1.4: a frame is completely drawn (only while UMDISP_HOST_VIEWER is set) */
+#define UMDISP_FRAMEDONE_GAP_MS 2u       /* 1.4: the host looks at most once per this many ms after such rings */
 
 /* pixel formats (memory order in the name is BYTE order, little-endian 32-bit words) */
 enum umdisp_format {
@@ -140,6 +152,7 @@ struct umdisp_clip {
 #define UMDISP_IRQ_VSYNC    1u
 #define UMDISP_IRQ_FLIP     2u   /* a plane's done_gen changed */
 #define UMDISP_IRQ_HOTPLUG  4u   /* modes[] / connected changed */
+#define UMDISP_IRQ_FLAGS    8u   /* 1.4: host_flags changed (UMDISP_HOST_VIEWER); an older host never raises it */
 
 struct umdisp_shm {
 	/* host-initialised, read-only for the guest */
@@ -175,7 +188,7 @@ struct umdisp_shm {
 	   VBL handler enabled / with it disabled (setInterruptState off; such an interrupt is wasted work) */
 	volatile uint64_t guest_vbl_delivered, guest_vbl_dropped;
 	struct umdisp_clip clip;         /* 1.2 (was reserved[0..3] in 1.1, zero there) */
-	uint32_t host_flags;             /* 1.3, host-initialised: UMDISP_HOST_* (was reserved[0] in 1.2, zero there) */
+	uint32_t host_flags;             /* 1.3, host-written: UMDISP_HOST_* (was reserved[0] in 1.2, zero there) */
 	uint32_t _pad1;
 	uint64_t reserved[7];
 };
@@ -187,6 +200,8 @@ _Static_assert(__builtin_offsetof(struct umdisp_shm, reserved) ==
 /* host_flags (1.3) */
 #define UMDISP_HOST_RESIZE  1u   /* the viewer may set the mode (resize=1): a SetDesktopSize becomes the preferred mode
                                     plus UMDISP_IRQ_HOTPLUG, and the session's follower (umresize) switches to it */
+#define UMDISP_HOST_VIEWER  2u   /* 1.4, changes at run time: somebody looks at a picture the guest writes in place;
+                                    UMDISP_QUEUE_FRAMEDONE rings are looked at (see "Frame done" above) */
 
 /*
  * The one detailed timing of a mode (CVT reduced-blanking shaped: 160 px / 30 line blanking). The host's EDID
