@@ -200,12 +200,28 @@ static uint64_t one(size_t n, size_t round)
 	return bad;
 }
 
+/* a figure of the whole system, once no program that starts or ends has changed it for 6 s; at most a minute */
+static long steady(const char *name, const char *tag, int shift)
+{
+	long was = -1, v = figure(name, tag);
+
+	for (int i = 0, same = 0; i < 30 && same < 3; i++) {
+		was = v;
+		usleep(2000000);
+		v = figure(name, tag);
+		same = v >> shift == was >> shift ? same + 1 : 0;
+	}
+	return v;
+}
+
 static uint64_t rounds(size_t n, size_t times, int tight)
 {
 	static const char *const what[4] = { "shared_kb", "ranges", "shared_maps", "own_mb" };
 	long v[4][2];
 	uint64_t bad = 0, sum = 0, longest = 0;
 
+	if (!tight)
+		(void)steady("machdep.um.hosted", "@@US used:", 21);
 	for (size_t r = 0; r < times; r++) {
 		const uint64_t t = now_us(), b = one(n, r);
 		const uint64_t d = now_us() - t;
@@ -406,26 +422,12 @@ static long refused(int nth)
 	return sysctlbyname("machdep.um.shm_refuse", &v, &len, nth < 0 ? NULL : &nth, nth < 0 ? 0 : sizeof(nth)) ? -1 : (long)v;
 }
 
-/* the shared objects of the system, once no program that starts or ends has changed their number for 6 s; at most a minute */
-static long steady(void)
-{
-	long was = -1, v = figure("machdep.um.shm", " live:");
-
-	for (int i = 0, same = 0; i < 30 && same < 3; i++) {
-		was = v;
-		usleep(2000000);
-		v = figure("machdep.um.shm", " live:");
-		same = v == was ? same + 1 : 0;
-	}
-	return v;
-}
-
 static uint64_t storm(size_t n, size_t times, int nth)
 {
 	static uint64_t ru[64];
 	pid_t pid[MOST];
 	uint64_t bad = 0, asked = 0;
-	const long m0 = steady(), r0 = nth ? refused(nth) : 0;
+	const long m0 = steady("machdep.um.shm", " live:", 0), r0 = nth ? refused(nth) : 0;
 	const uint64_t t = now_us();
 	uint64_t said = t;
 
