@@ -98,8 +98,13 @@ again:
     cp -a "$WORK/scratch/reims-out/guest/reims-graphics.bundle" "$WORK/macos26/ovl/reims1/upper/Library/GPUBundles/"
 
 Its files belong to root in the guest ([docs/hostfs.md](../../docs/hostfs.md)). RgfxGate on a Mac also marks the
-bundle as protected by System Integrity Protection; here it is not marked, and macOS 26 takes it as it is: the kext
-registers it, and WindowServer draws through it.
+bundle as protected by System Integrity Protection; here it is not marked. The kext finds it and registers its
+accelerator, but WindowServer does not draw through it: so far macOS has refused to load the bundle's executable
+into WindowServer (the log reads "mapping process is a platform binary, but mapped file is not"), which is macOS's
+own library validation, and this build does nothing about it. WindowServer then composites in software on the
+framebuffer, and without the device control (`AGDC=0`) CoreDisplay finds no display pipe for the framebuffer
+("Unable to find display pipe for IOFB service"). The guest's writes to the scanout reach the host through the
+region, as any framebuffer's.
 
 ## The boot
 
