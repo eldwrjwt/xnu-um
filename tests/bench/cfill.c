@@ -6,6 +6,9 @@
  *                      wrong, and neither may end.
  *   cow MB ROUNDS      MB of private memory written before a fork: the child's copy-on-write pages are XNU's. The child
  *                      rewrites every other page, then both check their own view ROUNDS times.
+ *   pipes MB ROUNDS    four pairs of threads each move MB through a pipe (the kernel's pipe buffers are zone memory in the
+ *                      heap file), check every byte, then all sit idle for 10 s so that the host can trim the process;
+ *                      again, ROUNDS times. No call may fail (EFAULT would mean a heap file range was remapped under it).
  * Give MB well over the guest's memory (MEM=1G: 1536). Lines: "@@CF ..."; the last one has PASS or FAIL. Watch the host
  * log's memlog lines (XNU_UM_MEMLOG_MAPS=1: " | maps N") for the kernel process's mappings.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -145,11 +148,99 @@ static int cow(uint64_t rounds)
 	return bad != 0;
 }
 
+struct pp {
+	int fd[2];
+	uint64_t mb, rounds;
+	volatile uint64_t bad;
+};
+static volatile uint64_t g_turn, g_done;
+static struct pp g_pp[4];
+static uint64_t g_wbuf[4][8192], g_rbuf[4][8192];
+static void *pipe_w(void *arg)
+{
+	const size_t k = (size_t)arg;
+	struct pp *q = &g_pp[k];
+	for (uint64_t r = 1; r <= q->rounds; r++) {
+		while (g_turn < r)
+			usleep(1000);
+		for (uint64_t o = 0; o < q->mb * 16; o++) {             /* 64 KiB at a time */
+			for (size_t w = 0; w < 8192; w++)
+				g_wbuf[k][w] = (r << 40) ^ (o << 16) ^ w ^ k;
+			for (size_t d = 0; d < sizeof(g_wbuf[k]);) {
+				const ssize_t n = write(q->fd[1], (char *)g_wbuf[k] + d, sizeof(g_wbuf[k]) - d);
+				if (n <= 0) {
+					dprintf(1, "@@CF pipes: write failed: %s\n", strerror(errno));
+					q->bad++;
+					return NULL;
+				}
+				d += (size_t)n;
+			}
+		}
+	}
+	return NULL;
+}
+static void *pipe_r(void *arg)
+{
+	const size_t k = (size_t)arg;
+	struct pp *q = &g_pp[k];
+	for (uint64_t r = 1; r <= q->rounds; r++) {
+		for (uint64_t o = 0; o < q->mb * 16; o++) {
+			for (size_t d = 0; d < sizeof(g_rbuf[k]);) {
+				const ssize_t n = read(q->fd[0], (char *)g_rbuf[k] + d, sizeof(g_rbuf[k]) - d);
+				if (n <= 0) {
+					dprintf(1, "@@CF pipes: read failed: %s\n", n < 0 ? strerror(errno) : "end");
+					q->bad++;
+					return NULL;
+				}
+				d += (size_t)n;
+			}
+			for (size_t w = 0; w < 8192; w++)
+				q->bad += g_rbuf[k][w] != ((r << 40) ^ (o << 16) ^ w ^ k);
+		}
+		__atomic_add_fetch(&g_done, 1, __ATOMIC_SEQ_CST);
+	}
+	return NULL;
+}
+static int pipes(uint64_t mb, uint64_t rounds)
+{
+	pthread_t t[8];
+	for (size_t k = 0; k < 4; k++) {
+		g_pp[k].mb = mb;
+		g_pp[k].rounds = rounds;
+		if (pipe(g_pp[k].fd))
+			return 1;
+		if (pthread_create(&t[2 * k], NULL, pipe_w, (void *)k) || pthread_create(&t[2 * k + 1], NULL, pipe_r, (void *)k))
+			return 1;
+	}
+	for (uint64_t r = 1; r <= rounds; r++) {
+		const uint64_t t0 = now_ms();
+		g_turn = r;
+		while (g_done < 4 * r)
+			usleep(10000);
+		uint64_t bad = 0;
+		for (size_t k = 0; k < 4; k++)
+			bad += g_pp[k].bad;
+		dprintf(1, "@@CF pipes round %llu: 4 x %llu MB in %llu ms, wrong %llu; idle 10 s\n", (unsigned long long)r,
+		        (unsigned long long)mb, (unsigned long long)(now_ms() - t0), (unsigned long long)bad);
+		if (bad)
+			break;
+		usleep(10000000);
+	}
+	uint64_t bad = 0;
+	for (size_t k = 0; k < 4; k++)
+		bad += g_pp[k].bad;
+	if (bad)
+		return 1;                       /* the threads may still wait: the program ends them */
+	for (size_t k = 0; k < 8; k++)
+		pthread_join(t[k], NULL);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const long mb = argc == 4 ? strtol(argv[2], NULL, 10) : 0, rounds = argc == 4 ? strtol(argv[3], NULL, 10) : 0;
 	if (mb < 16 || mb > 65536 || rounds < 1 || rounds > 1000) {
-		dprintf(2, "usage: cfill shared MB ROUNDS | cow MB ROUNDS\n");
+		dprintf(2, "usage: cfill shared MB ROUNDS | cow MB ROUNDS | pipes MB ROUNDS\n");
 		return 2;
 	}
 	n = (size_t)mb * 256;
@@ -158,6 +249,8 @@ int main(int argc, char **argv)
 		bad = shared((uint64_t)rounds);
 	else if (strcmp(argv[1], "cow") == 0)
 		bad = cow((uint64_t)rounds);
+	else if (strcmp(argv[1], "pipes") == 0)
+		bad = pipes((uint64_t)mb, (uint64_t)rounds);
 	dprintf(1, "@@CF %s %ld MB: %s\n", argv[1], mb, bad ? "FAIL" : "PASS");
 	return bad != 0;
 }
