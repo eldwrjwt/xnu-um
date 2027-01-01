@@ -113,7 +113,7 @@ struct um_slot_ops_b1 {
 	int (*ip_self)(um_as_t as); /* [SPIN] */
 	/* bytes of private anonymous memory the host holds in n ranges { start, end } of as (in RAM or swapped, zero pages left out),
 	   or a negative errno. Any caller, also when the process is stopped: it reads the process's page map and waits for no thread of
-	   it. May sleep. Shared memory in a range is not counted */
+	   it. May sleep. Shared memory in a range is not counted. Linux before 6.7 can not tell zero pages: there they count */
 	int64_t (*hosted_present)(um_as_t as, const uint64_t (*r)[2], uint32_t n); /* [SLEEP] */
 	/* ip_as_create with flags. UM_IP_AS_REUSE: a finished process may be cleaned and used again (also from now on, for those that
 	   end; without it none is). UM_IP_AS_FRESH: not for this one, and it is not used again either */
@@ -150,7 +150,8 @@ struct um_slot_ops_b1 {
 	int64_t (*hosted_pages)(um_as_t as, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits); /* [SLEEP] */
 	/* all private anonymous memory of as's process in bytes, or a negative errno. Linux's own count, exact and without a scan. Never less than
 	   hosted_present over all its ranges: the program's private copies of file pages, the host's few private pages in that process and
-	   what UM_HA_FREE gave up and is still there are in it as well. Pages in swap are not: an error when the host has swap. Any caller; waits for nothing */
+	   what UM_HA_FREE gave up and is still there are in it as well. Zero pages are not, but hosted_present has them on Linux
+	   before 6.7. Pages in swap are not: an error when the host has swap. Any caller; waits for nothing */
 	int64_t (*hosted_anon)(um_as_t as); /* [SPIN] */
 	/* a fault on a user address by kernel code between lo and hi, in a thread that runs in that user's process, goes on at fix with the other
 	   registers as they are. Set once, at boot */

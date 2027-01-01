@@ -79,7 +79,7 @@ obj = $(patsubst %,$(B)/obj/%.o,$(1))
 
 all: $(B)/xnu-um $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper \
      $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native \
-     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
+     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-ippages $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
 ifeq ($(ARCH),x86_64)
 all: fast
 endif
@@ -144,6 +144,10 @@ $(B)/test-exitrep: $(call obj,tests/test_exitrep.c core/exitrep.c)
 $(B)/test-swapstate: $(call obj,tests/test_swapstate.c mem/swapstate.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
+# which pages a process has (user/fast/ippages.h)
+$(B)/test-ippages: $(call obj,tests/test_ippages.c)
+	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
+
 # mappings given back at Linux's limit (user/fast/ipdrop.h)
 $(B)/test-ipdrop: $(call obj,tests/test_ipdrop.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
@@ -193,7 +197,7 @@ $(B)/test-slidegen: $(call obj,tests/test_slidegen.c $(SLIDEGEN_SRCS))
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 XNU_UM_TEST_REQUIRE_NS ?= 0
-test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax
+test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-ippages $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax
 	$(RUN) $(abspath $(B))/test-loader
 	$(RUN) $(abspath $(B))/test-slidegen
 	$(RUN) $(abspath $(B))/test-abort
@@ -212,6 +216,7 @@ ifeq ($(ARCH),$(HOST_ARCH))
 	$(abspath $(B))/test-slideshare
 	$(abspath $(B))/test-dax
 	$(abspath $(B))/test-ipdrop
+	$(abspath $(B))/test-ippages
 	$(abspath $(B))/test-hostfit
 	$(abspath $(B))/test-native
 	$(abspath $(B))/test-memlog

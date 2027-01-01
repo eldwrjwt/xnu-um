@@ -64,6 +64,7 @@
 #include "stubgone.h"
 #include "iplk.h"
 #include "ipdrop.h"
+#include "ippages.h"
 #include "um_falloc.h"
 
 #ifndef NT_X86_XSTATE
@@ -7556,7 +7557,6 @@ int64_t um_skas_hosted_anon(um_as_t h)
 int64_t um_skas_hosted_pages(um_as_t h, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits)
 {
 	struct skas_as *as = as_get(h);
-	struct page_region v[32];
 	char path[48];
 	int64_t sum = 0;
 	if (!as || !as->ip)
@@ -7566,28 +7566,8 @@ int64_t um_skas_hosted_pages(um_as_t h, const uint64_t (*r)[2], uint32_t n, uint
 	if (fd < 0)
 		return -errno;
 	for (uint32_t i = 0; i < n && sum >= 0; i++) {
-		uint64_t s = r[i][0];
-		while (s < r[i][1]) {
-			struct pm_scan_arg a = { .size = sizeof(a), .start = s, .end = r[i][1], .vec = (uintptr_t)v, .vec_len = 32,
-			                         .category_inverted = PAGE_IS_PFNZERO | PAGE_IS_FILE,
-			                         .category_mask = PAGE_IS_PFNZERO | PAGE_IS_FILE,
-			                         .category_anyof_mask = PAGE_IS_PRESENT | PAGE_IS_SWAPPED, .return_mask = PAGE_IS_PRESENT };
-			const int k = ioctl(fd, PAGEMAP_SCAN, &a);
-			if (k < 0) {
-				sum = -errno;
-				break;
-			}
-			for (int j = 0; j < k; j++) {
-				sum += (int64_t)(v[j].end - v[j].start);
-				for (uint64_t p = v[j].start; bits && p < v[j].end; p += 4096)
-					bits[(p - base) >> 18] |= 1ull << ((p - base) >> 12 & 63);
-			}
-			if (a.walk_end <= s) {
-				sum = -EAGAIN;         /* what was not looked at must not pass for absent */
-				break;
-			}
-			s = a.walk_end;
-		}
+		const int64_t k = um_pages_in(fd, r[i][0], r[i][1], 1, base, bits);
+		sum = k < 0 ? k : sum + k;
 	}
 	close(fd);
 	return sum;
@@ -7641,7 +7621,6 @@ int64_t um_skas_hosted_fold(um_as_t h, uint64_t va, uint64_t size, uint32_t prot
 int64_t um_skas_mapped_present(um_as_t h, const uint64_t (*r)[2], uint32_t n)
 {
 	struct skas_as *as = as_get(h);
-	struct page_region v[32];
 	char path[48];
 	int64_t sum = 0;
 	if (!as || !as->ip)
@@ -7651,20 +7630,8 @@ int64_t um_skas_mapped_present(um_as_t h, const uint64_t (*r)[2], uint32_t n)
 	if (fd < 0)
 		return -errno;
 	for (uint32_t i = 0; i < n && sum >= 0; i++) {
-		for (uint64_t s = r[i][0]; s < r[i][1];) {
-			struct pm_scan_arg a = { .size = sizeof(a), .start = s, .end = r[i][1], .vec = (uintptr_t)v, .vec_len = 32,
-			                         .category_mask = PAGE_IS_PRESENT, .return_mask = PAGE_IS_PRESENT };
-			const int k = ioctl(fd, PAGEMAP_SCAN, &a);
-			if (k < 0) {
-				sum = -errno;
-				break;
-			}
-			for (int j = 0; j < k; j++)
-				sum += (int64_t)(v[j].end - v[j].start);
-			if (a.walk_end <= s)
-				break;
-			s = a.walk_end;
-		}
+		const int64_t k = um_pages_in(fd, r[i][0], r[i][1], 0, 0, NULL);
+		sum = k < 0 ? k : sum + k;
 	}
 	close(fd);
 	return sum;
