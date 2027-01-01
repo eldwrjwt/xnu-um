@@ -2,7 +2,7 @@
 # Host display + input backends (C11, no external deps; SDL2 is dlopen'ed at runtime).
 CC ?= cc
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Werror -fPIC -pthread
+CFLAGS += -std=c11 -Wall -Wextra -Werror -fPIC -pthread -I../../core
 OUT ?= build
 SRCS = display.c input.c png.c edid.c inscript.c sdl.c share.c vnc.c
 OBJS = $(SRCS:%.c=$(OUT)/%.o)
