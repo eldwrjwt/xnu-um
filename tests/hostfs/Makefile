@@ -54,6 +54,10 @@ $(B)/x86_64/test_lastname: test_lastname.c $(SRC)
 $(B)/x86_64/test_lowstore: test_lowstore.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_lowstore.c $(filter %.c,$(SRC))
 
+# many writers in one folder: files per second against the folder's size; by hand, not part of `make run`
+$(B)/x86_64/bench_names: bench_names.c $(SRC)
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ bench_names.c $(filter %.c,$(SRC))
+
 $(B)/x86_64/hfsls: hfsls.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ hfsls.c $(filter %.c,$(SRC))
 

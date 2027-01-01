@@ -1127,6 +1127,160 @@ test_fold_race(void)
 	CHECKEQ(hostfs_export_remove(5), 0);
 }
 
+/* somebody outside this process adds a name; then a change of our own must not hide it */
+static void
+test_fold_outside(void)
+{
+	char exp[4200], p[4400], nm[32], up[32];
+	struct hostfs_export_opts o;
+	um_hfd_t root, dd, x;
+	int bad = 0;
+
+	snprintf(exp, sizeof(exp), "%s/ci-outside", base);
+	mkdir(exp, 0755);
+	memset(&o, 0, sizeof(o));
+	o.case_insensitive = 1;
+	CHECKEQ(hostfs_export_add(5, exp, &o), 0);
+	CHECKEQ(hostfs_root(5, &root), 0);
+	dd = mk(root, "Both", 0755, D_VDIR, NULL);
+	CHECK(dd > 0);
+	x = mk(dd, "Victim", 0644, D_VREG, NULL);
+	hostfs_close(x);
+	for (int i = 0; i < 40; i++) {
+		const struct timespec tick = { 0, 20000000 };   /* file times move in steps of a clock tick */
+		const int back = i % 8 == 6;
+		int fd;
+
+		CHECKEQ(ci_has(dd, "NOT.THERE"), 0);            /* the table is there */
+		nanosleep(&tick, NULL);
+		snprintf(p, sizeof(p), "%s/Both/Outside%d", exp, i);
+		fd = open(p, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+		CHECK(fd >= 0);
+		close(fd);
+		snprintf(nm, sizeof(nm), "Mine%d", i);
+		switch (i % 4) {
+		case 0:
+			x = mk(dd, nm, 0644, D_VREG, NULL);
+			break;
+		case 1:
+			x = mk(dd, nm, 0755, D_VDIR, NULL);
+			break;
+		case 2:
+			CHECKEQ(hostfs_rename(dd, back ? "Victim2" : "Victim", dd, back ? "Victim" : "Victim2", 0), 0);
+			x = -1;
+			break;
+		default:
+			x = mk(dd, nm, 0644, D_VREG, NULL);
+			CHECKEQ(hostfs_link(x, dd, "Linked"), 0);
+			CHECKEQ(ci_has(dd, "LINKED"), 1);
+			CHECKEQ(hostfs_remove(dd, "LINKED", 0), 0);
+			CHECKEQ(ci_has(dd, "linked"), 0);
+			break;
+		}
+		if (x > 0) {
+			hostfs_close(x);
+		}
+		snprintf(up, sizeof(up), "OUTSIDE%d", i);
+		bad += ci_has(dd, up) != 1;
+		bad += hostfs_create(dd, up, 0644, D_VREG, NULL, &x, NULL) != -D_EEXIST;
+	}
+	CHECKEQ(bad, 0);
+	hostfs_close(dd);
+	hostfs_close(root);
+	CHECKEQ(hostfs_open_handles(), 0);
+	CHECKEQ(hostfs_export_remove(5), 0);
+}
+
+struct clash_arg {
+	um_hfd_t dir, other;
+	int me, made, bad;
+	pthread_barrier_t *bar;
+};
+
+static void *
+clash(void *p)
+{
+	struct clash_arg *a = p;
+	const um_hfd_t from = a->me & 2 ? a->other : a->dir, to = a->me & 2 ? a->dir : a->other;
+
+	for (int i = 0; i < 2000; i++) {
+		char nm[32], my[32];
+		um_hfd_t x = -1;
+		int64_t r;
+
+		snprintf(nm, sizeof(nm), a->me & 1 ? "SAME%d" : "same%d", i);
+		pthread_barrier_wait(a->bar);
+		r = hostfs_create(a->dir, nm, 0644, D_VREG, NULL, &x, NULL);
+		if (r == 0) {
+			a->made++;
+			hostfs_close(x);
+		} else {
+			a->bad += r != -D_EEXIST;
+		}
+		/* renames between the two folders in both directions at once */
+		snprintf(my, sizeof(my), "Move%d.%d", a->me, i);
+		r = hostfs_create(from, my, 0644, D_VREG, NULL, &x, NULL);
+		a->bad += r != 0;
+		if (r == 0) {
+			hostfs_close(x);
+			a->bad += hostfs_rename(from, my, to, my, 0) != 0;
+		}
+	}
+	return NULL;
+}
+
+/* threads that create one name in different letters: one of them gets it, the others EEXIST */
+static void
+test_fold_clash(void)
+{
+	enum { NT = 4 };
+	char exp[4200], nm[32];
+	struct hostfs_export_opts o;
+	struct clash_arg a[NT];
+	pthread_barrier_t bar;
+	pthread_t th[NT];
+	um_hfd_t root, d0, d1;
+	int made = 0, bad = 0, lost = 0;
+
+	snprintf(exp, sizeof(exp), "%s/ci-clash", base);
+	mkdir(exp, 0755);
+	memset(&o, 0, sizeof(o));
+	o.case_insensitive = 1;
+	CHECKEQ(hostfs_export_add(5, exp, &o), 0);
+	CHECKEQ(hostfs_root(5, &root), 0);
+	d0 = mk(root, "One", 0755, D_VDIR, NULL);
+	d1 = mk(root, "Two", 0755, D_VDIR, NULL);
+	CHECK(d0 > 0 && d1 > 0);
+	pthread_barrier_init(&bar, NULL, NT);
+	for (int i = 0; i < NT; i++) {
+		a[i] = (struct clash_arg){ .dir = d0, .other = d1, .me = i, .bar = &bar };
+		pthread_create(&th[i], NULL, clash, &a[i]);
+	}
+	for (int i = 0; i < NT; i++) {
+		pthread_join(th[i], NULL);
+		made += a[i].made;
+		bad += a[i].bad;
+	}
+	pthread_barrier_destroy(&bar);
+	for (int i = 0; i < 2000; i++) {
+		snprintf(nm, sizeof(nm), "sAmE%d", i);
+		lost += ci_has(d0, nm) != 1;
+		for (int k = 0; k < NT; k++) {
+			snprintf(nm, sizeof(nm), "mOVE%d.%d", k, i);
+			lost += ci_has(k & 2 ? d0 : d1, nm) != 1;
+			lost += ci_has(k & 2 ? d1 : d0, nm) != 0;
+		}
+	}
+	CHECKEQ(made, 2000);
+	CHECKEQ(bad, 0);
+	CHECKEQ(lost, 0);
+	hostfs_close(d0);
+	hostfs_close(d1);
+	hostfs_close(root);
+	CHECKEQ(hostfs_open_handles(), 0);
+	CHECKEQ(hostfs_export_remove(5), 0);
+}
+
 static void
 test_readonly(void)
 {
@@ -1616,6 +1770,8 @@ main(int argc, char **argv)
 	test_case_insensitive();
 	test_fold_churn();
 	test_fold_race();
+	test_fold_outside();
+	test_fold_clash();
 	test_readonly();
 	test_sealed();
 	test_fold_cap();

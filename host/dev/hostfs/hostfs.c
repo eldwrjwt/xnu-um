@@ -1095,60 +1095,78 @@ struct fold_dir {
  */
 #define FOLD_MAX_DEFAULT (8ull << 20)
 
+/*
+ * One lock for each set of tables, so programs that work in different folders do not wait for each other. It is
+ * held over the whole of a change: resolve the name, look at the folder's stamp, change the folder on the host,
+ * update the table. So nobody of this process gets between two of these steps, and a stamp that is not the table's
+ * means that somebody outside changed the folder: then the table goes. It also keeps two names that differ in case
+ * only from both being created. Order: a rename takes the sets of its two folders by address; fold_trim only tries
+ * the others; nothing else is taken inside. Rebuilding a table and the copy of a lower file by a rename happen
+ * under it: those who wait are changes in, and lookups of missing names in, folders of the same set.
+ */
 static struct fold_dir g_fold[FOLD_DIRS];
-static uint64_t g_fold_tick;
-static uint64_t g_fold_max = FOLD_MAX_DEFAULT;   /* the following four: g_fold_lock */
-static uint64_t g_fold_total;                    /* sum of g_fold[].bytes */
-static uint64_t g_fold_ntab;                     /* tables with nslots != 0 */
-static uint64_t g_fold_evict;                    /* tables dropped by the byte cap */
-static struct {                                  /* fold_find activity (g_fold_lock), hostfs_fold_counts */
-	uint64_t finds, found, builds, stale, ways;
+static pthread_mutex_t g_fold_lock[FOLD_SETS];   /* all zero is PTHREAD_MUTEX_INITIALIZER */
+static _Atomic uint64_t g_fold_tick;
+static _Atomic uint64_t g_fold_max = FOLD_MAX_DEFAULT;
+static _Atomic uint64_t g_fold_total;            /* sum of g_fold[].bytes */
+static _Atomic uint64_t g_fold_ntab;             /* tables with nslots != 0 */
+static _Atomic uint64_t g_fold_evict;            /* tables dropped by the byte cap */
+static atomic_flag g_fold_trimming = ATOMIC_FLAG_INIT;
+static struct {                                  /* fold_find activity, hostfs_fold_counts */
+	_Atomic uint64_t finds, found, builds, stale, ways;
 } g_fold_n;
-static pthread_mutex_t g_fold_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* d->bytes changes by delta, and the total with it (g_fold_lock held) */
+static void
+fold_count(_Atomic uint64_t *c, uint64_t n)
+{
+	atomic_fetch_add_explicit(c, n, memory_order_relaxed);
+}
+
+static uint64_t
+fold_read(_Atomic uint64_t *c)
+{
+	return atomic_load_explicit(c, memory_order_relaxed);
+}
+
+/* d->bytes changes by delta, and the total with it (the set's lock held) */
 static void
 fold_acct(struct fold_dir *d, int64_t delta)
 {
 	d->bytes += (size_t)delta;
-	g_fold_total += (uint64_t)delta;
+	fold_count(&g_fold_total, (uint64_t)delta);
 }
 
 /* fold_find activity since start (O(1)); any pointer may be NULL */
 void
 hostfs_fold_counts(uint64_t *finds, uint64_t *found, uint64_t *builds, uint64_t *stale, uint64_t *way_evictions)
 {
-	pthread_mutex_lock(&g_fold_lock);
 	if (finds)
-		*finds = g_fold_n.finds;
+		*finds = fold_read(&g_fold_n.finds);
 	if (found)
-		*found = g_fold_n.found;
+		*found = fold_read(&g_fold_n.found);
 	if (builds)
-		*builds = g_fold_n.builds;
+		*builds = fold_read(&g_fold_n.builds);
 	if (stale)
-		*stale = g_fold_n.stale;
+		*stale = fold_read(&g_fold_n.stale);
 	if (way_evictions)
-		*way_evictions = g_fold_n.ways;
-	pthread_mutex_unlock(&g_fold_lock);
+		*way_evictions = fold_read(&g_fold_n.ways);
 }
 
 /* running fold cache counters (O(1)); any pointer may be NULL */
 void
 hostfs_fold_stats(uint64_t *tables, uint64_t *bytes, uint64_t *max_bytes, uint64_t *evictions)
 {
-	pthread_mutex_lock(&g_fold_lock);
 	if (tables)
-		*tables = g_fold_ntab;
+		*tables = fold_read(&g_fold_ntab);
 	if (bytes)
-		*bytes = g_fold_total;
+		*bytes = fold_read(&g_fold_total);
 	if (max_bytes)
-		*max_bytes = g_fold_max;
+		*max_bytes = fold_read(&g_fold_max);
 	if (evictions)
-		*evictions = g_fold_evict;
-	pthread_mutex_unlock(&g_fold_lock);
+		*evictions = fold_read(&g_fold_evict);
 }
 
-/* read-only memory counters for the leak census; the two locks are taken one after the other, never nested */
+/* read-only memory counters for the leak census; the locks are taken one after the other, never nested */
 void
 hostfs_mem_stats(uint64_t *tab_cap, uint64_t *fold_tables, uint64_t *fold_bytes)
 {
@@ -1160,12 +1178,14 @@ hostfs_mem_stats(uint64_t *tab_cap, uint64_t *fold_tables, uint64_t *fold_bytes)
 	}
 	if (!fold_tables && !fold_bytes)
 		return;
-	pthread_mutex_lock(&g_fold_lock);
-	for (uint32_t i = 0; i < FOLD_DIRS; i++) {
-		nt += g_fold[i].nslots != 0;
-		nb += g_fold[i].bytes;
+	for (uint32_t i = 0; i < FOLD_SETS; i++) {
+		pthread_mutex_lock(&g_fold_lock[i]);
+		for (uint32_t k = i * FOLD_WAYS; k < (i + 1) * FOLD_WAYS; k++) {
+			nt += g_fold[k].nslots != 0;
+			nb += g_fold[k].bytes;
+		}
+		pthread_mutex_unlock(&g_fold_lock[i]);
 	}
-	pthread_mutex_unlock(&g_fold_lock);
 	if (fold_tables)
 		*fold_tables = nt;
 	if (fold_bytes)
@@ -1188,6 +1208,35 @@ fold_set(uint64_t dev, uint64_t ino)
 {
 	uint64_t h = (ino ^ (dev * 0x9e3779b97f4a7c15ull)) * 0xff51afd7ed558ccdull;
 	return &g_fold[((h >> 32) % FOLD_SETS) * FOLD_WAYS];
+}
+
+static pthread_mutex_t *
+fold_mutex(const struct hnode *n)
+{
+	return &g_fold_lock[(size_t)(fold_set(n->dev, n->ino) - g_fold) / FOLD_WAYS];
+}
+
+/* the locks of the folders a and b, which may be the same folder or share a lock */
+static void
+fold_lock(const struct hnode *a, const struct hnode *b)
+{
+	pthread_mutex_t *x = fold_mutex(a), *y = fold_mutex(b);
+
+	pthread_mutex_lock(x < y ? x : y);
+	if (x != y) {
+		pthread_mutex_lock(x < y ? y : x);
+	}
+}
+
+static void
+fold_unlock(const struct hnode *a, const struct hnode *b)
+{
+	pthread_mutex_t *x = fold_mutex(a), *y = fold_mutex(b);
+
+	pthread_mutex_unlock(x);
+	if (x != y) {
+		pthread_mutex_unlock(y);
+	}
 }
 
 /* entry name p was added by fold_insert (its own allocation), not read into the blob by fold_build */
@@ -1214,69 +1263,122 @@ fold_dir_clear(struct fold_dir *d)
 	free(d->slot);
 	free(d->blob);
 	if (d->nslots) {
-		g_fold_ntab--;
+		fold_count(&g_fold_ntab, -1ull);
 	}
-	g_fold_total -= d->bytes;
+	fold_count(&g_fold_total, -(uint64_t)d->bytes);
 	memset(d, 0, sizeof(*d));
 }
 
 /*
- * Byte cap (g_fold_lock held): drop least recently used tables, never the one(s) of directory (dev, ino), until the
- * total is at most 7/8 of g_fold_max. One pass over the 4096 slots collects the 16 oldest tables.
+ * Byte cap: drop least recently used tables, never one of the folders a and b, until the total is at most 7/8 of
+ * g_fold_max. The caller holds the locks of a and b (NULL: none). One pass over the 4096 slots collects the 16
+ * oldest tables. Another set's lock is only tried, for its owner may wait for ours; a table in use just now is not
+ * the oldest one anyway. One thread at a time; the others leave it to that one.
  */
-static void
-fold_trim(uint64_t dev, uint64_t ino)
-{
-	enum { FOLD_TRIM_BATCH = 16 };
-	uint64_t low;
+struct fold_old {
+	uint32_t i;
+	uint64_t lru;
+};
 
-	if (!g_fold_max || g_fold_total <= g_fold_max) {
-		return;
+static int
+fold_is(const struct fold_dir *d, const struct hnode *n)
+{
+	return n && d->dev == n->dev && d->ino == n->ino;
+}
+
+/* the lock of set s for fold_trim: 1 the caller of fold_trim has it, 2 taken now, 0 not to be had */
+static int
+fold_trim_lock(uint32_t s, const struct hnode *a, const struct hnode *b)
+{
+	pthread_mutex_t *m = &g_fold_lock[s];
+
+	if ((a && m == fold_mutex(a)) || (b && m == fold_mutex(b))) {
+		return 1;
 	}
-	low = g_fold_max - g_fold_max / 8;
-	while (g_fold_total > low) {
-		struct fold_dir *v[FOLD_TRIM_BATCH];
-		uint32_t nv = 0;
-		for (uint32_t i = 0; i < FOLD_DIRS; i++) {
-			struct fold_dir *d = &g_fold[i];
-			uint32_t k;
-			if (!d->nslots || (d->dev == dev && d->ino == ino)) {
-				continue;
-			}
-			if (nv == FOLD_TRIM_BATCH && d->lru >= v[nv - 1]->lru) {
-				continue;
-			}
-			k = nv < FOLD_TRIM_BATCH ? nv++ : nv - 1;   /* insert in lru order, the newest falls off a full batch */
-			while (k > 0 && v[k - 1]->lru > d->lru) {
-				v[k] = v[k - 1];
-				k--;
-			}
-			v[k] = d;
-		}
-		if (!nv) {
-			return;   /* only the kept directory is left */
-		}
-		for (uint32_t k = 0; k < nv && g_fold_total > low; k++) {
-			fold_dir_clear(v[k]);
-			g_fold_evict++;
-		}
-	}
+	return pthread_mutex_trylock(m) == 0 ? 2 : 0;
 }
 
 static void
-fold_invalidate(uint64_t dev, uint64_t ino)
+fold_trim(const struct hnode *a, const struct hnode *b)
 {
-	struct fold_dir *set = fold_set(dev, ino);
-	pthread_mutex_lock(&g_fold_lock);
+	enum { FOLD_TRIM_BATCH = 16 };
+	const uint64_t max = fold_read(&g_fold_max), low = max - max / 8;
+
+	if (!max || fold_read(&g_fold_total) <= max || atomic_flag_test_and_set(&g_fold_trimming)) {
+		return;
+	}
+	while (fold_read(&g_fold_total) > low) {
+		struct fold_old v[FOLD_TRIM_BATCH];
+		uint32_t nv = 0, gone = 0;
+
+		for (uint32_t s = 0; s < FOLD_SETS; s++) {
+			const int l = fold_trim_lock(s, a, b);
+
+			for (uint32_t i = s * FOLD_WAYS; l && i < (s + 1) * FOLD_WAYS; i++) {
+				const struct fold_dir *d = &g_fold[i];
+				uint32_t k;
+
+				if (!d->nslots || fold_is(d, a) || fold_is(d, b) ||
+				    (nv == FOLD_TRIM_BATCH && d->lru >= v[nv - 1].lru)) {
+					continue;
+				}
+				/* in lru order, the newest falls off a full batch */
+				k = nv < FOLD_TRIM_BATCH ? nv++ : nv - 1;
+				while (k > 0 && v[k - 1].lru > d->lru) {
+					v[k] = v[k - 1];
+					k--;
+				}
+				v[k].i = i;
+				v[k].lru = d->lru;
+			}
+			if (l == 2) {
+				pthread_mutex_unlock(&g_fold_lock[s]);
+			}
+		}
+		for (uint32_t k = 0; k < nv && fold_read(&g_fold_total) > low; k++) {
+			const uint32_t s = v[k].i / FOLD_WAYS;
+			const int l = fold_trim_lock(s, a, b);
+
+			/* still the same table? A tick is given out once */
+			if (l && g_fold[v[k].i].nslots && g_fold[v[k].i].lru == v[k].lru) {
+				fold_dir_clear(&g_fold[v[k].i]);
+				fold_count(&g_fold_evict, 1);
+				gone++;
+			}
+			if (l == 2) {
+				pthread_mutex_unlock(&g_fold_lock[s]);
+			}
+		}
+		if (!gone) {
+			break;   /* only the kept folders are left, or the others are in use: the next call looks */
+		}
+	}
+	atomic_flag_clear(&g_fold_trimming);
+}
+
+/* drop the table of folder n (its lock held) */
+static void
+fold_drop(const struct hnode *n)
+{
+	struct fold_dir *set = fold_set(n->dev, n->ino);
+
 	for (uint32_t i = 0; i < FOLD_WAYS; i++) {
-		if (set[i].count + set[i].nslots && set[i].dev == dev && set[i].ino == ino) {
+		if (set[i].count + set[i].nslots && fold_is(&set[i], n)) {
 			fold_dir_clear(&set[i]);
 		}
 	}
-	pthread_mutex_unlock(&g_fold_lock);
 }
 
-/* build the folded-name table for directory node n into d (g_fold_lock held) */
+/* the same for a caller without the lock */
+static void
+fold_invalidate(const struct hnode *n)
+{
+	fold_lock(n, n);
+	fold_drop(n);
+	fold_unlock(n, n);
+}
+
+/* build the folded-name table for directory node n into d (the lock of n held) */
 static int
 fold_build(struct hnode *n, const struct statx *dst, struct fold_dir *d)
 {
@@ -1416,8 +1518,8 @@ fold_build(struct hnode *n, const struct statx *dst, struct fold_dir *d)
 		d->slot[h] = i + 1;
 	}
 	d->bytes = used + (size_t)d->ecap * (2 * sizeof(char *) + sizeof(uint16_t)) + (size_t)d->nslots * sizeof(uint32_t);
-	g_fold_total += d->bytes;
-	g_fold_ntab++;
+	fold_count(&g_fold_total, d->bytes);
+	fold_count(&g_fold_ntab, 1);
 	free(noff); free(foff); free(flen);
 	return 0;
 nomem:
@@ -1428,7 +1530,8 @@ nomem:
 }
 
 /*
- * Find an existing entry of directory n whose folded name equals fold(name).
+ * Find an existing entry of directory n whose folded name equals fold(name). The lock of n is held, so the stamp read
+ * here is newer than every change this process made to n.
  * On success copies the actual name into out (NAME_MAX+1) and returns 1; 0 if none; <0 -errno.
  */
 static int
@@ -1448,8 +1551,7 @@ fold_find(struct hnode *n, const char *name, char *out)
 	if (fl == (size_t)-1) {
 		return -ENAMETOOLONG;
 	}
-	pthread_mutex_lock(&g_fold_lock);
-	g_fold_n.finds++;
+	fold_count(&g_fold_n.finds, 1);
 	for (uint32_t i = 0; i < FOLD_WAYS; i++) {
 		struct fold_dir *c = &set[i];
 		if (c->nslots && c->dev == n->dev && c->ino == n->ino) {
@@ -1457,7 +1559,7 @@ fold_find(struct hnode *n, const char *name, char *out)
 				d = c;
 			} else {
 				fold_dir_clear(c);
-				g_fold_n.stale++;
+				fold_count(&g_fold_n.stale, 1);
 			}
 			break;
 		}
@@ -1472,35 +1574,32 @@ fold_find(struct hnode *n, const char *name, char *out)
 				victim = &set[i];
 			}
 		}
-		g_fold_n.ways += victim->nslots != 0;   /* set full: its LRU way goes */
-		g_fold_n.builds++;
+		fold_count(&g_fold_n.ways, victim->nslots != 0);   /* set full: its LRU way goes */
+		fold_count(&g_fold_n.builds, 1);
 		fold_dir_clear(victim);
 		r = fold_build(n, &st, victim);
 		if (r < 0) {
-			pthread_mutex_unlock(&g_fold_lock);
 			return r;
 		}
 		d = victim;
-		fold_trim(n->dev, n->ino);
 	}
-	d->lru = ++g_fold_tick;
+	d->lru = atomic_fetch_add_explicit(&g_fold_tick, 1, memory_order_relaxed) + 1;
 	h = fnv1a(fbuf, fl) & (d->nslots - 1);
 	r = 0;
 	while (d->slot[h]) {
 		uint32_t i = d->slot[h] - 1;
 		if (d->fnlen[i] == fl && memcmp(d->fname[i], fbuf, fl) == 0) {
 			strcpy(out, d->name[i]);
-			g_fold_n.found++;
+			fold_count(&g_fold_n.found, 1);
 			r = 1;
 			break;
 		}
 		h = (h + 1) & (d->nslots - 1);
 	}
-	pthread_mutex_unlock(&g_fold_lock);
 	return r;
 }
 
-/* add one name to a built table (g_fold_lock held): arrays and index grow by doubling, so a directory that gets
+/* add one name to a built table (its lock held): arrays and index grow by doubling, so a directory that gets
    many new files costs O(1) per create instead of a rebuild every so many names (a rebuild reads the whole
    directory: 20k creates in one directory made each lookup miss much slower). 0 or -ENOMEM. */
 static int
@@ -1574,14 +1673,10 @@ fold_host_has(int fd, const char *name)
 }
 
 /*
- * Make a built table's entry for the exact name agree with the host (g_fold_lock held; has: fold_host_has() taken
- * under that same hold): drop any entry of that name, then add one if the name exists. Idempotent, so a note that
- * lands on a table another thread rebuilt after this call's host change (it already lists the new name, or no longer
- * lists the old one) neither adds the name twice nor keeps a removed one. A duplicate entry would outlive the
- * name's removal: a ghost, and then the next create of that name fails with EEXIST while lookups say ENOENT, which
- * XNU's open(O_CREAT) retries forever (a guest `echo > f.t; mv f.t f` loop hangs that way). Every host change in a
- * directory is followed by its own note (or a drop), and the notes and builds are serialized by g_fold_lock, so the
- * table ends up listing exactly the names the host had at the last note. 0 or -ENOMEM.
+ * Make a built table's entry for the exact name agree with the host (the table's lock held; has: fold_host_has()
+ * taken under that same hold): drop any entry of that name, then add one if the name exists. So a name is never in
+ * the table twice. A second entry would outlive the name's removal: a ghost, and then the next create of that name
+ * fails with EEXIST while lookups say ENOENT, which XNU's open(O_CREAT) retries forever. 0 or -ENOMEM.
  */
 static int
 fold_sync(struct fold_dir *d, const char *name, const char *fbuf, size_t fl, int has)
@@ -1591,45 +1686,7 @@ fold_sync(struct fold_dir *d, const char *name, const char *fbuf, size_t fl, int
 }
 
 /*
- * After a successful create of 'name' in directory n: if n's fold table is cached, add the name to it and take the
- * directory's new mtime/ctime as the table's stamp, instead of dropping the table. A concurrent change
- * made by another thread between the create and the statx below is covered too: every such change updates or drops
- * the table after its own host call (a create or a remove/rename, fold_note_*; a link drops it), and an update
- * whose pre-call stamp no longer matches the table drops it (fold_note_names), so a missing or stale name can only be
- * seen while that other call is still in progress. The name itself is checked on the host under the lock
- * (fold_sync): a racing rebuild may list it already, and a racing remove may have taken it again.
- * On any error the table is dropped.
- */
-static void
-fold_note_create(struct hnode *n, const char *name)
-{
-	struct statx st;
-	char fbuf[HOSTFS_FOLD_MAX(255)];
-	size_t nl = strlen(name), fl = hostfs_fold(name, nl, fbuf, sizeof(fbuf));
-	int ok = fl != (size_t)-1 && xstatx(n->fd, &st) == 0, has = -2;
-	struct fold_dir *set = fold_set(n->dev, n->ino);
-	pthread_mutex_lock(&g_fold_lock);
-	for (uint32_t i = 0; i < FOLD_WAYS; i++) {
-		struct fold_dir *c = &set[i];
-		if (!(c->count + c->nslots) || c->dev != n->dev || c->ino != n->ino) {
-			continue;
-		}
-		if (ok && c->nslots && has == -2) {
-			has = fold_host_has(n->fd, name);
-		}
-		if (ok && c->nslots && has >= 0 && fold_sync(c, name, fbuf, fl, has) == 0) {
-			c->mtime = ts_ns(&st.stx_mtime);
-			c->ctime = ts_ns(&st.stx_ctime);
-			continue;
-		}
-		fold_dir_clear(c);
-	}
-	fold_trim(n->dev, n->ino);   /* an insert may have grown the table */
-	pthread_mutex_unlock(&g_fold_lock);
-}
-
-/*
- * drop the entry named exactly 'name' (folded: fbuf/fl) from a built table (g_fold_lock held). 0, or -ENOENT
+ * drop the entry named exactly 'name' (folded: fbuf/fl) from a built table (its lock held). 0, or -ENOENT
  * when the table has no such entry. Backward-shift deletion keeps the linear-probing index free of tombstones, so
  * probe runs stay as short as after a build however long a directory churns; the last entry moves into the hole of
  * the arrays. A name fold_insert added is freed here, so create/remove churn does not grow the table.
@@ -1680,87 +1737,65 @@ fold_del(struct fold_dir *d, const char *name, const char *fbuf, size_t fl)
 	return 0;
 }
 
-/* a directory's mtime/ctime taken before a remove/rename: the fold table is updated in place only if it still
-   describes exactly this state (fold_note_names) */
-struct fold_pre {
-	int     ok;
-	int64_t mtime, ctime;
-};
-
-static void
-fold_pre_get(struct hnode *n, struct fold_pre *p)
+/*
+ * The table of folder n just before a change of n (the lock of n held until fold_note_names): NULL if there is
+ * none, or if its stamp is not the folder's, for then somebody outside has changed the folder and the table goes
+ * now. Without this look the change would give the table a new stamp and hide what the other one did.
+ */
+static struct fold_dir *
+fold_pre_get(const struct hnode *n)
 {
-	struct statx st;
 	struct fold_dir *set = fold_set(n->dev, n->ino);
-	int cached = 0;
+	struct statx st;
 
-	/* no table cached for n: nothing to keep, so no statx now or after the call (fold_note_names then only drops
-	   a table another thread may have built meanwhile, which could predate the call) */
-	pthread_mutex_lock(&g_fold_lock);
-	for (uint32_t i = 0; i < FOLD_WAYS && !cached; i++) {
-		cached = set[i].nslots && set[i].dev == n->dev && set[i].ino == n->ino;
+	for (uint32_t i = 0; i < FOLD_WAYS; i++) {
+		struct fold_dir *c = &set[i];
+
+		if (!c->nslots || !fold_is(c, n)) {
+			continue;
+		}
+		if (xstatx(n->fd, &st) == 0 && c->mtime == ts_ns(&st.stx_mtime) && c->ctime == ts_ns(&st.stx_ctime)) {
+			return c;
+		}
+		fold_count(&g_fold_n.stale, 1);
+		fold_drop(n);
+		return NULL;
 	}
-	pthread_mutex_unlock(&g_fold_lock);
-	if (!cached) {
-		p->ok = 0;
-		p->mtime = p->ctime = 0;
-		return;
-	}
-	p->ok = xstatx(n->fd, &st) == 0;
-	p->mtime = p->ok ? ts_ns(&st.stx_mtime) : 0;
-	p->ctime = p->ok ? ts_ns(&st.stx_ctime) : 0;
+	return NULL;
+}
+
+/* one name of the table c of folder n as the host has it now; 0 if that is not known or memory is short */
+static int
+fold_note_one(const struct hnode *n, struct fold_dir *c, const char *name)
+{
+	char fbuf[HOSTFS_FOLD_MAX(255)];
+	const size_t fl = hostfs_fold(name, strlen(name), fbuf, sizeof(fbuf));
+	const int has = fl == (size_t)-1 ? -1 : fold_host_has(n->fd, name);
+
+	return has >= 0 && fold_sync(c, name, fbuf, fl, has) == 0;
 }
 
 /*
- * after a successful remove/rename that took 'gone' (if not NULL) out of directory n and put 'added' (if not
- * NULL) in, replacing an entry of that exact name if there was one: update n's cached fold table in place instead
- * of dropping it, so the next miss in a churned directory (temp-write, rename over, remove) does not read and fold
- * the whole directory again. The table is kept only if its stamp is the pre-call state *pre and the stamp after the
- * call can be read; both names are then checked on the host under the lock (fold_sync), which also keeps both names
- * of the hard-link no-op rename. Anything else (a racing change by another thread, an external change to the host
- * directory, ENOMEM) drops it, so the next lookup rebuilds it from the directory, as before.
+ * After a successful change that took 'gone' (if not NULL) out of folder n and put 'added' (if not NULL) in: bring
+ * the table c from fold_pre_get (NULL: nothing to do) up to date instead of reading the whole folder again. Both
+ * names are checked on the host, which also keeps both names of a rename between two hard links of one file, a
+ * call that changes nothing. If anything fails the table is dropped and the next lookup of a missing name builds
+ * it again.
  */
 static void
-fold_note_names(struct hnode *n, const struct fold_pre *pre, const char *gone, const char *added)
+fold_note_names(const struct hnode *n, struct fold_dir *c, const char *gone, const char *added)
 {
 	struct statx st;
-	char gbuf[HOSTFS_FOLD_MAX(255)], abuf[HOSTFS_FOLD_MAX(255)];
-	size_t gl = 0, al = 0;
-	int ok = pre->ok && xstatx(n->fd, &st) == 0;   /* !pre->ok (no table before the call): no statx, drop only */
-	int ghas = -2, ahas = -2;
-	struct fold_dir *set = fold_set(n->dev, n->ino);
 
-	if (ok && gone) {
-		gl = hostfs_fold(gone, strlen(gone), gbuf, sizeof(gbuf));
-		ok = gl != (size_t)-1;
+	if (!c) {
+		return;
 	}
-	if (ok && added) {
-		al = hostfs_fold(added, strlen(added), abuf, sizeof(abuf));
-		ok = al != (size_t)-1;
+	if (xstatx(n->fd, &st) != 0 || (gone && !fold_note_one(n, c, gone)) || (added && !fold_note_one(n, c, added))) {
+		fold_drop(n);
+		return;
 	}
-	pthread_mutex_lock(&g_fold_lock);
-	for (uint32_t i = 0; i < FOLD_WAYS; i++) {
-		struct fold_dir *c = &set[i];
-		if (!(c->count + c->nslots) || c->dev != n->dev || c->ino != n->ino) {
-			continue;
-		}
-		int keep = ok && c->nslots && c->mtime == pre->mtime && c->ctime == pre->ctime;
-		if (keep && gone && ghas == -2) {
-			ghas = fold_host_has(n->fd, gone);
-		}
-		if (keep && added && ahas == -2) {
-			ahas = fold_host_has(n->fd, added);
-		}
-		if (keep && (!gone || (ghas >= 0 && fold_sync(c, gone, gbuf, gl, ghas) == 0)) &&
-		    (!added || (ahas >= 0 && fold_sync(c, added, abuf, al, ahas) == 0))) {
-			c->mtime = ts_ns(&st.stx_mtime);
-			c->ctime = ts_ns(&st.stx_ctime);
-			continue;
-		}
-		fold_dir_clear(c);
-	}
-	fold_trim(n->dev, n->ino);   /* an insert may have grown the table */
-	pthread_mutex_unlock(&g_fold_lock);
+	c->mtime = ts_ns(&st.stx_mtime);
+	c->ctime = ts_ns(&st.stx_ctime);
 }
 
 /* same directory (the fold tables are per (dev, ino)) */
@@ -1770,7 +1805,7 @@ same_dir(const struct hnode *a, const struct hnode *b)
 	return a->dev == b->dev && a->ino == b->ino;
 }
 
-/* map a guest name to the actual host name in dir n (case-insensitive exports only) */
+/* map a guest name to the actual host name in dir n, whose lock is held if the export is case-insensitive */
 static const char *
 ci_resolve(struct hnode *n, const char *name, char *buf)
 {
@@ -2009,10 +2044,8 @@ hostfs_export_add(uint32_t id, const char *path, const struct hostfs_export_opts
 	{
 		const char *fm = getenv("XNU_UM_HOSTFS_FOLD_MAX_KB");   /* fold cache byte cap (0 = none), see fold_trim */
 		uint64_t mx = fm ? strtoull(fm, NULL, 10) << 10 : FOLD_MAX_DEFAULT;
-		pthread_mutex_lock(&g_fold_lock);
-		g_fold_max = mx;
-		fold_trim(0, 0);
-		pthread_mutex_unlock(&g_fold_lock);
+		atomic_store(&g_fold_max, mx);
+		fold_trim(NULL, NULL);
 	}
 	/* every vnode holds up to 2 fds: use the hard limit */
 	if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
@@ -2044,11 +2077,13 @@ hostfs_export_remove(uint32_t id)
 	}
 	g_exp[id].used = 0;
 	pthread_mutex_unlock(&g_exp_lock);
-	pthread_mutex_lock(&g_fold_lock);
-	for (uint32_t i = 0; i < FOLD_DIRS; i++) {
-		fold_dir_clear(&g_fold[i]);
+	for (uint32_t i = 0; i < FOLD_SETS; i++) {
+		pthread_mutex_lock(&g_fold_lock[i]);
+		for (uint32_t k = i * FOLD_WAYS; k < (i + 1) * FOLD_WAYS; k++) {
+			fold_dir_clear(&g_fold[k]);
+		}
+		pthread_mutex_unlock(&g_fold_lock[i]);
 	}
-	pthread_mutex_unlock(&g_fold_lock);
 	return 0;
 }
 
@@ -2110,15 +2145,9 @@ trace_lookup(const struct hnode *n, const char *name, int64_t r, uint64_t t0, ui
 	    (unsigned long long)n->ino, (long long)r, (double)(t1 - t0) / 1e3, (double)(t2 - t1) / 1e3,
 	    (double)(t3 - t2) / 1e3, name);
 	if ((++cnt & 4095) == 0) {
-		uint32_t nt = 0;
-		size_t nb = 0;
-		pthread_mutex_lock(&g_fold_lock);
-		for (uint32_t i = 0; i < FOLD_DIRS; i++) {
-			nt += g_fold[i].nslots != 0;
-			nb += g_fold[i].bytes;
-		}
-		pthread_mutex_unlock(&g_fold_lock);
-		fprintf(g_trace_lookup, "F %.3f %u %zu\n", (double)t0 / 1e6, nt, nb);   /* fold tables, bytes */
+		/* fold tables, bytes */
+		fprintf(g_trace_lookup, "F %.3f %llu %llu\n", (double)t0 / 1e6,
+		    (unsigned long long)fold_read(&g_fold_ntab), (unsigned long long)fold_read(&g_fold_total));
 	}
 	if ((cnt & 31) == 0) {
 		fflush(g_trace_lookup);
@@ -2255,7 +2284,12 @@ hostfs_lookup_impl(um_hfd_t dir, const char *name, uint32_t flags, um_hfd_t *out
 			tt[1] = mono_ns();
 		}
 		if (fd == -ENOENT && e->o.case_insensitive) {
-			int r = fold_find(n, name, act);
+			int r;
+
+			fold_lock(n, n);
+			r = fold_find(n, name, act);
+			fold_trim(n, n);         /* it may have built a table */
+			fold_unlock(n, n);
 			if (r == 1) {
 				fd = chk ? lookup_open(n->fd, act) : open_beneath(e, n->fd, act, O_PATH, 0);
 			}
@@ -2545,10 +2579,12 @@ hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, cons
 	struct hexport *e;
 	struct hostfs_meta m;
 	char act[NAME_MAX + 1];
+	struct fold_dir *pre = NULL;
 	uint32_t fmt = mode & D_S_IFMT;
-	int fd = -1, r;
+	int fd = -1, r, ci;
 	GET(n, dir);
 	e = nexp(n);
+	ci = e->o.case_insensitive != 0;
 	if (!out || !hostfs_name_ok(name) || !strcmp(name, ".") || !strcmp(name, "..")) {
 		RET(n, name && strlen(name) > 255 ? -D_ENAMETOOLONG : -D_EINVAL);
 	}
@@ -2567,11 +2603,17 @@ hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, cons
 	if (!fmt || fmt == D_S_IFWHT) {
 		RET(n, -D_EINVAL);
 	}
-	if (e->o.case_insensitive) {
+	if (fmt == D_S_IFLNK && (!link_target || strnlen(link_target, PATH_MAX) >= PATH_MAX)) {
+		RET(n, -D_EINVAL);
+	}
+	if (ci) {
+		fold_lock(n, n);
 		r = fold_find(n, name, act);
 		if (r == 1) {
+			fold_unlock(n, n);
 			RET(n, -D_EEXIST);
 		}
+		pre = fold_pre_get(n);
 	}
 	memset(&m, 0, sizeof(m));
 	m.have = HM_MODE;
@@ -2579,19 +2621,11 @@ hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, cons
 
 	switch (fmt) {
 	case D_S_IFDIR:
-		if (mkdirat(n->fd, name, hostfs_host_perms(mode, 1)) < 0) {
-			RET(n, derr(errno));
-		}
-		fd = open_beneath(e, n->fd, name, O_PATH | O_DIRECTORY, 0);
+		fd = mkdirat(n->fd, name, hostfs_host_perms(mode, 1)) < 0 ? -errno :
+		    open_beneath(e, n->fd, name, O_PATH | O_DIRECTORY, 0);
 		break;
 	case D_S_IFLNK:
-		if (!link_target || strnlen(link_target, PATH_MAX) >= PATH_MAX) {
-			RET(n, -D_EINVAL);
-		}
-		if (symlinkat(link_target, n->fd, name) < 0) {
-			RET(n, derr(errno));
-		}
-		fd = open_beneath(e, n->fd, name, O_PATH, 0);
+		fd = symlinkat(link_target, n->fd, name) < 0 ? -errno : open_beneath(e, n->fd, name, O_PATH, 0);
 		m.have = 0;
 		break;
 	case D_S_IFREG:
@@ -2604,16 +2638,21 @@ hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, cons
 		    fmt == D_S_IFREG ? hostfs_host_perms(mode, 0) : 0600);
 		break;
 	default:
-		RET(n, -D_EINVAL);
+		fd = -EINVAL;
+	}
+	if (!ci) {
+		fold_invalidate(n);              /* the same folder may be in a case-insensitive export too */
+	} else {
+		if (fd < 0) {
+			fold_drop(n);
+		} else {
+			fold_note_names(n, pre, NULL, name);
+		}
+		fold_trim(n, n);                 /* the table may be new, or have grown */
+		fold_unlock(n, n);
 	}
 	if (fd < 0) {
-		fold_invalidate(n->dev, n->ino);
 		RET(n, derr(-fd));
-	}
-	if (e->o.case_insensitive) {
-		fold_note_create(n, name);
-	} else {
-		fold_invalidate(n->dev, n->ino);
 	}
 	/* the create fd of a regular file or placeholder is O_RDWR: fd-based calls, no /proc/self/fd path walk. A regular
 	   file's host umask is undone below, after the statx, and only if it took bits away (it usually does not) */
@@ -2625,7 +2664,7 @@ hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, cons
 	if (m.have && (r = (fmt == D_S_IFDIR ? meta_put_fd(fd, &m) : meta_put_iofd(fd, &m))) < 0) {
 		close(fd);
 		(void)unlinkat(n->fd, name, fmt == D_S_IFDIR ? AT_REMOVEDIR : 0);
-		fold_invalidate(n->dev, n->ino);
+		fold_invalidate(n);
 		RET(n, derr(-r));
 	}
 	{
@@ -2671,11 +2710,12 @@ hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
 {
 	struct hexport *e;
 	struct sclist sc;
-	struct fold_pre pre = { 0 };
 	char act[NAME_MAX + 1];
 	const char *nm;
+	int er, ci;
 	GET(n, dir);
 	e = nexp(n);
+	ci = e->o.case_insensitive != 0;
 	if (!hostfs_name_ok(name) || !strcmp(name, ".") || !strcmp(name, "..")) {
 		RET(n, -D_EINVAL);
 	}
@@ -2685,28 +2725,37 @@ hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
 	if (is_root(n) && !strcmp(name, HOSTFS_STORE_DIR)) {
 		RET(n, -D_ENOENT);
 	}
+	if (ci) {
+		fold_lock(n, n);
+	}
 	nm = ci_resolve(n, name, act);
 	sc.n = 0;
 	sc.link = -1;
 	if (!is_dir) {
 		sidecars_if_last(e, n->fd, nm, &sc);
 	}
-	if (e->o.case_insensitive) {
-		fold_pre_get(n, &pre);
+	{
+		struct fold_dir *pre = ci ? fold_pre_get(n) : NULL;
+
+		er = unlinkat(n->fd, nm, is_dir ? AT_REMOVEDIR : 0) < 0 ? errno : 0;
+		if (!ci) {
+			fold_invalidate(n);
+		} else {
+			if (er) {
+				fold_drop(n);
+			} else {
+				fold_note_names(n, pre, nm, NULL);   /* drop the name from the table, no rebuild */
+			}
+			fold_trim(n, n);
+			fold_unlock(n, n);
+		}
 	}
-	if (unlinkat(n->fd, nm, is_dir ? AT_REMOVEDIR : 0) < 0) {
-		int er = errno;
+	if (er) {
 		if (!is_dir && er == EISDIR) {
 			er = EPERM;          /* Darwin unlink(2) of a directory */
 		}
-		fold_invalidate(n->dev, n->ino);
 		sidecars_keep(&sc);
 		RET(n, derr(er));
-	}
-	if (e->o.case_insensitive) {
-		fold_note_names(n, &pre, nm, NULL);     /* drop the name from the table, no rebuild */
-	} else {
-		fold_invalidate(n->dev, n->ino);
 	}
 	sidecars_drop(e, &sc);
 	RET(n, 0);
@@ -2718,13 +2767,14 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 	struct hexport *e;
 	struct hnode *t;
 	struct sclist sc;
-	struct fold_pre fpre = { 0 }, tpre = { 0 };
+	struct fold_dir *fpre = NULL, *tpre = NULL;
 	char fact[NAME_MAX + 1], tact[NAME_MAX + 1];
 	const char *fnm;
 	unsigned lflags = 0;
-	int r;
+	int r, ci;
 	GET(f, fromdir);
 	e = nexp(f);
+	ci = e->o.case_insensitive != 0;
 	t = hget(todir);
 	if (!t) {
 		RET(f, -D_EBADF);
@@ -2762,40 +2812,32 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 	}
 	/* RENAME_NOFOLLOW_ANY / RENAME_RESOLVE_BENEATH are enforced by XNU's namei; nothing to do. */
 
+	if (ci) {
+		fold_lock(f, t);
+	}
 	fnm = ci_resolve(f, from, fact);
 	sc.n = 0;
 	sc.link = -1;
-	if (e->o.case_insensitive) {
+	if (ci) {
 		r = fold_find(t, to, tact);
 		if (r == 1 && strcmp(tact, to) != 0) {
-			int same = (f->dev == t->dev && f->ino == t->ino && !strcmp(tact, fnm));
+			int same = (same_dir(f, t) && !strcmp(tact, fnm));
 			if (!same) {
 				if (flags & D_RENAME_EXCL) {
-					hput(t);
-					RET(f, -D_EEXIST);
+					r = EEXIST;
+					goto out;
 				}
 				if (!(flags & D_RENAME_SWAP)) {
 					/* replace the existing case variant, then give it the requested case */
 					sidecars_if_last(e, t->fd, tact, &sc);
-					if (UM_SIGHELD(syscall(SYS_renameat2, f->fd, fnm, t->fd, tact, 0)) < 0) {
-						r = errno;
-						fold_invalidate(f->dev, f->ino);
-						fold_invalidate(t->dev, t->ino);
-						hput(t);
-						sidecars_keep(&sc);
-						RET(f, derr(r));
+					r = (int)UM_SIGHELD(syscall(SYS_renameat2, f->fd, fnm, t->fd, tact, 0));
+					if (r == 0) {
+						r = (int)UM_SIGHELD(syscall(SYS_renameat2, t->fd, tact, t->fd, to, 0));
 					}
-					fnm = tact;
-					fold_invalidate(f->dev, f->ino);
-					if (UM_SIGHELD(syscall(SYS_renameat2, t->fd, tact, t->fd, to, 0)) < 0) {
-						r = errno;
-						fold_invalidate(t->dev, t->ino);
-						hput(t);
-						sidecars_keep(&sc);
-						RET(f, derr(r));
-					}
-					fold_invalidate(t->dev, t->ino);
-					goto done;
+					r = r < 0 ? errno : 0;
+					fold_drop(f);
+					fold_drop(t);
+					goto out;
 				}
 				to = tact;  /* swap with the existing variant under its own name */
 			}
@@ -2804,11 +2846,9 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 	if (!(flags & D_RENAME_SWAP)) {
 		sidecars_if_last(e, t->fd, to, &sc);
 	}
-	if (e->o.case_insensitive) {
-		fold_pre_get(f, &fpre);
-		if (!same_dir(f, t)) {
-			fold_pre_get(t, &tpre);
-		}
+	if (ci) {
+		fpre = fold_pre_get(f);
+		tpre = same_dir(f, t) ? NULL : fold_pre_get(t);
 	}
 	r = (int)UM_SIGHELD(syscall(SYS_renameat2, f->fd, fnm, t->fd, to, lflags));   /* a file rename copies it up */
 	if (r < 0 && errno == EINVAL && lflags == RENAME_NOREPLACE) {
@@ -2820,34 +2860,33 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 			r = (int)UM_SIGHELD(syscall(SYS_renameat2, f->fd, fnm, t->fd, to, 0));
 		}
 	}
-	if (r < 0) {
-		r = errno;
-		fold_invalidate(f->dev, f->ino);
-		fold_invalidate(t->dev, t->ino);
+	r = r < 0 ? errno : 0;
+	if (!ci) {
+		fold_invalidate(f);
+		fold_invalidate(t);
+	} else if (r) {
+		fold_drop(f);
+		fold_drop(t);
+	} else if (flags & D_RENAME_SWAP) {
+		/* an exchange keeps every name where it was: only the stamps move */
+		fold_note_names(f, fpre, NULL, NULL);
+		fold_note_names(t, tpre, NULL, NULL);
+	} else if (same_dir(f, t)) {
+		fold_note_names(f, fpre, fnm, to);
+	} else {
+		fold_note_names(f, fpre, fnm, NULL);
+		fold_note_names(t, tpre, NULL, to);
+	}
+out:
+	if (ci) {
+		fold_trim(f, t);
+		fold_unlock(f, t);
+	}
+	if (r) {
 		hput(t);
 		sidecars_keep(&sc);
 		RET(f, derr(r));
 	}
-	if (!e->o.case_insensitive) {
-		fold_invalidate(f->dev, f->ino);
-		fold_invalidate(t->dev, t->ino);
-	} else if (flags & D_RENAME_SWAP) {
-		/* an exchange keeps every name where it was: only the stamps move */
-		fold_note_names(f, &fpre, NULL, NULL);
-		if (!same_dir(f, t)) {
-			fold_note_names(t, &tpre, NULL, NULL);
-		}
-	} else {
-		/* move the name between the tables, no rebuild (fold_note_names checks both names on the host, so
-		   the rename(2) of two hard links of one inode, which succeeds and changes nothing, keeps both) */
-		if (same_dir(f, t)) {
-			fold_note_names(f, &fpre, fnm, to);
-		} else {
-			fold_note_names(f, &fpre, fnm, NULL);
-			fold_note_names(t, &tpre, NULL, to);
-		}
-	}
-done:
 	sidecars_drop(e, &sc);
 	hput(t);
 	RET(f, 0);
@@ -2858,10 +2897,12 @@ hostfs_link(um_hfd_t fh, um_hfd_t todir, const char *to)
 {
 	struct hexport *e;
 	struct hnode *t;
+	struct fold_dir *pre = NULL;
 	char pp[40], act[NAME_MAX + 1];
-	int r;
+	int r, ci;
 	GET(n, fh);
 	e = nexp(n);
+	ci = e->o.case_insensitive != 0;
 	t = hget(todir);
 	if (!t) {
 		RET(n, -D_EBADF);
@@ -2886,9 +2927,14 @@ hostfs_link(um_hfd_t fh, um_hfd_t todir, const char *to)
 		hput(t);
 		RET(n, -D_EPERM);
 	}
-	if (e->o.case_insensitive && fold_find(t, to, act) == 1) {
-		hput(t);
-		RET(n, -D_EEXIST);
+	if (ci) {
+		fold_lock(t, t);
+		if (fold_find(t, to, act) == 1) {
+			fold_unlock(t, t);
+			hput(t);
+			RET(n, -D_EEXIST);
+		}
+		pre = fold_pre_get(t);
 	}
 	/* AT_EMPTY_PATH needs CAP_DAC_READ_SEARCH on older kernels; /proc + AT_SYMLINK_FOLLOW does not
 	   (and for an O_PATH symlink fd the magic link resolves to the symlink itself). */
@@ -2898,7 +2944,17 @@ hostfs_link(um_hfd_t fh, um_hfd_t todir, const char *to)
 		r = UM_SIGHELD(linkat(AT_FDCWD, pp, t->fd, to, AT_SYMLINK_FOLLOW));
 	}
 	r = r < 0 ? errno : 0;
-	fold_invalidate(t->dev, t->ino);
+	if (!ci) {
+		fold_invalidate(t);
+	} else {
+		if (r) {
+			fold_drop(t);
+		} else {
+			fold_note_names(t, pre, NULL, to);
+		}
+		fold_trim(t, t);
+		fold_unlock(t, t);
+	}
 	hput(t);
 	RET(n, r ? derr(r) : 0);
 }
