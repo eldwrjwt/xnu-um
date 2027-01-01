@@ -110,8 +110,7 @@ extern uint64_t um_fs_copies[4];
 /* um_faultaround.c: may it run at va? Then end must follow */
 bool um_fs_around_begin(vm_map_t map, pmap_t pmap, uint64_t va);
 void um_fs_around_end(pmap_t pmap);
-/* um_dax.c: may a private mapping of vp use the DAX window although somebody has the file mapped for writing; the last mapping of a pager is gone */
-bool um_fs_dax_ok(struct vnode *vp);
+/* um_dax.c: the last mapping of a pager is gone */
 void um_fs_dax_unmapped(struct vnode *vp, uint32_t vid);
 void um_fs_object_off(vm_object_t object, enum um_fs_why why);
 void um_fs_range_off(vm_map_t map, uint64_t start, uint64_t end, enum um_fs_why why);

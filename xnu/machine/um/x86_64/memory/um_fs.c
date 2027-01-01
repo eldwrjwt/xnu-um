@@ -331,19 +331,6 @@ um_fs_dax_unmapped(struct vnode *vp, uint32_t vid)
 	}
 }
 
-/*
- * vp is mapped shared and writable. Do its stores go to the host's page cache, which the window shows? Only when Linux maps the file (ON) and may map
- * it for writing; no page is in F then. A writer that has touched nothing yet may still end up in F: no
- */
-bool
-um_fs_dax_ok(struct vnode *vp)
-{
-	struct umhfs_fs_ref r;
-
-	return um_fs_on && um_fs_wr && umhfs_fs_info(vp, &r) == 0 && r.can &&
-	       (os_atomic_load(r.fl, seq_cst) & (UMHFS_FS_ON | UMHFS_FS_NEVER | UMHFS_FS_HOLD)) == UMHFS_FS_ON && !ubc_pages_resident(vp);
-}
-
 /* pmap_destroy: no thread, no pin and no new one. The records went with the rest of the pmap */
 void
 um_fs_pmap_gone(pmap_t pmap)
