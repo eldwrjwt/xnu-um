@@ -48,6 +48,8 @@
  *                        driver, LLVM, Mesa)
  *   trim_mb=N  0..1024   mallopt(M_TRIM_THRESHOLD, N MiB)
  *   lp=N       0..16     LP_NUM_THREADS=N: lavapipe's rasterizer threads (0: on the submitting thread)
+ *   hz=N       10..240   the display's refresh (the library's headless_refresh_mhz, lib patch 0006): the guest's
+ *                        vblanks come N times a second (default 60)
  *   gperf=F    nopt, no_quad_lod, brilinear or rho_approx: GALLIVM_PERF=F (lavapipe's LLVM settings)
  *   icd=PATH   VK_DRIVER_FILES=PATH: the Vulkan loader takes only the driver this loader file names, for example one
  *              in the folder the slot binds with drv=. An absolute path of a regular file ending in .json.
@@ -263,6 +265,40 @@ static void src_publish(uint32_t src, uint64_t off, uint32_t w, uint32_t h, uint
 	pic_wake();
 }
 
+/* the guest's vblanks (rvg_graphics_device_display_refresh, lib patch 0006) for the host, under ref_seq. The
+   library's times are CLOCK_MONOTONIC_RAW, the host's CLOCK_MONOTONIC: the time is moved across by reading both
+   clocks here. Published when the grid changes, and once a second so the two clocks' drift stays small. */
+#define REF_REPUBLISH_NS 1000000000ull
+static void ref_publish(uint64_t t)
+{
+	static uint64_t last_ns, last_period;
+	static uint32_t last_on = 2;
+	RvgDisplayRefresh r = { .struct_size = sizeof(r) };
+	if (rvg_graphics_device_display_refresh(g_dev, 0, &r) != RVG_OK)
+		return;
+	const uint32_t on = r.vblank_on != 0 && r.host_time_ns != 0;
+	if (on == last_on && r.period_ns == last_period && t - last_ns < REF_REPUBLISH_NS)
+		return;
+	struct timespec a, b;
+	clock_gettime(CLOCK_MONOTONIC_RAW, &a);
+	clock_gettime(CLOCK_MONOTONIC, &b);
+	const uint64_t raw = (uint64_t)a.tv_sec * 1000000000ull + (uint64_t)a.tv_nsec;
+	const uint64_t mono = (uint64_t)b.tv_sec * 1000000000ull + (uint64_t)b.tv_nsec;
+	const uint64_t back = raw > r.host_time_ns ? raw - r.host_time_ns : 0;   /* how long ago the last tick was */
+	const uint64_t when = on && mono > back ? mono - back : 0;
+	struct umpic_hdr *p = g_pic;
+	const uint32_t s = __atomic_load_n(&p->ref_seq, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->ref_seq, s + 1, __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	__atomic_store_n(&p->ref_on, when ? 1u : 0u, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->ref_time_ns, when, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->ref_period_ns, when ? r.period_ns : 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->ref_seq, s + 2, __ATOMIC_RELEASE);
+	last_on = on;
+	last_period = r.period_ns;
+	last_ns = t;
+}
+
 /* the cursor fields, under the sequence count (odd while writing) */
 static void cur_publish(void)
 {
@@ -399,6 +435,7 @@ static void *pic_thread(void *a)
 	while (!__atomic_load_n(&g_done, __ATOMIC_ACQUIRE)) {
 		const uint64_t t = now_ns();
 		const int looking = __atomic_load_n(&g_pic->looking, __ATOMIC_ACQUIRE) != 0;
+		ref_publish(t);
 		RvgDisplaySource ds = { .struct_size = sizeof(ds) };
 		uint32_t src = UMPIC_SRC_NONE, w = 0, h = 0, st = 0;
 		uint64_t off = 0;
@@ -649,7 +686,7 @@ static void devices_line(void)
 }
 
 /* ---- settings ---- */
-static int g_arena = -1, g_trim_mb = -1, g_lp = -1;
+static int g_arena = -1, g_trim_mb = -1, g_lp = -1, g_hz = -1;
 static const char *g_gperf;
 static char g_icd[128];
 static int g_arch = -1;
@@ -689,6 +726,8 @@ static int opts_parse(char *s)
 				bad = g_trim_mb >= 0 || opt_num(v, 0, 1024, &g_trim_mb);
 			else if (!strcmp(tok, "lp"))
 				bad = g_lp >= 0 || opt_num(v, 0, 16, &g_lp);
+			else if (!strcmp(tok, "hz"))
+				bad = g_hz >= 0 || opt_num(v, 10, 240, &g_hz);
 			else if (!strcmp(tok, "gperf")) {
 				bad = g_gperf != NULL;
 				for (size_t i = 0; !bad && i < sizeof(perf) / sizeof(perf[0]); i++)
@@ -715,7 +754,7 @@ static int opts_parse(char *s)
 			*eq = '=';
 		}
 		if (bad) {
-			fprintf(stderr, "reims-shell: setting %s refused (arena=1..64, trim_mb=0..1024, lp=0..16, "
+			fprintf(stderr, "reims-shell: setting %s refused (arena=1..64, trim_mb=0..1024, lp=0..16, hz=10..240, "
 			    "gperf=nopt|no_quad_lod|brilinear|rho_approx, icd=/absolute/file.json that exists, "
 			    "arch=arm64|x86_64, each once)\n", tok);
 			return -1;
@@ -752,8 +791,8 @@ static int opts_apply(void)
 	if (g_lp >= 0)
 		snprintf(l, sizeof(l), "%d", g_lp);
 	fprintf(stderr, "reims-shell: settings: arena max %s, trim threshold %s, LP_NUM_THREADS %s, GALLIVM_PERF %s, "
-	    "VK_DRIVER_FILES %s, guest arch %s\n", a, t, l, g_gperf ? g_gperf : "off", g_icd[0] ? g_icd : "off",
-	    g_arch == RVG_GUEST_ARCH_ARM64 ? "arm64" : "x86_64");
+	    "VK_DRIVER_FILES %s, guest arch %s, refresh %d Hz\n", a, t, l, g_gperf ? g_gperf : "off",
+	    g_icd[0] ? g_icd : "off", g_arch == RVG_GUEST_ARCH_ARM64 ? "arm64" : "x86_64", g_hz > 0 ? g_hz : 60);
 	return 0;
 }
 
@@ -811,6 +850,7 @@ int main(int argc, char **argv)
 		.struct_size = sizeof(cfg), .callbacks = &cb, .window = NULL, .memory_map = NULL, .memory_files = NULL,
 		.guest_arch = g_arch == RVG_GUEST_ARCH_ARM64 ? RVG_GUEST_ARCH_ARM64 : RVG_GUEST_ARCH_X86_64,
 		.display_count = 1, .headless_mode_width = (uint16_t)mw, .headless_mode_height = (uint16_t)mh,
+		.headless_refresh_mhz = g_hz > 0 ? (uint32_t)g_hz * 1000u : 0,   /* 0: 60 Hz */
 	};
 	RvgStatus st = rvg_graphics_device_create(&cfg, &g_dev);
 	if (st != RVG_OK) {
