@@ -74,6 +74,9 @@ mv -f "$O/darwin/privstale.tmp" "$O/darwin/privstale"
 $CC -c "$D/holdlock.c" -o "$O/darwin/holdlock.o"   # macOS only (long waits for the record of um_stall=MS)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/holdlock.tmp" "$O/darwin/holdlock.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/holdlock.tmp" "$O/darwin/holdlock"
+$CC -c "$D/cfill.c" -o "$O/darwin/cfill.o"   # macOS only (more memory of XNU's own than the guest has: the compressor)
+$LD -execute -e _main -adhoc_codesign -o "$O/darwin/cfill.tmp" "$O/darwin/cfill.o" "$O/darwin/libSystem.B.dylib"
+mv -f "$O/darwin/cfill.tmp" "$O/darwin/cfill"
 clang-19 -O2 -Wall -Wextra -Werror -pthread -o "$O/linux/scorebench.tmp" "$D/scorebench.c"
 mv -f "$O/linux/scorebench.tmp" "$O/linux/scorebench"
 clang-19 -O2 -Wall -Wextra -Werror -pthread -o "$O/linux/hostcost.tmp" "$D/hostcost.c"   # host unit costs (Linux kernel split)

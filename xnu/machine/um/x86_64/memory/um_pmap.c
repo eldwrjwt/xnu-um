@@ -1953,6 +1953,44 @@ um_kernel_host_map(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 	}
 }
 
+/*
+ * A kernel page of a heap file range (um_heapf.h): the host only makes the pages exist in the file, as one map op would
+ * under the pmap lock. Here, before the lock, it may wait: a host short of memory at that moment (Darwin ENOMEM or
+ * ENOSPC from its fallocate) gives KERN_RESOURCE_SHORTAGE without wait, and kernel_memory_populate then asks again with
+ * wait, which waits here until the host has the memory. Any other failure is a bug, as for um_kernel_host_map.
+ */
+static kern_return_t
+um_hf_fill(unsigned hf, uint64_t va, uint64_t pa, uint64_t size, uint32_t prot, bool wait)
+{
+	if (um_hf_at(va + size - PAGE_SIZE) != hf || pa != um_hf_va_pa(hf, va)) {
+		um_hf_bad("kernel enter", va, pa);
+	}
+	for (uint64_t n = 0;; n++) {
+		um_lkw_set(UM_LKW_KMEM_OP, va);
+		int64_t r = um_ops->kmem_map_phys((void *)(uintptr_t)va, pa, size, prot);
+		um_lkw_clr();
+		if (r == 0) {
+			if (n != 0) {
+				printf("xnu-um heap file: host memory for 0x%llx there after %llu waits\n", va, n);
+			}
+			return KERN_SUCCESS;
+		}
+		if (r != -12 && r != -28) {             /* Darwin ENOMEM, ENOSPC */
+			panic("xnu-um pmap: heap file fill (va 0x%llx, pa 0x%llx, size 0x%llx, prot %u) failed: %lld", va, pa, size,
+			    prot, (long long)r);
+		}
+		os_atomic_inc(&um_hf_st[4], relaxed);
+		if (!wait) {
+			return KERN_RESOURCE_SHORTAGE;
+		}
+		if (n % 1000 == 0) {                    /* every 10 s */
+			printf("xnu-um heap file: the host has no memory for 0x%llx + 0x%llx (%lld), waiting\n", va, size, (long long)r);
+		}
+		os_atomic_inc(&um_hf_st[5], relaxed);
+		delay(10 * 1000);                       /* 10 ms; pmap_enter_options may block when wait is set (um_reserve) */
+	}
+}
+
 static void
 um_kernel_host_unmap(uint64_t va, uint64_t size)
 {
@@ -5832,9 +5870,10 @@ um_enter_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, 
 			um_klazy_install_flush(&lrun);
 			return false;
 		}
-		if (__improbable(um_hf_size != 0) &&
-		    (x->is_kernel && um_hf_va(va) && um_hf_is_pa(pa) ? va - um_hf_base != pa - um_hf_pa :
-		    (x->is_kernel && um_hf_va(va)) || um_hf_is_pa(pa))) {
+		/* a heap file range holds only its own window pages, each at its place; a window page may also be mapped at
+		   another kernel address (swap I/O of compressed segments: a UPL of the buffer), never for a user */
+		unsigned hf = x->is_kernel ? um_hf_at(va) : 0;
+		if (__improbable(um_hf_size != 0) && (hf != 0 ? pa != um_hf_va_pa(hf, va) : !x->is_kernel && um_hf_is_pa(pa))) {
 			um_hf_bad(x->is_kernel ? "kernel enter" : "user enter", va, pa);
 		}
 		umpt_entry_t old = *slot;
@@ -5889,8 +5928,8 @@ um_enter_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, 
 			if (__improbable(um_khist_on)) {
 				um_khist_rec(UM_KH_ENTER, va, old, ne);
 			}
-			if (!um_pa_is_mirrorable(pa)) {
-				continue;
+			if (hf != 0 || !um_pa_is_mirrorable(pa)) {
+				continue;               /* the heap file: pmap_enter_options had the host fill it (um_hf_fill) */
 			}
 			if (um_klazy_size != 0 && um_klazy_enter_locked(va, pa, hw, old, slot, &lrun)) {
 				continue;
@@ -6091,6 +6130,15 @@ pmap_enter_options(
 	}
 	if (__improbable(um_ip_map_wait != NULL) && x->is_kernel) {
 		um_ip_map_wait(vaddr, (uint64_t)npages * PAGE_SIZE);    /* sleeps for other processes: not under UM_LOCK */
+	}
+	if (__improbable(um_hf_size != 0) && x->is_kernel) {
+		unsigned hf = um_hf_at(vaddr);
+		if (hf != 0) {
+			kern_return_t kr = um_hf_fill(hf, vaddr, pa, (uint64_t)npages * PAGE_SIZE, uprot, canwait);
+			if (kr != KERN_SUCCESS) {
+				return kr;
+			}
+		}
 	}
 
 	for (;;) {

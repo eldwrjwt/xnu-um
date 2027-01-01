@@ -36,6 +36,7 @@
 
 static uint64_t g_t0;
 static double g_last_cg = -1;
+static int g_maps;                              /* XNU_UM_MEMLOG_MAPS=1 */
 
 static uint64_t fd_blocks(int fd)
 {
@@ -183,10 +184,22 @@ void um_memlog_sample(const char *tag)
 	char lz[32] = "";
 	if (um_ip_on && um_ip_lazy_mib)
 		snprintf(lz, sizeof(lz), " | lazy %.0f", um_ip_lazy_mib());
+	char mp[32] = "";
+	if (g_maps) {                                 /* XNU_UM_MEMLOG_MAPS=1: this process's mappings (Linux allows vm.max_map_count) */
+		static char mb[65536];
+		long n = 0, r;
+		const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+		while (fd >= 0 && (r = read(fd, mb, sizeof(mb))) > 0)
+			for (long i = 0; i < r; i++)
+				n += mb[i] == '\n';
+		if (fd >= 0)
+			close(fd);
+		snprintf(mp, sizeof(mp), " | maps %ld", n);
+	}
 	um_log("memlog %.0f s%s%s: MiB ram %.0f slide %.0f gpu %.0f own %.1f | cg shmem %.0f anon %.0f file %.0f cur %.0f max %s"
-	       " | rest %.0f%s%s",
+	       " | rest %.0f%s%s%s",
 	       (double)(um_now_ns() - g_t0) / 1e9, tag ? " " : "", tag ? tag : spike, ram, slide, gpu, own, cg[0], cg[1], cg[2],
-	       cur, mxs, rest, hb, lz);
+	       cur, mxs, rest, hb, lz, mp);
 	if (cg[0] >= 0)
 		g_last_cg = cg[0];
 }
@@ -210,6 +223,8 @@ static void *memlog_main(void *arg)
 
 void um_memlog_start(void)
 {
+	const char *m = getenv("XNU_UM_MEMLOG_MAPS");
+	g_maps = m && *m == '1';
 	const char *e = getenv("XNU_UM_MEMLOG_S");
 	long iv = e && *e ? strtol(e, NULL, 10) : 10;
 	g_t0 = um_now_ns();

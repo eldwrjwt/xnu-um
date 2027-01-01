@@ -790,9 +790,9 @@ um_sysctl_kb_places SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, kb_places, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, um_sysctl_kb_places, "IU",
     "places that threads of in-process programs hold now");
-extern uint64_t um_hf_st[4];            /* um_heapf.c */
+extern uint64_t um_hf_st[6];            /* um_heapf.c */
 SYSCTL_OPAQUE(_machdep_um, OID_AUTO, heapf, CTLFLAG_RD | CTLFLAG_LOCKED, um_hf_st, sizeof(um_hf_st), "Q",
-    "heap file: pages in, pages out, frames emptied, calls for that");
+    "heap file: pages in, pages out, frames emptied, calls for that, host short of memory, waits for it");
 extern uint64_t um_daxrel_st;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relheld, CTLFLAG_RD | CTLFLAG_LOCKED, &um_daxrel_st, "extent releases whose scan ended with the pmap lock held");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_relbusy, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_relbusy, "pv chunks kept at release: a mapping still in them");

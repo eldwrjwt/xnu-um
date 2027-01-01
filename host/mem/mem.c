@@ -919,6 +919,8 @@ int um_ip_backing(uint64_t pa, int *fd, uint64_t *off)
 	} else if (in_pci(pa, 4096)) {
 		*fd = g_pci_fd;
 		*off = pa - g_pci_pa;
+	} else if (um_ip_hf_pa(pa, 4096, fd, off)) {
+		;                                       /* the heap file's window, at another kernel address */
 	} else {
 		struct um_dax_ref r;                    /* takes dax.c's lock: its holders touch no kernel memory */
 		if (um_dax_lookup(pa, 4096, &r))
@@ -964,7 +966,8 @@ static int64_t op_kmem_map_phys(void *va, uint64_t pa, uint64_t size, uint32_t p
 	const int pci = in_pci(pa, size);           /* the slot device's memfd, at offset pa - g_pci_pa */
 	if (pci && (prot & UM_PROT_EXEC))
 		return -13;                                 /* Darwin EACCES: device memory is never executable */
-	if (!(pci || in_gpu(pa, size) || in_slide(pa, size) || (pa >= g_base && pa + size <= g_base + g_size && pa + size > pa)) ||
+	if (!(pci || in_gpu(pa, size) || in_slide(pa, size) || (pa >= g_base && pa + size <= g_base + g_size && pa + size > pa) ||
+	      um_ip_hf_pa(pa, size, &fd, &off)) ||
 	    !in_krange(v, size) || um_ip_backing(pa, &fd, &off))
 		return -UM_DARWIN_EINVAL;
 	if (um_ip_on) {

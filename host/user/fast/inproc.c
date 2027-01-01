@@ -1103,15 +1103,23 @@ static void wake_set(struct ipp *p, uint32_t s)
 }
 
 
-/* ------------------------------------------------ heap file (kernel boot-arg um_heapf, PROTOTYPE)
-   A range of zone memory lives in its own sparse file at offset = address - base. Every process maps the whole range with
-   one call; Linux fills the page tables by ordinary faults. The kernel makes a page exist (fallocate) before it uses it
+/* ------------------------------------------------ heap file (kernel boot-args um_heapf and um_cfile, PROTOTYPE)
+   Up to IP_HFN ranges of kernel memory (the zones, the compressor's region) live in one sparse file, each at its own offset
+   (g_hf_off), one after the other; the window address of a page is IP_HFPA + its file offset. Every process maps each whole
+   range with one call; Linux fills the page tables by ordinary faults. The kernel makes a page exist (fallocate) before it uses it
    and punches it when it frees it, which removes it from every process at once. A hole must fault as a hole did before:
    each process registers the range with a userfaultfd of its own in SIGBUS mode (a clone does not inherit that). */
-uint64_t um_ip_hf_base, um_ip_hf_size;
+uint64_t um_ip_hf_base[IP_HFN], um_ip_hf_size[IP_HFN];
 int64_t um_ip_hf_range_ok(uint64_t v, uint64_t size);      /* mem.c */
 static int g_hf_fd = -1, g_hf_guard = 1;              /* XNU_UM_INPROC_HFGUARD=0: a touched hole gives a zero page (tests) */
-static uint64_t g_hf_ro, g_hf_rosz;                    /* the read-only zones */
+static int g_hf_n;                                     /* ranges in use; only the server adds one, at boot */
+static uint64_t g_hf_off[IP_HFN], g_hf_len;            /* each range's offset in the file; the file's length (release) */
+static uint64_t g_hf_ro, g_hf_rosz;                    /* the read-only zones, in the first range */
+static int hf_mapped(int i)                            /* the range is mapped in this process (whole, or not at all) */
+{
+	unsigned char mc;
+	return syscall(SYS_mincore, um_ip_hf_base[i], IP_PG, &mc) == 0;
+}
 static int g_hf_sfd = -1;                              /* the server's userfaultfd */
 static _Atomic uint64_t st_hf_map, st_hf_map_ns, st_hf_had, st_hf_noguard[2], st_hf_fill, st_hf_intr, st_hf_fillp, st_hf_fill_ns, st_hf_pun, st_hf_punp, st_hf_pun_ns,
 	st_hf_pun_max, st_hf_reg, st_hf_reg_ns;
@@ -1138,9 +1146,11 @@ static int hf_guard(int *ufd)
 		}
 		*ufd = u;
 	}
-	struct uffdio_register r = { .range = { um_ip_hf_base, um_ip_hf_size }, .mode = UFFDIO_REGISTER_MODE_MISSING };
-	if (syscall(SYS_ioctl, *ufd, UFFDIO_REGISTER, &r))
-		return errno;
+	for (int i = 0; i < g_hf_n; i++) {            /* a range trimmed away in this process gets its guard when it comes back */
+		struct uffdio_register r = { .range = { um_ip_hf_base[i], um_ip_hf_size[i] }, .mode = UFFDIO_REGISTER_MODE_MISSING };
+		if (hf_mapped(i) && syscall(SYS_ioctl, *ufd, UFFDIO_REGISTER, &r))
+			return errno;
+	}
 	struct uffdio_register ra = { .range = { IP_HFA, g_hf_rosz }, .mode = UFFDIO_REGISTER_MODE_MISSING };
 	if (g_hf_rosz && syscall(SYS_ioctl, *ufd, UFFDIO_REGISTER, &ra))
 		return errno;
@@ -1148,25 +1158,33 @@ static int hf_guard(int *ufd)
 	atomic_fetch_add_explicit(&st_hf_reg_ns, um_now_ns() - t0, memory_order_relaxed);
 	return 0;
 }
-/* klk held: the whole range, afresh. The guard comes before the rights: no thread can touch a hole in between */
-static int hf_map(int *ufd)
+/* klk held: every range from the one with index from, afresh (the read-only alias with the first). The guard comes before the
+   rights: no thread can touch a hole in between */
+static int hf_map(int *ufd, int from)
 {
 	const uint64_t t0 = um_now_ns();
 	const int k = um_ip_self ? um_ip_pk : -1;
-	if (UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, um_ip_hf_base, um_ip_hf_size, PROT_NONE, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, g_hf_fd, 0)) != (long)um_ip_hf_base)
-		return errno;
-	if (g_hf_rosz && UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, IP_HFA, g_hf_rosz, PROT_NONE, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, g_hf_fd, g_hf_ro - um_ip_hf_base)) != (long)IP_HFA)
+	for (int i = from; i < g_hf_n; i++)
+		if (UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, um_ip_hf_base[i], um_ip_hf_size[i], PROT_NONE, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, g_hf_fd,
+		                                  g_hf_off[i])) != (long)um_ip_hf_base[i])
+			return errno;
+	if (!from && g_hf_rosz && UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, IP_HFA, g_hf_rosz, PROT_NONE, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, g_hf_fd, g_hf_ro - um_ip_hf_base[0])) != (long)IP_HFA)
 		return errno;
 	const int e = hf_guard(ufd);
 	if (e)
 		hf_noguard(0, e);
-	const uint64_t end = um_ip_hf_base + um_ip_hf_size, ro = g_hf_rosz ? g_hf_ro : end;
-	if (ro > um_ip_hf_base && UM_IP_LK(LK_KPROT, 0, ia_key_set(um_ip_hf_base, ro - um_ip_hf_base, PROT_READ | PROT_WRITE, k)))
-		return errno;
-	if (g_hf_rosz && (UM_IP_LK(LK_KPROT, 0, ia_key_set(ro, g_hf_rosz, PROT_READ, k)) ||
-	                  UM_IP_LK(LK_KPROT, 0, ia_key_set(IP_HFA, g_hf_rosz, PROT_READ | PROT_WRITE, k)) ||
-	                  (ro + g_hf_rosz < end && UM_IP_LK(LK_KPROT, 0, ia_key_set(ro + g_hf_rosz, end - ro - g_hf_rosz, PROT_READ | PROT_WRITE, k)))))
-		return errno;
+	const uint64_t end = um_ip_hf_base[0] + um_ip_hf_size[0], ro = g_hf_rosz ? g_hf_ro : end;
+	if (!from) {
+		if (ro > um_ip_hf_base[0] && UM_IP_LK(LK_KPROT, 0, ia_key_set(um_ip_hf_base[0], ro - um_ip_hf_base[0], PROT_READ | PROT_WRITE, k)))
+			return errno;
+		if (g_hf_rosz && (UM_IP_LK(LK_KPROT, 0, ia_key_set(ro, g_hf_rosz, PROT_READ, k)) ||
+		                  UM_IP_LK(LK_KPROT, 0, ia_key_set(IP_HFA, g_hf_rosz, PROT_READ | PROT_WRITE, k)) ||
+		                  (ro + g_hf_rosz < end && UM_IP_LK(LK_KPROT, 0, ia_key_set(ro + g_hf_rosz, end - ro - g_hf_rosz, PROT_READ | PROT_WRITE, k)))))
+			return errno;
+	}
+	for (int i = from > 1 ? from : 1; i < g_hf_n; i++)
+		if (UM_IP_LK(LK_KPROT, 0, ia_key_set(um_ip_hf_base[i], um_ip_hf_size[i], PROT_READ | PROT_WRITE, k)))
+			return errno;
 	atomic_fetch_add(&st_hf_map, 1);
 	atomic_fetch_add(&st_hf_map_ns, um_now_ns() - t0);
 	return e;
@@ -1174,36 +1192,58 @@ static int hf_map(int *ufd)
 int64_t um_ip_heap_region(struct um_heap_region *hr)
 {
 	const uint64_t v = hr->va, size = hr->size;
-	if (!um_ip_on || um_ip_hf_size || um_ip_self || !um_ip_hf_range_ok(v, size) || v < UM_KWIN_BASE || v + size > UM_KWIN_END ||
-	    (hr->ro_size && (hr->ro < v || hr->ro + hr->ro_size > v + size || hr->ro_size > IP_UPG - IP_HFA)) || hr->moved > size)
+	const int n = g_hf_n;
+	if (!um_ip_on || n == IP_HFN || um_ip_self || !um_ip_hf_range_ok(v, size) || v < UM_KWIN_BASE || v + size > UM_KWIN_END ||
+	    (hr->ro_size && (n || hr->ro < v || hr->ro + hr->ro_size > v + size || hr->ro_size > IP_UPG - IP_HFA)) || hr->moved > size ||
+	    (n && hr->moved))
 		return -22;
-	const char *g = getenv("XNU_UM_INPROC_HFGUARD");
-	g_hf_guard = !g || atoi(g);
-	g_hf_fd = memfd_create("xnu-um-heap", MFD_CLOEXEC);
-	if (g_hf_fd < 0 || ftruncate(g_hf_fd, (off_t)size))
+	for (int i = 0; i < n; i++)
+		if (v < um_ip_hf_base[i] + um_ip_hf_size[i] && um_ip_hf_base[i] < v + size)
+			return -22;
+	if (!n) {
+		const char *g = getenv("XNU_UM_INPROC_HFGUARD");
+		g_hf_guard = !g || atoi(g);
+		g_hf_fd = memfd_create("xnu-um-heap", MFD_CLOEXEC);
+		if (g_hf_fd < 0)
+			return -12;
+	}
+	const uint64_t off = g_hf_len;
+	if (ftruncate(g_hf_fd, (off_t)(off + size)))
 		return -12;
 	uint32_t moved = 0;
 	for (uint64_t o = 0; o < hr->moved; o += IP_PG)        /* early boot: nothing else runs */
 		if (atomic_load(kt(v + o)) & 1) {
-			if (pwrite(g_hf_fd, (const void *)(uintptr_t)(v + o), IP_PG, (off_t)o) != (ssize_t)IP_PG)
+			if (pwrite(g_hf_fd, (const void *)(uintptr_t)(v + o), IP_PG, (off_t)(off + o)) != (ssize_t)IP_PG)
 				return -12;
 			moved++;
 		}
-	um_ip_hf_base = v;
-	um_ip_hf_size = size;
-	g_hf_ro = hr->ro;
-	g_hf_rosz = hr->ro_size;
 	um_ip_klock();
-	const int e = hf_map(&g_hf_sfd);
+	um_ip_hf_base[n] = v;
+	g_hf_off[n] = off;
+	if (!n) {
+		g_hf_ro = hr->ro;
+		g_hf_rosz = hr->ro_size;
+	}
+	g_hf_n = n + 1;
+	__atomic_store_n(&g_hf_len, off + size, __ATOMIC_RELEASE);
+	__atomic_store_n(&um_ip_hf_size[n], size, __ATOMIC_RELEASE);   /* other processes now fault the range in (hf_fault) */
+	const int e = hf_map(&g_hf_sfd, n);     /* the server: the earlier ranges stay as they are */
+	if (e) {
+		__atomic_store_n(&um_ip_hf_size[n], 0, __ATOMIC_RELEASE);
+		g_hf_n = n;
+		__atomic_store_n(&g_hf_len, off, __ATOMIC_RELEASE);
+		if (!n)
+			g_hf_rosz = 0;
+	}
 	um_ip_kunlock();
 	if (e) {
-		um_log("inproc: heap file refused: %s", strerror(e));
-		um_ip_hf_size = 0;
+		um_log("inproc: heap file range %d refused: %s", n, strerror(e));
 		return -22;
 	}
-	hr->pa = IP_HFPA;
+	hr->pa = IP_HFPA + off;
 	hr->ro_alias = IP_HFA;
-	um_log("inproc: heap file on for %#llx + %llu MiB, %u pages moved, holes %s", (unsigned long long)v, (unsigned long long)(size >> 20), moved, g_hf_guard ? "fault" : "read as zero");
+	um_log("inproc: heap file range %d on for %#llx + %llu MiB at offset %llu MiB, %u pages moved, holes %s", n, (unsigned long long)v,
+	       (unsigned long long)(size >> 20), (unsigned long long)(off >> 20), moved, g_hf_guard ? "fault" : "read as zero");
 	return 0;
 }
 int64_t um_ip_heap_probe(const uint64_t *pa, uint32_t n)
@@ -1218,18 +1258,33 @@ int64_t um_ip_heap_probe(const uint64_t *pa, uint32_t n)
 	}
 	return r;
 }
+/* the file offset of [va, va + size), all in one range; -1: not so */
+static int64_t hf_off(uint64_t va, uint64_t size)
+{
+	const int at = um_ip_hf_at(va);
+	if (!at || size > um_ip_hf_size[at - 1] - (va - um_ip_hf_base[at - 1]))
+		return -1;
+	return (int64_t)(g_hf_off[at - 1] + (va - um_ip_hf_base[at - 1]));
+}
+static _Atomic uint64_t st_hf_short;                   /* fills the host had no memory for: the kernel waits and asks again */
 int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 {
-	if (va + size > um_ip_hf_base + um_ip_hf_size || pa - IP_HFPA != va - um_ip_hf_base ||
+	const int64_t fo = hf_off(va, size);
+	if (fo < 0 || pa - IP_HFPA != (uint64_t)fo ||
 	    prot != (g_hf_rosz && va - g_hf_ro < g_hf_rosz ? UM_PROT_READ : UM_PROT_READ | UM_PROT_WRITE)) {
 		um_log("heap file: map of %#llx + %#llx at pa %#llx prot %u refused", (unsigned long long)va, (unsigned long long)size, (unsigned long long)pa, prot);
 		return EINVAL;
 	}
 	const uint64_t t0 = um_now_ns();
 	int again;
-	const int e = um_fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, va - um_ip_hf_base, size, &again);
+	const int e = um_fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, fo, size, &again);
 	if (again)
 		atomic_fetch_add_explicit(&st_hf_intr, 1, memory_order_relaxed);
+	if (e == ENOMEM || e == ENOSPC) {             /* not a bug: the kernel waits outside its locks (um_pmap.c um_hf_fill) */
+		if (atomic_fetch_add(&st_hf_short, 1) % 1000 == 0)
+			um_log("heap file: no host memory for %#llx + %#llx: %s", (unsigned long long)va, (unsigned long long)size, strerror(e));
+		return e;
+	}
 	if (e) {
 		map_failed("fallocate (heap file)", va, size, e);
 		return e;
@@ -1241,10 +1296,11 @@ int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 }
 int um_ip_hf_punch(uint64_t va, uint64_t size)
 {
-	if (va + size > um_ip_hf_base + um_ip_hf_size)
+	const int64_t fo = hf_off(va, size);
+	if (fo < 0)
 		return EINVAL;
 	const uint64_t t0 = um_now_ns();
-	const int e = UM_IP_LK(LK_PUNCH, size, um_fpunch(g_hf_fd, va - um_ip_hf_base, size));
+	const int e = UM_IP_LK(LK_PUNCH, size, um_fpunch(g_hf_fd, fo, size));
 	if (e)
 		return e;
 	const uint64_t d = um_now_ns() - t0;
@@ -1255,6 +1311,17 @@ int um_ip_hf_punch(uint64_t va, uint64_t size)
 	while (d > m && !atomic_compare_exchange_weak(&st_hf_pun_max, &m, d))
 		;
 	return 0;
+}
+/* a page of the file's guest-physical window, mapped somewhere else in the kernel window (swap I/O of the compressor:
+   a UPL of a segment buffer): the file at the page's own offset. 1 = [pa, pa + size) is in the window */
+int um_ip_hf_pa(uint64_t pa, uint64_t size, int *fd, uint64_t *off)
+{
+	const uint64_t len = __atomic_load_n(&g_hf_len, __ATOMIC_ACQUIRE);
+	if (!len || pa < IP_HFPA || pa - IP_HFPA >= len || size > len - (pa - IP_HFPA))
+		return 0;
+	*fd = g_hf_fd;
+	*off = pa - IP_HFPA;
+	return 1;
 }
 /* SIGSEGV in the range: the process does not have it mapped (new, or trimmed) */
 static int hf_fault(struct ipp *p, uint64_t addr, uint64_t err)
@@ -1267,7 +1334,7 @@ static int hf_fault(struct ipp *p, uint64_t addr, uint64_t err)
 	if (syscall(SYS_mincore, addr & ~(IP_PG - 1), IP_PG, &mc) == 0)
 		atomic_fetch_add(&st_hf_had, 1);       /* another thread was first */
 	else
-		rc = hf_map(um_ip_self ? &p->ufd : &g_hf_sfd) == 0;
+		rc = hf_map(um_ip_self ? &p->ufd : &g_hf_sfd, 0) == 0;
 	if (lk)
 		klk_unlock(p);
 	return rc;
@@ -1287,8 +1354,12 @@ static void hf_time(void)
 		skip += um_now_ns() - s0;
 		if (z <= a)
 			break;
-		for (; a < z && n < N; a += IP_PG, n++)
-			(void)*(const volatile char *)(uintptr_t)(um_ip_hf_base + (uint64_t)a);
+		for (int i = 0; i < g_hf_n; i++)      /* the range that holds offset a */
+			if ((uint64_t)a - g_hf_off[i] < um_ip_hf_size[i]) {
+				for (; a < z && (uint64_t)a - g_hf_off[i] < um_ip_hf_size[i] && n < N; a += IP_PG, n++)
+					(void)*(const volatile char *)(uintptr_t)(um_ip_hf_base[i] + ((uint64_t)a - g_hf_off[i]));
+				break;
+			}
 	}
 	atomic_fetch_add(&st_hf_tns, um_now_ns() - t0 - skip);
 	atomic_fetch_add(&st_hf_tn, n);
@@ -1296,7 +1367,7 @@ static void hf_time(void)
 }
 static void hf_stats(void)
 {
-	if (!um_ip_hf_size)
+	if (!g_hf_n)
 		return;
 	struct stat sb = { 0 };
 	fstat(g_hf_fd, &sb);
@@ -1727,6 +1798,7 @@ static void trim_steps(struct ipp *p, pthread_mutex_t *mlk, uint32_t s)
 	t.pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
 	atomic_store(&p->trimmed, 1);                 /* before: a thread that enters from now on clears it */
 	uint64_t x = p->t_pos, most = 0, sum = 0;
+	int hfi;
 	unsigned n = 0;
 	int cut = 0, busy = 0, dax = x != 0, last = 0;
 	uint64_t blk = 0, gib = 0;                    /* user memory below blk goes by 2 MiB blocks; else the GiB at gib is next */
@@ -1785,9 +1857,9 @@ static void trim_steps(struct ipp *p, pthread_mutex_t *mlk, uint32_t s)
 		} else if (x == UM_TRIM_NONE) {       /* and the mappings without pages */
 			kwin_drop_all(ie);
 			last = 1;
-		} else if (um_ip_hf(x)) {             /* one mapping: it comes back whole at the next touch */
-			UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, um_ip_hf_base, um_ip_hf_size));
-			x = um_ip_hf_base + um_ip_hf_size;
+		} else if ((hfi = um_ip_hf_at(x))) {  /* one mapping a range: it comes back whole at the next touch */
+			UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, um_ip_hf_base[hfi - 1], um_ip_hf_size[hfi - 1]));
+			x = um_ip_hf_base[hfi - 1] + um_ip_hf_size[hfi - 1];
 		} else {
 			const int kw = x >= UM_KWIN_BASE && x < UM_KWIN_END, img = kw && x >= UM_KIMAGE_BASE && x < ie;
 			x = !kw ? um_trim_step(&t, x, user && x >= IP_END ? IP_END : 0, user && x < UM_KWIN_BASE ? UM_KWIN_BASE : IA_TASK_TOP, 0) :
@@ -2285,9 +2357,8 @@ static void child_main(void *a)
 	   holder may wait for this process to serve */
 	while (atomic_load(&p->used) != 2)
 		sched_yield();
-	if (um_ip_hf_size) {                     /* the mapping is inherited, its guard is not */
-		unsigned char mc;
-		const int e = syscall(SYS_mincore, um_ip_hf_base, IP_PG, &mc) == 0 ? hf_guard(&p->ufd) : 0;
+	if (g_hf_n) {                            /* the mappings are inherited, their guard is not */
+		const int e = hf_guard(&p->ufd);
 		if (e)
 			hf_noguard(1, e);
 		if (um_ip_lk_on && (p - g_p) % 8 == 0)
@@ -2571,10 +2642,12 @@ static void register_locked(struct ipp *p, const struct ipp *z)
 static void hot_fill(struct ipp *z)
 {
 	static uint32_t turn;
-	unsigned char hm;
-	if (um_ip_hf_size && syscall(SYS_mincore, um_ip_hf_base, IP_PG, &hm)) {   /* clones inherit the heap file's mapping */
+	int hf_out = 0;
+	for (int i = 0; i < g_hf_n; i++)
+		hf_out |= !hf_mapped(i);
+	if (hf_out) {                                            /* clones inherit the heap file's mappings */
 		klk_lock(z);
-		(void)hf_map(&z->ufd);
+		(void)hf_map(&z->ufd, 0);
 		klk_unlock(z);
 	}
 	if (!g_hot_on)

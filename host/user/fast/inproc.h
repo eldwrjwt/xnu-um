@@ -130,13 +130,28 @@ void um_dax_drop(void);                        /* dax.c, klk held: this process 
 /* the heap file: a range of the kernel window with its own file, offset = address - base, one mapping per process */
 #define IP_HFA    0x1b400000000ull             /* its read-only part once more, writable, up to IP_UPG */
 #define IP_HFPA   0x40000000000ull             /* its guest-physical window: no RAM, no other window */
-extern uint64_t um_ip_hf_base, um_ip_hf_size;   /* size 0 = off */
-static inline int um_ip_hf(uint64_t va) { return um_ip_on && va - um_ip_hf_base < um_ip_hf_size; }   /* constant 0 outside the fast build */
+/* up to IP_HFN ranges (the zones, the compressor's region), one after the other in the file and in the window. Size 0 = not in use;
+   it is stored last, with release */
+#define IP_HFN    2
+extern uint64_t um_ip_hf_base[IP_HFN], um_ip_hf_size[IP_HFN];
+static inline int um_ip_hf_at(uint64_t va)     /* 1 + the range's index, 0 = none; constant 0 outside the fast build */
+{
+	if (!um_ip_on)
+		return 0;
+	for (int i = 0; i < IP_HFN; i++) {
+		const uint64_t s = __atomic_load_n(&um_ip_hf_size[i], __ATOMIC_ACQUIRE);    /* then base is the new one */
+		if (va - um_ip_hf_base[i] < s)
+			return i + 1;
+	}
+	return 0;
+}
+static inline int um_ip_hf(uint64_t va) { return um_ip_hf_at(va) != 0; }
 struct um_heap_region;
 int64_t um_ip_heap_region(struct um_heap_region *r);
 int64_t um_ip_heap_probe(const uint64_t *pa, uint32_t n);
 int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot);     /* make the pages exist: 0 or errno */
 int um_ip_hf_punch(uint64_t va, uint64_t size);
+int um_ip_hf_pa(uint64_t pa, uint64_t size, int *fd, uint64_t *off);   /* 1: a window page; its file and offset */
 uint64_t um_ip_image_end(void);                                    /* mem.c */
 void *um_ip_mbx_map(int fd, size_t len);       /* a mailbox mapping every process can fault in */
 void um_ip_mbx_unmap(void *p, size_t len);

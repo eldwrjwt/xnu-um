@@ -38,7 +38,7 @@
    user map of such a process may use an address there. */
 #define UM_IP_END 0x1c000000000ull
 
-/* inproc: a range of zone memory that lives in a file of its own */
+/* inproc: a range of kernel memory (zones, the compressor's region) that lives in the heap file */
 struct um_heap_region {
 	uint64_t va, size;       /* in */
 	uint64_t ro, ro_size;    /* in: this part is read-only at va; ro_size 0 = none */
@@ -112,7 +112,9 @@ struct um_slot_ops_b1 {
 	   and closes at uthread_destroy: one fd per uthread asked): call it at most every ms per thread. Only from the
 	   thread that runs t (the call must not race uthread_destroy of t). */
 	uint64_t (*uthread_cpu_ns)(um_uthread_t t); /* [SLEEP] */
-	/* inproc: [va, va + size) lives in a file of its own from now on, offset = address - va. *pa: its window address */
+	/* inproc: [va, va + size) lives in the heap file from now on, in one piece. *pa: its window address. A second call adds a
+	   second range (no ro, no moved), right after the first in the file and in the window; a host that has one range only
+	   refuses it (-22) */
 	int64_t (*ip_heap_region)(struct um_heap_region *r); /* [BOOT] */
 	/* test: how many of these RAM pages hold host memory */
 	int64_t (*ip_heap_probe)(const uint64_t *pa, uint32_t n); /* [SLEEP, test] */
