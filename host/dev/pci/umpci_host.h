@@ -78,6 +78,11 @@ struct umpci_slot {
 	uint16_t cfg_cmd;               /* the command register as last written (bus master, R5) */
 	uint64_t db_eventfd, db_msg;    /* doorbell-shaped writes sent as a signal / as a message (R1 fallback) */
 	uint64_t dma_refused;           /* DMA_READ/WRITE the device asked for, refused */
+	/* pic=1 (include/um/picture.h): the picture memfd (close-on-exec) and the host's RW shared mapping of it, or -1
+	   and NULL. Made before the device starts, given to it as its fd 5; after a good open they stay for the host's
+	   lifetime (the display reads the mapping), also when the device ends. */
+	int pic_fd;
+	void *pic_map;
 };
 
 /* Every device runs in a minimal root (the runtime's um_helper_root: its executable, the library directories,
@@ -94,6 +99,7 @@ struct umpci_open_opts {
 	const char *cache;              /* NULL, or the device's one writable directory (um_helper.h rw_dir), at /cache */
 	const char *drv;                /* NULL, or one more read-only directory (um_helper.h ro_dir), at its own path */
 	int wsl;                        /* gpu only: WSL2's /dev/dxg and its two library folders (umpci_wsl.h); 0: off */
+	int pic;                        /* vfio-user only: the picture memory as the device's fd 5 (picture.h); 0: off */
 };
 
 /* Starts `argv[0]` with the slot's socket as fd 3, takes its HELLO and memfd. 0, or -errno (slot left empty; also when

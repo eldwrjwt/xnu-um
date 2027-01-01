@@ -36,6 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "umpci_host.h"
+#include <um/picture.h>
 #include "um_falloc.h"
 #ifdef UMPCI_USE_HELPER
 #include "um_helper.h"
@@ -318,6 +319,7 @@ static void slot_init(struct umpci_slot *s)
 	s->memfd = -1;
 	s->vsock = -1;
 	s->vwake = -1;
+	s->pic_fd = -1;
 	pthread_mutex_init(&s->lock, NULL);
 	pthread_mutex_init(&s->vsend_lock, NULL);
 	/* no clock attribute: every timed wait names CLOCK_MONOTONIC itself (pthread_cond_clockwait), which the fast
@@ -369,6 +371,44 @@ static void unmap_memfd(struct umpci_slot *s)
 	if (s->memfd >= 0)
 		close(s->memfd);
 	s->memfd = -1;
+}
+
+/* pic=1: the picture memory (picture.h): a memfd of UMPIC_SIZE, sealed GROW, SHRINK and SEAL (its size never changes,
+   so no mapping of it can fault past its end), mapped RW shared, the header's host part written. Pages are allocated
+   only where the device writes. 0 or -errno */
+static int pic_create(struct umpci_slot *s)
+{
+	const int fd = memfd_create("xnu-um-pic", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+	if (fd < 0)
+		return -errno;
+	void *m = MAP_FAILED;
+	int rc = 0;
+	if (ftruncate(fd, (off_t)UMPIC_SIZE) != 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) != 0)
+		rc = -errno;
+	if (rc == 0 && (m = mmap(NULL, UMPIC_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED)
+		rc = -errno;
+	if (rc != 0) {
+		close(fd);
+		return rc;
+	}
+	struct umpic_hdr *h = m;
+	*h = (struct umpic_hdr){ .magic = UMPIC_MAGIC, .version = UMPIC_VERSION, .size = UMPIC_SIZE, .nbuf = UMPIC_NBUF,
+		.max_w = UMPIC_MAX_W, .max_h = UMPIC_MAX_H, .cursor_max = UMPIC_CURSOR_MAX, .buf_off = UMPIC_BUF_OFF,
+		.buf_size = UMPIC_BUF_SIZE, .cursor_off = UMPIC_CURSOR_OFF, .cursor_size = UMPIC_CURSOR_SIZE,
+		.hold = UMPIC_NONE, .latest = UMPIC_NONE };
+	s->pic_fd = fd;
+	s->pic_map = m;
+	return 0;
+}
+
+static void pic_drop(struct umpci_slot *s)
+{
+	if (s->pic_map)
+		munmap(s->pic_map, UMPIC_SIZE);
+	if (s->pic_fd >= 0)
+		close(s->pic_fd);
+	s->pic_map = NULL;
+	s->pic_fd = -1;
 }
 
 #ifdef UMPCI_USE_HELPER
@@ -551,14 +591,26 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		.pass_host_env = 0, .watch_fd = -1, .rlimit_nofile = s->gpu ? 4096 : 64, .oom_score_adj = 500,
 		.require_ns = 1, .root = &root, .on_msg = h_on_msg, .on_exit = h_on_exit, .ctx = s,
 	};
-	int sv[2] = { -1, -1 };
+	int sv[2] = { -1, -1 }, dfd[2] = { -1, -1 };
 	if (s->proto == UMPCI_PROTO_VFU) {
-		/* vfio-user: a stream socketpair, the device's end as its fd 4; fd 3 (the helper's control socket) unused */
-		if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
-			return -errno;
+		/* vfio-user: a stream socketpair, the device's end as its fd 4; fd 3 (the helper's control socket) unused;
+		   pic=1: the picture memfd as its fd 5 */
+		if (o && o->pic) {
+			const int pr = pic_create(s);
+			if (pr != 0) {
+				fprintf(stderr, "umpci: pic=1: the picture memory could not be made (%d): device not started\n", pr);
+				return pr;
+			}
 		}
-		c.fds = &sv[1];
-		c.nfds = 1;
+		if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+			const int e = -errno;
+			pic_drop(s);
+			return e;
+		}
+		dfd[0] = sv[1];
+		dfd[1] = s->pic_fd;
+		c.fds = dfd;
+		c.nfds = s->pic_fd >= 0 ? 2 : 1;
 		c.on_msg = NULL;                /* nothing on the control socket */
 	}
 	int rc = um_helper_spawn(&c, &h, &why);
@@ -567,6 +619,7 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 	if (rc != 0) {
 		if (sv[0] >= 0)
 			close(sv[0]);
+		pic_drop(s);
 		fprintf(stderr, "umpci: device not started: %s (%d)\n", why ? why : "?", rc);
 		return rc;
 	}
@@ -595,6 +648,7 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		s->pid = 0;
 		vfu_end(s);
 		unmap_memfd(s);
+		pic_drop(s);                    /* no slot: nobody has the picture */
 	}
 	return rc;
 }
@@ -735,9 +789,15 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 	s->gpu = o && o->gpu;
 	s->proto = o && o->proto == UMPCI_PROTO_VFU ? UMPCI_PROTO_VFU : UMPCI_PROTO_OURS;
 	const int vfu = s->proto == UMPCI_PROTO_VFU;
-	/* vfio-user: a stream socket as the device's fd 4, /dev/null as its fd 3 (as the helper's unused control socket) */
-	if (socketpair(AF_UNIX, (vfu ? SOCK_STREAM : SOCK_SEQPACKET) | SOCK_CLOEXEC, 0, sv) != 0)
-		return -errno;
+	/* vfio-user: a stream socket as the device's fd 4, /dev/null as its fd 3 (as the helper's unused control socket);
+	   pic=1: the picture memfd as its fd 5 */
+	if (vfu && o->pic && (rc = pic_create(s)) != 0)
+		return rc;
+	if (socketpair(AF_UNIX, (vfu ? SOCK_STREAM : SOCK_SEQPACKET) | SOCK_CLOEXEC, 0, sv) != 0) {
+		rc = -errno;
+		pic_drop(s);
+		return rc;
+	}
 	/* the device gets fds 0-2 and its socket as 3, nothing else: every other fd of the host (the guest RAM memfd
 	   among them, which is not close-on-exec) is closed in the child; signal mask empty, every handler default */
 	posix_spawnattr_t at;
@@ -752,7 +812,9 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 	if (vfu) {
 		posix_spawn_file_actions_adddup2(&fa, sv[1], 4);
 		posix_spawn_file_actions_addopen(&fa, 3, "/dev/null", O_RDONLY, 0);
-		posix_spawn_file_actions_addclosefrom_np(&fa, 5);
+		if (s->pic_fd >= 0)
+			posix_spawn_file_actions_adddup2(&fa, s->pic_fd, UMPIC_FD);
+		posix_spawn_file_actions_addclosefrom_np(&fa, s->pic_fd >= 0 ? UMPIC_FD + 1 : 5);
 	} else {
 		posix_spawn_file_actions_adddup2(&fa, sv[1], 3);
 		posix_spawn_file_actions_addclosefrom_np(&fa, 4);
@@ -770,6 +832,7 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		s->sock = -1;
 		s->vsock = -1;
 		s->pid = 0;
+		pic_drop(s);
 		return -rc;
 	}
 	if (vfu) {
@@ -787,6 +850,7 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		}
 		vfu_end(s);                     /* shutdown: the reader kills, reaps, empties, leaves */
 		unmap_memfd(s);
+		pic_drop(s);
 		return rc ? rc : -EPROTO;
 	}
 	rc = recv_hello(s);

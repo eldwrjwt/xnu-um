@@ -5,7 +5,7 @@
  *
  *   --pci-slot dev=<device executable>[,arg=<one argument>][,mem32=<base>][,pref=<base>][,limit_ms=<ms>][,msi_trace=<n>]
  *              [,gpu=1[,render=/dev/dri/renderD<N>][,wsl=1]][,proto=vfio-user[,start_ms=<ms>]][,cache=<dir>]
- *              [,drv=<dir>]
+ *              [,drv=<dir>][,pic=1]
  *
  * The device program is not part of xnu-um: the user names it with dev=, there is no default. A key not in this
  * list, or an item that is not key=value, is refused with one line (slot stays empty): a typing error must not
@@ -31,6 +31,11 @@
  * directory group or others can write. Both: a plain absolute path (no symlink anywhere on it, no "." or ".."
  * component, no "//", no slash at the end); anything else refuses the start (slot stays empty). The checks and the
  * binds are core/helper.c's (um_helper.h rw_dir, ro_dir). Without both keys the device's root is as before.
+ *
+ * pic=1 (off by default, only with proto=vfio-user; include/um/picture.h): the picture memory, a memfd of fixed size
+ * (sealed GROW, SHRINK, SEAL) the slot makes before the device starts and hands it as its fd 5. The device draws its
+ * screen into it; the slot registers it with the runtime (um_picture_set) and display0 reads it with --display pic=1.
+ * It stays mapped for the host's lifetime, also when the device ends.
  *
  * msi_trace (default 0, at most 64): log the first n MSI messages with the host CLOCK_MONOTONIC ns at which the
  * reader thread raised the line (to measure latency; the device and the kernel stamp the same clock).
@@ -77,6 +82,7 @@
 #include "runtime.h"
 #include "umpci_host.h"
 #include "umpci_wsl.h"
+#include <um/picture.h>
 
 #define PCISLOT_MEM32_LEN UMPCI_MEM32_SPAN
 #define PCISLOT_PREF_LEN  UMPCI_MEMORY_MAX
@@ -192,7 +198,7 @@ static int parse_base(const char *o, const char *key, uint64_t len, uint64_t *v)
 static int pcislot_keys_ok(const char *o)
 {
 	static const char *const known[] = { "dev", "arg", "mem32", "pref", "limit_ms", "msi_trace", "gpu", "render",
-		"proto", "start_ms", "cache", "drv", "wsl" };
+		"proto", "start_ms", "cache", "drv", "wsl", "pic" };
 	const size_t nk = sizeof(known) / sizeof(known[0]);
 
 	for (;;) {
@@ -209,7 +215,7 @@ static int pcislot_keys_ok(const char *o)
 			i++;
 		if (i == nk) {
 			um_log("pci-slot: unknown key \"%.*s\" refused (known: dev arg mem32 pref limit_ms msi_trace gpu render "
-			    "proto start_ms cache drv wsl): slot stays empty", (int)(q - o), o);
+			    "proto start_ms cache drv wsl pic): slot stays empty", (int)(q - o), o);
 			return 0;
 		}
 		if (e == NULL)
@@ -269,7 +275,7 @@ static void pcislot_install(struct um_hostops *ops)
 		return;
 	}
 	char gb[4], rb[256];
-	struct umpci_open_opts oo = { 0, NULL, UMPCI_PROTO_OURS, 0, NULL, NULL, 0 };
+	struct umpci_open_opts oo = { 0, NULL, UMPCI_PROTO_OURS, 0, NULL, NULL, 0, 0 };
 	if (um_opt_kv(o, "gpu", gb, sizeof(gb))) {
 		if (strcmp(gb, "0") && strcmp(gb, "1")) {
 			um_log("pci-slot: gpu=%s refused (0 or 1): slot stays empty", gb);
@@ -307,6 +313,14 @@ static void pcislot_install(struct um_hostops *ops)
 			return;
 		}
 		oo.start_ms = (uint32_t)x;
+	}
+	char ib[4];
+	if (um_opt_kv(o, "pic", ib, sizeof(ib))) {
+		if ((strcmp(ib, "0") && strcmp(ib, "1")) || (ib[0] == '1' && !oo.proto)) {
+			um_log("pci-slot: pic=%s refused (0 or 1; 1 needs proto=vfio-user): slot stays empty", ib);
+			return;
+		}
+		oo.pic = ib[0] == '1';
 	}
 	char cb[4096], db[4096];                /* a value of 4095 bytes or more may be cut (um_opt_kv): refused */
 	if (um_opt_kv(o, "cache", cb, sizeof(cb))) {
@@ -387,6 +401,14 @@ static void pcislot_install(struct um_hostops *ops)
 	ops->pci_msi_take = op_pci_msi_take;
 	__atomic_store_n(&g_on, 1, __ATOMIC_RELEASE);
 	(void)um_exit_report_register(pcislot_exit_report);
+	if (g_slot.pic_map != NULL) {
+		if (um_picture_set(g_slot.pic_fd, g_slot.pic_map, UMPIC_SIZE) == 0)
+			um_log("pci-slot: pic=1: picture memory %llu MiB (%u buffers of at most %ux%u, cursor %ux%u) as the "
+			    "device's fd %d, for --display pic=1", (unsigned long long)(UMPIC_SIZE >> 20), UMPIC_NBUF, UMPIC_MAX_W,
+			    UMPIC_MAX_H, UMPIC_CURSOR_MAX, UMPIC_CURSOR_MAX, UMPIC_FD);
+		else
+			um_log("pci-slot: pic=1: the picture memory could not be registered: the display will not show it");
+	}
 	um_log("pci-slot: slot 0 %04x:%04x, %u vectors, irq line %u, mem32 +256 MiB, pref +1 GiB%s, memory BAR %llu MiB "
 	    "(write-back), limit %u ms", g_info.vendor, g_info.device, g_info.vectors, g_line,
 	    g_info.memfd_len ? " (the memory BAR's window)" : "", (unsigned long long)(g_info.memfd_len >> 20), limit);

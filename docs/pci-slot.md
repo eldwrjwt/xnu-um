@@ -89,6 +89,23 @@ the key the root and the environment are as described above. With this key in `P
 guest's container `/dev/dxg` and `/usr/lib/wsl` (read-only), and refuses to start when the host has no `/dev/dxg`. The
 host program in that container can then reach the GPU too, not only the device program.
 
+## The device's screen
+
+The key `pic=1` of `--pci-slot`, off by default and only with `proto=vfio-user`, gives the device a screen the host's
+viewers show. The slot makes one memfd of fixed size (about 95 MiB of address space; pages only where the device
+writes), seals it against growing and shrinking, and hands it to the device as its fd 5. The layout is in
+`include/um/picture.h`: a header, two cursor images and three frame buffers of at most 3840x2160, each page aligned.
+
+- The device copies a new frame into a buffer the host is not reading, then names it as the newest. The host takes
+  the newest at each vertical blank and reads only that one, so no viewer sees a half-written frame.
+- The host sets a flag while a viewer is connected. Without one the device copies nothing.
+- The cursor is its own plane: an image of at most 64x64, its position and whether it shows.
+- The host checks every value the device writes: buffer index, size, stride, format and the cursor's fields. A frame
+  with a wrong value shows nothing; the next good one shows again.
+
+`--display pic=1` shows this memory instead of the guest framebuffer ([display.md](display.md)). `run-macos.sh` adds
+it when `PCI_SLOT` has `pic=1`. The memory stays mapped as long as the host runs, also after the device ends.
+
 ## The memory BAR
 
 The memory BAR (BAR2, at most 1 GiB) sits in a fixed window below RAM, the last window of the kernel's linear map. It is
