@@ -94,12 +94,18 @@ static void dev_cursor(uint32_t show, uint32_t slot, uint32_t w, uint32_t h, int
 static volatile int dev_stop;
 static uint32_t dev_w = 640, dev_h = 400;
 static uint64_t dev_frames;
+static int dev_move;   /* 1: the device also moves its cursor on every frame */
 
 static void *dev_main(void *a)
 {
 	(void)a;
 	uint32_t colour = 0x00100000u;
+	int32_t cx = 0;
 	while (!dev_stop) {
+		if (__atomic_load_n(&dev_move, __ATOMIC_RELAXED)) {
+			cx = (cx + 1) % 200;
+			dev_cursor(1, 0, 16, 16, 100 + cx, 100, 1);
+		}
 		uint32_t w = __atomic_load_n(&dev_w, __ATOMIC_RELAXED), h = __atomic_load_n(&dev_h, __ATOMIC_RELAXED);
 		colour = (colour + 0x00010307u) & 0x00ffffffu;
 		dev_publish(w, h, w * 4 + 64, UMPIC_FMT_XRGB8888, colour | 0x00800000u);   /* a stride with a gap */
@@ -130,11 +136,15 @@ static int next(struct umin_event *e, int ms)
 static int vfd = -1;
 static uint8_t *vbase;
 static uint64_t vsize;
+static int ack_ms;   /* the viewer's ACK delay */
 
 static int raw_connect(const char *sock, struct umshare_hello *hl)
 {
 	struct sockaddr_un sa = { .sun_family = AF_UNIX };
-	snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
+	size_t n = strlen(sock);
+	if (n >= sizeof(sa.sun_path))
+		return -1;
+	memcpy(sa.sun_path, sock, n + 1);
 	int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
 	if (s < 0 || connect(s, (struct sockaddr *)&sa, sizeof(sa)))
 		return -1;
@@ -182,6 +192,8 @@ static int raw_frame(int s, struct umshare_frame *f, int ms, int *bad, uint32_t 
 				}
 		}
 	}
+	if (ack_ms)
+		msleep(ack_ms);
 	struct umshare_ack a = { .type = UMSHARE_ACK, .seq = f->seq };
 	send(s, &a, sizeof(a), MSG_NOSIGNAL);
 	return 0;
@@ -357,6 +369,25 @@ int main(int argc, char **argv)
 	raw_pointer(c1, 5000, 6000);
 	r = next(&e, 2000);
 	CHECK(r == 0 && e.x == 799 && e.y == 499, "pointer after the size change: (%d,%d)", r ? 0 : e.x, r ? 0 : e.y);
+	/* a slow viewer (ACK after 20 ms) and a cursor that moves all the time: new buffers must keep coming, not
+	   cursor-only frames from the one held */
+	ack_ms = 20;
+	__atomic_store_n(&dev_move, 1, __ATOMIC_RELAXED);
+	int sn = 0, sbad = 0;
+	uint32_t scol = 0, slast = 0;
+	for (int k = 0; k < 40; k++)
+		if (raw_frame(c1, &f, 50, &bad, &col) == 0) {
+			sn++;
+			sbad += bad;
+			scol += col != slast;
+			slast = col;
+		}
+	__atomic_store_n(&dev_move, 0, __ATOMIC_RELAXED);
+	ack_ms = 0;
+	nbad += sbad;
+	CHECK(sn >= 10 && scol * 2 >= (uint32_t)sn, "slow viewer with a moving cursor: %d frames, only %u colour "
+	      "changes: the picture froze on the held buffer", sn, scol);
+	printf("slow viewer: %d frames, %u colour changes while the cursor moved\n", sn, scol);
 	dev_stop = 1;
 	pthread_join(dt, NULL);
 	CHECK(nbad == 0, "%d torn frames", nbad);

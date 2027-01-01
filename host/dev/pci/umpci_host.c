@@ -378,9 +378,17 @@ static void unmap_memfd(struct umpci_slot *s)
    only where the device writes. 0 or -errno */
 static int pic_create(struct umpci_slot *s)
 {
-	const int fd = memfd_create("xnu-um-pic", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+	int fd = memfd_create("xnu-um-pic", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	if (fd < 0)
 		return -errno;
+	if (fd < 10) {   /* above the numbers the standalone spawn dup2s into (3..5), so none of them overwrites it */
+		const int hi = fcntl(fd, F_DUPFD_CLOEXEC, 10);
+		const int e = errno;
+		close(fd);
+		if (hi < 0)
+			return -e;
+		fd = hi;
+	}
 	void *m = MAP_FAILED;
 	int rc = 0;
 	if (ftruncate(fd, (off_t)UMPIC_SIZE) != 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) != 0)

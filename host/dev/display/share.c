@@ -238,7 +238,7 @@ int umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const stru
 			drop(sh, "hello failed");
 			return 0;
 		}
-		fprintf(stderr, "umdisplay: share viewer connected (pid %d), guest RAM fd passed %s\n", (int)cr.pid,
+		fprintf(stderr, "umdisplay: share viewer connected (pid %d), pixel fd passed %s\n", (int)cr.pid,
 		        sh->hello.flags & UMSHARE_HELLO_RW ? "read-write" : "read-only");
 	}
 	/* at most SHARE_POLL_MAX messages per call (the caller holds the display lock): a viewer that sends faster than

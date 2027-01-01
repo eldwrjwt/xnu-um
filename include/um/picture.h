@@ -24,6 +24,10 @@
  * fields; it writes a new image into the slot that cur_slot does not name, then the fields. The host takes the
  * fields when the count is even and the same before and after.
  *
+ * Limits: a share viewer holds the buffer of its frame until it ACKs, for at most 500 ms; a viewer slower than that
+ * can see a torn frame. Two image changes faster than the host's tick can show one torn cursor image, healed by
+ * the next cur_gen.
+ *
  * The host trusts nothing the device writes: every index, size, stride, format and position is checked before it
  * is used, and a buffer whose description is wrong shows nothing.
  *

@@ -115,6 +115,7 @@ struct umdisp_dev {
 	struct umpic_buf pic_desc;            /* its description, copied once when taken */
 	int pic_ok;                           /* pic_desc passed the checks: there is a picture */
 	int pic_dirty;                        /* a buffer was taken since the last damage scan */
+	int pic_wait;                         /* this tick: a newer buffer waits for the share viewer's ACK */
 	uint32_t pic_w, pic_h;                /* the display's size: the last good frame's (before it: the mode's) */
 	uint32_t pic_cseq;                    /* the cursor sequence count last taken */
 	struct { uint32_t show, slot, w, h, gen; int32_t x, y; } pic_cursor; /* checked copy */
@@ -1001,6 +1002,9 @@ static void pic_tick(struct umdisp_dev *d, uint64_t now)
 	uint32_t L = __atomic_load_n(&h->latest, __ATOMIC_SEQ_CST);
 	int busy = d->share_live && d->pic_cur != UMPIC_NONE && d->pic_share_acked < d->pic_share_seq &&
 	           now - d->pic_share_ns < PIC_SHARE_WAIT_NS;
+	/* a newer buffer waits for the share viewer's ACK: no share frame from the old one meanwhile (a moving cursor
+	   would otherwise keep the old buffer held, frame after frame) */
+	d->pic_wait = busy && L < UMPIC_NBUF && L != d->pic_cur;
 	if (L < UMPIC_NBUF && L != d->pic_cur && !busy) {
 		uint32_t tries = 0;
 		for (;;) {
@@ -1020,8 +1024,14 @@ static void pic_tick(struct umdisp_dev *d, uint64_t now)
 			d->pic_cur = UMPIC_NONE;
 			d->pic_ok = 0;
 		} else {
+			/* each field read once (atomic loads: the compiler may not read the device's memory again), then only
+			   the copy is checked and used */
 			struct umpic_buf b;
-			memcpy(&b, (const void *)&h->buf[L], sizeof(b));
+			b.width = __atomic_load_n(&h->buf[L].width, __ATOMIC_RELAXED);
+			b.height = __atomic_load_n(&h->buf[L].height, __ATOMIC_RELAXED);
+			b.stride = __atomic_load_n(&h->buf[L].stride, __ATOMIC_RELAXED);
+			b.format = __atomic_load_n(&h->buf[L].format, __ATOMIC_RELAXED);
+			b.seq = __atomic_load_n(&h->buf[L].seq, __ATOMIC_RELAXED);
 			d->pic_cur = L;
 			d->pic_desc = b;
 			d->pic_ok = pic_desc_ok(&b);
@@ -1250,7 +1260,7 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 		}
 	}
 
-	if (d->share_live && d->tile_dirty) {
+	if (d->share_live && d->tile_dirty && !d->pic_wait) {   /* pic_wait: the cursor goes with the next buffer */
 		struct umshare_frame f;
 		memset(&f, 0, sizeof(f));
 		uint64_t npx = 0;
@@ -1432,6 +1442,17 @@ void umdisp_tick(struct umdisp_dev *d)
 	}
 	uint32_t W = s->modes[s->cur_mode < s->nmodes ? s->cur_mode : 0].width;
 	uint32_t H = s->modes[s->cur_mode < s->nmodes ? s->cur_mode : 0].height;
+	if (d->share) {   /* before pic_tick, so an ACK that came in frees the held buffer on this tick */
+		int live = umdisp_share_poll(d->share, on_ack, d);
+		if (live && !d->share_live && d->tile_dirty) {
+			memset(d->tile_dirty, DIRTY_ALL, (size_t)d->ntx * d->nty);   /* new viewer: full first frame */
+			d->cur_key_share = 0;
+			d->share_seg_gen = 0;                                        /* and the segment list again */
+		}
+		if (live != d->share_live)
+			d->pic_share_acked = d->pic_share_seq;   /* a viewer that left holds nothing; a new one nothing yet */
+		d->share_live = live;
+	}
 	if (d->pic) {   /* the device's picture sets the size, so the pointer's range and the viewers' size follow it */
 		pic_tick(d, now_ns());
 		W = d->pic_w;
@@ -1466,17 +1487,6 @@ void umdisp_tick(struct umdisp_dev *d)
 		png_due = t_latch >= d->next_png_ns;
 		if (png_due)
 			d->next_png_ns = t_latch + (uint64_t)d->cfg.png_interval_ms * 1000000ull;
-	}
-	if (d->share) {
-		int live = umdisp_share_poll(d->share, on_ack, d);
-		if (live && !d->share_live && d->tile_dirty) {
-			memset(d->tile_dirty, DIRTY_ALL, (size_t)d->ntx * d->nty);   /* new viewer: full first frame */
-			d->cur_key_share = 0;
-			d->share_seg_gen = 0;                                        /* and the segment list again */
-		}
-		if (live != d->share_live)
-			d->pic_share_acked = d->pic_share_seq;   /* a viewer that left holds nothing; a new one nothing yet */
-		d->share_live = live;
 	}
 	if (d->pic) {   /* the device copies frames only while a viewer is there */
 		uint32_t look = d->share_live || umdisp_vnc_connected(d->vnc) || png_due || d->cfg.damage_stat ||
@@ -1567,6 +1577,8 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 		d->pic_cur = UMPIC_NONE;
 		c.resize = 0;            /* the device's frames keep their size */
 		d->cfg.resize = 0;
+	} else if (c.pic_map) {
+		fprintf(stderr, "umdisplay: pic: the picture memory's header is not valid; showing the guest framebuffer\n");
 	}
 	/* pic: the guest is told no display is connected here, so the device's display is its only one */
 	s->connected = d->pic ? 0 : 1;
