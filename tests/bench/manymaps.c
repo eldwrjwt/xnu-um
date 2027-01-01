@@ -12,15 +12,24 @@
  *               the same address: what they write there must stay until they unmap it.
  *   limit N     like change, but with a fixed amount of work and N mappings for certain: every other page of the shared
  *               memory is read-only, so no two neighbours can be one mapping, however guest RAM was handed out. Two
- *               threads go over all pages three times. With N well over the limit (80000), the host must give mappings back
- *               in each pass; it says so in its log ("near Linux's limit of mappings").
+ *               threads go over all pages three times. With N well over the limit (80000), the host must give mappings
+ *               back in each pass; it says so in its log ("near Linux's limit of mappings").
+ *   race N      N rounds each: three threads map, fill, check and unmap ranges side by side; one puts new memory over
+ *               its own range at a fixed address; one forks children that check what they got and map memory
+ *               themselves, one in ten of them under a size limit that must refuse it; one frees 32 MiB and reads its
+ *               footprint, which must fall within two seconds. At the end it must be what it was at the start.
  * Lines: "@@ML ..."; the last one of a case has PASS or FAIL.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include "darwin.h"
 int mprotect(void *, size_t, int);
+int proc_pid_rusage(int, int, void *);
+int sysctlbyname(const char *, void *, size_t *, void *, size_t);
+int setrlimit(int, const uint64_t *);
+#define MAP_FIXED 0x10
+#define RLIMIT_AS 5
 #define PG 512ul                        /* words of a page */
-static struct { volatile uint64_t bad, stop, turns, same, passes; } *g;
+static struct { volatile uint64_t bad, stop, turns, same, passes, late, late_us; } *g;
 static uint64_t *m;
 static size_t n;
 
@@ -223,6 +232,187 @@ static int limit(void)
 	return g->bad != 0 || bad != 0 || g->passes != 6 || g->turns == 0;
 }
 
+#define HELD 256ul                      /* pages that only change before the threads start */
+static uint64_t *new_pages(void *at, size_t pages)
+{
+	return mmap(at, pages * PG * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | (at != NULL ? MAP_FIXED : 0), -1, 0);
+}
+
+/* new memory reads as zero, and keeps what is written */
+static uint64_t fill(uint64_t *a, size_t pages, uint64_t v)
+{
+	uint64_t bad = 0;
+
+	for (size_t i = 0; i < pages; i++) {
+		bad += a[i * PG] != 0 || a[i * PG + 511] != 0;
+		a[i * PG] = v + i;
+	}
+	for (size_t i = 0; i < pages; i++)
+		bad += a[i * PG] != v + i;
+	return bad;
+}
+
+static void *beside(void *arg)
+{
+	uint64_t bad = 0;
+
+	for (size_t r = 0; r < n; r++) {
+		uint64_t *const a = new_pages(NULL, 16);
+		if (a == MAP_FAILED)
+			_exit(21);
+		bad += fill(a, 16, r << 8);
+		(void)munmap(a + 8 * PG, 8 * PG * 8);
+		usleep(r % 64 == 0);
+		for (size_t i = 0; i < 8; i++)
+			bad += a[i * PG] != (r << 8) + i;
+		(void)munmap(a, 8 * PG * 8);
+	}
+	__atomic_fetch_add(&g->bad, bad, __ATOMIC_RELAXED);
+	return arg;
+}
+
+static void *over(void *arg)
+{
+	uint64_t *const a = new_pages(NULL, 32), bad = 0;
+
+	for (size_t r = 0; r < n && a != MAP_FAILED; r++) {
+		if (new_pages(a + r % 3 * 8 * PG, 16) == MAP_FAILED)
+			_exit(22);
+		bad += fill(a + r % 3 * 8 * PG, 16, ~r << 8);
+	}
+	__atomic_fetch_add(&g->bad, bad + (a == MAP_FAILED), __ATOMIC_RELAXED);
+	return arg;
+}
+
+static int child(size_t r)
+{
+	uint64_t lim[2] = { 0, ~0ul >> 1 };
+	uint64_t bad = 0;
+
+	for (size_t i = 0; i < HELD; i++)
+		bad += m[i * PG] != ~i;
+	if (r % 10 == 0) {
+		uint64_t no = 0, yes = 1ul << 48;       /* the lowest limit XNU takes is what is mapped now */
+		while (yes - no > 4096) {
+			lim[0] = no + (yes - no) / 2;
+			if (setrlimit(RLIMIT_AS, lim) == 0)
+				yes = lim[0];
+			else
+				no = lim[0];
+		}
+		lim[0] = yes;
+		bad += setrlimit(RLIMIT_AS, lim) != 0;
+		for (int i = 0; i < 20; i++)
+			bad += new_pages(NULL, 16) != MAP_FAILED;
+		lim[0] = lim[1];
+		bad += setrlimit(RLIMIT_AS, lim) != 0;
+	}
+	for (int i = 0; i < 20; i++) {
+		uint64_t *const a = new_pages(NULL, 16);
+		bad += a == MAP_FAILED || fill(a, 16, r) != 0;
+	}
+	return bad != 0;
+}
+
+static void *forks(void *arg)
+{
+	for (size_t r = 0; r < n / 50; r++) {
+		int st = -1;
+		const pid_t c = fork();
+		if (c == 0)
+			_exit(child(r));
+		if (c < 0 || waitpid(c, &st, 0) != c || st != 0)
+			__atomic_fetch_add(&g->turns, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&g->passes, 1, __ATOMIC_RELAXED);
+	}
+	return arg;
+}
+
+static uint64_t footprint(void)
+{
+	static uint64_t b[64];         /* one thread calls this; no call of bzero, which the stand-in library does not have */
+
+	return proc_pid_rusage(getpid(), 1, b) == 0 ? b[9] : 0;         /* struct rusage_info_v1: ri_phys_footprint */
+}
+
+/* only a test kernel has this: what of this process's memory Linux holds, and what is on its way to XNU */
+static void books(const char *when)
+{
+	static char b[4096];
+	size_t len = sizeof(b) - 1;
+
+	if (sysctlbyname("machdep.um.hosted_me", b, &len, NULL, 0) == 0)
+		dprintf(1, "@@ML race: %s: %s\n", when, b);
+}
+
+static void *reads(void *arg)
+{
+	const uint64_t sz = 32ul << 20;
+
+	for (size_t r = 0; r < n / 50; r++) {
+		uint64_t *const a = new_pages(NULL, sz / 4096);
+		if (a == MAP_FAILED)
+			_exit(23);
+		const uint64_t bad = fill(a, sz / 4096, r), f = footprint();
+		(void)munmap(a, sz);
+		const uint64_t f2 = footprint();
+		__atomic_fetch_add(&g->bad, bad, __ATOMIC_RELAXED);
+		/* the others have under 1 MiB */
+		/*
+		 * A fork beside can be moving this range while it is unmapped. What it has moved stays in use until the fork
+		 * has ended, so the figure may fall later, but it has to fall.
+		 */
+		const uint64_t t0 = now_us();
+		uint64_t f3 = f2, us = 0;
+		if (f3 + sz / 8 * 7 > f)
+			books("too much after the unmap");
+		while (f3 + sz / 8 * 7 > f && us < 2000000) {
+			usleep(1000);
+			f3 = footprint();
+			us = now_us() - t0;
+		}
+		if (us != 0)
+			books("later");
+		g->late += us != 0;
+		g->late_us = us > g->late_us ? us : g->late_us;
+		if (f < sz || f3 + sz / 8 * 7 > f) {
+			dprintf(1, "@@ML race: footprint %lu KiB with %lu KiB in use, %lu KiB after, %lu KiB in the end\n",
+			    f >> 10, sz >> 10, f2 >> 10, f3 >> 10);
+			__atomic_fetch_add(&g->same, 1, __ATOMIC_RELAXED);
+		}
+	}
+	return arg;
+}
+
+static int race(void)
+{
+	static void *(*const fn[6])(void *) = { beside, beside, beside, over, forks, reads };
+	pthread_t th[6];
+	const uint64_t t0 = now_us();
+
+	m = new_pages(NULL, HELD);
+	if (m == MAP_FAILED)
+		return 1;
+	for (size_t i = 0; i < HELD; i++)
+		m[i * PG] = ~i;
+	const uint64_t f0 = footprint();
+	for (int k = 0; k < 6; k++)
+		if (pthread_create(&th[k], NULL, fn[k], NULL) != 0)
+			return 1;
+	for (int k = 0; k < 6; k++)
+		(void)pthread_join(th[k], NULL);
+	/* nothing may stay behind; the stacks of the threads and what "over" had is less than 2 MiB */
+	usleep(100000);
+	const uint64_t f1 = footprint();
+	g->same += f1 > f0 + (2ul << 20);
+	books("at the end");
+	dprintf(1, "@@ML race: footprint %lu KiB before, %lu KiB at the end; fell late %lu times, longest %lu us\n",
+	    f0 >> 10, f1 >> 10, g->late, g->late_us);
+	dprintf(1, "@@ML race: %lu ms, %lu forks, children wrong %lu, wrong %lu, footprint wrong %lu\n",
+	    (now_us() - t0) / 1000, g->passes, g->turns, g->bad, g->same);
+	return g->bad != 0 || g->turns != 0 || g->same != 0 || g->passes != n / 50;
+}
+
 static int rights(void)
 {
 	uint64_t bad = 0;
@@ -275,7 +465,8 @@ int main(int argc, char **argv)
 	n = argc == 3 ? (size_t)strtol(argv[2], NULL, 10) : 0;
 	g = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
 	if (n < 16 || n > 1u << 20 || g == MAP_FAILED) {
-		dprintf(2, "usage: manymaps copies PAGES | rights PAGES | pieces PAGES | change PAGES | limit PAGES\n");
+		dprintf(2, "usage: manymaps copies PAGES | rights PAGES | pieces PAGES | change PAGES | limit PAGES |"
+		    " race ROUNDS\n");
 		return 2;
 	}
 	if (strcmp(argv[1], "copies") == 0)
@@ -288,6 +479,8 @@ int main(int argc, char **argv)
 		bad = change();
 	else if (strcmp(argv[1], "limit") == 0)
 		bad = limit();
+	else if (strcmp(argv[1], "race") == 0)
+		bad = race();
 	dprintf(1, "@@ML %s %lu: %s\n", argv[1], n, bad ? "FAIL" : "PASS");
 	return bad != 0;
 }
