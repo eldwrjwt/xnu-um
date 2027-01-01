@@ -15,6 +15,8 @@
 #include <vm/vm_page.h>
 #include <vm/vm_page_internal.h>
 #include <vm/vm_object_internal.h>
+#include <vm/vm_kern_xnu.h>
+#include <string.h>
 #include <pexpert/pexpert.h>
 #include "um_private.h"
 #include "um_slot.h"
@@ -178,6 +180,27 @@ extern vm_map_t compressor_map;                         /* vm_compressor.c */
 #if CONFIG_CSEG_MPROTECT
 extern bool write_protect_c_segs;
 #endif
+
+#if XNU_UM_TESTS
+/*
+ * Test builds (sysctl machdep.um.test_contig): one physically contiguous allocation of pages pages, below 4 GiB when
+ * low, written and freed again. vm_page_find_contiguous must leave the heap file's pages alone and go past them
+ * (xnu/patches/um/vm-heapf-contig.patch); a guest full of compressed memory gives it many. 0 or a kern_return_t.
+ */
+int
+um_hf_test_contig(uint32_t pages, bool low)
+{
+	vm_offset_t a = 0;
+	kern_return_t kr = kmem_alloc_contig(kernel_map, &a, ptoa(pages), 0, low ? (ppnum_t)atop_64(4ull << 30) : 0, 0,
+	    KMA_KOBJECT, VM_KERN_MEMORY_DIAG);
+	if (kr != KERN_SUCCESS) {
+		return kr;
+	}
+	memset((void *)a, 0x5a, ptoa(pages));
+	kmem_free(kernel_map, a, ptoa(pages));
+	return 0;
+}
+#endif /* XNU_UM_TESTS */
 
 void
 um_cf_start(void)

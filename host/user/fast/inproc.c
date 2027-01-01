@@ -1176,11 +1176,30 @@ static int hf_guard(int *ufd, unsigned mask)
 /* klk held: the ranges this process does not have, and only those: a range in use stays as it is (another thread may be in a
    Linux call with a buffer there, and its page tables stay). The guard comes before the rights: no thread can touch a hole in
    between */
+static _Atomic uint64_t st_hf_part;                    /* hf_map found a range there and another missing */
+static int hf_map1(int *ufd, unsigned out, int *guard);
 static int hf_map(int *ufd)
 {
-	const unsigned out = hf_all() & ~hf_have();
+	const unsigned all = hf_all(), out = all & ~hf_have();
 	if (!out)
 		return 0;
+	if (out != all)
+		atomic_fetch_add_explicit(&st_hf_part, 1, memory_order_relaxed);
+	int g = 0;
+	const int e = hf_map1(ufd, out, &g);
+	if (e) {                              /* a range stays whole or absent: hf_have must not count a part-made one */
+		for (int i = 0; i < HF_ALIAS; i++)
+			if (out >> i & 1)
+				(void)UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, um_ip_hf_base[i], um_ip_hf_size[i]));
+		if (out >> HF_ALIAS & 1)
+			(void)UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, IP_HFA, g_hf_rosz));
+		um_log("inproc: heap file: mapping ranges %#x failed: %s", out, strerror(e));
+	}
+	return e ? e : g;                     /* a guard that failed (counted) fails the caller too, as before */
+}
+/* the work of hf_map: 0 or the errno of a mapping or of its rights; *guard: the guard's */
+static int hf_map1(int *ufd, unsigned out, int *guard)
+{
 	const uint64_t t0 = um_now_ns();
 	const int k = um_ip_self ? um_ip_pk : -1;
 	for (int i = 0; i < HF_ALIAS; i++)
@@ -1190,9 +1209,9 @@ static int hf_map(int *ufd)
 	if ((out >> HF_ALIAS & 1) && UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, IP_HFA, g_hf_rosz, PROT_NONE, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, g_hf_fd,
 	                                                           g_hf_ro - um_ip_hf_base[0])) != (long)IP_HFA)
 		return errno;
-	const int e = hf_guard(ufd, out);
-	if (e)
-		hf_noguard(0, e);
+	*guard = hf_guard(ufd, out);
+	if (*guard)
+		hf_noguard(0, *guard);
 	if (out & 1) {
 		const uint64_t end = um_ip_hf_base[0] + um_ip_hf_size[0], ro = g_hf_rosz ? g_hf_ro : end;
 		if (ro > um_ip_hf_base[0] && UM_IP_LK(LK_KPROT, 0, ia_key_set(um_ip_hf_base[0], ro - um_ip_hf_base[0], PROT_READ | PROT_WRITE, k)))
@@ -1208,7 +1227,7 @@ static int hf_map(int *ufd)
 			return errno;
 	atomic_fetch_add(&st_hf_map, 1);
 	atomic_fetch_add(&st_hf_map_ns, um_now_ns() - t0);
-	return e;
+	return 0;
 }
 int64_t um_ip_heap_region(struct um_heap_region *hr)
 {
@@ -1403,9 +1422,9 @@ static void hf_stats(void)
 	struct stat sb = { 0 };
 	fstat(g_hf_fd, &sb);
 	const uint64_t m = atomic_load(&st_hf_map), f = atomic_load(&st_hf_fill), u = atomic_load(&st_hf_pun), r = atomic_load(&st_hf_reg);
-	um_log("inproc: heap file: %llu KiB now; mapped %llu times (avg %llu ns), already there %llu, guard set %llu times (avg %llu ns), failed: map %llu (errno %d), clone %llu (errno %d)",
+	um_log("inproc: heap file: %llu KiB now; mapped %llu times (avg %llu ns; partly %llu: a range there, another missing), already there %llu, guard set %llu times (avg %llu ns), failed: map %llu (errno %d), clone %llu (errno %d)",
 	       (unsigned long long)sb.st_blocks / 2, (unsigned long long)m, (unsigned long long)(m ? atomic_load(&st_hf_map_ns) / m : 0),
-	       (unsigned long long)atomic_load(&st_hf_had), (unsigned long long)r, (unsigned long long)(r ? atomic_load(&st_hf_reg_ns) / r : 0),
+	       (unsigned long long)atomic_load(&st_hf_part), (unsigned long long)atomic_load(&st_hf_had), (unsigned long long)r, (unsigned long long)(r ? atomic_load(&st_hf_reg_ns) / r : 0),
 	       (unsigned long long)atomic_load(&st_hf_noguard[0]), atomic_load(&st_hf_errno[0]), (unsigned long long)atomic_load(&st_hf_noguard[1]), atomic_load(&st_hf_errno[1]));
 	um_log("inproc: heap file: made %llu pages in %llu calls (avg %llu ns), punched %llu pages in %llu calls (avg %llu ns, max %llu ns), processes now %u, "
 	       "made again after a signal %llu",

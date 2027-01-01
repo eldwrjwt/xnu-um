@@ -1,0 +1,36 @@
+xnu-um: the contiguous allocator leaves heap file pages alone (xnu/machine/um um_heapf.h). A page in the heap file has a
+page number of the file's window: its place in the file. The compressor's pages there are not wired, so stock
+vm_page_is_relocatable would let vm_page_find_contiguous move one, and the new page at the compressor's address would
+break that rule. And a window number is above every RAM page: the scan would take it for the end of low memory and stop.
+Such a page now only ends the current run. Only where the x86_64 wrapper of vm_resident.c has included um_heapf.h.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); files remain under APSL.
+
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -8301,6 +8301,12 @@
+ 	if (vm_um_kchunk_in_use(VM_PAGE_GET_PHYS_PAGE(m))) {
+ 		return FALSE;
+ 	}
++#if defined(UM_HEAPF_H)
++	/* a page of the heap file (um_heapf.h, the compressor's pages are not wired): its number is its place in the file */
++	if (um_hf_is_pa(ptoa_64(VM_PAGE_GET_PHYS_PAGE(m)))) {
++		return FALSE;
++	}
++#endif /* UM_HEAPF_H */
+ #endif /* XNU_UM */
+ 
+ 	if (VM_PAGE_WIRED(m) || m->vmp_gobbled || m->vmp_laundry || m->vmp_wanted ||
+@@ -8872,6 +8878,13 @@
+ 
+ 		assert(vm_page_is_canonical(m));
+ 
++#if XNU_UM && defined(UM_HEAPF_H)
++		if (um_hf_is_pa(ptoa_64(VM_PAGE_GET_PHYS_PAGE(m)))) {
++			/* a heap file page: its window number is above all RAM and says nothing about the pages after it */
++			RESET_STATE_OF_RUN();
++			goto did_consider;
++		}
++#endif /* XNU_UM && UM_HEAPF_H */
+ 		if (max_pnum && VM_PAGE_GET_PHYS_PAGE(m) > max_pnum) {
+ 			/* no more low pages... */
+ 			break;

@@ -18,7 +18,7 @@ S(xpc_connection_cancel) S(xpc_dictionary_create) S(xpc_dictionary_set_uint64) S
 S(xpc_connection_send_message_with_reply_sync) S(xpc_connection_send_message_with_reply) S(xpc_release)
 S(dispatch_semaphore_create) S(dispatch_semaphore_wait) S(dispatch_semaphore_signal) S(dispatch_time)
 S(getrusage) S(task_info) S(memcmp) S(strncmp) S(strtod)
-S(sysctl) S(kdebug_trace)
+S(sysctl) S(kdebug_trace) S(getxattr) S(setxattr)
 S(sandbox_init) S(bootstrap_look_up) S(dispatch_queue_create) S(dispatch_workloop_create) S(dispatch_async_f) S(dispatch_get_global_queue) S(dispatch_after_f)
 unsigned int bootstrap_port;
 void *_NSConcreteGlobalBlock[32];
