@@ -173,6 +173,7 @@ um_hf_start(uint64_t base, uint64_t size, uint64_t ro, uint64_t ro_size, uint64_
  * the first segment page exists; other threads may already look at the ranges, which um_hf_start publishes last.
  */
 TUNABLE(uint32_t, um_cfile, "um_cfile", 0);
+unsigned um_hf_cf;
 extern vm_map_t compressor_map;                         /* vm_compressor.c */
 #if CONFIG_CSEG_MPROTECT
 extern bool write_protect_c_segs;
@@ -195,6 +196,7 @@ um_cf_start(void)
 	}
 	uint64_t lo = vm_map_min(compressor_map), hi = vm_map_max(compressor_map);
 	if (um_hf_start(lo, hi - lo, 0, 0, 0)) {
+		os_atomic_store(&um_hf_cf, um_hf_at(lo), release);
 		printf("xnu-um compressor file: on for 0x%llx + %llu MiB\n", lo, (hi - lo) >> 20);
 	}
 }

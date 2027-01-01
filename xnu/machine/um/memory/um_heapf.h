@@ -57,6 +57,15 @@ um_hf_is_pa(uint64_t pa)
 extern uint32_t um_hf_want;                             /* boot-arg um_heapf: 0 off, 1 zones GEN1, 2 GEN0 to GEN3, 3 all */
 extern uint32_t um_cfile;                               /* boot-arg um_cfile: the compressor's region in the file */
 void um_cf_start(void);                                 /* vm_compressor_init, once (um_w_vm_pageout.c) */
+extern unsigned um_hf_cf;                               /* the compressor's range: 1 + its index, 0 = none */
+/* a window page of the compressor's range: the only ones the kernel may map at another address too (swap I/O) */
+static inline bool
+um_hf_cf_pa(uint64_t pa)
+{
+	unsigned c = __atomic_load_n(&um_hf_cf, __ATOMIC_ACQUIRE);
+
+	return c != 0 && pa - um_hf_r[c - 1].pa < um_hf_r[c - 1].size;
+}
 /* where the kernel may write the page at window address pa (um_hf_is_pa) */
 static inline uint64_t
 um_hf_kv(uint64_t pa)

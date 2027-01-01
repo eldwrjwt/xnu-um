@@ -5870,10 +5870,12 @@ um_enter_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t prot, 
 			um_klazy_install_flush(&lrun);
 			return false;
 		}
-		/* a heap file range holds only its own window pages, each at its place; a window page may also be mapped at
-		   another kernel address (swap I/O of compressed segments: a UPL of the buffer), never for a user */
+		/* a heap file range holds only its own window pages, each at its place; a window page of the compressor's range
+		   may also be mapped at another kernel address (swap I/O of compressed segments: a UPL of the buffer); no other
+		   window page anywhere else, and none for a user */
 		unsigned hf = x->is_kernel ? um_hf_at(va) : 0;
-		if (__improbable(um_hf_size != 0) && (hf != 0 ? pa != um_hf_va_pa(hf, va) : !x->is_kernel && um_hf_is_pa(pa))) {
+		if (__improbable(um_hf_size != 0) &&
+		    (hf != 0 ? pa != um_hf_va_pa(hf, va) : um_hf_is_pa(pa) && (!x->is_kernel || !um_hf_cf_pa(pa)))) {
 			um_hf_bad(x->is_kernel ? "kernel enter" : "user enter", va, pa);
 		}
 		umpt_entry_t old = *slot;
