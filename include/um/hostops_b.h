@@ -213,6 +213,13 @@ struct um_slot_ops_b1 {
 	   signal. Then, after some milliseconds, the same w with ask 0 for the answers. The first call ever turns the marks on
 	   that slots need for it; n can be 0. One caller at a time. 0 or a negative errno */
 	int64_t (*slot_where)(struct um_slot_where *w, uint32_t n, uint32_t ask); /* [SLEEP] */
+	/* bit i of *bits: page i of the n <= 64 host pages at pa in the DAX window is in Linux's page cache now, so reading it starts no I/O. Nothing
+	   is read or mapped. A page that this process has not mapped counts as absent. A negative errno: Linux does not tell (the file belongs
+	   to someone else, where it calls every page present), or the pages are not all in one extent */
+	int64_t (*dax_resident)(uint64_t pa, uint32_t n, uint64_t *bits);
+	/* of the calling host thread, since it began: u[0] processor time in ns (may lag by a tick), u[1] times it waited, u[2] times it was put
+	   aside for another, u[3] faults that read from a disk */
+	void (*thread_use)(uint64_t u[4]);
 };
 #define UM_FS_PA         (1ull << 52)
 #define UM_FS_PRIV       (1ull << 53)

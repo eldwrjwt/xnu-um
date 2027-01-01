@@ -46,6 +46,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -1153,6 +1154,17 @@ static void slot_stress_start(void)
 
 
 static _Atomic uint64_t g_host_yields;
+static void op_thread_use(uint64_t u[4])
+{
+	struct rusage r;
+	memset(&r, 0, sizeof(r));
+	(void)getrusage(RUSAGE_THREAD, &r);
+	u[0] = ((uint64_t)r.ru_utime.tv_sec + (uint64_t)r.ru_stime.tv_sec) * 1000000000ull +
+	       ((uint64_t)r.ru_utime.tv_usec + (uint64_t)r.ru_stime.tv_usec) * 1000ull;
+	u[1] = (uint64_t)r.ru_nvcsw;
+	u[2] = (uint64_t)r.ru_nivcsw;
+	u[3] = (uint64_t)r.ru_majflt;
+}
 static void op_host_yield(void)
 {
 	atomic_fetch_add_explicit(&g_host_yields, 1, memory_order_relaxed);
@@ -1457,6 +1469,8 @@ const struct um_slot_ops *um_slots_ops(void)
 		g_slot_ops.hosted_anon = um_skas_hosted_anon;
 		g_slot_ops.mem_room = um_mem_room;
 		g_slot_ops.map_limit = um_map_limit;
+		g_slot_ops.dax_resident = um_dax_resident;
+		g_slot_ops.thread_use = op_thread_use;
 		g_slot_ops.fs_open = um_skas_fs_open;
 		g_slot_ops.fs_close = um_skas_fs_close;
 #ifdef UM_IP_TESTOPS

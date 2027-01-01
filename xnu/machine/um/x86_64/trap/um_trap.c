@@ -102,6 +102,7 @@ uint32_t um_fault_nrec;
 uint64_t um_fault_rec[UM_FAULT_REC_MAX][3];             /* pid, va, access | not_present << 8 */
 extern int proc_selfpid(void);
 extern uint32_t um_fault_around(vm_map_t map, pmap_t pmap, uint64_t va, uint32_t write);   /* um_faultaround.c */
+extern uint32_t um_fmap_ahead(void);    /* um_dax.c */
 extern bool um_fwatch_on;                                                 /* um_fwatch.c */
 extern void um_fwatch_trap(bool fast, uint64_t ns, uint64_t fa_ns, uint32_t fa_pages);
 extern void um_fwatch_trap_begin(void);
@@ -1099,8 +1100,15 @@ kb_ran:
 					ft1 = mach_absolute_time();
 				}
 				if (pmap_find_phys(pmap, fva) != 0) {
-					um_pmap_nested_fault_done(pmap, fva, facc);
+					/* um_fmap: neighbours enter the region's table first, then this fault maps them */
+					const bool late = __improbable(um_fmap_ahead() > 1);
+					if (!late) {
+						um_pmap_nested_fault_done(pmap, fva, facc);
+					}
 					fan = um_fault_around(th->map, pmap, fva, fwrite);
+					if (late) {
+						um_pmap_nested_fault_done(pmap, fva, facc);
+					}
 				}
 				if (__improbable(um_hand_on) && fwrite) {
 					um_hand_after_fault(th->map, fva);      /* um_hand.c */

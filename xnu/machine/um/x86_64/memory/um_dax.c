@@ -39,7 +39,12 @@
  *
  * Boot-args: um_dax=0 off; um_dax_cluster=<pages> populate cluster (default 64); um_dax_log=1.
  * In-process mode populates only the page asked for: a page that is populated is also checked, and a page's first check
- * belongs to its own touch.
+ * belongs to its own touch. um_fmap=1 (off by default) populates its neighbours too, um_fmap_fill pages in all, but
+ * keeps one only when XNU's check finds nothing against it. Any other neighbour stays absent, without a log line, and
+ * its own touch does everything as without the switch. Only file pages that are in Linux's page cache already and stay there,
+ * as Linux's own fault-around does it: nothing is read from disk for a neighbour (one that leaves the cache between the look and
+ * the check is read again, the one exception), and one that would need a copy in guest RAM (CPU number, the shared region's
+ * slid pages) is left to its own touch.
  */
 #define VM_UNSAFE_TYPES 1
 #include <mach/mach_types.h>
@@ -70,6 +75,7 @@
 #include <libkern/OSAtomic.h>
 #include "um_private.h"
 #include "um_fs.h"
+#include "um_slot.h"
 extern boolean_t ubc_is_mapped_writable(const struct vnode *);
 typedef struct vnode *vnode_t;          /* bsd/sys/kernel_types.h (not visible to osfmk code) */
 
@@ -885,13 +891,119 @@ um_dax_cs_same(um_dax_pager_t p, struct vnode *vp)
 	return head == p->cs_head && os_atomic_load(&um_cs_free_gen, relaxed) == p->cs_gen;
 }
 
+static TUNABLE(uint32_t, um_fmap, "um_fmap", 0);
+static TUNABLE(uint32_t, um_fmap_fill, "um_fmap_fill", 16);
+/* neighbours: kept, no signature, 16 KiB blocks, not good, CPU number, kept but not fully checked when read back (must stay 0) */
+uint64_t um_fmap_st[6];
+uint64_t um_fmap_fill_max;      /* the longest fill with neighbours, absolute time */
+/* neighbours not in Linux's page cache; looks there; looks it did not answer; fills; their time, and their processor time in ns; fills of 10 ms and more */
+uint64_t um_fmap_ft[7];
+extern int um_fmap_cs_kind(struct vnode *vp, uint64_t off);     /* um_fmap_bsd.c */
+struct um_fmap_time { uint64_t t, look, touch, check, insert; };        /* one fill: the last reading of the clock, and where the time went */
+#define UM_FMAP_LAP(ft, f) do { if ((ft) != NULL) { const uint64_t now_ = mach_absolute_time(); (ft)->f += now_ - (ft)->t; (ft)->t = now_; } } while (0)
+
+/* pages that one fault of a file loads and checks; a power of two, 1: only its own */
+uint32_t
+um_fmap_ahead(void)
+{
+	const uint32_t n = MIN(um_fmap_fill, 64);
+
+	return um_ip_on != 0 && um_fmap == 1 && n > 1 && UM_SLOT_OPS_HAS(um_slot_ops, dax_resident) &&
+	       UM_SLOT_OPS_HAS(um_slot_ops, thread_use) ? 1u << (31 - __builtin_clz(n)) : 1;
+}
+
+/* one line in the log when the switch is set: on, or why not. From um_dax_start without the in-process mode, else from um_ip_enable */
+void um_fmap_enable(void);
+void
+um_fmap_enable(void)
+{
+	if (um_fmap != 1) {
+		return;
+	}
+	if (um_fmap_ahead() > 1) {
+		printf("xnu-um fmap: on, %u pages\n", um_fmap_ahead());
+	} else {
+		printf("xnu-um fmap: off, %s; every page waits for its own touch, as without um_fmap=1\n",
+		    um_ip_on == 0 ? "it needs um_inproc=1" : um_fmap_fill < 2 ? "um_fmap_fill is below 2" : "the host has no dax_resident / thread_use");
+	}
+}
+
+/* a fill that began at t0 with the host thread's figures u0 is done */
+static void
+um_fmap_note_time(uint64_t t0, const uint64_t u0[4], const struct um_fmap_time *ft, memory_object_offset_t off)
+{
+	const uint64_t dt = mach_absolute_time() - t0;
+	uint64_t u[4], ns[5], cpu;
+
+	um_slot_ops->thread_use(u);
+	os_atomic_max(&um_fmap_fill_max, dt, relaxed);
+	os_atomic_inc(&um_fmap_ft[3], relaxed);
+	os_atomic_add(&um_fmap_ft[4], dt, relaxed);
+	absolutetime_to_nanoseconds(dt, &ns[0]);
+	/* a thread that slept here may go on on another host thread, whose figures are not these: such a sample is dropped */
+	cpu = u[0] >= u0[0] && u[0] - u0[0] <= ns[0] + 10 * NSEC_PER_MSEC ? u[0] - u0[0] : 0;
+	os_atomic_add(&um_fmap_ft[5], cpu, relaxed);
+	if (__improbable(ns[0] >= 10 * NSEC_PER_MSEC) && os_atomic_inc_orig(&um_fmap_ft[6], relaxed) < 16) {
+		absolutetime_to_nanoseconds(ft->look, &ns[1]);
+		absolutetime_to_nanoseconds(ft->touch, &ns[2]);
+		absolutetime_to_nanoseconds(ft->check, &ns[3]);
+		absolutetime_to_nanoseconds(ft->insert, &ns[4]);
+		printf("xnu-um fmap: slow fill at 0x%llx: %llu us: look %llu touch %llu check %llu insert %llu; processor %llu us, waited %llu, "
+		    "put aside %llu, disk faults %llu\n", off, ns[0] / 1000, ns[1] / 1000, ns[2] / 1000, ns[3] / 1000, ns[4] / 1000,
+		    cpu / 1000, u[1] - u0[1], u[2] - u0[2], u[3] - u0[3]);
+	}
+}
+
+/*
+ * The neighbours in [lo, hi) of the request [offset, offset + length) that a check may take now: bit i is the page at lo + i.
+ * They are absent from the object, have a signature with blocks of a page or less, and are in Linux's page cache. The host is
+ * asked once, and only when there is something to take; no answer: none.
+ */
+static uint64_t
+um_fmap_take(uint64_t base, vm_object_t object, struct vnode *vp, memory_object_offset_t lo, memory_object_offset_t hi,
+    memory_object_offset_t offset, memory_object_cluster_size_t length)
+{
+	const uint32_t n = (uint32_t)MIN(atop_64(hi - lo), 64);
+	uint64_t want = 0, in = 0;
+
+	vm_object_lock(object);
+	for (uint32_t i = 0; i < n; i++) {
+		const memory_object_offset_t o = lo + ptoa_64(i);
+		if ((o < trunc_page_64(offset) || o >= offset + length) && vm_page_lookup(object, o) == VM_PAGE_NULL) {
+			want |= 1ull << i;
+		}
+	}
+	vm_object_unlock(object);
+	for (uint64_t w = want; w != 0; w &= w - 1) {
+		/* without a signature nothing can be validated; one page is not enough to check a 16 KiB block */
+		const int kind = um_fmap_cs_kind(vp, lo + ptoa_64(__builtin_ctzll(w)));
+		if (kind != 1) {
+			os_atomic_inc(&um_fmap_st[kind == 0 ? 1 : 2], relaxed);
+			want &= ~(w & -w);
+		}
+	}
+	if (want == 0) {
+		return 0;
+	}
+	os_atomic_inc(&um_fmap_ft[1], relaxed);
+	if (um_slot_ops->dax_resident(base + lo, n, &in) != 0) {
+		os_atomic_inc(&um_fmap_ft[2], relaxed);
+		return 0;
+	}
+	os_atomic_add(&um_fmap_ft[0], (uint64_t)__builtin_popcountll(want & ~in), relaxed);
+	return want & in;
+}
+
 /*
  * one window page into the object at off (object unlocked, paging in progress); false: past eof
  * win_first, win_end: file bytes of this extent, from the same snapshot as base; used only with um_cs16k
+ * ahead: nobody has touched this page (um_fmap, um_fmap_take): it goes in only when it is fully validated, not tainted, may be
+ * executed and needs no copy
+ * ft: where the time goes, NULL: nobody asks
  */
 static void
 um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_object_offset_t off, uint64_t win_first,
-    uint64_t win_end)
+    uint64_t win_end, bool ahead, struct um_fmap_time *ft)
 {
 	struct cs_blob *blobs = NULL;
 	bool large = false;     /* the page's signature record has 16 KiB blocks */
@@ -907,6 +1019,17 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 	if (m != VM_PAGE_NULL) {
 		return;         /* already there (another fault, or a pre-populated neighbour) */
 	}
+	UM_FMAP_LAP(ft, insert);
+	if (ft != NULL) {
+		(void)*(volatile const uint8_t *)kva;   /* the host's fault for the page, apart from the check */
+		UM_FMAP_LAP(ft, touch);
+	}
+	/* a page with a CPU number would need a copy. Asked before the hash: an absent neighbour is tried at each fault beside it */
+	if (ahead && um_sidt_page_has_site(kva)) {
+		UM_FMAP_LAP(ft, check);
+		os_atomic_inc(&um_fmap_st[4], relaxed);
+		return;
+	}
 	if (vp != NULL && (blobs = ubc_get_cs_blobs(vp)) != NULL) {
 		if (__improbable(um_cs16k)) {
 			um_cs_validate_fill(blobs, off, kva, win_first, win_end, &validated, &tainted, &nx, &large);
@@ -914,6 +1037,11 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 			cs_validate_page(vp, NULL, off, kva, &validated, &tainted, &nx);
 		}
 		os_atomic_inc(&um_dax_st_validated, relaxed);
+		if (ahead && (validated != VMP_CS_ALL_TRUE || tainted != 0 || nx != 0)) {
+			UM_FMAP_LAP(ft, check);
+			os_atomic_inc(&um_fmap_st[3], relaxed);
+			return;
+		}
 		if (__improbable(validated == 0)) {
 			/* outside every blob's range (another slice of a fat file, past codeLimit: as stock, the page
 			   is just unvalidated) vs inside a blob's range with no hash (a page of a signed file left unvalidated) */
@@ -936,6 +1064,10 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 				}
 			}
 		}
+	} else if (ahead) {
+		UM_FMAP_LAP(ft, check);
+		os_atomic_inc(&um_fmap_st[1], relaxed);
+		return;         /* the signature went away since the look above */
 	} else {
 		os_atomic_inc(vp == NULL ? &um_dax_st_fill_novp : &um_dax_st_fill_noblob, relaxed);
 		if (object->vo_size >= UM_DAX_EV_MIN && os_atomic_inc_orig(&um_dax_fillrep_n, relaxed) < 8) {
@@ -944,6 +1076,10 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 		}
 	}
 	sidt = um_sidt_page_has_site(kva);
+	if (ahead && sidt) {
+		return;         /* changed since the look above */
+	}
+	UM_FMAP_LAP(ft, check);
 	if (__improbable(large) && sidt) {
 		/* um_cs16k: no rewrite of the checked bytes of a 16 KiB record. Meant for arm64 code, never run by this CPU;
 		   not shown that no x86_64 code has such a record: an open point, see docs/macos27.md */
@@ -981,8 +1117,13 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 		m->vmp_cs_tainted = (unsigned)tainted;
 		m->vmp_cs_nx = (unsigned)nx;
 		vm_page_insert(m, object, off + object->paging_offset);
+		const bool whole = m->vmp_cs_validated == VMP_CS_ALL_TRUE && m->vmp_cs_tainted == 0 && m->vmp_cs_nx == 0;
 		vm_object_unlock(object);
+		UM_FMAP_LAP(ft, insert);
 		os_atomic_inc(&um_dax_st_pages, relaxed);
+		if (ahead) {
+			os_atomic_inc(&um_fmap_st[whole ? 0 : 5], relaxed);
+		}
 		return;
 	} else {
 		/* window pages are read-only: a page with an _os_cpu_number site gets a RAM copy to rewrite */
@@ -1008,6 +1149,7 @@ um_dax_fill_page(uint64_t base, vm_object_t object, struct vnode *vp, memory_obj
 		vm_page_activate(r);
 		vm_page_unlock_queues();
 		vm_object_unlock(object);
+		UM_FMAP_LAP(ft, insert);
 		os_atomic_inc(&um_dax_st_sidt, relaxed);
 		os_atomic_inc(&um_dax_st_pages, relaxed);
 		return;
@@ -1166,7 +1308,11 @@ um_dax_pager_data_request(memory_object_t mo, memory_object_offset_t offset, mem
 	um_dax_pager_t p = um_dax_lookup_pager(mo);
 	vm_object_t object = memory_object_control_to_vm_object(p->hdr.mo_control);
 	memory_object_offset_t lo, hi, end;
-	uint32_t cl = um_dax_cluster && __probable(um_ip_on == 0) ? um_dax_cluster : 1;
+	const uint32_t na = um_fmap_ahead();
+	uint32_t cl = um_dax_cluster && __probable(um_ip_on == 0) ? um_dax_cluster : na;
+	const uint64_t t0 = na > 1 ? mach_absolute_time() : 0;
+	struct um_fmap_time ftime = { .t = t0 }, *const ft = na > 1 ? &ftime : NULL;
+	uint64_t u0[4] = { 0 }, take = 0;
 	struct vnode *vp = os_atomic_load(&p->vp, relaxed);     /* once: reclaim may clear it at any time */
 	uint64_t base, first = 0, last, win_end;
 	uint64_t *used = &p->used;
@@ -1174,6 +1320,9 @@ um_dax_pager_data_request(memory_object_t mo, memory_object_offset_t offset, mem
 
 	if (object == VM_OBJECT_NULL) {
 		return KERN_FAILURE;
+	}
+	if (na > 1) {
+		um_slot_ops->thread_use(u0);
 	}
 	if (offset >= round_page_64(os_atomic_load(&p->eof, relaxed)) && vp != NULL &&
 	    vnode_getwithvid(vp, p->vid) == 0) {
@@ -1232,11 +1381,22 @@ um_dax_pager_data_request(memory_object_t mo, memory_object_offset_t offset, mem
 	}
 	um_dax_pv_ensure(base + lo, hi - lo);
 	/* the requested page first (the fault waits for it), then its neighbours */
-	um_dax_fill_page(base, object, vp, trunc_page_64(offset), first, win_end);
+	ftime.t = na > 1 ? mach_absolute_time() : 0;
+	um_dax_fill_page(base, object, vp, trunc_page_64(offset), first, win_end, false, ft);
+	if (na > 1) {
+		ftime.t = mach_absolute_time();
+		take = um_fmap_take(base, object, vp, lo, hi, offset, length);
+		UM_FMAP_LAP(ft, look);
+	}
 	for (memory_object_offset_t o = lo; o < hi; o += PAGE_SIZE) {
-		if (o != trunc_page_64(offset)) {
-			um_dax_fill_page(base, object, vp, o, first, win_end);
+		const bool ahead = na > 1 && (o < trunc_page_64(offset) || o >= offset + length);
+		if (o == trunc_page_64(offset) || (ahead && (atop_64(o - lo) >= 64 || ((take >> atop_64(o - lo)) & 1) == 0))) {
+			continue;
 		}
+		um_dax_fill_page(base, object, vp, o, first, win_end, ahead, ft);
+	}
+	if (na > 1) {
+		um_fmap_note_time(t0, u0, &ftime, offset);
 	}
 	if (vp != NULL) {
 		(void)vnode_put(vp);
@@ -1248,6 +1408,11 @@ um_dax_pager_data_request(memory_object_t mo, memory_object_offset_t offset, mem
 static void
 um_dax_start(void)
 {
+	uint32_t ip = 0;
+
+	if (!PE_parse_boot_argn("um_inproc", &ip, sizeof(ip)) || ip == 0) {
+		um_fmap_enable();
+	}
 	um_dax_map_op = um_hostop_v6(hfs_dax_map);
 	um_dax_unmap_op = um_hostop_v6(hfs_dax_unmap);
 	if (!um_dax_enable || um_dax_size == 0 || um_dax_map_op == NULL || um_dax_unmap_op == NULL ||

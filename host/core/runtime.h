@@ -47,6 +47,7 @@ static inline int64_t um_err(int linux_errno) { return -(int64_t)um_errno_linux_
 #define UM_DARWIN_ENOSYS 78
 #define UM_DARWIN_EINVAL 22
 #define UM_DARWIN_ENOMEM 12
+#define UM_DARWIN_EPERM 1
 #define UM_DARWIN_ENOENT 2
 
 /* ---------- guest RAM ---------- */
@@ -63,11 +64,13 @@ uint64_t um_phys_host_alloc(uint64_t size, uint64_t align);
 /* ---------- DAX window (mem/dax.c): host files mapped read-only right above RAM ---------- */
 #define UM_HAVE_DAX 1                                    /* host/user/skas/skas_module.c uses the window when set */
 struct um_dax_ref { uint64_t id, foff, len;
-	uint64_t xoff;                  /* offset of pa in its extent */ int fd; };   /* id: unique per extent, never reused */
+	uint64_t xoff;                  /* offset of pa in its extent */ int fd;
+	int own; };   /* id: unique per extent, never reused; own: the file is ours, so mincore tells the truth */
 int um_dax_window(uint64_t *pa, uint64_t *size);         /* 1 if there is a window */
 int64_t um_dax_map_fd(int fd, uint64_t off, uint64_t size, uint64_t *pa);  /* hfs_dax_map back end (dups fd) */
 int64_t um_dax_unmap(uint64_t pa, uint64_t size);        /* hfs_dax_unmap */
 int um_dax_lookup(uint64_t pa, uint64_t len, struct um_dax_ref *r);       /* 0: found */
+int64_t um_dax_resident(uint64_t pa, uint32_t n, uint64_t *bits);        /* hostops_b.h dax_resident */
 /* the pa-adjacent extents [pa, pa+len) runs through, from one lock hold: parts (1..max), -1 gap, -2 > max */
 int um_dax_lookup_range(uint64_t pa, uint64_t len, struct um_dax_ref *r, uint32_t max);
 /* slide window: guest-physical [pa, pa+size), RAM memfd at [memfd_off, memfd_off+size), linear in the physmap

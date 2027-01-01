@@ -707,6 +707,24 @@ extern uint64_t um_dax_st_fill_novp, um_dax_st_fill_noblob;
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_fill_novp, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_fill_novp, "DAX pages filled without a live vnode (unvalidated)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_fill_noblob, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_fill_noblob, "DAX pages filled from a vnode without a code signature (unvalidated)");
 extern uint64_t um_dax_st_fill_nohash, um_dax_st_fill_nohash_cov, um_dax_st_cs_reset[5], um_srp_fill_pages, um_srp_fill_raced;      /* um_dax.c */
+extern uint64_t um_fmap_st[6], um_fmap_ft[7], um_fmap_fill_max;
+static int
+um_sysctl_fmap SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char b[640];
+	uint64_t ns, sum;
+
+	absolutetime_to_nanoseconds(um_fmap_fill_max, &ns);
+	absolutetime_to_nanoseconds(um_fmap_ft[4], &sum);
+	snprintf(b, sizeof(b), "ahead %llu unsigned %llu blocks16k %llu notgood %llu cpunumber %llu unchecked %llu longest %llu us "
+	    "notresident %llu looks %llu noanswer %llu fills %llu time %llu us processor %llu us slow %llu",
+	    um_fmap_st[0], um_fmap_st[1], um_fmap_st[2], um_fmap_st[3], um_fmap_st[4], um_fmap_st[5], ns / 1000,
+	    um_fmap_ft[0], um_fmap_ft[1], um_fmap_ft[2], um_fmap_ft[3], sum / 1000, um_fmap_ft[5] / 1000, um_fmap_ft[6]);
+	return SYSCTL_OUT(req, b, strlen(b) + 1);
+}
+SYSCTL_PROC(_machdep_um, OID_AUTO, fmap, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, um_sysctl_fmap, "A",
+    "um_fmap: pages checked ahead of their first touch");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_fill_nohash, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_fill_nohash, "DAX fills from a signed vnode where cs_validate_page found no hash (unvalidated)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_fill_nohash_covered, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_fill_nohash_cov, "of those, pages inside a blob's range (outside: other slices, past codeLimit)");
 SYSCTL_QUAD(_machdep_um, OID_AUTO, dax_cs_reset_uplwire, CTLFLAG_RD | CTLFLAG_LOCKED, &um_dax_st_cs_reset[0], "stock cs_validated resets of private pages: upl commit, IO wire, clear dirty");

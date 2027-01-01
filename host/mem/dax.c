@@ -62,6 +62,7 @@
 struct dax_ext {
 	uint64_t pa, size, alloc, foff, id;
 	int fd;                         /* -1: released and closed (a slot kept out of use, g_dead) */
+	int own;                        /* the file belongs to this user: mincore answers for it */
 	uint32_t refs;                  /* 0: being removed (inproc: other processes still drop it) */
 	dev_t dev;
 	ino_t ino;
@@ -333,6 +334,7 @@ int64_t um_dax_map_fd(int fd, uint64_t off, uint64_t size, uint64_t *pa)
 	x->dev = st.st_dev;
 	x->ino = st.st_ino;
 	x->ctime_ns = ctime_ns;
+	x->own = st.st_uid == geteuid();
 	x->id = ++g_next_id;
 	x->prev = prev;
 	x->next = nx;
@@ -439,6 +441,7 @@ int um_dax_lookup(uint64_t pa, uint64_t len, struct um_dax_ref *r)
 	if (x && x->refs && pa - x->pa < x->size && len <= x->size - (pa - x->pa)) {
 		r->id = x->id;
 		r->fd = x->fd;
+		r->own = x->own;
 		r->foff = x->foff + (pa - x->pa);
 		r->xoff = pa - x->pa;
 		r->len = x->size - (pa - x->pa);
@@ -446,6 +449,29 @@ int um_dax_lookup(uint64_t pa, uint64_t len, struct um_dax_ref *r)
 	}
 	pthread_mutex_unlock(&g_lk);
 	return rc;
+}
+
+/*
+ * hostops_b.h dax_resident. mincore reads the page cache through this process's mapping: no fault, no read-ahead. Where the
+ * extent is not mapped (fast mode, before its first touch here) the reservation answers: nothing present. Linux says "present"
+ * for every page of a file that the caller neither owns nor may write, so such a file gets an error instead.
+ */
+int64_t um_dax_resident(uint64_t pa, uint32_t n, uint64_t *bits)
+{
+	unsigned char v[64];
+	struct um_dax_ref r;
+	*bits = 0;
+	if (!n || n > sizeof(v) || (pa & (g_hpage - 1)))
+		return -UM_DARWIN_EINVAL;
+	if (um_dax_lookup(pa, n * g_hpage, &r))
+		return -UM_DARWIN_EINVAL;
+	if (!r.own)
+		return -UM_DARWIN_EPERM;
+	if (mincore(g_va + (pa - g_pa), n * g_hpage, v))
+		return um_err(errno);
+	for (uint32_t i = 0; i < n; i++)
+		*bits |= (uint64_t)(v[i] & 1) << i;
+	return 0;
 }
 
 /* inproc: this process drops every extent mapping of the window (klk held) */

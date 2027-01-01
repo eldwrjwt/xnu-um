@@ -1523,6 +1523,9 @@ um_ip_refusal(void)
 	       !UM_SLOT_OPS_HAS(ops, ip_as_create) || !UM_SLOT_OPS_HAS(ops, kb_thread_create_as) ? "the host has no XNU_UM_INPROC=1" : NULL;
 }
 
+#if defined(__x86_64__)
+extern void um_fmap_enable(void);       /* um_dax.c */
+#endif
 /* boot-arg um_inproc=1: the in-process mode, if the host has it (XNU_UM_INPROC=1). Before any program runs. A refusal is
    printed by um_slot_cpus_registered, which runs in every boot */
 static void
@@ -1558,6 +1561,7 @@ um_ip_enable(uint32_t *mask, const struct um_slot_ops_b1 *ops)
 	um_hand_enable(ops);
 	um_ip_reuse_enable(ops);
 	um_fs_enable(ops);              /* after um_hosted_enable: its private kind builds on that */
+	um_fmap_enable();
 #endif
 }
 

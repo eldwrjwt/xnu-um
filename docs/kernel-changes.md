@@ -155,6 +155,7 @@ are most likely to need:
 | `um_shm` | 0 | shared and purgeable memory belongs to Linux; only with the in-process mode (`um_inproc=1`) |
 | `um_hosted` | 0 | `FAST=1` sets 1: private anonymous memory belongs to Linux alone, from its creation on, and comes on top of `MEM`; only with the in-process mode (`um_inproc=1`) |
 | `um_hosted_fork` | 0 | with `um_hosted=1`: fork lets Linux copy that memory on write |
+| `um_fmap`, `um_fmap_fill` | 0, 16 | in-process mode, 1: a fault on signed file code also checks the pages around it that are in Linux's page cache already |
 | `um_fs` | 0 | in-process mode: shared, writable mappings of unsigned files belong to Linux |
 | `um_fs_ro` | 0 | the same for mappings that cannot be written |
 | `um_fs_priv` | 0 | with `um_hosted=1`: the same for private mappings that can be written |

@@ -288,6 +288,44 @@ static void mt_case(int iters)
 	printf("test-dax: threads: %d threads, %d checks, %d failed\n", MT_THREADS, checks, fails);
 }
 
+/* dax_resident: a file whose pages were dropped from the page cache, some of them read back; then a file of another owner */
+static void resident_case(const char *dir)
+{
+	char p[700], page[4096];
+	uint64_t pa, bits = ~0ull;
+	const uint32_t n = 64;
+	snprintf(p, sizeof(p), "%s/resident", dir);
+	const int fd = open(p, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	memset(page, 0x5a, sizeof(page));
+	for (uint32_t i = 0; i < n; i++)
+		CHECK(pwrite(fd, page, sizeof(page), (off_t)i * 4096) == 4096, "write");
+	CHECK(um_dax_map_fd(fd, 0, n * 4096, &pa) == 0, "map");
+	CHECK(um_dax_resident(pa, n, &bits) == 0 && bits == ~0ull, "just written: all there, got %llx", (unsigned long long)bits);
+	CHECK(um_dax_resident(pa + 4096, n, &bits) == -UM_DARWIN_EINVAL && bits == 0, "past the extent: refused");
+	CHECK(um_dax_resident(pa, 65, &bits) == -UM_DARWIN_EINVAL && um_dax_resident(pa, 0, &bits) == -UM_DARWIN_EINVAL &&
+	      um_dax_resident(pa + 1, 1, &bits) == -UM_DARWIN_EINVAL, "bad arguments");
+	CHECK(fsync(fd) == 0 && posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0, "drop");
+	CHECK(um_dax_resident(pa, n, &bits) == 0, "look");
+	if (bits == ~0ull) {
+		printf("test-dax: this file system keeps its pages: the absent case is not tested\n");
+	} else {
+		CHECK(bits == 0, "dropped: %llx", (unsigned long long)bits);
+		CHECK(um_dax_resident(pa, n, &bits) == 0 && bits == 0, "the look read nothing in");
+		CHECK(posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM) == 0 && pread(fd, page, 4096, 5 * 4096) == 4096 &&
+		      pread(fd, page, 4096, 63 * 4096) == 4096, "read two pages");
+		CHECK(um_dax_resident(pa, n, &bits) == 0 && bits == (1ull << 5 | 1ull << 63), "two pages: %llx", (unsigned long long)bits);
+		CHECK(um_dax_resident(pa + 5 * 4096, 2, &bits) == 0 && bits == 1, "from the middle: %llx", (unsigned long long)bits);
+	}
+	CHECK(um_dax_unmap(pa, 0) == 0 && um_dax_resident(pa, 1, &bits) == -UM_DARWIN_EINVAL, "unmapped: refused");
+	close(fd);
+	const int sys = geteuid() ? open("/etc/passwd", O_RDONLY | O_CLOEXEC) : -1;
+	if (sys >= 0) {
+		CHECK(um_dax_map_fd(sys, 0, 1, &pa) == 0 && um_dax_resident(pa, 1, &bits) == -UM_DARWIN_EPERM && bits == 0 &&
+		      um_dax_unmap(pa, 0) == 0, "another owner's file: no answer");
+		close(sys);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	setenv("XNU_UM_DAX_GB", "1", 1);
@@ -384,6 +422,7 @@ int main(int argc, char **argv)
 	check_stats("all unmapped");
 	CHECK(um_dax_map_fd(g_fd[2], 0, g_pg, &a) == 0 && a == g_wpa && um_dax_unmap(a, 0) == 0, "empty window: base slot again");
 
+	resident_case(dir);
 	mt_case(argc > 3 ? atoi(argv[3]) : 50000);
 	check_stats("after the threads");
 
