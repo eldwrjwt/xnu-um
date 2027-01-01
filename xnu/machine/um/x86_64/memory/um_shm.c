@@ -567,9 +567,7 @@ um_shm_drop(struct um_nobj *e, vm_object_t object)
 			ST(US_BAD);             /* a page had two homes */
 		}
 	}
-	um_nreg_take();
-	um_nreg_del_locked(e);
-	um_nreg_drop();
+	um_nreg_del_locked(e);          /* on no list of a program: no lock but that of the bucket */
 	object->um_native = FALSE;
 	SHM_LOCK();
 	r->ending++;                    /* for good */
@@ -1093,9 +1091,7 @@ um_shm_adopt(struct um_shm *r, vm_object_t object)
 		kfree_data(r->pns, r->npages * sizeof(*r->pns));
 		r->pns = NULL;
 	}
-	um_nreg_take();
 	um_nreg_add_locked(&r->n, 0);
-	um_nreg_drop();
 	object->um_native = TRUE;
 	if (r->home) {
 		ST(US_SIGNED);

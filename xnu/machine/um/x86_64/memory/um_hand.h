@@ -21,7 +21,7 @@ bool um_hand_back_map(vm_map_t map, uint64_t start, uint64_t end);
 /* um_w_vm_map.c, before the two removals that give a range's data up (map entry locked exclusively, no object lock): the handed-over
    pages of [start, end) of pmap go with their charge; the removal right after takes their pieces and Linux's pages */
 void um_hand_gone(pmap_t pmap, uint64_t start, uint64_t end);
-/* um_hosted.c, um_nreg_lock held: bytes of pmap's handed-over pages charged now. They are in the host's figures of the process and
+/* um_hosted.c, the lock of pmap's um_nprog held: bytes of pmap's handed-over pages charged now. They are in the host's figures of the process and
    are charged by page here, so a count of the host's memory leaves them out */
 uint64_t um_hand_bytes_locked(pmap_t pmap);
 extern uint64_t um_hd_ungone;           /* pages ever uncharged, all records; only grows */

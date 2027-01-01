@@ -24,14 +24,48 @@ struct um_nkind {
 	void (*demote)(struct um_nobj *e, vm_object_t object);
 	/* the object dies: e is off the registry, or parked, when this returns, and object->um_native is clear */
 	void (*drop)(struct um_nobj *e, vm_object_t object);
-	/* um_nreg_lock held: the page map goes before the object */
+	/* lock of e->np held: the page map goes before the object */
 	void (*pmap_gone)(struct um_nobj *e);
 	/* bytes of [offset, offset + size) the host holds, -1 unknown; no object lock, no spin lock, preemption on */
 	int64_t (*present)(struct um_nobj *e, uint64_t offset, uint64_t size);
 };
+/*
+ * One for each page map that has such memory: its records, and what is left to do for them. Its lock is the only one for all of this; there is none for
+ * all programs. Lock order: map, entry, object, um_nprog.lock, then a bucket of the register or a pmap lock. Never two um_nprog at once, an object
+ * only tried under it, and no call to the host (the window kind still makes one). A slot is never freed, so a lock that a record names is always a
+ * lock. When the page map goes, all its records lose their pmap in the hold that gives the slot back. So: lock h->np, then look at h->pmap. NULL: the
+ * slot can be another program's by now, and nothing in it is for h.
+ */
+struct um_nprog {
+	lck_mtx_t       lock;
+	pmap_t          pmap;           /* NULL: the slot is free */
+	ledger_t        ledger;         /* compared without the lock to find the slot, and again with it */
+	struct um_nobj *recs;           /* through pnext */
+	struct um_nobj *owed;           /* converted, not mapped yet: off recs and the register, through next */
+	uint32_t        owed_n;         /* on owed */
+	uint32_t        pend_n;         /* records with mhi or whole set, each counts once per kind */
+	uint64_t        moves;          /* atomic: pages moved into objects. A count under way starts again */
+};
+#define UM_NP_N 1024u
+extern struct um_nprog um_np[UM_NP_N];
+/* in the page map (um_pmap.c). Whoever reads it holds the map, the page map or a pin; all atomic */
+struct um_pmap_hp {
+	struct um_nprog *np;            /* set once */
+	uint32_t        gate;           /* callers of um_hosted_begin at work: no grant and no hand-over */
+	uint32_t        folding;        /* folds at work: pieces can be without rights, and slack is in no record. Raised in a hold that saw no gate */
+};
+struct um_pmap_hp *um_pmap_hp(pmap_t pmap);
+struct um_nprog *um_np_of(pmap_t pmap);         /* NULL: none yet */
+struct um_nprog *um_np_of_ledger(ledger_t l);   /* compared only. Lock it and compare again */
+struct um_nprog *um_np_get(pmap_t pmap);        /* makes one; NULL: no free slot */
+/* NULL: nothing to lock. at: line of the unlock, um_native.c + 10000, um_hand.c + 20000; read by test builds only */
+void um_np_lock(struct um_nprog *np);
+void um_np_unlock_at(struct um_nprog *np, uint32_t at);
+#define um_np_unlock(np) um_np_unlock_at(np, __LINE__ + (__FILE_NAME__[3] == 'n' ? 10000 : __FILE_NAME__[4] == 'a' ? 20000 : 0))
 struct um_nobj {
 	struct um_nobj *next;           /* registry, by object */
-	struct um_nobj *pnext;          /* registry, by pmap (while pmap is set) */
+	struct um_nobj *pnext;          /* list of np (while pmap is set) */
+	struct um_nprog *np;            /* never changes. NULL: kind shm, which has its own list of page maps */
 	const struct um_nkind *kind;
 	const void     *object;
 	uint64_t        va;             /* its one address when it was granted (hosted) */
@@ -53,32 +87,33 @@ struct um_nobj {
 	   stock put a page in; a step that is not has never been touched. Object locked exclusive */
 	uint8_t         sh;
 	uint64_t        seen[4];
-	uint64_t        fresh;          /* hosted: bytes opened or given up since the last fold, so maybe never touched (um_nreg_lock) */
-	uint32_t        fpass;          /* hosted: the last fold that looked at it (um_nreg_lock) */
+	uint64_t        fresh;          /* hosted: bytes opened or given up since the last fold, so maybe never touched (np->lock) */
+	uint32_t        fpass;          /* hosted: the last fold that looked at it (np->lock) */
 };
 extern lck_mtx_t um_nreg_lock;
-/* take and drop um_nreg_lock. at: line of the drop, um_native.c + 10000, um_pmap.c + 20000; read by test builds only */
+/* the lists of page maps of um_fs.c */
 void um_nreg_take(void);
-void um_nreg_drop_at(uint32_t at);
-#define um_nreg_drop() um_nreg_drop_at(__LINE__ + (__FILE_NAME__[3] == 'n' ? 10000 : __FILE_NAME__[3] == 'p' ? 20000 : 0))
-void um_nreg_sleep(event_t ev);         /* lets go of it while asleep */
+void um_nreg_drop(void);
+/* the page map must be there when it is pinned: by a map, or found in a record under the lock of its um_nprog */
 bool um_pmap_pin(pmap_t pmap);
 void um_pmap_unpin(pmap_t pmap);
 void um_pmap_pins_end(pmap_t pmap);
-/* both filled by test builds only, else 0. Where holds over 1 ms ended: line, how many, longest (ns) */
+/* filled by test builds only, else 0. Where holds over 1 ms ended: line, how many, longest (ns) */
 extern uint64_t um_nreg_at[8][3];
-/* [0] holds, [1] their sum (ns), [2] over 1 ms, switched off meanwhile, [3] longest of these, [4] over 1 ms, not switched off,
-   [5] longest without a switch, [6] its line, [7] longest with a switch: its line */
-extern uint64_t um_nreg_st[8];
 extern uint64_t um_nreg_bwait;
-/* test builds: [0] waits for the lock, [1] their sum (ns), [2] the longest, [3] over 1 ms, [4] over 20 ms */
-extern uint64_t um_nreg_wait[5];
+/* test builds, all um_nprog locks together. hold: [0] holds, [1] their sum (ns), [2] over 1 ms, switched off meanwhile, [3] longest of these,
+   [4] over 1 ms, not switched off, [5] longest without a switch. wait: [0] waits, [1] their sum (ns), [2] longest, [3] over 1 ms, [4] over 20 ms */
+void um_np_times(uint64_t hold[6], uint64_t wait[5]);
 extern const struct um_nkind um_kind_window, um_kind_hosted;      /* and um_kind_shm: um_shm.c, a window slot that many page maps share */
-/* um_nreg_lock held */
+/* lock of e->np held (none for kind shm) */
 void um_nreg_add_locked(struct um_nobj *e, int alias);
 void um_nreg_del_locked(struct um_nobj *e);
 void um_nreg_unpmap_locked(struct um_nobj *e);          /* pmap = NULL */
-struct um_nobj *um_nreg_of_pmap(pmap_t pmap);           /* first of a chain through pnext; other pmaps are on it too */
+static inline struct um_nobj *
+um_np_recs(const struct um_nprog *np)
+{
+	return np != NULL ? np->recs : NULL;
+}
 /* these three take the lock of one bucket only */
 struct um_nobj *um_nreg_find(const void *object);       /* the caller has object locked, which keeps the record */
 const struct um_nkind *um_nreg_kind(const void *object);         /* NULL: none. Needs no lock on the object: it is compared only */

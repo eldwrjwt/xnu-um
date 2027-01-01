@@ -61,17 +61,18 @@ um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa)
 	}
 	h->pa = os_atomic_add_orig(&um_ho_next, size, relaxed);
 	/* from here as um_ho_grant */
-	um_nreg_take();
-	const bool gated = um_ho_gate[um_ho_gate_of(map)] != 0;
+	h->np = um_np_get(pmap);
+	um_np_lock(h->np);
+	const bool gated = um_ho_gated(pmap);
 	if (gated || !um_ho_charge(h, size, size)) {
-		um_nreg_drop();
+		um_np_unlock(h->np);
 		vm_object_unlock(object);
 		kfree_type(struct um_nobj, h);
 		return um_fs_refuse(gated ? 5 : 6);
 	}
 	um_nreg_add_locked(h, e->alias);
 	os_atomic_inc(&um_ho_n, relaxed);
-	um_nreg_drop();
+	um_np_unlock(h->np);
 	object->um_native = TRUE;
 	const uint64_t live = os_atomic_add(&um_ho_live, size, relaxed);
 	os_atomic_max(&um_ho_peak, live, relaxed);
@@ -112,16 +113,17 @@ um_fs_maps(vm_map_t *maps, uint32_t max)
 static bool
 um_fs_private_of(pmap_t pmap, const struct vnode *vp, uint64_t *va, uint64_t *end)
 {
+	struct um_nprog *const np = um_np_of(pmap);
 	struct um_nobj *h;
 
-	um_nreg_take();
-	for (h = um_nreg_of_pmap(pmap); h != NULL && (h->kind != &um_kind_hosted || h->pmap != pmap || h->fvp != vp); h = h->pnext) {
+	um_np_lock(np);
+	for (h = um_np_recs(np); h != NULL && (h->kind != &um_kind_hosted || h->pmap != pmap || h->fvp != vp); h = h->pnext) {
 	}
 	if (h != NULL) {
 		*va = h->va;
 		*end = h->va + h->size;
 	}
-	um_nreg_drop();
+	um_np_unlock(np);
 	return h != NULL;
 }
 
@@ -143,7 +145,7 @@ um_fs_take_back(struct vnode *vp)
 			if (tries != 0) {
 				mutex_pause(MIN(tries, 8));
 			}
-			um_hosted_end(um_hosted_begin(maps[i], va, end, UM_HO_SHARED, 0));
+			um_hosted_end(um_hosted_begin(maps[i], va, end, UM_HO_SHARED, 0), maps[i]);
 		}
 		vm_map_deallocate(maps[i]);
 	}

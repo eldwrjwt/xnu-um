@@ -57,8 +57,8 @@ void um_ho_rights(vm_object_t object, pmap_t pmap, uint64_t start, uint64_t end,
 bool um_pmap_hosted_cut(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, uint64_t *charged);
 int um_hosted_begin(vm_map_t map, uint64_t start, uint64_t end, int why, uint32_t need);
 int um_hosted_gate(vm_map_t map);        /* no new grants for map until um_hosted_end */
-bool um_hosted_gated_locked(vm_map_t map);       /* um_nreg_lock held: a gate of map is up (no hand-over then) */
-void um_hosted_end(int begun);
+bool um_hosted_gated(vm_map_t map);      /* a gate of map is up: no hand-over. To stay so for a new record: in the hold that adds it */
+void um_hosted_end(int begun, vm_map_t map);
 void um_hosted_end_kr(int begun, int why, kern_return_t kr, vm_map_t map, uint64_t start, uint64_t end);
 void um_hosted_keep(pmap_t pmap, uint64_t start, uint64_t end);
 /* 1: all of it, 0: not from the start on, -1: only the first entries */
@@ -78,7 +78,8 @@ extern uint32_t um_fp_ev_n;
 extern uint64_t um_fp_cb[4];                    /* um_w_task.c */
 void um_ledger_max_set(ledger_t l, ledger_entry_id_t entry, bool interval, ledger_amount_t v);
 void um_hosted_ast(void);
-struct um_nobj *um_hosted_pmap_owed(pmap_t pmap);      /* um_nreg_lock held: the pmap goes. Then without the lock: */
+struct um_nprog;
+struct um_nobj *um_hosted_np_gone(struct um_nprog *np);        /* np locked, its page map goes. Then without the lock: */
 void um_hosted_owed_free(struct um_nobj *h);
 bool um_hosted_fatal_limit(void *proc);         /* um_hosted_bsd.c: is one of them fatal? */
 int64_t um_hosted_low_limit(void *proc);        /* um_hosted_bsd.c: the lowest limit the process has, 0 none */

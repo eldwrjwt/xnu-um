@@ -13,6 +13,7 @@
 #include <mach/mach_types.h>
 #include <kern/kern_types.h>
 #include <kern/kalloc.h>
+#include <kern/ledger.h>
 #include <kern/locks.h>
 #include <vm/vm_page_internal.h>
 #include <vm/vm_object_internal.h>
@@ -247,88 +248,172 @@ static struct um_nreg_b {
 } um_nreg[UM_NREG_BUCKETS];
 uint64_t um_nreg_bwait;                 /* test builds: times a bucket was not free. Nothing is counted when it is: one line for all CPUs */
 static LCK_GRP_DECLARE(um_native_lck_grp, "um_native");
-LCK_MTX_DECLARE(um_nreg_lock, &um_native_lck_grp);
-uint64_t um_nreg_st[8];
+LCK_MTX_DECLARE(um_nreg_lock, &um_native_lck_grp);      /* um_fs.c */
 uint64_t um_nreg_at[8][3];
-uint64_t um_nreg_wait[5];
-#if XNU_UM_TESTS
-static uint64_t um_nreg_t0;             /* both by the holder */
-static uint32_t um_nreg_sw;
-#endif
-
-static inline void
-um_nreg_held(void)
-{
-#if XNU_UM_TESTS
-	um_nreg_sw = current_thread()->c_switch;
-	um_nreg_t0 = mach_absolute_time();
-#endif
-}
 
 void
 um_nreg_take(void)
 {
+	lck_mtx_lock(&um_nreg_lock);
+}
+
+void
+um_nreg_drop(void)
+{
+	lck_mtx_unlock(&um_nreg_lock);
+}
+
+/* ---- one record for each program ---- */
+struct um_nprog um_np[UM_NP_N];
+static LCK_MTX_DECLARE(um_np_tab, &um_native_lck_grp);         /* taking a slot; before the lock of a slot */
+#define UM_NP_PROBE 16u
+
 #if XNU_UM_TESTS
-	if (!lck_mtx_try_lock(&um_nreg_lock)) {
+/* by the holder of the slot's lock: a counter that all programs write would be what they wait for */
+static struct um_np_time {
+	uint64_t t0;
+	uint32_t sw;
+	uint64_t hold[6], wait[5];
+} um_np_time[UM_NP_N];
+
+void
+um_np_times(uint64_t hold[6], uint64_t wait[5])
+{
+	memset(hold, 0, 6 * sizeof(*hold));
+	memset(wait, 0, 5 * sizeof(*wait));
+	for (uint32_t i = 0; i < UM_NP_N; i++) {
+		const struct um_np_time *const t = &um_np_time[i];
+		for (uint32_t k = 0; k < 6; k++) {
+			hold[k] = k == 3 || k == 5 ? MAX(hold[k], t->hold[k]) : hold[k] + t->hold[k];
+		}
+		for (uint32_t k = 0; k < 5; k++) {
+			wait[k] = k == 2 ? MAX(wait[k], t->wait[k]) : wait[k] + t->wait[k];
+		}
+	}
+}
+#endif
+
+void
+um_np_lock(struct um_nprog *np)
+{
+	if (np == NULL) {
+		return;
+	}
+#if XNU_UM_TESTS
+	struct um_np_time *const t = &um_np_time[np - um_np];
+
+	if (!lck_mtx_try_lock(&np->lock)) {
 		const uint64_t t0 = mach_absolute_time();
 		uint64_t ns = 0;
 
-		lck_mtx_lock(&um_nreg_lock);
+		lck_mtx_lock(&np->lock);
 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-		um_nreg_wait[0]++;
-		um_nreg_wait[1] += ns;
-		um_nreg_wait[2] = MAX(um_nreg_wait[2], ns);
-		um_nreg_wait[3] += ns > NSEC_PER_MSEC;
-		um_nreg_wait[4] += ns > 20 * NSEC_PER_MSEC;
+		t->wait[0]++;
+		t->wait[1] += ns;
+		t->wait[2] = MAX(t->wait[2], ns);
+		t->wait[3] += ns > NSEC_PER_MSEC;
+		t->wait[4] += ns > 20 * NSEC_PER_MSEC;
 	}
+	t->sw = current_thread()->c_switch;
+	t->t0 = mach_absolute_time();
 #else
-	lck_mtx_lock(&um_nreg_lock);
+	lck_mtx_lock(&np->lock);
 #endif
-	um_nreg_held();
 }
 
 void
-um_nreg_sleep(event_t ev)
+um_np_unlock_at(struct um_nprog *np, __unused uint32_t at)
 {
-	(void)lck_mtx_sleep(&um_nreg_lock, LCK_SLEEP_DEFAULT, ev, THREAD_UNINT);
-	um_nreg_held();
-}
-
-void
-um_nreg_drop_at(__unused uint32_t at)
-{
+	if (np == NULL) {
+		return;
+	}
 #if XNU_UM_TESTS
-	const bool off = current_thread()->c_switch != um_nreg_sw;
+	struct um_np_time *const t = &um_np_time[np - um_np];
+	const bool off = current_thread()->c_switch != t->sw;
 	uint64_t ns = 0;
 
-	absolutetime_to_nanoseconds(mach_absolute_time() - um_nreg_t0, &ns);
-	um_nreg_st[0]++;
-	um_nreg_st[1] += ns;
-	um_nreg_st[off ? 2 : 4] += ns > NSEC_PER_MSEC;
+	absolutetime_to_nanoseconds(mach_absolute_time() - t->t0, &ns);
+	t->hold[0]++;
+	t->hold[1] += ns;
+	t->hold[off ? 2 : 4] += ns > NSEC_PER_MSEC;
+	t->hold[off ? 3 : 5] = MAX(t->hold[off ? 3 : 5], ns);
 	for (int i = 0; ns > NSEC_PER_MSEC && i < 8; i++) {
-		if (um_nreg_at[i][0] == at || um_nreg_at[i][0] == 0) {
-			um_nreg_at[i][0] = at;
-			um_nreg_at[i][1]++;
-			um_nreg_at[i][2] = MAX(um_nreg_at[i][2], ns);
+		if (os_atomic_load(&um_nreg_at[i][0], relaxed) == at || os_atomic_cmpxchg(&um_nreg_at[i][0], 0, at, relaxed)) {
+			os_atomic_inc(&um_nreg_at[i][1], relaxed);
+			os_atomic_max(&um_nreg_at[i][2], ns, relaxed);
 			break;
 		}
 	}
-	if (ns > um_nreg_st[off ? 3 : 5]) {
-		um_nreg_st[off ? 3 : 5] = ns;
-		um_nreg_st[off ? 7 : 6] = at;
-	}
 #endif
-	lck_mtx_unlock(&um_nreg_lock);
+	lck_mtx_unlock(&np->lock);
 }
+
+static inline struct um_nprog *
+um_np_slot(ledger_t l, uint32_t i)
+{
+	return &um_np[((uint32_t)(((uintptr_t)l >> 6) * 0x9E3779B1u >> 12) + i) % UM_NP_N];
+}
+
+struct um_nprog *
+um_np_of_ledger(ledger_t l)
+{
+	for (uint32_t i = 0; l != LEDGER_NULL && i < UM_NP_PROBE; i++) {
+		struct um_nprog *const np = um_np_slot(l, i);
+		if (os_atomic_load(&np->ledger, acquire) == l) {
+			return np;
+		}
+	}
+	return NULL;
+}
+
+struct um_nprog *
+um_np_of(pmap_t pmap)
+{
+	return pmap != PMAP_NULL ? os_atomic_load(&um_pmap_hp(pmap)->np, acquire) : NULL;
+}
+
+/*
+ * For a first record. The fence belongs to um_ho_gate_up, which raises the gate, has one too, and then looks for np: either it finds np, and its walk waits
+ * for the lock the caller takes next, or the caller sees the gate in that hold. A ledger that has a slot with another page map is refused.
+ */
+struct um_nprog *
+um_np_get(pmap_t pmap)
+{
+	struct um_pmap_hp *const x = um_pmap_hp(pmap);
+	struct um_nprog *np = os_atomic_load(&x->np, acquire);
+
+	if (np == NULL) {
+		lck_mtx_lock(&um_np_tab);
+		np = os_atomic_load(&x->np, acquire);
+		if (np == NULL && pmap->ledger != LEDGER_NULL && um_np_of_ledger(pmap->ledger) == NULL) {
+			for (uint32_t i = 0; i < UM_NP_PROBE && np == NULL; i++) {
+				struct um_nprog *const f = um_np_slot(pmap->ledger, i);
+				np = os_atomic_load(&f->pmap, acquire) == PMAP_NULL ? f : NULL;
+			}
+			if (np != NULL) {
+				lck_mtx_lock(&np->lock);
+				os_atomic_store(&np->pmap, pmap, relaxed);
+				os_atomic_store(&np->ledger, pmap->ledger, release);
+				lck_mtx_unlock(&np->lock);
+				os_atomic_store(&x->np, np, release);
+			}
+		}
+		lck_mtx_unlock(&um_np_tab);
+	}
+	os_atomic_thread_fence(seq_cst);
+	return np;
+}
+
 static uint32_t um_nreg_n;             /* window ranges */
-#define UM_NREG_PBUCKETS 256u
-static struct um_nobj *um_nreg_p[UM_NREG_PBUCKETS];
 
 static void
 um_nreg_init(void)
 {
 	for (uint32_t i = 0; i < UM_NREG_BUCKETS; i++) {
 		lck_spin_init(&um_nreg[i].lock, &um_native_lck_grp, LCK_ATTR_NULL);
+	}
+	for (uint32_t i = 0; i < UM_NP_N; i++) {
+		lck_mtx_init(&um_np[i].lock, &um_native_lck_grp, LCK_ATTR_NULL);
 	}
 }
 STARTUP(LOCKS, STARTUP_RANK_FOURTH, um_nreg_init);      /* after the group, as LCK_SPIN_DECLARE */
@@ -359,32 +444,18 @@ um_nreg_in(const struct um_nreg_b *b, const void *object)
 	return e;
 }
 
-static inline struct um_nobj **
-um_nreg_phead(pmap_t pmap)
-{
-	return &um_nreg_p[((uint32_t)(((uintptr_t)pmap >> 6) * 0x9E3779B1u) >> 16) % UM_NREG_PBUCKETS];
-}
-
-struct um_nobj *
-um_nreg_of_pmap(pmap_t pmap)
-{
-	return *um_nreg_phead(pmap);
-}
-
 void
 um_nreg_add_locked(struct um_nobj *e, int alias)
 {
-	struct um_nobj **p = e->pmap != PMAP_NULL ? um_nreg_phead(e->pmap) : NULL;
-
 	e->pid = proc_selfpid();
 	e->tag = ((uint32_t)alias & 0xffu) | (e->pmap != get_task_pmap(current_task()) ? 0x100u : 0u);
 	struct um_nreg_b *const b = um_nreg_lock_bucket(e->object);
 	e->next = b->first;
 	b->first = e;
 	lck_spin_unlock(&b->lock);
-	if (p != NULL) {                /* kind shm keeps its own list of page maps */
-		e->pnext = *p;
-		*p = e;
+	if (e->np != NULL) {
+		e->pnext = e->np->recs;
+		e->np->recs = e;
 	}
 	os_atomic_add(&um_nreg_n, e->kind == &um_kind_window, relaxed);
 }
@@ -395,7 +466,7 @@ um_nreg_unpmap_locked(struct um_nobj *e)
 	if (e->pmap == PMAP_NULL) {
 		return;
 	}
-	struct um_nobj **pp = um_nreg_phead(e->pmap);
+	struct um_nobj **pp = &e->np->recs;
 	while (*pp != NULL && *pp != e) {
 		pp = &(*pp)->pnext;
 	}
@@ -481,9 +552,14 @@ um_native_register(const void *object, uint64_t pa, uint64_t size, pmap_t pmap, 
 	e->pa = pa;
 	e->size = size;
 	e->pmap = pmap;
-	um_nreg_take();
+	e->np = um_np_get(pmap);
+	if (e->np == NULL) {
+		kfree_type(struct um_nobj, e);
+		return false;
+	}
+	um_np_lock(e->np);
 	um_nreg_add_locked(e, alias);
-	um_nreg_drop();
+	um_np_unlock(e->np);
 	return true;
 }
 
@@ -708,7 +784,7 @@ um_native_fault_fill(vm_object_t object, vm_object_offset_t offset)
 }
 
 /*
- * Take [pa, pa + size) of the window out of pmap (um_nreg_lock held). In-process mode: the host has done it when this returns, for a queued
+ * Take [pa, pa + size) of the window out of pmap (the lock of its um_nprog held). In-process mode: the host has done it when this returns, for a queued
  * unmap would leave the memory within reach of the guest process. false, in-process mode only: the page map is being destroyed. Its queue is
  * gone and its process can have the memory mapped until um_native_pmap_gone.
  */
@@ -738,12 +814,12 @@ um_nw_take(struct um_nobj *e, vm_object_t object, vm_object_offset_t offset)
 	uint8_t res = 0;
 	vm_page_t m;
 
-	um_nreg_take();            /* keeps the page map from going away */
+	um_np_lock(e->np);         /* keeps the page map from going away */
 	if (e->pmap != PMAP_NULL) {
 		/* first: no user thread of the grant pmap can touch the window page any more */
 		(void)um_nw_unmap(e->pmap, pa + offset, PAGE_SIZE);     /* a dying program's late writes are nobody's data */
 	}
-	um_nreg_drop();
+	um_np_unlock(e->np);
 	if (um_native_resident(pa + offset, PAGE_SIZE, &res) < 0 || (res & 1) == 0) {
 		os_atomic_inc(&um_native_st[11], relaxed);
 		return 0;
@@ -781,7 +857,9 @@ um_native_terminate(vm_object_t object)
 static void
 um_nw_drop(struct um_nobj *e, vm_object_t object)
 {
-	um_nreg_take();
+	struct um_nprog *const np = e->np;
+
+	um_np_lock(np);
 	um_nreg_unobj_locked(e);
 	/* normally no range is left: the entry was removed. Its unmap can still be queued */
 	const bool out = e->pmap == PMAP_NULL || um_nw_unmap(e->pmap, e->pa, e->size);
@@ -790,7 +868,7 @@ um_nw_drop(struct um_nobj *e, vm_object_t object)
 	} else {
 		e->object = NULL;       /* um_native_pmap_gone frees it. No wait here: the object is locked */
 	}
-	um_nreg_drop();
+	um_np_unlock(np);
 	object->um_native = FALSE;
 	os_atomic_inc(&um_native_st[13], relaxed);
 	if (out) {
@@ -845,14 +923,14 @@ um_nw_demote(struct um_nobj *e, __unused vm_object_t object)
 {
 	bool done = false;
 
-	um_nreg_take();
+	um_np_lock(e->np);
 	if (e->pmap != PMAP_NULL) {
 		if (um_native_demote_on && um_nw_unmap(e->pmap, e->pa, e->size)) {
 			um_nreg_unpmap_locked(e);       /* else the page map goes in a moment, and takes e off itself */
 		}
 		done = true;            /* um_native_demote=0: counted only, the next share counts again */
 	}
-	um_nreg_drop();
+	um_np_unlock(e->np);
 	if (done) {
 		os_atomic_inc(&um_native_st[6], relaxed);
 	}
@@ -870,29 +948,36 @@ const struct um_nkind um_kind_window = {
 	.name = "window", .take = um_nw_take, .discard = um_nw_discard, .demote = um_nw_demote, .drop = um_nw_drop, .present = um_nw_present,
 };
 
-/* pmap_destroy (um_pmap.c) of a pmap that had native ranges, its host address space is gone: forget it before it is freed */
+/*
+ * pmap_destroy (um_pmap.c) of a pmap that had native ranges or a slot, its host address space is gone: forget it before it is freed. No pin is left
+ * and nobody has its map, so what still looks here came by a record and waits for the lock.
+ */
 void um_native_pmap_gone(pmap_t pmap);
 void
 um_native_pmap_gone(pmap_t pmap)
 {
-	struct um_nobj *done = NULL;
+	struct um_nprog *const np = um_np_of(pmap);
+	struct um_nobj *done = NULL, *e;
 
-	um_nreg_take();
-	for (struct um_nobj *e = um_nreg_of_pmap(pmap), *n; e != NULL; e = n) {
-		n = e->pnext;
-		if (e->pmap == pmap) {
-			if (e->kind->pmap_gone != NULL) {
-				e->kind->pmap_gone(e);
-			}
-			um_nreg_unpmap_locked(e);
-			if (e->kind == &um_kind_window && e->object == NULL) {  /* um_nw_drop left it */
-				e->pnext = done;
-				done = e;
-			}
+	if (np == NULL) {
+		return;
+	}
+	um_np_lock(np);
+	while ((e = np->recs) != NULL) {
+		if (e->kind->pmap_gone != NULL) {
+			e->kind->pmap_gone(e);
+		}
+		um_nreg_unpmap_locked(e);
+		if (e->kind == &um_kind_window && e->object == NULL) {  /* um_nw_drop left it */
+			e->pnext = done;
+			done = e;
 		}
 	}
-	struct um_nobj *owed = um_hosted_pmap_owed(pmap);
-	um_nreg_drop();
+	struct um_nobj *owed = um_hosted_np_gone(np);
+	os_atomic_store(&um_pmap_hp(pmap)->np, NULL, relaxed);
+	os_atomic_store(&np->ledger, LEDGER_NULL, relaxed);
+	os_atomic_store(&np->pmap, PMAP_NULL, release);         /* the slot is free: last */
+	um_np_unlock(np);
 	for (struct um_nobj *n; done != NULL; done = n) {
 		n = done->pnext;
 		um_nw_free(done);

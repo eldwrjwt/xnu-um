@@ -191,9 +191,10 @@ struct um_pmap_ext {
 	/* native anonymous memory (um_native.c): native ranges, sorted by va, disjoint, never overlapping a leaf (see um_nr_*) */
 	struct umnr_set       nr;
 	bool                  nr_ever;             /* had a range once: pmap_destroy tells um_native.c */
-	/* um_nreg_lock */
-	uint32_t              nr_pins;             /* uses that keep the pmap and its host address space from going away */
-	bool                  nr_nopin;            /* being destroyed, no new ones */
+	struct um_pmap_hp     hp;                  /* its records (um_native_kind.h) */
+	/* atomic: uses that keep the pmap and its host address space from going away; UM_PINS_END: being destroyed, no new ones */
+	uint32_t              nr_pins;
+#define UM_PINS_END 0x80000000u
 	/* host-owned memory (um_hosted.c, um_ho_adopt.h) */
 	bool                  ho_due;              /* a sweep of its map is due */
 	bool                  ho_told;             /* and its threads have been asked for it */
@@ -3413,29 +3414,38 @@ um_pmap_dying(pmap_t pmap)
 }
 
 /*
- * A pin keeps a pmap and its host address space while um_nreg_lock is let go. No pmap lock: that one can be held for long. A pmap
- * found through a record or an account under um_nreg_lock is not freed yet (um_native_pmap_gone takes that lock first), but
- * its last reference can be gone, so pmap_reference would not do. All three: um_nreg_lock held, except um_pmap_pins_end, which takes it.
+ * A pin keeps a pmap and its host address space without a lock. A pmap found through a record under the lock of its um_nprog is not
+ * freed yet (um_native_pmap_gone takes that lock first), but its last reference can be gone, so pmap_reference would not do.
  */
+struct um_pmap_hp *
+um_pmap_hp(pmap_t pmap)
+{
+	return &um_ext(pmap)->hp;
+}
+
 bool
 um_pmap_pin(pmap_t pmap)
 {
 	struct um_pmap_ext *x = um_ext(pmap);
+	uint32_t o, n;
 
-	if (x->nr_nopin) {
-		return false;
-	}
-	x->nr_pins++;
+	os_atomic_rmw_loop(&x->nr_pins, o, n, acquire, {
+		if (o & UM_PINS_END) {
+			os_atomic_rmw_loop_give_up(return false);
+		}
+		n = o + 1;
+	});
 	return true;
 }
 
 void
 um_pmap_unpin(pmap_t pmap)
 {
-	struct um_pmap_ext *x = um_ext(pmap);
+	uint32_t *const w = &um_ext(pmap)->nr_pins;
 
-	if (--x->nr_pins == 0 && x->nr_nopin) {
-		thread_wakeup((event_t)&x->nr_pins);
+	/* the last one: from here on pmap can be freed, and w is only a name to wake by */
+	if (os_atomic_dec(w, release) == UM_PINS_END) {
+		thread_wakeup((event_t)w);
 	}
 }
 
@@ -3445,12 +3455,15 @@ um_pmap_pins_end(pmap_t pmap)
 {
 	struct um_pmap_ext *x = um_ext(pmap);
 
-	um_nreg_take();
-	x->nr_nopin = true;
-	while (x->nr_pins != 0) {
-		um_nreg_sleep((event_t)&x->nr_pins);
+	(void)os_atomic_or(&x->nr_pins, UM_PINS_END, acq_rel);
+	while (os_atomic_load(&x->nr_pins, acquire) != UM_PINS_END) {
+		(void)assert_wait((event_t)&x->nr_pins, THREAD_UNINT);
+		if (os_atomic_load(&x->nr_pins, acquire) == UM_PINS_END) {     /* went between the two looks, maybe before anybody waited */
+			(void)clear_wait(current_thread(), THREAD_AWAKENED);
+			break;
+		}
+		(void)thread_block(THREAD_CONTINUE_NULL);
 	}
-	um_nreg_drop();
 }
 
 /* host-owned ranges of the pmap, a hint (no lock) */
@@ -3793,7 +3806,7 @@ um_pmap_hosted_zero(pmap_t pmap, uint64_t r[4])
 
 /*
  * Adds to *sum the bytes the host holds in the next piece of pmap's host-owned ranges: at most 32 of them and 16 MiB, from *at on, below end.
- * unshared: only those no other process has. bits: set bit i for the page at base + i pages, for each page counted (a plain count is not enough then). 1: there is more, 0: that was all, -1: not known. The caller keeps the pmap from going away (um_nreg_lock); preemption on.
+ * unshared: only those no other process has. bits: set bit i for the page at base + i pages, for each page counted (a plain count is not enough then). 1: there is more, 0: that was all, -1: not known. The caller keeps the pmap from going away (a pin or its map); preemption on.
  */
 #define UM_PRESENT_PIECE (16ull << 20)
 int
@@ -4729,7 +4742,8 @@ pmap_destroy(pmap_t p)
 	if (nr != NULL) {
 		kfree_data(nr, nrcap * sizeof(*nr));
 	}
-	if (x->nr_ever) {
+	const bool native = x->nr_ever || x->hp.np != NULL;     /* a slot without a range: its first map failed */
+	if (native) {
 		um_pmap_pins_end(p);            /* before the host address space goes; may sleep */
 		if (__improbable(um_fs_on)) {
 			um_fs_pmap_gone(p);     /* no new pin, no thread left: the files forget p */
@@ -4742,7 +4756,7 @@ pmap_destroy(pmap_t p)
 	if (pre != 0 && __improbable(um_ops->as_destroy(pre) == -UM_EINVAL)) {
 		panic("xnu-um pmap: as_destroy(%llu): stale handle", (unsigned long long)pre);
 	}
-	if (x->nr_ever) {                       /* the host address space is gone: window memory that waited for it is free now */
+	if (native) {                           /* the host address space is gone: window memory that waited for it is free now */
 		extern void um_native_pmap_gone(pmap_t pmap);
 		um_native_pmap_gone(p);         /* um_native.c forgets p before it is freed */
 		um_shm_pmap_gone(p);

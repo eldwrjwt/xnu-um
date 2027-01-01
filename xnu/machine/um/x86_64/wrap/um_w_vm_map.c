@@ -385,20 +385,20 @@ h_buffer(vm_map_t map, vm_map_address_ut addr, vm_map_size_ut size, int flags)
 	/* um_hand: no hand-over of map until the call has ended (gate), and the handed-over pages back first; if some are left, fail */ \
 	const int h_g = __improbable(um_hand_on) ? um_hosted_gate(map) : 0; \
 	if (h_g != 0 && !um_hand_back_map(map, trunc_page_64(a), round_page_64((uint64_t)(a) + (n)))) { \
-		um_hosted_end(h_g); \
+		um_hosted_end(h_g, map); \
 		return KERN_RESOURCE_SHORTAGE; \
 	} \
 	const int h_b = um_hosted_begin(map, trunc_page_64(a), round_page_64((uint64_t)(a) + (n)), why, need); \
 	if (h_b < 0) { \
 		if (h_g != 0) { \
-			um_hosted_end(h_g); \
+			um_hosted_end(h_g, map); \
 		} \
 		return KERN_MEMORY_FAILURE; \
 	} \
 	const kern_return_t h_kr = (call); \
 	um_hosted_end_kr(h_b, why, h_kr, map, trunc_page_64(a), round_page_64((uint64_t)(a) + (n))); \
 	if (h_g != 0) { \
-		um_hosted_end(h_g); \
+		um_hosted_end(h_g, map); \
 	} \
 	if (__improbable(um_shm_on) && h_kr == KERN_SUCCESS && ((why) == UM_HO_EXTRACT || (why) == UM_HO_REMAP)) { \
 		um_ho_due_again(vm_map_pmap(map));      /* it may be shared from now on: um_shm_sweep */ \
@@ -593,8 +593,8 @@ vm_map_fork(ledger_t ledger, vm_map_t old_map, int options)
 	}
 	const int hg = __improbable(um_hand_on) ? um_hosted_gate(old_map) : 0;
 	if (hg != 0 && !um_hand_back_map(old_map, 0, ~0ull)) {
-		um_hosted_end(hg);
-		um_hosted_end(b);
+		um_hosted_end(hg, old_map);
+		um_hosted_end(b, old_map);
 		return VM_MAP_NULL;             /* pages are left (no free page or room): the fork fails, as for a lack of memory */
 	}
 	vm_map_t m = um_real_vm_map_fork(ledger, old_map, options);
@@ -603,9 +603,9 @@ vm_map_fork(ledger_t ledger, vm_map_t old_map, int options)
 		um_ip_forked(m);
 	}
 	if (hg != 0) {
-		um_hosted_end(hg);
+		um_hosted_end(hg, old_map);
 	}
-	um_hosted_end(b);
+	um_hosted_end(b, old_map);
 	if (__improbable(um_hosted_on) && m != VM_MAP_NULL && !(options & VM_MAP_FORK_CORPSE_FOOTPRINT)) {
 		um_ho_due_again(vm_map_pmap(old_map));  /* both sides go back to the host, unless they exec or end before */
 		um_ho_due_again(vm_map_pmap(m));
@@ -638,7 +638,7 @@ H_PROTO(kern_return_t, vm_map_enter_mem_object, vm_map_t map, vm_map_offset_ut *
 	const kern_return_t kr = um_real_vm_map_enter_mem_object(map, address, size, mask, vmk_flags, port, offset, copy, cur, max, inheritance,
 	    page_list, page_list_count);
 
-	um_hosted_end(g);
+	um_hosted_end(g, map);
 	return kr;
 }
 

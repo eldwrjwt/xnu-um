@@ -28,7 +28,7 @@
  * every host-owned range: a delete unmaps it, a protect lowers it (never execute), a leaf never enters it, copyio uses the user address.
  * The way back is um_pmap_hosted_take, one page at a time (a piece never spans two Linux maps).
  * Charge: the leaf's internal charge moves to the range at the hand-over (um_pmap_hand_acct) and back at the take; what a delete took
- * with it is let go at the end of the object or of the pmap. Exactly once: the count is changed under um_nreg_lock only.
+ * with it is let go at the end of the object or of the pmap. Exactly once: the count is changed under the lock of its um_nprog only.
  * Slow spots, for later (one line each):
  *   - one page per hand-over: one host call and one Linux map per page (no runs, no minimum age)
  *   - the hand-over holds UM_LOCK (global) across the host call, as the take does
@@ -100,7 +100,7 @@ struct um_hd {
 	uint32_t       words;
 	uint32_t       n;               /* bits set (object lock) */
 	uint32_t       nlost;           /* lost bits set (object lock): the record stays while any is */
-	uint32_t       charged;         /* pages charged to the pmap's ledger (um_nreg_lock) */
+	uint32_t       charged;         /* pages charged to the pmap's ledger (lock of np) */
 	uint32_t       pass;            /* um_hand_back_map: looked at in this pass */
 };
 extern const struct um_nkind um_kind_hand;
@@ -269,7 +269,9 @@ um_hand_below(vm_object_t object, uint64_t offset)
 static void
 um_hd_forget(struct um_hd *h, vm_object_t object)
 {
-	um_nreg_take();
+	struct um_nprog *const np = h->e.np;
+
+	um_np_lock(np);
 	const pmap_t pmap = h->e.pmap;
 	const uint32_t c = h->charged;
 	h->charged = 0;
@@ -281,7 +283,7 @@ um_hd_forget(struct um_hd *h, vm_object_t object)
 			um_pmap_hand_acct(pmap, -1);
 		}
 	}
-	um_nreg_drop();
+	um_np_unlock(np);
 	os_atomic_sub(&um_hd_pages, h->n, relaxed);
 	os_atomic_sub(&um_hd_nlost, h->nlost, relaxed);
 	object->um_native = FALSE;
@@ -295,10 +297,10 @@ um_hd_forget(struct um_hd *h, vm_object_t object)
 static pmap_t
 um_hd_pin(struct um_hd *h)
 {
-	um_nreg_take();
+	um_np_lock(h->e.np);
 	const pmap_t pmap = h->e.pmap;
 	const pmap_t pin = pmap != PMAP_NULL && um_pmap_pin(pmap) ? pmap : PMAP_NULL;
-	um_nreg_drop();
+	um_np_unlock(h->e.np);
 	return pin;
 }
 
@@ -306,9 +308,7 @@ static void
 um_hd_unpin(pmap_t pin)
 {
 	if (pin != PMAP_NULL) {
-		um_nreg_take();
 		um_pmap_unpin(pin);
-		um_nreg_drop();
 	}
 }
 
@@ -316,7 +316,7 @@ um_hd_unpin(pmap_t pin)
 static void
 um_hd_uncharge(struct um_hd *h)
 {
-	um_nreg_take();
+	um_np_lock(h->e.np);
 	if (h->charged != 0) {
 		h->charged--;
 		os_atomic_inc(&um_hd_ungone, relaxed);
@@ -325,7 +325,7 @@ um_hd_uncharge(struct um_hd *h)
 			um_pmap_hand_acct(h->e.pmap, -1);
 		}
 	}
-	um_nreg_drop();
+	um_np_unlock(h->e.np);
 }
 
 /*
@@ -507,7 +507,7 @@ um_hd_drop(struct um_nobj *e, vm_object_t object)
 	um_hd_forget(h, object);
 }
 
-/* um_nreg_lock held: the pmap goes, the data of what still has a bit went with it */
+/* lock of np held: the pmap goes, the data of what still has a bit went with it */
 static void
 um_hd_pmap_gone(struct um_nobj *e)
 {
@@ -598,10 +598,11 @@ um_hd_give(vm_map_t map, vm_object_t object, uint64_t offset, uint64_t va)
 		h->e.size = size;
 		h->e.pa = os_atomic_add_orig(&um_hd_cookie, size, relaxed);
 		h->e.pmap = pmap;
+		h->e.np = um_np_get(pmap);
 		/* the gate is read in the same hold of the list as the record goes on it: a walk under a later gate finds the record */
-		um_nreg_take();
-		if (um_hosted_gated_locked(map)) {
-			um_nreg_drop();
+		um_np_lock(h->e.np);
+		if (h->e.np == NULL || um_hosted_gated(map)) {
+			um_np_unlock(h->e.np);
 			kfree_data(bits, (size_t)words * 2 * sizeof(uint64_t));
 			kfree_type(struct um_hd, fresh);
 			ST(20);
@@ -611,15 +612,12 @@ um_hd_give(vm_map_t map, vm_object_t object, uint64_t offset, uint64_t va)
 		object->um_native = TRUE;
 		um_nreg_add_locked(&h->e, VM_KERN_MEMORY_NONE);
 		os_atomic_inc(&um_hand_live, relaxed);  /* in this hold: um_hand_back_map under a later gate must not read 0 */
-		um_nreg_drop();
+		um_np_unlock(h->e.np);
 		ST(12);
 	}
 	if (fresh == NULL) {
 		/* an old record: the gate just before the hand-over (object locked: a walk under a gate that comes up after this waits for it) */
-		um_nreg_take();
-		const bool gated = um_hosted_gated_locked(map);
-		um_nreg_drop();
-		if (gated) {
+		if (um_hosted_gated(map)) {
 			ST(20);
 			return;
 		}
@@ -633,10 +631,10 @@ um_hd_give(vm_map_t map, vm_object_t object, uint64_t offset, uint64_t va)
 		return;
 	}
 	um_hd_set(h, offset, true);
-	um_nreg_take();
+	um_np_lock(h->e.np);
 	h->charged++;                           /* um_pmap_hand_give moved the leaf's charge to the range */
 	os_atomic_inc(&um_hd_chg, relaxed);
-	um_nreg_drop();
+	um_np_unlock(h->e.np);
 	/* no map of it is left anywhere and no copy runs on it: XNU's page goes */
 	VM_PAGE_FREE(m);
 	ST(1);
@@ -712,6 +710,7 @@ um_hand_back_map(vm_map_t map, uint64_t start, uint64_t end)
 		return true;
 	}
 	const pmap_t pmap = vm_map_pmap(map);
+	struct um_nprog *const np = um_np_of(pmap);
 	const uint32_t pass = os_atomic_inc(&um_hd_pass, relaxed);
 	(void)um_pmap_hand_room(pmap);          /* a take in the middle of a piece splits it: room first, while we may wait */
 	/* a busy object is waited for (its lock is held for one short step: a hand-over, a take); only a lack of pages counts as a try */
@@ -719,25 +718,25 @@ um_hand_back_map(vm_map_t map, uint64_t start, uint64_t end)
 		struct um_nobj *e;
 		struct um_hd *h = NULL;
 
-		um_nreg_take();
-		for (e = um_nreg_of_pmap(pmap); e != NULL; e = e->pnext) {
+		um_np_lock(np);
+		for (e = um_np_recs(np); e != NULL; e = e->pnext) {
 			if (e->kind == &um_kind_hand && e->pmap == pmap && ((struct um_hd *)e)->pass != pass && e->va < end && start < e->va + e->size) {
 				h = (struct um_hd *)e;
 				break;
 			}
 		}
 		if (h == NULL) {
-			um_nreg_drop();
+			um_np_unlock(np);
 			return true;
 		}
 		const vm_object_t object = (vm_object_t)(uintptr_t)h->e.object;
 		if (!vm_object_lock_try(object)) {      /* the order is object, then list */
-			um_nreg_drop();
+			um_np_unlock(np);
 			ST(15);
 			um_hd_again(&busy);
 			continue;
 		}
-		um_nreg_drop();
+		um_np_unlock(np);
 		/* on the list and locked: not torn down, and only we take it off */
 		vm_object_reference_locked(object);
 		h->pass = pass;
@@ -766,6 +765,7 @@ um_hand_gone(pmap_t pmap, uint64_t start, uint64_t end)
 	if (!um_hand_on || os_atomic_load(&um_hand_live, relaxed) == 0 || pmap == PMAP_NULL || pmap == kernel_pmap || end <= start) {
 		return;
 	}
+	struct um_nprog *const np = um_np_of(pmap);
 	const uint32_t pass = os_atomic_inc(&um_hd_pass, relaxed);
 	(void)um_pmap_hand_room(pmap);          /* a take in the middle of a piece splits it: room first, while no object is locked */
 	/* only a busy object is waited for; if it stays busy, the end of the object lets the rest go (as before) */
@@ -773,25 +773,25 @@ um_hand_gone(pmap_t pmap, uint64_t start, uint64_t end)
 		struct um_nobj *e;
 		struct um_hd *h = NULL;
 
-		um_nreg_take();
-		for (e = um_nreg_of_pmap(pmap); e != NULL; e = e->pnext) {
+		um_np_lock(np);
+		for (e = um_np_recs(np); e != NULL; e = e->pnext) {
 			if (e->kind == &um_kind_hand && e->pmap == pmap && ((struct um_hd *)e)->pass != pass && e->va < end && start < e->va + e->size) {
 				h = (struct um_hd *)e;
 				break;
 			}
 		}
 		if (h == NULL) {
-			um_nreg_drop();
+			um_np_unlock(np);
 			return;
 		}
 		const vm_object_t object = (vm_object_t)(uintptr_t)h->e.object;
 		if (!vm_object_lock_try(object)) {
-			um_nreg_drop();
+			um_np_unlock(np);
 			ST(15);
 			um_hd_again(&busy);
 			continue;
 		}
-		um_nreg_drop();
+		um_np_unlock(np);
 		/* the map entry's reference and others (read before ours): a shadow or a copy may still read these offsets, a split entry
 		   other ones. Their data comes back then; where no page can be had now the bit stays, and a touch gets the error page */
 		const bool others = os_ref_get_count_raw(&object->ref_count) > 1;
@@ -836,7 +836,7 @@ um_hand_bytes_locked(pmap_t pmap)
 	if (!um_hand_on || os_atomic_load(&um_hand_live, relaxed) == 0 || pmap == PMAP_NULL) {
 		return 0;
 	}
-	for (struct um_nobj *e = um_nreg_of_pmap(pmap); e != NULL; e = e->pnext) {
+	for (struct um_nobj *e = um_np_recs(um_np_of(pmap)); e != NULL; e = e->pnext) {
 		if (e->kind == &um_kind_hand && e->pmap == pmap) {
 			n += ((struct um_hd *)e)->charged;
 		}
@@ -865,30 +865,32 @@ um_hand_free(vm_object_t object, uint64_t offset, uint64_t size)
 static void
 um_hd_check(uint64_t c[10])
 {
+	/* records are found by pmap only; walk the current task's (the checker runs in the asking process) */
+	const pmap_t pmap = vm_map_pmap(current_task()->map);
+	struct um_nprog *const np = um_np_of(pmap);
+
 	for (uint32_t tries = 0; tries < 4096; tries++) {
 		struct um_nobj *e;
 		struct um_hd *h = NULL;
 
-		um_nreg_take();
-		/* records are found by pmap only; walk the current task's (the checker runs in the asking process) */
-		const pmap_t pmap = vm_map_pmap(current_task()->map);
-		for (e = um_nreg_of_pmap(pmap); e != NULL; e = e->pnext) {
+		um_np_lock(np);
+		for (e = um_np_recs(np); e != NULL; e = e->pnext) {
 			if (e->kind == &um_kind_hand && e->pmap == pmap && ((struct um_hd *)e)->pass != UINT32_MAX) {
 				h = (struct um_hd *)e;
 				break;
 			}
 		}
 		if (h == NULL) {
-			um_nreg_drop();
+			um_np_unlock(np);
 			break;
 		}
 		const vm_object_t object = (vm_object_t)(uintptr_t)h->e.object;
 		if (!vm_object_lock_try(object)) {
-			um_nreg_drop();
+			um_np_unlock(np);
 			delay(10);
 			continue;
 		}
-		um_nreg_drop();
+		um_np_unlock(np);
 		vm_object_reference_locked(object);
 		h->pass = UINT32_MAX;
 		c[0]++;
@@ -920,22 +922,21 @@ um_hd_check(uint64_t c[10])
 		if (c[5] != UINT64_MAX && sum != (uint64_t)h->n * PAGE_SIZE) {
 			c[5]++;
 		}
-		um_nreg_take();
+		um_np_lock(np);
 		c[6] += h->charged != h->n;
 		c[7] += h->charged;
-		um_nreg_drop();
+		um_np_unlock(np);
 		vm_object_unlock(object);
 		vm_object_deallocate(object);
 	}
 	/* the marks off again */
-	um_nreg_take();
-	const pmap_t pmap = vm_map_pmap(current_task()->map);
-	for (struct um_nobj *e = um_nreg_of_pmap(pmap); e != NULL; e = e->pnext) {
+	um_np_lock(np);
+	for (struct um_nobj *e = um_np_recs(np); e != NULL; e = e->pnext) {
 		if (e->kind == &um_kind_hand && ((struct um_hd *)e)->pass == UINT32_MAX) {
 			((struct um_hd *)e)->pass = 0;
 		}
 	}
-	um_nreg_drop();
+	um_np_unlock(np);
 }
 
 #define P(...) k += scnprintf(buf + k, len - (size_t)k, __VA_ARGS__)
