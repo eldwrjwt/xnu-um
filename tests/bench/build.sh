@@ -65,6 +65,9 @@ mv -f "$O/darwin/manyfiles.tmp" "$O/darwin/manyfiles"
 $CC -c "$D/mapwrite.c" -o "$O/darwin/mapwrite.o"   # macOS only (writes and mappings of one file agree)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/mapwrite.tmp" "$O/darwin/mapwrite.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/mapwrite.tmp" "$O/darwin/mapwrite"
+$CC -c "$D/mapshare.c" -o "$O/darwin/mapshare.o"   # macOS only (shared memory and mapped files of programs that end)
+$LD -execute -e _main -adhoc_codesign -o "$O/darwin/mapshare.tmp" "$O/darwin/mapshare.o" "$O/darwin/libSystem.B.dylib"
+mv -f "$O/darwin/mapshare.tmp" "$O/darwin/mapshare"
 $CC -c "$D/holdlock.c" -o "$O/darwin/holdlock.o"   # macOS only (long waits for the record of um_stall=MS)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/holdlock.tmp" "$O/darwin/holdlock.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/holdlock.tmp" "$O/darwin/holdlock"
