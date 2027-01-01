@@ -56,6 +56,9 @@ mv -f "$O/darwin/manymaps.tmp" "$O/darwin/manymaps"
 $CC -c "$D/manyprogs.c" -o "$O/darwin/manyprogs.o"   # macOS only (programs that share nothing do not wait for each other)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/manyprogs.tmp" "$O/darwin/manyprogs.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/manyprogs.tmp" "$O/darwin/manyprogs"
+$CC -c "$D/manyvec.c" -o "$O/darwin/manyvec.o"   # macOS only (vector registers of more threads than the ring has room for)
+$LD -execute -e _main -adhoc_codesign -o "$O/darwin/manyvec.tmp" "$O/darwin/manyvec.o" "$O/darwin/libSystem.B.dylib"
+mv -f "$O/darwin/manyvec.tmp" "$O/darwin/manyvec"
 $CC -c "$D/holdlock.c" -o "$O/darwin/holdlock.o"   # macOS only (long waits for the record of um_stall=MS)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/holdlock.tmp" "$O/darwin/holdlock.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/holdlock.tmp" "$O/darwin/holdlock"
