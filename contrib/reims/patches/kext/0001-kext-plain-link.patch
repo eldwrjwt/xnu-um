@@ -1,0 +1,142 @@
+Subject: kext: LINK=plain, an ordinary kext link without Graft and RgfxGate
+
+What: guest/kext/Makefile takes LINK=plain (x86_64 only) and AGDC=0. LINK=plain builds the kext with
+RGFX_PLAIN_LINK and RGFX_NO_GATE and links it with one ld -kext, its Info.plist made by the new
+tools/plain-plist.py from src/Info.plist: IOAcceleratorFamily2 left out of OSBundleLibraries, and
+with AGDC=0 the RgfxDeviceControl personality and AppleGraphicsDeviceControl too.
+RGFX_PLAIN_LINK: the kext references nothing of IOAcceleratorFamily2 and reads
+getAssignedGPUVirtualAddressLength as absent, as the arm64e kext does. RGFX_NO_GATE: gateAdmits
+answers yes, so a bundle with this kext's marker on disk counts as soon as it is there.
+
+Why: a guest kernel whose loader links a kext against the System collection itself (xnu-um's host
+binder) has no OpenCore and no Graft, and loads no RgfxGate; its own code-signing rules decide
+whether the bundle loads. Its WindowServer takes no display pipe from IOPresentment, so AGDC=0.
+
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
+beside these patches).
+---
+--- a/guest/kext/Makefile
++++ b/guest/kext/Makefile
+@@ -74,6 +74,22 @@
+ 	-Os -Wall -Wextra -Wshadow-all -Werror -Wno-unused-parameter \
+ 	-Wno-deprecated-declarations
+ 
++# LINK=plain: an ordinary kext link instead of Graft's bound consumer, for a kernel whose loader
++# links a kext against the System collection itself (a guest that loads it without OpenCore). It
++# names its libraries in OSBundleLibraries as any kext does, is not dormant, references nothing of
++# IOAcceleratorFamily2 (RGFX_PLAIN_LINK) and has no RgfxGate (RGFX_NO_GATE: the kernel's own
++# code-signing checks decide whether the bundle loads). AGDC=0 leaves out the device control
++# (RgfxDeviceControl) and AppleGraphicsDeviceControl, for a guest whose WindowServer takes no
++# display pipe from IOPresentment. x86_64 only.
++LINK ?= graft
++AGDC ?= 1
++ifeq ($(LINK),plain)
++ifneq ($(ARCH_NAME),x86_64)
++$(error LINK=plain builds the x86_64 kext only)
++endif
++FLAGS += -DRGFX_PLAIN_LINK=1 -DRGFX_NO_GATE=1
++endif
++
+ CXXFLAGS = $(FLAGS) -std=c++17 -fapple-kext -fno-rtti -fno-exceptions
+ CFLAGS   = $(FLAGS) -std=c11
+ 
+@@ -87,8 +103,8 @@
+ # service (RgfxVtService), and on arm64e the front end (ReimsGraphicsMobile), all one kext: the
+ # objects both architectures build, with each architecture's own (OBJECTS_x86_64,
+ # OBJECTS_arm64e) third in the link.
+-OBJECTS_x86_64 = $(BUILD)/obj/RgfxDeviceControl.o $(BUILD)/obj/ReimsGraphicsPointer.o \
+-	$(BUILD)/obj/RgfxPat.o
++OBJECTS_x86_64 = $(if $(filter 0,$(AGDC)),,$(BUILD)/obj/RgfxDeviceControl.o) \
++	$(BUILD)/obj/ReimsGraphicsPointer.o $(BUILD)/obj/RgfxPat.o
+ OBJECTS_arm64e = $(BUILD)/obj/ReimsGraphicsMobile.o $(BUILD)/obj/ReimsGraphicsPointer.o
+ OBJECTS = $(BUILD)/obj/ReimsGraphics.o \
+ 	$(BUILD)/obj/RgfxVtService.o \
+@@ -128,8 +144,17 @@
+ 	@mkdir -p $(@D)
+ 	xcrun clang++ $(CXXFLAGS) -g -fstandalone-debug -c $< -o $@
+ 
++ifeq ($(LINK),plain)
++# The plain link: one ld -kext, the Info.plist from tools/plain-plist.py (the version in, and with
++# AGDC=0 the device control's personality and library out; IOAcceleratorFamily2 out).
++$(BINARY): $(OBJECTS) src/Info.plist tools/plain-plist.py Makefile
++	@mkdir -p $(@D)
++	python3 -I tools/plain-plist.py src/Info.plist $(KEXT)/Contents/Info.plist $(VERSION) $(AGDC)
++	xcrun clang++ $(ARCH) -nostdlib -Xlinker -kext $(OBJECTS) -lcc_kext -o $@
++else
+ # Graft owns the two-pass link and dormant staging of this consumer.
+ include $(GRAFT_SDK)/consumer.mk
++endif
+ 
+ check: $(BINARY) $(BUILD)/obj/layout.o
+ 	bash tools/check-imports.sh "$(KDK)" $(KEXT)
+--- a/guest/kext/src/ReimsGraphics.cpp
++++ b/guest/kext/src/ReimsGraphics.cpp
+@@ -2454,8 +2454,10 @@
+ // to gOSKextUnresolved where the release lacks it, so OSKextSymbolIsResolved tells; a weak import
+ // that OpenCore's linker binds could not be told from one present (docs/lessons.md).
+ // An arm64 kernel collection has no IOAcceleratorFamily2, so the arm64e kext references nothing
+-// of it and reads the function as absent.
+-#if defined(__x86_64__)
++// of it and reads the function as absent. A plain link (RGFX_PLAIN_LINK) names no
++// IOAcceleratorFamily2 in OSBundleLibraries, so it too references nothing of it and reads the
++// function as absent.
++#if defined(__x86_64__) && !defined(RGFX_PLAIN_LINK)
+ extern "C" void rgfxAssignedGPUVirtualAddressLength()
+     __asm("__ZNK16IOAccelMemoryMap34getAssignedGPUVirtualAddressLengthEv") __attribute__((weak_import));
+ #endif
+@@ -2537,7 +2539,7 @@
+ 	panelTold = true;
+ 	roomStats = {};
+ 	roomRecords = 0;
+-#if defined(__x86_64__)
++#if defined(__x86_64__) && !defined(RGFX_PLAIN_LINK)
+ 	assignedLength = &rgfxAssignedGPUVirtualAddressLength != nullptr &&
+ 	                 OSKextSymbolIsResolved(rgfxAssignedGPUVirtualAddressLength);
+ #else
+--- a/guest/kext/src/RgfxAccelerator.cpp
++++ b/guest/kext/src/RgfxAccelerator.cpp
+@@ -219,9 +219,17 @@
+ // as ended has its result there.
+ bool gateAdmits(RgfxGatePass pass)
+ {
++#if defined(RGFX_NO_GATE)
++	// A build without RgfxGate (RGFX_NO_GATE, the plain link): nothing on disk waits for a pass
++	// that never comes. Whether macOS may load the bundle is the kernel's own code-signing checks'
++	// to decide, so a bundle with this kext's marker on disk counts as soon as it is there.
++	(void)pass;
++	return true;
++#else
+ 	uint32_t result = 0;
+ 	const bool told = gateResult(&result);
+ 	return rgfxGateAdmits(pass, told, result);
++#endif
+ }
+ 
+ // The wire version of the marker another version's bundle carries, 1 to kRgfxOtherMarkerMax,
+--- a/guest/kext/tools/plain-plist.py
++++ b/guest/kext/tools/plain-plist.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++# plain-plist.py IN OUT VERSION AGDC: the Info.plist of the plain link (Makefile, LINK=plain) from
++# src/Info.plist: @VERSION@ replaced; IOAcceleratorFamily2 left out of OSBundleLibraries (the plain
++# link references nothing of it); with AGDC 0, the RgfxDeviceControl personality and
++# AppleGraphicsDeviceControl left out too. Everything else as it is.
++import plistlib
++import sys
++
++src, out, version, agdc = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
++with open(src, 'rb') as f:
++    d = plistlib.load(f)
++for k in ('CFBundleShortVersionString', 'CFBundleVersion'):
++    if d.get(k) == '@VERSION@':
++        d[k] = version
++libs = d['OSBundleLibraries']
++libs.pop('com.apple.iokit.IOAcceleratorFamily2', None)
++if agdc == '0':
++    libs.pop('com.apple.AppleGraphicsDeviceControl', None)
++    d['IOKitPersonalities'].pop('RgfxDeviceControl', None)
++if any('@VERSION@' in str(v) for v in d.values()):
++    sys.exit('plain-plist.py: @VERSION@ left in ' + src)
++with open(out, 'wb') as f:
++    plistlib.dump(d, f)

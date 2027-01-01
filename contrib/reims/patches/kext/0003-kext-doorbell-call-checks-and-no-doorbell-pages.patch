@@ -1,0 +1,111 @@
+Subject: kext: the doorbell call checks its ring id; DOORBELL_PAGES=0
+
+What: RgfxAccelerator::ringDoorbell takes the caller's whole 64-bit scalar and writes the DOORBELL
+register only for a ring id: a region offset, a multiple of 8, with at most RGFX_DOORBELL_ASKS
+beside it, whose ring header lies inside the region. Anything else writes nothing, and the doorbell
+call answers kIOReturnBadArgument. guest/kext/Makefile takes DOORBELL_PAGES=0, which builds with
+RGFX_NO_DOORBELL_PAGES: the kext does not carry RGFX_FEATURE_DOORBELL_PAGES, so OpenContext answers
+no page and the bundle rings through the doorbell call.
+
+Why: the value comes from a process; before, its low 32 bits went to the register as they were.
+And a guest kernel that traps BAR 4's accesses cannot map a doorbell page into a process (xnu-um:
+its trapped BARs are decoded by the kernel, never mapped into user tasks).
+
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
+beside these patches).
+---
+--- a/guest/kext/Makefile
++++ b/guest/kext/Makefile
+@@ -98,6 +98,14 @@
+ FLAGS += -DRGFX_NO_PAT=1
+ endif
+ 
++# DOORBELL_PAGES=0: no doorbell pages (RGFX_NO_DOORBELL_PAGES): every context rings through the
++# kext's doorbell call, and BAR 4 is never mapped, for a guest kernel that cannot map a trapped BAR
++# into a process.
++DOORBELL_PAGES ?= 1
++ifeq ($(DOORBELL_PAGES),0)
++FLAGS += -DRGFX_NO_DOORBELL_PAGES=1
++endif
++
+ CXXFLAGS = $(FLAGS) -std=c++17 -fapple-kext -fno-rtti -fno-exceptions
+ CFLAGS   = $(FLAGS) -std=c11
+ 
+--- a/guest/kext/src/RgfxAccelerator.cpp
++++ b/guest/kext/src/RgfxAccelerator.cpp
+@@ -1291,11 +1291,17 @@
+ // decoder before the write returns: the write holds no lock and leaves interrupts as they are, so
+ // the CPU takes its IPIs (a TLB shootdown's among them) however long the host takes, and the
+ // other CPUs' rings go to the host meanwhile. A ring id is one 32-bit write, which needs no lock.
+-void RgfxAccelerator::ringDoorbell(UInt32 ringId)
++bool RgfxAccelerator::ringDoorbell(UInt64 ringId)
+ {
+-	if (!registers)
+-		return;
+-	writeRegister(RGFX_REG_DOORBELL, ringId);
++	// The value comes from a process through the doorbell call: only a ring id is written (a
++	// region offset, a multiple of 8, with at most RGFX_DOORBELL_ASKS beside it, its ring header
++	// inside the region), never any other word of the register.
++	const UInt64 at = ringId & ~static_cast<UInt64>(RGFX_DOORBELL_ASKS);
++	if (!registers || (at & 7) != 0 || at > 0xffffffffull || regionSize < RGFX_RING_HEADER_SIZE ||
++	    at > regionSize - RGFX_RING_HEADER_SIZE)
++		return false;
++	writeRegister(RGFX_REG_DOORBELL, static_cast<UInt32>(ringId));
++	return true;
+ }
+ 
+ #if defined(__arm64e__)
+--- a/guest/kext/src/RgfxAccelerator.hpp
++++ b/guest/kext/src/RgfxAccelerator.hpp
+@@ -439,7 +439,9 @@
+ 	// video caps after it), mapped read-only into the kernel: the map, which the caller
+ 	// releases, with *info its first byte; null where it cannot be mapped.
+ 	IOMemoryMap *mapDeviceInfo(UInt64 size, const void **info) const;
+-	void ringDoorbell(UInt32 ringId);
++	// false (nothing written): not a ring id, which is a region offset, a multiple of 8, with at
++	// most RGFX_DOORBELL_ASKS beside it, whose ring header lies inside the region.
++	bool ringDoorbell(UInt64 ringId);
+ 	// The doorbell pages of BAR 4 (RgfxDoorbellPages.hpp), defined with the contexts' state. A
+ 	// page bound to `context` and mapped into `task`, its mapping in *map, which the caller
+ 	// releases to unmap it: the page, or kRgfxNoDoorbellPage with no map where the context gets
+--- a/guest/kext/src/RgfxAcceleratorUserClient.cpp
++++ b/guest/kext/src/RgfxAcceleratorUserClient.cpp
+@@ -189,8 +189,9 @@
+ 	RgfxAcceleratorUserClient *self = OSDynamicCast(RgfxAcceleratorUserClient, target);
+ 	if (!self || !self->owner)
+ 		return kIOReturnNotReady;
+-	self->owner->ringDoorbell(static_cast<UInt32>(arguments->scalarInput[0]));
+-	return kIOReturnSuccess;
++	// The whole 64-bit scalar is checked: no truncation turns a bad value into a ring id.
++	return self->owner->ringDoorbell(arguments->scalarInput[0]) ? kIOReturnSuccess
++	                                                             : kIOReturnBadArgument;
+ }
+ 
+ // The user client Apple's IOGPU base opens to build the Metal device
+--- a/guest/kext/src/RgfxFeatures.hpp
++++ b/guest/kext/src/RgfxFeatures.hpp
+@@ -43,6 +43,15 @@
+ constexpr uint64_t kRgfxOfferedFeatures =
+     RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE | RGFX_FEATURE_CB_SUBMITTED;
+ 
++// RGFX_NO_DOORBELL_PAGES (Makefile DOORBELL_PAGES=0): the kext does not take the doorbell pages, so
++// every context rings through the kext's doorbell call (OpenContext answers no page, and the
++// bundle falls back to the call), and BAR 4 is never mapped.
++#if defined(RGFX_NO_DOORBELL_PAGES)
++#define RGFX_CARRIED_DOORBELL_PAGES 0ull
++#else
++#define RGFX_CARRIED_DOORBELL_PAGES RGFX_FEATURE_DOORBELL_PAGES
++#endif
++
+ // The bits from bit 3 the kext and its bundle carry out, which the framebuffer writes to
+ // DRIVER_FEATURES where the host offers them.
+ constexpr uint64_t kRgfxCarriedFeatures =
+@@ -59,7 +68,7 @@
+     RGFX_FEATURE_FUNCTION_POINTERS | RGFX_FEATURE_DYNAMIC_LIBRARIES |
+     RGFX_FEATURE_PIPELINE_KEYS | RGFX_FEATURE_ICB_SLOTS_IN_PAGES |
+     RGFX_FEATURE_DOORBELL_ASKS | RGFX_FEATURE_GUEST_TIMES |
+-    RGFX_FEATURE_READ_ONLY_PAGES | RGFX_FEATURE_DOORBELL_PAGES | RGFX_FEATURE_POINTER_MOTION |
++    RGFX_FEATURE_READ_ONLY_PAGES | RGFX_CARRIED_DOORBELL_PAGES | RGFX_FEATURE_POINTER_MOTION |
+     RGFX_FEATURE_MULTI_DISPLAY | RGFX_FEATURE_POINTER_OVER | RGFX_FEATURE_DISPLAY_BOUNDS |
+     RGFX_FEATURE_UPLOADS_WRITTEN | RGFX_FEATURE_BUFFER_ESCAPED | RGFX_FEATURE_SURFACE_REFILL |
+     RGFX_FEATURE_VT_MESSAGES | RGFX_FEATURE_VT_RING |

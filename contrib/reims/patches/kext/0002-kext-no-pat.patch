@@ -1,0 +1,59 @@
+Subject: kext: PAT=0, no rewrite of the guest PAT
+
+What: guest/kext/Makefile takes PAT=0, which builds with RGFX_NO_PAT: rgfxPatWriteBackEverywhere logs one
+line and does nothing, and no wake interest is taken. The rewrite's privileged instructions (rdmsr
+and wrmsr of 0x277, mov to and from cr0 and cr4, wbinvd) are then not in the kext at all.
+
+Why: a guest kernel with no hardware PAT of its own, whose BAR2 is ordinary host memory (xnu-um, a
+user-mode kernel on Linux), has nothing to rewrite, and cannot run those instructions.
+
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
+beside these patches).
+---
+--- a/guest/kext/Makefile
++++ b/guest/kext/Makefile
+@@ -90,6 +90,14 @@
+ FLAGS += -DRGFX_PLAIN_LINK=1 -DRGFX_NO_GATE=1
+ endif
+ 
++# PAT=0: no rewrite of the guest PAT's entry 2 (RgfxPat.cpp, RGFX_NO_PAT), for a kernel with no
++# hardware PAT of its own, whose BAR2 is ordinary host memory. x86_64 only (the arm64e kext has no PAT
++# code).
++PAT ?= 1
++ifeq ($(PAT),0)
++FLAGS += -DRGFX_NO_PAT=1
++endif
++
+ CXXFLAGS = $(FLAGS) -std=c++17 -fapple-kext -fno-rtti -fno-exceptions
+ CFLAGS   = $(FLAGS) -std=c11
+ 
+--- a/guest/kext/src/RgfxPat.cpp
++++ b/guest/kext/src/RgfxPat.cpp
+@@ -38,6 +38,22 @@
+ #include <libkern/libkern.h>
+ #include <string.h>
+ 
++#if defined(RGFX_NO_PAT)
++// PAT=0 (Makefile): a kernel with no hardware PAT of its own, whose BAR2 is ordinary host memory
++// (xnu-um, a user-mode kernel on Linux): the rewrite has nothing to change there, and its
++// privileged instructions (rdmsr/wrmsr 0x277, mov cr0/cr4, wbinvd) are not in the build. Each
++// call logs one line and does nothing; no wake interest is taken.
++RgfxPatRun rgfxPatWriteBackEverywhere(const char *why)
++{
++	IOLog("ReimsGraphics: PAT setup skipped: no hardware PAT (%s)\n", why);
++	const RgfxPatRun none = {0, 0, 0};
++	return none;
++}
++
++void rgfxPatWatchWakes(void) {}
++
++void rgfxPatStopWatching(void) {}
++#else
+ extern "C" {
+ // com.apple.kpi.unsupported, x86_64; no SDK header declares them.
+ void mp_rendezvous_no_intrs(void (*action)(void *), void *arg);
+@@ -202,3 +218,4 @@
+ 	if (IONotifier *interest = __atomic_exchange_n(&wakeInterest, nullptr, __ATOMIC_ACQ_REL))
+ 		interest->remove();
+ }
++#endif // RGFX_NO_PAT

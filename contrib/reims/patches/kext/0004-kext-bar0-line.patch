@@ -1,0 +1,29 @@
+Subject: kext: one line about BAR 0 where the registers are mapped
+
+What: rgfxMapRegisters logs whether the device's memory list is there, how many entries it has,
+whether register 0x10's entry was found, its size in KiB, whether its physical address is 0, and
+whether the map was made. It prints no address.
+
+Why: on a guest whose PCI bridge is its own (xnu-um's UMPCIBridge), a BAR the bridge did not
+publish right shows only as "BAR0 not mapped"; the line tells which step failed.
+
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
+beside these patches).
+---
+--- a/guest/kext/src/RgfxDeviceBars.hpp
++++ b/guest/kext/src/RgfxDeviceBars.hpp
+@@ -21,7 +21,13 @@
+ static inline bool rgfxMapRegisters(IOPCIDevice *pci, const char *who, IOMemoryMap **map,
+                                     volatile UInt8 **registers)
+ {
+-	*map = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
++	OSArray *all = pci->getDeviceMemory();
++	IODeviceMemory *bar0 = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
++	*map = bar0 ? pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0) : nullptr;
++	IOLog("%s: BAR0: device memory list %s, %u entries; entry for 0x10 %s, %llu KiB, pa %s; map %s\n", who,
++	      all ? "there" : "none", all ? all->getCount() : 0u, bar0 ? "found" : "not found",
++	      bar0 ? static_cast<unsigned long long>(bar0->getLength() >> 10) : 0ull,
++	      !bar0 ? "-" : bar0->getPhysicalAddress() ? "not 0" : "0", *map ? "made" : "NULL");
+ 	if (!*map) {
+ 		IOLog("%s: BAR0 not mapped\n", who);
+ 		return false;

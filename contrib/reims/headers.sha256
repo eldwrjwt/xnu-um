@@ -1,0 +1,11 @@
+# The Apple open-source headers the kext build needs beyond XNU's own (build-kext.sh), under the Apple Public
+# Source License 2.0, each unchanged. One line each: sha256, the file's place below the header folder, the
+# project and tag at Apple's open-source projects, the file's path in that project.
+4199bda0880142f69425f52202394035eb070eb1f5e31018637d5e390007191a IOKit/pci/IOPCIDevice.h IOPCIFamily IOPCIFamily-726.100.6 IOKit/pci/IOPCIDevice.h
+91ea0f8cf0fe6cfae7f4645be6ef918e1b542f1eb5f7e2c0adc477a06c4c7250 IOKit/pci/IOPCIFamilyDefinitions.h IOPCIFamily IOPCIFamily-726.100.6 IOKit/pci/IOPCIFamilyDefinitions.h
+a3a1cf856319ed1567cff77c8d69e3842ec6f18c6468213f71b3c19d06886a46 IOKit/hidsystem/IOHIDSystem.h IOHIDFamily IOHIDFamily-2238.120.5 IOHIDSystem/IOKit/hidsystem/IOHIDSystem.h
+7ad0b28a5da2c640eb5ee7dd059006aecb0926482bbb368791da7f4308de4533 IOKit/hidsystem/IOHIDevice.h IOHIDFamily IOHIDFamily-2238.120.5 IOHIDSystem/IOKit/hidsystem/IOHIDevice.h
+12bc50db37f3b9af1e566fd1aa4da81f028e5a2cff1cffcabf8a5699a11ec133 IOKit/hidsystem/IOHIDShared.h IOHIDFamily IOHIDFamily-2238.120.5 IOHIDSystem/IOKit/hidsystem/IOHIDShared.h
+42ccb8c878af69187731b57fa9e13981439d9a41ddb1a0fd82bcd4db6a0a56ac IOKit/hidsystem/ev_keymap.h IOHIDFamily IOHIDFamily-2238.120.5 IOHIDSystem/IOKit/hidsystem/ev_keymap.h
+2d2be30d5403c60f20f7134f72b0a2a702b7e7e863b6a9e649431cbfaaa47d8f IOKit/hidsystem/IOHIDWorkLoop.h IOHIDFamily IOHIDFamily-2238.120.5 IOHIDSystem/IOHIDWorkLoop.h
+4407579a41ee5062dd5451539a05b495e699c4f1c4965c8ad65c9bc3b38d9860 APPLE_LICENSE IOPCIFamily IOPCIFamily-726.100.6 APPLE_LICENSE
