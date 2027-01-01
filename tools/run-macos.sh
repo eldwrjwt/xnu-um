@@ -81,6 +81,8 @@
 #   VBPHASE  [0] with PCI_SLOT pic=1: MS (1..16) = the host's vblank (its look at the scanout) comes MS after each
 #            of the guest's vblanks, at the guest's rate, when the device publishes them (reims-shell does);
 #            otherwise the host keeps its own grid (--display vbphase=MS); 0 = the host's own grid
+#   FRAMES   [0] with PCI_SLOT pic=1: 1 = the device (reims-shell) names each complete frame in the picture memory's
+#            ring; the host shows it at once and answers when the viewer showed it (--display frames=1)
 #   HZ       [60] the host display's refresh, 10..240 (--display refresh=N). A PCI_SLOT device keeps its own:
 #            reims-shell takes arg=WxH+hz=N (the guest's vblanks); give both for N Hz end to end
 #   LAYERS_ONLY=1  print the overlay stack this run would mount (a pinned upper's own, else the current layers)
@@ -626,6 +628,12 @@ case "${VBPHASE:-0}" in
 	0) ;;
 	[1-9]|1[0-6]) if [ -n "$DISPO" ]; then DISPO="$DISPO,vbphase=$VBPHASE"; fi ;;
 	*) echo "run-macos: VBPHASE=$VBPHASE: 0..16"; exit 1 ;;
+esac
+# FRAMES=1: the PCI_SLOT device names complete frames, shown at once and answered when shown (--display frames=1)
+case "${FRAMES:-0}" in
+	0) ;;
+	1) if [ -n "$DISPO" ]; then DISPO="$DISPO,frames=1"; fi ;;
+	*) echo "run-macos: FRAMES=$FRAMES: 0 or 1"; exit 1 ;;
 esac
 # HZ=N (10..240): the host display's refresh (--display refresh=N); a slot device keeps its own (reims-shell: +hz=N)
 case "${HZ:-}" in

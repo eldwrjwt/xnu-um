@@ -2140,8 +2140,13 @@ void umdisp_tick(struct umdisp_dev *d)
 	if (d->pic) {   /* the device copies frames only while a viewer is there */
 		uint32_t look = d->share_live || umdisp_vnc_connected(d->vnc) || png_due || d->cfg.damage_stat ||
 		                (d->cfg.png_dir && d->frames_written < d->cfg.png_max);
-		if (__atomic_load_n(&d->pic->looking, __ATOMIC_RELAXED) != look)
+		if (__atomic_load_n(&d->pic->looking, __ATOMIC_RELAXED) != look) {
 			__atomic_store_n(&d->pic->looking, look, __ATOMIC_RELEASE);
+			if (d->cfg.frames) {      /* frames: the device waits on fd 7, not on a timer */
+				d->frm_wake = 1;
+				frm_wake_dev(d);
+			}
+		}
 	}
 	if (d->rs_on)
 		irq |= resize_tick(d, W, H);
@@ -2390,6 +2395,7 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 		d->pic_efd = c.pic_efd > 2 ? c.pic_efd : -1;
 		d->frm_hefd = c.pic_hefd > 2 ? c.pic_hefd : -1;
 		d->frm_done_n = __atomic_load_n(&d->pic->done_head, __ATOMIC_RELAXED);   /* only a count: goes on from it */
+		d->frm_n = __atomic_load_n(&d->pic->frm_head, __ATOMIC_ACQUIRE);          /* entries before us: not ours */
 		if (c.frames)                    /* the device may name frames from now on */
 			__atomic_store_n(&d->pic->frames_on, 1u, __ATOMIC_RELEASE);
 		if (c.pic_bar_fd > 2 && c.pic_bar_len) {   /* our own read-only mapping: it outlives the slot's */

@@ -48,7 +48,10 @@
  * returned; it can come after the FREE). The host writes done[n % UMPIC_NDONE], stores done_head = n + 1 (release),
  * then adds 1 to the device's fd 7. A device that fell more than UMPIC_NDONE entries behind has lost entries. No
  * viewer: each frame replaces the one kept, which becomes FREE at once. A device that starts again writes from
- * seq 1: the host drops the frames of the one before without done entries.
+ * seq 1: the host drops the frames of the one before without done entries. A host that starts goes on from the
+ * frm_head and done_head it finds. With frames_on the host also adds 1 to fd 7 when looking changes, so a device
+ * can wait on fd 7 alone. A device that writes more than UMPIC_NFRM entries ahead of the host loses the oldest
+ * (no done entries for them); one that names a surface only after its FREE never does.
  * The version stays 2: these fields come after the older ones, which a device built before them reads alone.
  *
  * Limits: a share viewer holds the buffer of its frame until it ACKs, for at most 500 ms; a viewer slower than that
