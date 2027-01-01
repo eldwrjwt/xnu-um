@@ -3637,6 +3637,41 @@ um_hosted_m1_report(char *buf, size_t len)
 	return n;
 }
 
+/*
+ * machdep.um.hosted_me, KiB: the caller's ledger, its bound and what of it is untouched; what Linux says it holds; and memory on its way
+ * to XNU: ranges that are partly moved, and owed ones, with the pages that their objects really hold
+ */
+int um_hosted_me_report(char *buf, size_t len);
+int
+um_hosted_me_report(char *buf, size_t len)
+{
+	const pmap_t pmap = vm_map_pmap(current_task()->map);
+	const ledger_t l = current_task()->ledger;
+	uint64_t n[2] = { 0 }, moved[2] = { 0 }, charge[2] = { 0 }, there[2] = { 0 };
+	ledger_amount_t bal = 0;
+
+	um_nreg_take();
+	const struct um_ho_acct *a = um_ho_acct(l, false);
+	const int64_t host = um_pmap_hosted_anon(pmap);
+	(void)um_ledger_balance_raw(l, task_ledgers.phys_footprint, true, &bal);
+	for (int i = 0; i < 2; i++) {
+		for (struct um_nobj *h = i == 0 ? um_nreg_of_pmap(pmap) : um_ho_owed; h != NULL; h = i == 0 ? h->pnext : h->next) {
+			if (h->pmap != pmap || (i == 0 && (h->kind != &um_kind_hosted || h->moved + h->fly == 0))) {
+				continue;
+			}
+			n[i]++;
+			moved[i] += h->moved + h->fly;
+			charge[i] += h->charge;
+			there[i] += ptoa_64(((vm_object_t)(uintptr_t)h->object)->resident_page_count);
+		}
+	}
+	const int r = scnprintf(buf, len, "@@ME ledger %lld bound %llu untouched %llu linux %lld moving %llu: %llu of %llu, there %llu "
+	    "owed %llu: %llu of %llu, there %llu", bal >> 10, a != NULL ? a->bound >> 10 : 0, a != NULL ? a->untouched >> 10 : 0, host >> 10,
+	    n[0], moved[0] >> 10, charge[0] >> 10, there[0] >> 10, n[1], moved[1] >> 10, charge[1] >> 10, there[1] >> 10);
+	um_nreg_drop();
+	return r;
+}
+
 /* every task counted both ways, the quick figure before and after the scan. short: the scan found more than both quick ones (must be 0) */
 /* zero pieces of the calling task, and of all tasks with an account: present must be 0 */
 int um_hosted_zero_report(char *buf, size_t len);

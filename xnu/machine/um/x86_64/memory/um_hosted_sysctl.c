@@ -13,6 +13,7 @@
 int um_hosted_report(char *buf, size_t len);
 int um_hosted_cb_report(char *buf, size_t len);
 int um_hosted_m1_report(char *buf, size_t len);
+int um_hosted_me_report(char *buf, size_t len);
 int um_hosted_zero_report(char *buf, size_t len);
 int um_hosted_qdiff_report(char *buf, size_t len);
 int um_hand_report(char *buf, size_t len);
@@ -42,6 +43,8 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_cb, CTLTYPE_STRING | CTLFLAG_RD | CTLF
     (void *)um_hosted_cb_report, 0, um_sysctl_hosted, "A", "the last footprint callbacks: process, critical or warning, ledger balance, time");
 SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_m1, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     (void *)um_hosted_m1_report, 0, um_sysctl_hosted, "A", "host-owned malloc zones: bound, present, partial unmaps, refusals, pages taken back");
+SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_me, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
+    (void *)um_hosted_me_report, 0, um_sysctl_hosted, "A", "the caller: ledger, bound, what Linux holds, memory on its way to XNU");
 SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_zero, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
     (void *)um_hosted_zero_report, 0, um_sysctl_hosted, "A", "read-only pieces that hold nothing and are not charged: of the caller, and of all");
 SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_qdiff, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
