@@ -98,7 +98,7 @@ static uint64_t pass(const char *who, uint64_t rounds, size_t step, uint64_t tag
 /* the contiguous allocator with guest RAM full (test kernels); 0 = fine or not there */
 static uint64_t contig(void)
 {
-	uint64_t fail = 0;
+	uint64_t fail[2] = { 0, 0 };            /* anywhere, below 4 GiB */
 	for (int i = 0; i < 20; i++) {
 		int v = i % 2 ? -16 : 16, last = -1;
 		size_t l = sizeof(last);
@@ -108,9 +108,10 @@ static uint64_t contig(void)
 			return 0;
 		}
 		if (sysctlbyname("machdep.um.test_contig", &last, &l, NULL, 0) == 0 && last != 0)
-			fail++;                 /* KERN_RESOURCE_SHORTAGE and the like: memory may truly be short */
+			fail[i % 2]++;          /* KERN_RESOURCE_SHORTAGE and the like: memory may truly be short */
 	}
-	dprintf(1, "@@CF contig: 20 allocations of 16 pages, %llu refused\n", (unsigned long long)fail);
+	dprintf(1, "@@CF contig: 16 pages, refused: anywhere %llu of 10, below 4 GiB %llu of 10%s\n", (unsigned long long)fail[0],
+	        (unsigned long long)fail[1], fail[1] == 10 ? " (all low ones: look at it)" : "");
 	return 0;
 }
 
