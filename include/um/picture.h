@@ -103,6 +103,13 @@ struct umpic_hdr {
 	uint32_t src_w, src_h;              /* UMPIC_SRC_REGION: 1..UMPIC_MAX_W, 1..UMPIC_MAX_H */
 	uint32_t src_stride;                /* UMPIC_SRC_REGION: bytes a row, >= src_w * 4, a multiple of 4 */
 	uint32_t src_format;                /* UMPIC_SRC_REGION: UMPIC_FMT_XRGB8888 */
+	/* device, when it knows them: the guest's vblanks, as one of them and the period. ref_seq is odd while the
+	   device writes the fields; the host takes them when it is even and the same before and after. All 0: not
+	   known. */
+	uint32_t ref_seq;
+	uint32_t ref_on;                    /* 1: the guest takes vblanks now */
+	uint64_t ref_time_ns;               /* CLOCK_MONOTONIC of one of the guest's vblanks */
+	uint64_t ref_period_ns;             /* the time between two of them */
 };
 
 #endif

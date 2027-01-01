@@ -152,6 +152,9 @@ struct umdisp_dev {
 	   change not sent yet; scanned: the hashes are of the scanout as it is now (the emit need not hash again) */
 	uint64_t look_until, look_next, look_inputs;
 	int look_pend, look_scanned;
+	/* vbphase (cfg.vb_phase_ms), vsync thread only: the guest's vblanks as the device published them, checked */
+	uint32_t ref_seq;
+	uint64_t ref_time, ref_period;
 	pthread_mutex_t lat_lock;             /* lat_in and the lat thread's use of it */
 	struct umin_dev *lat_in;
 	pthread_t lat_thr;
@@ -1437,6 +1440,10 @@ static void perf_log(struct umdisp_dev *d, const char *when)
 		        "by a look\n", when, d->cfg.look_ms, (unsigned long long)p->look_scans,
 		        (unsigned long long)(p->look_scans ? p->look_cpu_ns / p->look_scans / 1000 : 0),
 		        (unsigned long long)p->look_sent);
+	if (d->cfg.vb_phase_ms)
+		fprintf(stderr, "umdisplay: vbphase %s: %u ms after the guest's vblank: %llu of %llu vblanks placed so "
+		        "(the guest's period %llu us)\n", when, d->cfg.vb_phase_ms, (unsigned long long)p->ref_ticks,
+		        (unsigned long long)p->vblanks, (unsigned long long)(p->ref_period_ns / 1000));
 }
 
 /*
@@ -1912,6 +1919,39 @@ static void look_now(struct umdisp_dev *d)
 	pthread_mutex_unlock(&d->lock);
 }
 
+/* vbphase: the guest's vblanks as the device published them (picture.h ref_*), when it is not writing them. A
+   period outside 240..10 Hz, or a time more than a period ahead or 10 minutes back, is not used: the device's
+   values only place the host's own vblank, nothing else. 1 when usable */
+#define REF_MIN_NS 4166666ull
+#define REF_MAX_NS 100000000ull
+static int pic_ref_take(struct umdisp_dev *d, uint64_t now)
+{
+	const struct umpic_hdr *h = d->pic;
+	const uint32_t s1 = __atomic_load_n(&h->ref_seq, __ATOMIC_ACQUIRE);
+	if (!(s1 & 1u) && s1 != d->ref_seq) {
+		const uint32_t on = __atomic_load_n(&h->ref_on, __ATOMIC_RELAXED);
+		const uint64_t t = __atomic_load_n(&h->ref_time_ns, __ATOMIC_RELAXED);
+		const uint64_t p = __atomic_load_n(&h->ref_period_ns, __ATOMIC_RELAXED);
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+		if (__atomic_load_n(&h->ref_seq, __ATOMIC_RELAXED) == s1) {
+			d->ref_seq = s1;
+			const int ok = on == 1 && p >= REF_MIN_NS && p <= REF_MAX_NS && t && t <= now + p &&
+			               (t > now || now - t <= 600000000000ull);
+			d->ref_time = ok ? t : 0;
+			d->ref_period = ok ? p : 0;
+		}
+	}
+	return d->ref_period != 0;
+}
+
+/* vbphase: the host's next vblank, MS after one of the guest's and at least half a period after prev */
+static uint64_t ref_next(const struct umdisp_dev *d, uint64_t prev)
+{
+	const uint64_t P = d->ref_period, lo = prev + P / 2;
+	const uint64_t base = d->ref_time + (uint64_t)d->cfg.vb_phase_ms * 1000000ull % P;
+	return base >= lo ? base - (base - lo) / P * P : base + (lo - base + P - 1) / P * P;
+}
+
 static void *vsync_main(void *arg)
 {
 	struct umdisp_dev *d = arg;
@@ -1921,7 +1961,15 @@ static void *vsync_main(void *arg)
 	while (!atomic_load(&d->stop)) {
 		uint32_t m = d->shm->cur_mode < d->shm->nmodes ? d->shm->cur_mode : 0;
 		uint32_t mhz = d->shm->modes[m].refresh_mhz ? d->shm->modes[m].refresh_mhz : 60000;
-		next += 1000000000000ull / mhz;
+		if (d->cfg.vb_phase_ms && d->pic && pic_ref_take(d, now_ns())) {
+			next = ref_next(d, next);           /* vbphase: MS after the guest's vblank, at its rate */
+			pthread_mutex_lock(&d->lock);
+			d->perf.ref_ticks++;
+			d->perf.ref_period_ns = d->ref_period;
+			pthread_mutex_unlock(&d->lock);
+		} else {
+			next += 1000000000000ull / mhz;
+		}
 		for (;;) {
 			uint64_t t = now_ns();
 			if (next <= t) {

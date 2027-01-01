@@ -24,6 +24,8 @@
  *     one sample each of input -> shown.
  *   lookms=2 at 10 Hz: a write after an input is shown within a few ms, sent by a look, not torn; the CPU cost of one
  *     look (a hash of the whole scanout) at 640x400, 1920x1080 and 3840x2160 is printed.
+ *   vbphase=10: with the guest's vblanks published at 20 Hz, the host's vblanks follow at 20 Hz, 10 ms after each, and
+ *     writes are shown then; ref_on 0 or a period out of range leaves the host at its own 60 Hz.
  *
  * Usage: test_pic OUTDIR
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -103,6 +105,16 @@ static void dev_src(uint32_t src, uint64_t off, uint32_t w, uint32_t h, uint32_t
 	pic->src_format = fmt;
 	__atomic_store_n(&pic->src_seq, s + 2, __ATOMIC_RELEASE);
 	dev_wake();
+}
+
+/* the guest's vblanks as a device publishes them, under their count */
+static void dev_ref(uint32_t on, uint64_t t, uint64_t period)
+{
+	uint32_t s = __atomic_load_n(&pic->ref_seq, __ATOMIC_RELAXED);
+	__atomic_store_n(&pic->ref_seq, s + 1, __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	pic->ref_on = on; pic->ref_time_ns = t; pic->ref_period_ns = period;
+	__atomic_store_n(&pic->ref_seq, s + 2, __ATOMIC_RELEASE);
 }
 
 /* a buffer neither latest nor hold, filled with one colour where the description allows, described, published */
@@ -922,6 +934,74 @@ int main(int argc, char **argv)
 		      (unsigned long long)nlooks);
 		printf("lookms: one look at %ux%u costs %.0f us CPU (%llu looks; %.1f MB hashed each)\n", w, h, us,
 		       (unsigned long long)nlooks, (double)st * h / 1e6);
+	}
+	close(c1);
+	raw_unmap();
+	umdisp_destroy(d);
+
+	/* vbphase=10: the device publishes the guest's vblanks, 20 Hz here against the host's 60 Hz mode. The host's
+	   vblank then comes 10 ms after each of the guest's, at the guest's rate, so a write is shown 10 ms and a little
+	   after a guest vblank, not elsewhere in its 50 ms. Values a device must not give (ref_on 0, a 1 ms period)
+	   leave the host at its own 60 Hz. */
+	char sock4[320];
+	snprintf(sock4, sizeof(sock4), "%s/v.sock", run);
+	dc.share_path = sock4;
+	dc.look_ms = 0;
+	dc.vb_phase_ms = 10;
+	dc.modes[0].refresh_mhz = 60000;
+	const uint64_t VP = 50000000ull, VT = now_ns();
+	fill_region(bar + REG_OFF, RW, RH, RST, 0x00020304u);
+	dev_src(UMPIC_SRC_REGION, REG_OFF, RW, RH, RST, UMPIC_FMT_XRGB8888);
+	dev_ref(1, VT, VP);
+	d = NULL;
+	CHECK(umdisp_create(&de, &dc, &d) == 0, "umdisp_create (vbphase)");
+	if (!d)
+		return 1;
+	c1 = raw_connect(sock4, &hl);
+	CHECK(c1 >= 0 && raw_map(&hl) == 0, "connect (vbphase)");
+	if (c1 < 0 || vbase == MAP_FAILED)
+		return 1;
+	drain(c1, 300, &lkf, &lkbad);
+	umdisp_perf_get(d, &q0);
+	uint64_t vt0 = now_ns();
+	msleep(1000);
+	umdisp_perf_get(d, &q1);
+	double vhz = (double)(q1.vblanks - q0.vblanks) * 1e9 / (double)(now_ns() - vt0);
+	const uint64_t vref = q1.ref_ticks - q0.ref_ticks, vvbl = q1.vblanks - q0.vblanks;
+	CHECK(vhz > 17 && vhz < 23 && vref + 2 >= vvbl, "vbphase: %.1f vblanks a second (want 20, the guest's rate), "
+	      "%llu of %llu placed by the guest's", vhz, (unsigned long long)vref, (unsigned long long)vvbl);
+	int vin = 0, vn = 0;
+	double vph[8];
+	for (int i = 0; i < 8; i++) {
+		msleep(37);                              /* each write at another point of the guest's period */
+		const uint32_t want = 0x00600000u + (uint32_t)i;
+		fill_region(bar + REG_OFF, RW, RH, RST, want);
+		for (int k = 0; k < 20; k++)
+			if (raw_frame(c1, &f, 200, &bad, &col) == 0 && col == want && !bad) {
+				const double ph = (double)((now_ns() - VT) % VP) / 1e6;
+				vph[vn++] = ph;
+				vin += ph >= 9.5 && ph < 20;
+				break;
+			}
+	}
+	CHECK(vn == 8 && vin >= 7, "vbphase: %d of 8 writes shown, %d of them 10..20 ms after a guest vblank (want >= 7;"
+	      " first %.1f, last %.1f ms)", vn, vin, vn ? vph[0] : -1, vn ? vph[vn - 1] : -1);
+	printf("vbphase=10 at a guest's 20 Hz: %.1f vblanks a second; %d of %d writes shown 10..20 ms after a guest "
+	       "vblank\n", vhz, vin, vn);
+	static const struct { uint32_t on; uint64_t p; const char *what; } vbad[] = {
+		{ 0, 50000000ull, "ref_on 0" }, { 1, 1000000ull, "a 1 ms period" },
+	};
+	for (size_t i = 0; i < sizeof(vbad) / sizeof(vbad[0]); i++) {
+		dev_ref(vbad[i].on, now_ns(), vbad[i].p);
+		msleep(150);
+		umdisp_perf_get(d, &q0);
+		vt0 = now_ns();
+		msleep(500);
+		umdisp_perf_get(d, &q1);
+		vhz = (double)(q1.vblanks - q0.vblanks) * 1e9 / (double)(now_ns() - vt0);
+		CHECK(vhz > 50 && vhz < 70 && q1.ref_ticks == q0.ref_ticks, "vbphase, %s: %.1f vblanks a second (want the "
+		      "host's 60), %llu placed by the device's values", vbad[i].what, vhz,
+		      (unsigned long long)(q1.ref_ticks - q0.ref_ticks));
 	}
 	close(c1);
 	raw_unmap();

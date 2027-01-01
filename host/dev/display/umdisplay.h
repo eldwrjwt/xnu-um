@@ -41,6 +41,9 @@ struct umdisp_config {
 	                                                scanout in the memory BAR (pic=1) is also hashed every N ms
 	                                                between the vblanks, and a change is sent once a look finds it
 	                                                settled; 0: only at the vblank */
+	uint32_t vb_phase_ms;                        /* vbphase=MS (1..16): with pic=1 and a device that publishes the
+	                                                guest's vblanks (picture.h ref_*), the host's vblank comes MS ms
+	                                                after the guest's, at its rate; 0: the host's own grid */
 	/* live RFB (VNC) viewer (vnc.c): filesystem unix socket path (must not exist; its directory must be ours, 0700),
 	   NULL: off. Never a TCP socket. */
 	const char *vnc_path;
@@ -94,6 +97,7 @@ struct umdisp_perf {
 	                                                guest took the input (not caused by it) */
 	uint64_t lat_by_pointer;                     /* lat=1: of the samples, moves answered by the pointer alone */
 	uint64_t look_scans, look_sent, look_cpu_ns; /* lookms: looks between vblanks, frames they sent, their CPU */
+	uint64_t ref_ticks, ref_period_ns;           /* vbphase: vblanks placed after the guest's; its period last seen */
 };
 struct umdisp_dev;
 void umdisp_perf_get(struct umdisp_dev *d, struct umdisp_perf *p);

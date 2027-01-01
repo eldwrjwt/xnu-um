@@ -35,6 +35,9 @@
  * lookms=N (1..16, default 0 = off): with pic=1 and the guest's scanout shown, for 250 ms after a share viewer's
  * input the scanout is also hashed every N ms between the vblanks; a change is sent once a look finds the drawing
  * stopped (the next look sees nothing new), not half drawn. Its cost is in the "umdisplay: look" line.
+ * vbphase=MS (1..16, default 0 = off): with pic=1 and a device that publishes the guest's vblanks (picture.h ref_*,
+ * reims-shell), the host's vblank (its look at the picture) comes MS ms after each of the guest's, at the guest's
+ * rate, instead of on its own grid, whose phase against the guest's is chance. Without those fields: its own grid.
  * XNU_UM_VNC_AB=1 (measurement): log per connection what Hextile, Raw and ZRLE at level 1 would have sent for a ZRLE
  * client's damage.
  *
@@ -344,6 +347,10 @@ static void display_install(struct um_hostops *ops)
 		if (um_opt_kv(o, "lookms", v, sizeof(v))) {
 			const unsigned long ms = strtoul(v, NULL, 10);
 			g_cfg.look_ms = ms <= 16 ? (uint32_t)ms : 0;
+		}
+		if (um_opt_kv(o, "vbphase", v, sizeof(v))) {
+			const unsigned long ms = strtoul(v, NULL, 10);
+			g_cfg.vb_phase_ms = ms <= 16 ? (uint32_t)ms : 0;
 		}
 		if (um_opt_kv(o, "lat", v, sizeof(v)))
 			g_cfg.lat = atoi(v) != 0;

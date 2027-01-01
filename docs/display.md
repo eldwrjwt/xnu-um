@@ -65,6 +65,17 @@ It prints one line: p50/p90/p99/max of the lag (also in frames of 16.7 ms), wind
 stand-still, and the keys. The monitor's own delay is not in it. Frames where the window was not found (drawn half, or
 covered) are counted on their own.
 
+**Switches against the lag (each off by default).** With `PCI_SLOT` `pic=1` the host looks at the device's scanout at
+its own vblank, and the guest draws at the device's vblank; the two grids have no fixed phase.
+
+- `LOOKMS=N` (1..16): for 250 ms after each window input the host also looks every N ms between its vblanks, and sends
+  a change once the next look finds it settled. Each look hashes the whole scanout; its cost is in the
+  `umdisplay: look` line.
+- `VBPHASE=MS` (1..16): the host's vblank comes MS after each of the guest's, at the guest's rate, when the device
+  publishes its vblanks (reims-shell does). Otherwise the host keeps its own grid. It logs a `umdisplay: vbphase` line.
+- `HZ=N` (10..240): the host display's refresh. reims-shell keeps its own: `arg=WxH+hz=N` sets the guest's vblank
+  rate. Give both, and a viewer on an N Hz monitor, for N Hz end to end.
+
 **Glass effects.** Blur is expensive without a GPU. The layer for automatic login therefore turns on "Reduce
 transparency". WindowServer then needs only a fraction of the CPU time.
 

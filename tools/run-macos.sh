@@ -78,6 +78,11 @@
 #   LOOKMS   [0] with PCI_SLOT pic=1 and VIEW=window: N (1..16) = for 250 ms after each input the host also hashes
 #            the device's scanout every N ms between the vblanks, and sends a change once it has settled
 #            (--display lookms=N); 0 = only at the vblank
+#   VBPHASE  [0] with PCI_SLOT pic=1: MS (1..16) = the host's vblank (its look at the scanout) comes MS after each
+#            of the guest's vblanks, at the guest's rate, when the device publishes them (reims-shell does);
+#            otherwise the host keeps its own grid (--display vbphase=MS); 0 = the host's own grid
+#   HZ       [60] the host display's refresh, 10..240 (--display refresh=N). A PCI_SLOT device keeps its own:
+#            reims-shell takes arg=WxH+hz=N (the guest's vblanks); give both for N Hz end to end
 #   LAYERS_ONLY=1  print the overlay stack this run would mount (a pinned upper's own, else the current layers)
 #            and stop; nothing is written (tools/macos-root/test_run_macos_layers.py)
 #   TMO      seconds before `timeout` stops the run [150; CMD mode 360; SHELL=1 0]; 0 = no timeout
@@ -615,6 +620,21 @@ case "${LOOKMS:-0}" in
 	0) ;;
 	[1-9]|1[0-6]) if [ -n "$DISPO" ]; then DISPO="$DISPO,lookms=$LOOKMS"; fi ;;
 	*) echo "run-macos: LOOKMS=$LOOKMS: 0..16"; exit 1 ;;
+esac
+# VBPHASE=MS (1..16): the host's vblank MS after the guest's, as the PCI_SLOT device publishes it (--display vbphase=MS)
+case "${VBPHASE:-0}" in
+	0) ;;
+	[1-9]|1[0-6]) if [ -n "$DISPO" ]; then DISPO="$DISPO,vbphase=$VBPHASE"; fi ;;
+	*) echo "run-macos: VBPHASE=$VBPHASE: 0..16"; exit 1 ;;
+esac
+# HZ=N (10..240): the host display's refresh (--display refresh=N); a slot device keeps its own (reims-shell: +hz=N)
+case "${HZ:-}" in
+	'') ;;
+	[1-9][0-9]|1[0-9][0-9]|2[0-3][0-9]|240)
+		if [ -n "$DISPO" ]; then DISPO="$DISPO,refresh=$HZ"; else DISPO="--display sink=headless,refresh=$HZ"; fi
+		case ",${PCI_SLOT:-}" in *,arg=*+hz="$HZ"*|'') ;;
+		*) echo "run-macos: HZ=$HZ: the slot device keeps its own refresh (reims-shell: arg=WxH+hz=$HZ)" >&2 ;; esac ;;
+	*) echo "run-macos: HZ=$HZ: 10..240"; exit 1 ;;
 esac
 OSKE=()      # OSK=1: only the key file's path goes to the host; its contents are never touched here
 SMCO=
