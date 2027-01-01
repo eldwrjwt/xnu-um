@@ -98,7 +98,8 @@ again:
     cp -a "$WORK/scratch/reims-out/guest/reims-graphics.bundle" "$WORK/macos26/ovl/reims1/upper/Library/GPUBundles/"
 
 Its files belong to root in the guest ([docs/hostfs.md](../../docs/hostfs.md)). RgfxGate on a Mac also marks the
-bundle as protected by System Integrity Protection; here it is not marked.
+bundle as protected by System Integrity Protection; here it is not marked, and macOS 26 takes it as it is: the kext
+registers it, and WindowServer draws through it.
 
 ## The boot
 
@@ -224,7 +225,6 @@ the one of `PR_SET_MDWE` needs Linux 6.3 or later.
 - x86_64 hosts and macOS 26 guests only (the slot is x86_64 only). Run by us in the fast mode only.
 - The launcher's container has no GPU node, except with `wsl=1`: in a boot elsewhere, only a software Vulkan driver
   runs.
-- The bundle is not marked as protected as RgfxGate marks it on a Mac.
 - No Shared pool, no scanout BARs, no window: the device is headless, and its picture is the file in `cache`.
 - Not run by us: any hardware Vulkan driver in the slot, Microsoft's Direct3D 12 driver (dzn), NVIDIA's driver,
   WSL2, arm64 guests, macOS 27.
