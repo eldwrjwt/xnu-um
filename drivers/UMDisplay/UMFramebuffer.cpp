@@ -451,6 +451,7 @@ private:
 	uint32_t fConnChecks;   /* kConnectionChanged queries (connect changes IOFramebuffer processed) */
 	uint32_t *fCursorStage; /* convertCursorImage output: UMDISP_CURSOR_MAX^2 straight-alpha ARGB, cursorWidth stride */
 	bool fCursorValid;      /* the shm cursor image holds a converted cursor */
+	bool fFrameDone;        /* um_framedone: the kernel wants to know whether somebody looks */
 	UMClipboard *fClip;     /* dev_display.h 1.2 clipboard nub (a host with a viewer), else NULL */
 
 	uint64_t hotplugSig(void) const;
@@ -462,6 +463,7 @@ private:
 	static void hostIrq(void *refcon, uint32_t line);
 	void handleIrq(IOInterruptEventSource *src, int count);
 	void notifyHost(void);
+	void tellViewer(void);
 	void programPrimary(uint32_t modeIndex);
 	bool modeIndex(IODisplayModeID id, uint32_t *idx);
 	uint64_t fbPhys(void) const { return fInfo.shm_pa + fShm->fb_offset; }
@@ -519,6 +521,7 @@ UMFramebuffer::start(IOService *provider)
 	bzero(fIrq, sizeof(fIrq));
 	fCursorValid = false;
 	fClip = NULL;
+	fFrameDone = false;
 	fCursorStage = (uint32_t *)IOMallocData(UMDISP_CURSOR_MAX * UMDISP_CURSOR_MAX * 4);
 	if (!attachDisplay()) {
 		return false;
@@ -571,6 +574,10 @@ UMFramebuffer::stop(IOService *provider)
 		getWorkLoop()->removeEventSource(fIES);
 		fIES->release();
 		fIES = NULL;
+	}
+	if (fFrameDone) {
+		um_framedone_detach();
+		fFrameDone = false;
 	}
 	detachDisplay();
 	super::stop(provider);
@@ -651,6 +658,14 @@ UMFramebuffer::enableController(void)
 	fEnabled = true;
 	fHotplugSig = hotplugSig();
 	programPrimary(fMode);
+	/* vblank_ns follows vblank_count. The host says with UMDISP_IRQ_FLAGS when a viewer comes or goes, also while
+	   VSYNC is masked; the bit is in the mask before the first look at host_flags, so no change is missed */
+	if (um_framedone_attach != NULL && um_framedone_attach(fInfo.dev_id, &fShm->vblank_count)) {
+		fFrameDone = true;
+		__atomic_fetch_or(&fShm->irq_mask, UMDISP_IRQ_FLAGS, __ATOMIC_SEQ_CST);
+		notifyHost();
+		tellViewer();
+	}
 	IOLog("UMFramebuffer: enableController at uptime %llu ms: display0 %u modes, %ux%u, fb %u x %u bytes at pa %#llx, "
 	    "irq %u\n", um_uptime_ms(), fShm->nmodes, fShm->modes[fMode].width, fShm->modes[fMode].height, fShm->fb_count,
 	    fShm->fb_size,
@@ -662,6 +677,13 @@ void
 UMFramebuffer::notifyHost(void)
 {
 	um_ops->dev_notify(fInfo.dev_id, UMDISP_QUEUE_CTRL);
+}
+
+/* on the work loop */
+void
+UMFramebuffer::tellViewer(void)
+{
+	um_framedone_viewer((__atomic_load_n(&fShm->host_flags, __ATOMIC_SEQ_CST) & UMDISP_HOST_VIEWER) != 0);
 }
 
 /* primary plane = fb buffer 0, packed rows (IOFramebuffer clients assume one linear aperture) */
@@ -794,6 +816,9 @@ UMFramebuffer::handleIrq(IOInterruptEventSource *src, int count)
 	(void)src;
 	(void)count;
 	uint32_t st = __atomic_exchange_n(&fPendingIrq, 0, __ATOMIC_ACQ_REL);
+	if (fFrameDone && fShm) {
+		tellViewer();
+	}
 	if ((st & UMDISP_IRQ_VSYNC) && fIrq[0].enabled && fIrq[0].proc) {
 		fIrq[0].proc(fIrq[0].target, fIrq[0].ref);
 		if (fShm) {

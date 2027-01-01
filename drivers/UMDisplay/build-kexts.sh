@@ -53,7 +53,7 @@ build() {   # name plist-dir include-dirs ("A -isystem B", no spaces in paths) s
 	und=$(wc -l < "$OUT/obj/$name/undefined.txt")
 	# expected owners: IOGraphicsFamily classes; the xnu-um driver KPI (um_kdev.h); everything else must be a
 	# kernel KPI symbol (libkern/IOKit/mach/bsd), which the binder resolves from the kernel image
-	other=$(grep -vE '^(__ZN13IOFramebuffer|__ZNK13IOFramebuffer|__ZTV13IOFramebuffer|__ZN13IOAccelerator|__ZNK13IOAccelerator|__ZTV13IOAccelerator|__ZN11IOHIDDevice|__ZNK11IOHIDDevice|__ZTV11IOHIDDevice|_um_ops$|_um_irq_register$|_um_irq_unregister$|_um_phystokv$|_um_bootfb_device$)' \
+	other=$(grep -vE '^(__ZN13IOFramebuffer|__ZNK13IOFramebuffer|__ZTV13IOFramebuffer|__ZN13IOAccelerator|__ZNK13IOAccelerator|__ZTV13IOAccelerator|__ZN11IOHIDDevice|__ZNK11IOHIDDevice|__ZTV11IOHIDDevice|_um_ops$|_um_irq_register$|_um_irq_unregister$|_um_phystokv$|_um_bootfb_device$|_um_framedone_)' \
 		"$OUT/obj/$name/undefined.txt" | grep -cvE '^(__Z|_IO|_OS|_kern_|_kmod|_ml_|_bzero|___bzero|_bcopy|_memcpy|_memset|_mem|_str|_snprintf|_printf|_panic|_lck_|_thread_|_proc_|_clock_|_absolutetime|_nanoseconds|_assert|_os_|_kalloc|_kfree|_gIO|___cxa|___stack_chk|_vm_|_copy|_current_task|_task_|_atomic)')
 	echo "ok   $name.kext: $ft, $(stat -c %s "$b/Contents/MacOS/$name") bytes, $und undefined ($other unclassified; list in $OUT/obj/$name/undefined.txt)"
 	[ "$ft" = KEXTBUNDLE ] || { echo "FAIL $name: filetype $ft, want KEXTBUNDLE"; return 1; }
