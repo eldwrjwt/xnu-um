@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# linkmeta.sh TEST DIR: runs test_linkmeta in a new folder below DIR, plain and on an overlay with a lower link.
+# linkmeta.sh TEST DIR: runs TEST (test_linkmeta, test_lastname) in a new folder below DIR, plain and on an overlay with a
+# lower link.
 # The overlay is mounted in a user and mount namespace of its own. Leaves the folder for inspection.
 set -eu
 t=$(realpath "$1")
@@ -13,6 +14,6 @@ if unshare -Urm mount -t overlay overlay -o "userxattr,lowerdir=$w/lower,upperdi
 	    "$1/merged" && exec "$2" "$1/merged" low' sh "$w" "$t" || rc=1
 	[ "$(readlink "$w/lower/low")" = lowtarget ]
 else
-	echo "test_linkmeta (overlay): SKIP, no overlay in a user namespace here"
+	echo "${t##*/} (overlay): SKIP, no overlay in a user namespace here"
 fi
 exit $rc

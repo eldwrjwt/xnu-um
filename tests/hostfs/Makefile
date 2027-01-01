@@ -46,10 +46,14 @@ $(B)/x86_64/test_cpup_off: test_cpup.c $(SRC) $(R)/host/core/um_sighold.h
 $(B)/x86_64/test_linkmeta: test_linkmeta.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_linkmeta.c $(filter %.c,$(SRC))
 
+# large xattrs of a file whose names come and go at the same time
+$(B)/x86_64/test_lastname: test_lastname.c $(SRC)
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_lastname.c $(filter %.c,$(SRC))
+
 $(B)/x86_64/hfsls: hfsls.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ hfsls.c $(filter %.c,$(SRC))
 
-native: $(B)/x86_64/test_pure $(B)/x86_64/test_hostfs $(B)/x86_64/test_fdres $(B)/x86_64/test_rdfault $(B)/x86_64/test_fdone $(B)/x86_64/test_linkmeta $(B)/x86_64/hfsls
+native: $(B)/x86_64/test_pure $(B)/x86_64/test_hostfs $(B)/x86_64/test_fdres $(B)/x86_64/test_rdfault $(B)/x86_64/test_fdone $(B)/x86_64/test_linkmeta $(B)/x86_64/test_lastname $(B)/x86_64/hfsls
 aarch64: $(B)/aarch64/test_pure $(B)/aarch64/test_hostfs
 
 run: native
@@ -59,6 +63,7 @@ run: native
 	$(B)/x86_64/test_rdfault $(or $(TESTDIR),/tmp)
 	$(B)/x86_64/test_fdone $(or $(TESTDIR),/tmp)
 	bash linkmeta.sh $(B)/x86_64/test_linkmeta $(or $(TESTDIR),/tmp)
+	bash linkmeta.sh $(B)/x86_64/test_lastname $(or $(TESTDIR),/tmp)
 	python3 -I test_import.py $(B)/x86_64/hfsls $(R)/tools/hostfs-import $(or $(TESTDIR),/tmp)
 	bash sealed.sh $(abspath $(R)) $(abspath $(B)) $(or $(TESTDIR),/tmp)
 

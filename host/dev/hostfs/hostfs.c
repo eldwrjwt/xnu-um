@@ -1837,7 +1837,7 @@ sidecar_unlink(struct hexport *e, const char *id)
 /* collect sidecar ids referenced by an inode (to drop them when its last link goes away) */
 #define SC_MAX 64
 struct sclist {
-	int link;                       /* a symlink, held open so that its inode number stays taken, else -1 */
+	int link;                       /* the object that loses a name, held open so that its inode stays, or -1 */
 	int n;
 	char id[SC_MAX][17];
 };
@@ -1880,7 +1880,10 @@ sidecars_keep(struct sclist *l)                 /* nothing was removed */
 	}
 }
 
-/* if dir/name is the last link of a regular file, return its sidecars in l; a symlink: sidecars_drop looks again */
+/*
+ * Before dir/name goes away: hold its object, a regular file or a symlink. Whether that was its last name is only known
+ * afterwards (sidecars_drop): a link from another folder can be made, or another name be removed, at any time before.
+ */
 static void
 sidecars_if_last(struct hexport *e, int dirfd, const char *name, struct sclist *l)
 {
@@ -1893,9 +1896,7 @@ sidecars_if_last(struct hexport *e, int dirfd, const char *name, struct sclist *
 		return;
 	}
 	if (xstatx(fd, &st) == 0) {
-		if (S_ISREG(st.stx_mode) && st.stx_nlink == 1) {
-			sidecars_of(fd, l);
-		} else if (S_ISLNK(st.stx_mode) && link_store(e, 0) >= 0) {
+		if (S_ISREG(st.stx_mode) || (S_ISLNK(st.stx_mode) && link_store(e, 0) >= 0)) {
 			l->link = fd;
 			return;
 		}
@@ -1903,19 +1904,27 @@ sidecars_if_last(struct hexport *e, int dirfd, const char *name, struct sclist *
 	close(fd);
 }
 
+/* the name is gone. An object without names never gets one again (link(2) refuses it), so what it kept can go */
 static void
 sidecars_drop(struct hexport *e, struct sclist *l)
 {
-	for (int i = 0; i < l->n; i++) {
-		sidecar_unlink(e, l->id[i]);
-	}
-	if (l->link >= 0) {
-		struct statx st;
-		if (xstatx(l->link, &st) == 0 && st.stx_nlink == 0) {
-			link_meta_drop(e, &st);
+	struct statx st;
+	if (l->link >= 0 && xstatx(l->link, &st) == 0 && st.stx_nlink == 0) {
+		if (S_ISREG(st.stx_mode)) {
+			sidecars_of(l->link, l);
 		}
-		sidecars_keep(l);
+		if (l->n > 0 || S_ISLNK(st.stx_mode)) {
+			pthread_mutex_lock(&g_xattr_lock);
+			for (int i = 0; i < l->n; i++) {
+				sidecar_unlink(e, l->id[i]);
+			}
+			if (S_ISLNK(st.stx_mode)) {
+				link_meta_drop(e, &st);
+			}
+			pthread_mutex_unlock(&g_xattr_lock);
+		}
 	}
+	sidecars_keep(l);
 }
 
 /* ------------------------------------------------------------------ exports API */
@@ -2689,9 +2698,7 @@ hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
 	} else {
 		fold_invalidate(n->dev, n->ino);
 	}
-	pthread_mutex_lock(&g_xattr_lock);
 	sidecars_drop(e, &sc);
-	pthread_mutex_unlock(&g_xattr_lock);
 	RET(n, 0);
 }
 
@@ -2831,9 +2838,7 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 		}
 	}
 done:
-	pthread_mutex_lock(&g_xattr_lock);
 	sidecars_drop(e, &sc);
-	pthread_mutex_unlock(&g_xattr_lock);
 	hput(t);
 	RET(f, 0);
 }
