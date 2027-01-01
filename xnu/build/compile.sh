@@ -80,7 +80,8 @@ if [ "$UM_ARCH" = x86_64 ]; then
 	done
 fi
 
-# 1b. libfirehose_kernel (libdispatch src/firehose/firehose_buffer.c), as UniXNU scripts/build-firehose.sh does on Linux
+# 1b. libfirehose_kernel (libdispatch src/firehose/firehose_buffer.c), as UniXNU scripts/build-firehose.sh does on Linux.
+#     LIBDISPATCH: an unchanged checkout of Apple's libdispatch-1542.100.32 (701f4d1a) is enough
 LIBDISPATCH=${LIBDISPATCH:-$K/UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache/libdispatch-work}
 FH=$OUT/firehose
 if [ ! -f "$FH/firehose_buffer.o" ]; then

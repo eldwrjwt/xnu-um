@@ -1,5 +1,6 @@
 # xnu-um development image: Apple-target toolchain (from unixnu-linux) + aarch64 Linux cross
 # toolchain + qemu (user and system) + an arm64 Debian kernel for ptrace/seccomp tests + Vulkan (lavapipe).
+# unixnu-linux comes from docker/unixnu-linux.Dockerfile. The packages are not fixed to a version.
 FROM unixnu-linux:latest
 RUN dpkg --add-architecture arm64 && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \

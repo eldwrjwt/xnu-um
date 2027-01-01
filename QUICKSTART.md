@@ -16,36 +16,129 @@ The page has not been tried from an empty machine as a whole. If a build step fa
 
       sudo sysctl -w vm.max_map_count=1048576
 
+  Without root rights leave it as it is. A text guest starts with a warning. For the desktop add `XNU_UM_LOW_MAPS=1` to
+  the environment of `tools/run-macos.sh`. The risk: when the guest reaches the limit, a program is killed or the whole
+  guest crashes, and files it had not written yet are lost.
+
+- A memory limit that works. Docker drops `--memory` with no more than a warning when Linux does not offer the memory
+  controller for cgroups. Check it:
+
+      docker info --format '{{.MemoryLimit}}'
+
+  `false` (or the line `WARNING: No memory limit support` in `docker info`) means that **no guest and no build has a
+  cap**. `tools/bootslot.sh` then still checks the free memory before a start, but it cannot see how much running guests
+  will still grow. Run one guest or build at a time and watch the free memory of the host.
+
+- Disk space, all sizes about:
+
+  | what | size |
+  |---|---|
+  | the four container images, together | 4 GB, plus Docker's build cache |
+  | clang for `xnu-um-xnubuild`, source and build folder | 4 GB, not needed after the image is built |
+  | making the macOS root, all steps in one go | 130 GB |
+  | making the macOS root, inputs removed between the steps | 55 GB |
+  | the finished macOS root | 27 GB |
+
+  Kernel build, layers and guests come on top. Docker keeps its images in its own folder, which can be on another disk:
+  `docker info --format '{{.DockerRootDir}}'`. How to make the root in little space:
+  [docs/macos-root.md](docs/macos-root.md#disk-space).
+
 - Two folders that the tools do not make themselves:
 
       mkdir -p "$WORK/scratch/locks" "$WORK/scratch/.trash"
 
-- `tools/drun.sh` pins containers to CPUs 6, 7, 14 and 15 unless you choose others. On another machine set, for example:
+- CPUs. The scripts use CPUs 6, 7, 14 and 15 unless you choose others. On another machine set all three, for example:
 
-      export XNU_UM_CPUSET=0-3
+      export XNU_UM_GEN_CPUS=0-3 XNU_UM_CPUSET=0-3 XNU_UM_NO_OVERFLOW=1
 
-  `tools/bootslot.sh` has CPU numbers for its timing lanes too (`XNU_UM_LANE0_CPUS` and so on); see
-  [docs/performance.md](docs/performance.md).
+  `XNU_UM_GEN_CPUS` counts for everything that starts through `tools/bootslot.sh`, which overwrites `XNU_UM_CPUSET` with
+  it. `XNU_UM_CPUSET` alone counts only for `tools/drun.sh` without `bootslot.sh`. `XNU_UM_NO_OVERFLOW=1` keeps jobs off
+  the CPUs of the timing lanes when all places are taken; these have numbers of their own (`XNU_UM_LANE0_CPUS` and so
+  on), see [docs/performance.md](docs/performance.md).
 
 ## 2. Build the container images
 
 | image | recipe | holds |
 |---|---|---|
-| `unixnu-linux` | from the UniXNU project | Apple-target compiler and linker |
+| `unixnu-linux` | `docker/unixnu-linux.Dockerfile`, runs UniXNU's own script | Apple-target compiler and linker |
 | `xnu-um-dev` | `docker/Dockerfile` | the above, Linux compilers, qemu; guests run in it |
 | `xnu-um-xnubuild` | `xnu/build/llvm/` | the above and a patched x86_64 clang for the kernel |
 | `xnu-um-rootfs` | `tools/macos-root/Dockerfile`, built by `mkroot.sh` | unpacking tools |
 
+Each image is built from the one above it, `xnu-um-rootfs` from `xnu-um-dev`. The first two:
+
+    git clone https://github.com/UniXNU/UniXNU "$WORK/UniXNU"
+    git -C "$WORK/UniXNU" checkout 733ec93c4b6e41e9b08eef71c7062a9f4758418f
+    docker build -t unixnu-linux -f docker/unixnu-linux.Dockerfile "$WORK/UniXNU/scripts"
     docker build -t xnu-um-dev docker
 
-For `xnu-um-xnubuild` follow the comment at the top of `xnu/build/llvm/build-llvm.sh`: it builds clang once, then
-`xnu/build/llvm/Dockerfile` copies the result into the image.
+The Debian packages in these images are not fixed to a version, so your images are not byte-identical to ours.
+
+`xnu-um-xnubuild` needs a clang that knows XNU's allocation types. Fetch its source on the host, then build it in a
+container without network:
+
+    export V="$WORK/scratch/llvm"
+    mkdir -p "$V/ctx"
+    git init "$V/llvm-project"
+    git -C "$V/llvm-project" fetch --depth 1 https://github.com/llvm/llvm-project 58c46bae21181fb4240cf964461bea738d96d50e
+    git -C "$V/llvm-project" checkout FETCH_HEAD
+    git -C "$V/llvm-project" apply "$WORK/UniXNU/scripts/linux/llvm-xnu-builtin-type.patch"
+
+    XNU_UM_JOB_MB=20000 tools/bootslot.sh tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -e JOBS=14 \
+        -v "$V":/v -v "$R/xnu/build/llvm":/s:ro -v "$WORK/UniXNU/scripts/linux":/p:ro \
+        unixnu-linux:latest bash /s/build-llvm.sh
+
+    cp -a "$V/install" "$V/ctx/llvm"
+    docker build -t xnu-um-xnubuild -f xnu/build/llvm/Dockerfile "$V/ctx"
+
+`XNU_UM_JOB_MB` is the memory cap in MiB, `JOBS` the number of compile jobs. On a host with less memory lower both:
+`bootslot.sh` waits until the job fits below 80% of the host's memory.
 
 ## 3. Build the kernel
 
-The kernel build needs a UniXNU checkout in `$WORK/UniXNU`, after UniXNU's own macOS build. It takes the unmodified XNU
-source and a set of build headers from there. The exact paths are the variables `PRISTINE`, `UNIXNU_FAKEROOT` and
-`LIBDISPATCH` in `xnu/build/env.sh` and `xnu/build/compile.sh`.
+The build has no network. It reads these inputs from `$WORK`:
+
+| input | expected at | variable |
+|---|---|---|
+| Apple's XNU, commit `ac9718fb`, a git checkout | `UniXNU/out/feeds/xnu-3199e8bc` | `PRISTINE` |
+| Apple's libdispatch 1542.100.32, commit `701f4d1a` | `UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache/libdispatch-work` | `LIBDISPATCH` |
+| UniXNU's folder of build headers ("fakeroot") | `UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache/fakeroot` | `UNIXNU_FAKEROOT` |
+| UniXNU's `scripts/pbxproj.py`, reads corecrypto's project file | `UniXNU` | `UNIXNU` |
+| Apple's corecrypto, commit `11fba65b`, a git checkout; optional | `cache/unixnu-out-macos/feeds/corecrypto-2023-c0651bae` | `CORECRYPTO_SRC` |
+
+To use another place, give the variable to the container (`-e PRISTINE=/k/...`; `$WORK` is `/k` there).
+
+**XNU and libdispatch** are public:
+
+    export S="$WORK/UniXNU/out/feeds/xnu-3199e8bc"
+    export C="$WORK/UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache"
+    git init "$S"
+    git -C "$S" fetch --depth 1 "$XNU_GIT" ac9718fb1af618d5ce8678d0dc6e8a58f252216f
+    git -C "$S" checkout FETCH_HEAD
+    git init "$C/libdispatch-work"
+    git -C "$C/libdispatch-work" fetch --depth 1 "$LIBDISPATCH_GIT" \
+        701f4d1a24ae9c6863901bbbb22624b7d1b87321
+    git -C "$C/libdispatch-work" checkout FETCH_HEAD
+
+**The fakeroot** is a by-product of UniXNU's own kernel build. `scripts/build-xnu-4k-baseline.sh` there fills it before
+it compiles the kernel: the `availability.pl` and headers of AvailabilityVersions, headers of libplatform and
+libdispatch, a `TargetConditionals.h`, and XNU's exported headers. To make it, run in the image `unixnu-linux`, with
+network, UniXNU's `./unixnu defconfig`, `./unixnu fetch` and `./unixnu build kernel` with a device repository whose OS
+profile is `macos-27.3-26C5035r` (UniXNU's `docs/building.md`). It is then in `out/`, in the `tree/.cache/fakeroot` of
+that device; a later failure of that build does not matter. **This has not been tried on a new machine with the UniXNU
+commit above.** A copy of the folder from a machine that has it (38 MB) works.
+
+**corecrypto** is under Apple's internal-use licence. Read
+[drivers/UMCoreCrypto/README.md](drivers/UMCoreCrypto/README.md) before you fetch it, and never pass on a kernel image
+that contains it. Without it the kernel is linked with a small set of our own, and the kernel faults if macOS asks for
+an algorithm that is missing there. The build accepts exactly this commit, unchanged:
+
+    export D="$WORK/cache/unixnu-out-macos/feeds/corecrypto-2023-c0651bae"
+    git init "$D"
+    git -C "$D" fetch --depth 1 https://github.com/ONLYA/corecrypto-2023 11fba65b12d8830630e248dfa8344caf8b065f26
+    git -C "$D" checkout FETCH_HEAD
+
+Then build:
 
     XNU_UM_JOB_MB=8000 tools/bootslot.sh tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp \
         -v "$WORK":/k -w "/k/${R##*/}" xnu-um-xnubuild:latest xnu/build/build.sh
@@ -57,7 +150,8 @@ Apple's source is unpacked and patched in `xnu/src/`, which is not under version
 
     tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w "/k/${R##*/}/host" xnu-um-dev:latest make
 
-The result is `host/build/x86_64/xnu-um`, and `host/build/x86_64/fast/xnu-um` for the fast mode. `make test` in the same place runs its unit tests.
+The result is `host/build/x86_64/xnu-um`, and `host/build/x86_64/fast/xnu-um` for the fast mode. `make test` in the same
+place runs its unit tests.
 
 ## 5. Build the drivers
 
@@ -79,11 +173,18 @@ the kexts, after the kernel. The first line builds UMDisplay, UMHID and UMPlatfo
 This downloads the public macOS 26.6.2 (25G83) installer from Apple and unpacks it into `$WORK/macos26`. Nothing of it
 is executed. Details and disk layout: [docs/macos-root.md](docs/macos-root.md).
 
-    XNU_UM_JOB_MB=4000 tools/bootslot.sh tools/macos-root/mkroot.sh     # download, unpack, verify, import
+    # download, unpack, verify, import
+    XNU_UM_JOB_MB=4000 tools/bootslot.sh tools/macos-root/mkroot.sh \
+        image catalog download pkg dmg zip system cryptex apfs mtree verify import
+
     tools/macos-root/mkroot.sh layer                                    # our small additions as a layer
     tools/macos-root/mkroot.sh warm                                     # one boot; keeps macOS's first-boot work
     tools/macos-root/mkroot.sh lean                                     # hides parts a guest cannot use
     AL_AGENTS=0 tools/macos-root/mkroot.sh autologin                    # only for the automatic desktop login
+
+In one go this needs about 130 GB of disk. The steps can also be run one by one, with the inputs removed in between; see
+[docs/macos-root.md](docs/macos-root.md#disk-space). `image` comes first because even the download runs in the image
+`xnu-um-rootfs`, which is built from `xnu-um-dev` (section 2).
 
 `warm` and `autologin` boot guests and call `bootslot.sh` themselves. `autologin` needs the SMC key file (below) and
 takes several boots. `AL_AGENTS=0` leaves out the clipboard and resize helpers; docs/display.md says how to add them.

@@ -57,7 +57,7 @@ with no time limit, and the guest hangs. There is no way around it: run only dev
 
 | fault | effect | way around |
 |---|---|---|
-| **Linux runs out of mappings.** Every separate mapping counts against `vm.max_map_count`. | At the limit a program is killed or the guest panics. | Set it to 1048576. The launcher refuses to start the desktop below 262144. |
+| **Linux runs out of mappings.** Every separate mapping counts against `vm.max_map_count`. | At the limit a program is killed or the guest panics. | Set it to 1048576. The launcher refuses to start the desktop below 262144; `XNU_UM_LOW_MAPS=1` starts it anyway, at that risk. |
 | **A virtual CPU does nothing.** In a few boots one virtual CPU is hardly used from the start. The cause is not known. | The guest runs, but slower. | `host/tests/vcpuexit.py LOG` finds such boots. Boot again. |
 | **"Library missing".** A program that needs its own copy of the shared library region, for example after `chroot`, cannot get it. | The program stops. | None. See [hostfs.md](hostfs.md#limits). |
 | **Very many mappings of one page.** The kernel holds its page table lock while it visits all of them. | Around a million mappings can bring the watchdog's report of a hold over 20 seconds (estimate). | None. |
@@ -78,6 +78,12 @@ The full list is in [hostfs.md](hostfs.md#limits). The most important:
   made before it still shows the old file. The same happens to a private mapping made while another program writes to
   the file through a shared mapping (`um_fs`), when XNU takes the file back later. A truncate that would cut changed
   pages of a private mapping fails with `EAGAIN` when these pages cannot be saved first.
+
+## Hosts without memory limits
+
+Where Linux does not offer the memory controller for cgroups, Docker drops `--memory` with only a warning. Guests and
+builds then have no cap, and `tools/bootslot.sh` cannot count how much running guests will still grow. It also counts
+that only where Docker uses the systemd cgroup driver. How to check: [QUICKSTART.md](../QUICKSTART.md), section 1.
 
 ## Memory growth
 

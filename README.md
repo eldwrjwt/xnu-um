@@ -95,8 +95,8 @@ You need:
 
 - an x86_64 Linux host with Docker, Linux 5.9 or later;
 - 2 to 3 GiB of free memory for a text guest, about 4.5 GiB for a desktop;
-- a checkout and the toolchain image of the UniXNU project, which supply the XNU source and the Apple-target build
-  tools;
+- 55 to 130 GB of free disk to make the macOS root, 27 GB to keep it, and about 10 GB for the build tools;
+- a checkout of the UniXNU project, whose script builds the Apple-target tools, and Apple's public XNU source;
 - the right to use macOS. It is **not** included: a script downloads Apple's public installer and unpacks it on your
   machine.
 

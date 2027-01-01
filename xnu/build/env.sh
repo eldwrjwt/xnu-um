@@ -2,6 +2,8 @@
 # xnu-um kernel build environment. Sourced by build.sh INSIDE the xnu-um-dev container
 # (mount: -v $WORK:/k). Adapted from UniXNU scripts/unixnu/kernel.py:linux_env()
 # for an x86_64 (primary) or arm64e (secondary) target.
+# Inputs outside this repo: PRISTINE, UNIXNU, UNIXNU_FAKEROOT below, LIBDISPATCH (compile.sh) and CORECRYPTO_SRC
+# (corecrypto/build-corecrypto.py). QUICKSTART.md section 3 says how to get each one.
 
 K=${K:-/k}
 R=${R:-$K/xnu-um}
