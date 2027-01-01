@@ -9,7 +9,7 @@ OUT ?= $(abspath ../../../scratch/gpu/build)
 R = ../..
 LIBDISP = $(OUT)/display/libumdisplay.a
 
-all: $(OUT)/test_share $(OUT)/test_vnc $(OUT)/test_window
+all: $(OUT)/test_share $(OUT)/test_vnc $(OUT)/test_window $(OUT)/test_pic
 
 $(LIBDISP): FORCE
 	$(MAKE) -C $(R)/host/dev/display OUT=$(OUT)/display
@@ -40,9 +40,17 @@ check-window: $(OUT)/test_window $(LIBDISP)
 	mkdir -p $(OUT)/out-window
 	$(OUT)/test_window $(OUT)/out-window $(OUT)/display/umview
 
-check: all check-share check-window
+# picture memory (include/um/picture.h, --display pic=1): a fake device's frames reach the viewer whole, bad
+# values refused
+$(OUT)/test_pic: test_pic.c $(LIBDISP)
+	$(CC) $(CFLAGS) $< $(LIBDISP) -ldl -o $@
+check-pic: $(OUT)/test_pic $(LIBDISP)
+	mkdir -p $(OUT)/out-pic
+	$(OUT)/test_pic $(OUT)/out-pic
+
+check: all check-share check-window check-pic
 
 clean:
 	rm -rf $(OUT)
 FORCE:
-.PHONY: all check check-share check-vnc check-window clean FORCE
+.PHONY: all check check-share check-vnc check-window check-pic clean FORCE
