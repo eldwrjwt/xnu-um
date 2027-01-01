@@ -115,10 +115,11 @@ static const char *const um_shm_wn[UW_N] = { "file", "private", "zone", "cow", "
 static uint64_t um_shm_why[UW_N];
 enum { US_ADOPT, US_MOVED, US_KEPT, US_GRANT, US_AGAIN, US_PULL, US_PULLZERO, US_SHORT, US_CLOSE, US_PURGE, US_PURGED, US_DISCARD, US_DROP, US_PARK,
        US_UNPARK, US_BAD, US_PASS, US_CNTFAIL, US_SIGNED, US_HOME, US_LATE, US_SWEEP, US_SWEPT, US_FLAT, US_SWAP,
-           US_UNOWED, US_BACK, US_UNBACK, US_LETGO, US_LETWAIT, US_ENDWAIT, US_DYING, US_OPEN, US_MADE, US_N };
+           US_UNOWED, US_BACK, US_UNBACK, US_LETGO, US_LETWAIT, US_ENDWAIT, US_DYING, US_OPEN, US_MADE, US_PASSNS, US_PASSMAX, US_N };
 static const char *const um_shm_sn[US_N] = { "adopt", "moved", "kept", "grant", "again", "pull", "pullzero", "short", "close", "purge", "purged",
 	"discard", "drop", "park", "unpark", "bad", "pass", "cntfail", "signedobj", "home", "late", "sweep", "swept",
-	    "flat", "swap", "unowed", "back", "unback", "letgo", "letwait", "endwait", "dying", "open", "made" };
+	    "flat", "swap", "unowed", "back", "unback", "letgo", "letwait", "endwait", "dying", "open", "made",
+	    "pass_ns", "passmax_ns" };
 static uint64_t um_shm_st[US_N];
 static uint64_t um_shm_live[2];         /* slots, their bytes: back to where it was when all objects are gone */
 #define ST(i) os_atomic_inc(&um_shm_st[i], relaxed)
@@ -392,6 +393,8 @@ static void
 um_shm_thread(__unused void *arg, __unused wait_result_t wr)
 {
 	for (;;) {
+		const uint64_t t0 = um_ops->now_ns();
+
 		SHM_LOCK();
 		for (struct um_shm *r = um_shm_list; r != NULL; r = r->next) {
 			if (!r->dead && !r->asking && r->ending == 0) {
@@ -399,7 +402,10 @@ um_shm_thread(__unused void *arg, __unused wait_result_t wr)
 			}
 		}
 		SHM_UNLOCK();
+		const uint64_t d = um_ops->now_ns() - t0;
 		ST(US_PASS);
+		os_atomic_add(&um_shm_st[US_PASSNS], d, relaxed);
+		os_atomic_max(&um_shm_st[US_PASSMAX], d, relaxed);
 		assert_wait_timeout((event_t)&um_shm_ids, THREAD_UNINT, 1000, NSEC_PER_MSEC);
 		thread_block(THREAD_CONTINUE_NULL);
 	}
