@@ -33,8 +33,9 @@
  * With the host's --display frames=1 (picture.h frames_on) presented surfaces go another way (frames_run): the
  * library's presented callback (lib patch 0007) wakes the thread, which draws the present into a buffer the host does
  * not hold, names it in the frame ring and wakes the host; the host's SHOWN answers the present to the library
- * (rvg_graphics_device_display_shown). No timer and no 16 ms distance on that way; fd 7 wakes it for the host's
- * answers.
+ * (rvg_graphics_device_display_shown). No 16 ms distance on that way and no timer for frames; fd 7 wakes it for the
+ * host's answers. What the display shows is still asked every 8 ms while a viewer looks (no GPU work): scanout
+ * changes, blanking and mode changes come with no present.
  *
  * Lines on stderr: one for the host devices in the root (render node, udmabuf, /dev/dxg), one for each Vulkan driver
  * the process loaded, and every 30 s and at the end "reims-shell: counts: frames N reads N writes N doorbells N
@@ -433,16 +434,17 @@ static int pic_copy(uint64_t *count, uint64_t *seq)
  * Each present the library shows (cb_presented) wakes the picture thread, which draws display 0 as it is then
  * (display_frame_at: that present or a later one) into a buffer of the picture memory the host does not hold, names
  * it in the frame ring and wakes the host. The host's SHOWN for it (the viewer's present returned) goes back to the
- * library as that present's answer (display_shown), so the guest's next frame follows the real show. Nothing is
- * looked at on a timer: the thread waits for a present, for the host's fd 7 (its answers and looking changes), and
- * once a second republishes the guest's vblanks. Presents the host does not show one by one are answered in the
+ * library as that present's answer (display_shown), so the guest's next frame follows the real show. No frame waits
+ * for a timer: the thread wakes for a present and for the host's fd 7 (its answers and looking changes). The source
+ * alone is asked on a timer, every PIC_IDLE_NS while a viewer looks and every PIC_AWAY_NS without one: the library
+ * moves it with no callback (a scanout set or blanked, the panel, a colour, a mode, a reset), and a scanout flip is
+ * shown by the host in place without a present. Presents the host does not show one by one are answered in the
  * callback at once: the scanout (the host reads it in place), no viewer, or no frames_on (copies, as before). A
  * present the host never answers is answered by the library one period after its show. */
 #define FRM_NSURF        UMPIC_NBUF      /* surfaces: the picture memory's buffers, one each (page-aligned) */
 #define FRM_STRIDE_ALIGN 256u            /* rows: as a later import of the buffers as GPU memory wants them */
-#define FRM_IDLE_MS      1000            /* nothing awaited: the guest's vblanks are republished this often */
 #define FRM_POLL_MS      2               /* no fd 7 from the slot: the host's answers are looked for this often
-                                            while a frame is out (else every PIC_AWAY_NS, for looking) */
+                                            while a frame is out */
 _Static_assert(FRM_NSURF <= UMPIC_NSURF, "the surfaces have names the host takes");
 static uint64_t g_pres_newest;            /* display 0's newest present left to the thread (atomic) */
 static uint64_t g_pres_raw;               /* its show time, CLOCK_MONOTONIC_RAW (atomic) */
@@ -654,7 +656,8 @@ static void frames_run(void)
 		for (uint32_t k = 0; k < FRM_NSURF; k++)
 			out |= owner[k] != 0;
 		struct pollfd pf[2] = { { .fd = g_pres_efd, .events = POLLIN }, { .fd = g_pic_hefd, .events = POLLIN } };
-		const int ms = g_pic_hefd >= 0 ? FRM_IDLE_MS : out ? FRM_POLL_MS : (int)(PIC_AWAY_NS / 1000000ull);
+		const int ms = g_pic_hefd < 0 && out ? FRM_POLL_MS :
+		               (int)((looking ? PIC_IDLE_NS : PIC_AWAY_NS) / 1000000ull);   /* the source (above) */
 		poll(pf, g_pic_hefd >= 0 ? 2 : 1, ms);
 	}
 }
