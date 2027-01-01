@@ -11,6 +11,12 @@
  *   cut PROGRAMS N     each child maps one file private and changes every page; the parent cuts the file in half and
  *                      makes it long again. Every change must be there afterwards, also in the half that was cut off.
  *                      The cut may say EAGAIN; it must work in the end.
+ *   storm PROGRAMS N   PROGRAMS programs that know nothing of each other, N times each: memory that was private and
+ *                      written becomes shared with three children, which check it, write pages of their own and share it
+ *                      on with a child; some are killed at any moment, others end while the rest unmaps. Another program asks for
+ *                      the memory figures of them all without a pause. What is left must be right.
+ *   refuse PROGRAMS N  storm, and the kernel refuses two of three objects when it is about to take them over. Needs a
+ *                      test kernel (XNU_UM_TESTS=1); fails if no refused object was mapped by several programs.
  * Lines: "@@MS ..."; the last one has PASS or FAIL. Times are only reported. The memory check needs a test kernel
  * (machdep.um.shm, machdep.um.fs_check) and counts only what these switches have on.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -20,6 +26,9 @@ int unlink(const char *);
 ssize_t pread(int, void *, size_t, off_t);
 ssize_t pwrite(int, const void *, size_t, off_t);
 int sysctlbyname(const char *, void *, size_t *, void *, size_t);
+int minherit(void *, size_t, int);
+int proc_pid_rusage(int, int, void *);
+#define INHERIT_SHARE 0
 #define PG 512ul                        /* words of a page */
 #define PAGES 2048ul                    /* of each of the three */
 #define BYTES (PAGES * PG * 8)
@@ -313,20 +322,147 @@ static uint64_t cut(size_t n, size_t times)
 	return bad + never;
 }
 
+#define ST_PAGES 96ul
+#define KIDS 3ul
+/* each word is the old or the new one: a child can be between the two of a page, or was killed there */
+static uint64_t st_odd(const uint64_t *at, size_t round, size_t k)
+{
+	const uint64_t o = mark(0, round, k), w = mark(1, round, k), a = at[0], z = ~at[PG - 1];
+
+	return (a != o && a != w) || (z != o && z != w);
+}
+
+/* page 0 is the parent's, k % (KIDS + 1) == kid + 1 is that child's */
+static uint64_t st_child(uint64_t *p, size_t kid, size_t round)
+{
+	uint64_t bad = 0;
+
+	for (size_t k = 0; k < ST_PAGES; k++)   /* another child may have written its own by now */
+		bad += k % (KIDS + 1) == 0 || k % (KIDS + 1) == kid + 1 ? wrong(p + k * PG, mark(0, round, k)) :
+		    st_odd(p + k * PG, round, k);
+	for (size_t k = kid + 1; k < ST_PAGES; k += KIDS + 1)
+		put(p + k * PG, mark(1, round, k));
+	return bad;
+}
+
+static uint64_t st_round(size_t me, size_t round)
+{
+	uint64_t *const p = mmap(NULL, ST_PAGES * PG * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	pid_t pid[KIDS];
+	uint64_t bad = 0;
+
+	if ((void *)p == MAP_FAILED)
+		return 1;
+	for (size_t k = 0; k < ST_PAGES; k++)
+		put(p + k * PG, mark(0, round, k));
+	if (minherit(p, ST_PAGES * PG * 8, INHERIT_SHARE) != 0)
+		return 1;
+	for (size_t i = 0; i < KIDS; i++) {
+		pid[i] = fork();
+		if (pid[i] < 0)
+			return bad + 1;
+		if (pid[i] != 0)
+			continue;
+		const uint64_t b = st_child(p, i, round);
+		const pid_t c = (round + i) % 2 == 0 ? fork() : -1;
+		if (c == 0) {
+			add(&g->bad, wrong(p, mark(0, round, 0)));
+			_exit(0);                       /* often after its parent */
+		}
+		if ((round + i) % 3 == 0)
+			(void)munmap(p + PG * (ST_PAGES / 2), ST_PAGES / 2 * PG * 8);
+		_exit(b != 0);
+	}
+	const size_t victim = (round + me) % (2 * KIDS);        /* in every second round nobody */
+	if (victim < KIDS) {
+		usleep((unsigned int)((round * 37 + me * 101) % 900));
+		(void)kill(pid[victim], SIGKILL);
+	}
+	for (size_t i = 0; i < KIDS; i++) {
+		int st = -1;
+		bad += waitpid(pid[i], &st, 0) != pid[i] || (st != 0 && !(i == victim && (st & 0177) == SIGKILL));
+	}
+	for (size_t k = 0; k < ST_PAGES; k++) {
+		const size_t kid = k % (KIDS + 1);
+		const uint64_t old = wrong(p + k * PG, mark(0, round, k)), new = wrong(p + k * PG, mark(1, round, k));
+		bad += kid == 0 ? old : kid - 1 == victim ? st_odd(p + k * PG, round, k) : new;
+	}
+	(void)munmap(p, ST_PAGES * PG * 8);
+	return bad;
+}
+
+/* how many were refused so far; nth >= 0: refuse all but one of nth from now on */
+static long refused(int nth)
+{
+	uint64_t v = 0;
+	size_t len = sizeof(v);
+
+	return sysctlbyname("machdep.um.shm_refuse", &v, &len, nth < 0 ? NULL : &nth, nth < 0 ? 0 : sizeof(nth)) ? -1 : (long)v;
+}
+
+static uint64_t storm(size_t n, size_t times, int nth)
+{
+	static uint64_t ru[64];
+	pid_t pid[MOST];
+	uint64_t bad = 0, asked = 0;
+	const long m0 = figure("machdep.um.shm", " live:"), r0 = nth ? refused(nth) : 0;
+	const uint64_t t = now_us();
+
+	g->bad = g->end = g->ready = 0;
+	for (size_t i = 0; i < n; i++) {
+		pid[i] = fork();
+		if (pid[i] < 0)
+			_exit(1);
+		if (pid[i] == 0) {
+			uint64_t b = 0;
+			for (size_t r = 0; r < times; r++)
+				b += st_round(i, r);
+			add(&g->bad, b);
+			add(&g->ready, 1);
+			_exit(0);
+		}
+	}
+	for (size_t i = 0; __atomic_load_n(&g->ready, __ATOMIC_ACQUIRE) < n; i++) {
+		if (i % 64 == 0 && now_us() - t > 240000000) {
+			dprintf(1, "@@MS storm: %lu of %lu programs ready after 240 s\n", g->ready, n);
+			for (size_t k = 0; k < n; k++)
+				(void)kill(pid[k], SIGKILL);
+			break;
+		}
+		asked += proc_pid_rusage(pid[i % n], 0, ru) == 0;       /* has the footprint: the kernel settles first */
+		if (i % 64 == 63)
+			usleep(100);
+	}
+	for (size_t i = 0; i < n; i++) {
+		int st = -1;
+		bad += waitpid(pid[i], &st, 0) != pid[i] || st != 0;
+	}
+	bad += g->bad;
+	const long r1 = nth ? refused(0) : 0;
+	usleep(3000000);
+	const long m1 = figure("machdep.um.shm", " live:");
+	dprintf(1, "@@MS storm: wrong %lu, figures read %lu times, shared objects %ld then %ld\n", bad, asked, m0, m1);
+	if (nth)
+		dprintf(1, "@@MS refuse: %ld objects of several programs refused\n", r1 - r0);
+	return bad + (m1 - m0 > 16) + (nth && (r0 < 0 || r1 <= r0));
+}
+
 int main(int argc, char **argv)
 {
 	const size_t n = argc == 4 ? (size_t)strtol(argv[2], NULL, 10) : 0;
 	const size_t times = argc == 4 ? (size_t)strtol(argv[3], NULL, 10) : 0;
 	const int c = argc == 4 && strcmp(argv[1], "cut") == 0, ti = argc == 4 && strcmp(argv[1], "tight") == 0;
+	const int re = argc == 4 && strcmp(argv[1], "refuse") == 0, so = re || (argc == 4 && strcmp(argv[1], "storm") == 0);
 
-	if (n < 1 || n > MOST || times < 2 || times > 4096 || (!c && !ti && strcmp(argv[1], "rounds") != 0)) {
-		dprintf(2, "usage: mapshare rounds PROGRAMS N | tight PROGRAMS N | cut PROGRAMS N\n");
+	if (n < 1 || n > MOST || times < 2 || times > 4096 || (!c && !ti && !so && strcmp(argv[1], "rounds") != 0)) {
+		dprintf(2, "usage: mapshare rounds | tight | cut | storm | refuse, then PROGRAMS N\n");
 		return 2;
 	}
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
 	if ((void *)g == MAP_FAILED)
 		return 3;
-	const uint64_t t = now_us(), bad = c ? cut(n, times) : ti ? tight(n, times) : rounds(n, times, 0);
+	const uint64_t t = now_us();
+	const uint64_t bad = c ? cut(n, times) : ti ? tight(n, times) : so ? storm(n, times, re ? 3 : 0) : rounds(n, times, 0);
 	dprintf(1, "@@MS %s %lu %lu: %s %lu ms\n", argv[1], n, times, bad ? "FAIL" : "PASS", (now_us() - t) / 1000);
 	return bad != 0;
 }
