@@ -32,6 +32,9 @@
  * Refresh: refresh=HZ (10..240) for every mode without its own @HZ; default 60 Hz. refresh=auto: with vnc= as
  * the only live sink (no share=, no sdl), 1000/vncms Hz, capped at 60 (30 Hz with the default vncms=33), because the
  * viewer never gets more updates than that and WindowServer's software compositor works per refresh.
+ * lookms=N (1..16, default 0 = off): with pic=1 and the guest's scanout shown, for 250 ms after a share viewer's
+ * input the scanout is also hashed every N ms between the vblanks; a change is sent once a look finds the drawing
+ * stopped (the next look sees nothing new), not half drawn. Its cost is in the "umdisplay: look" line.
  * XNU_UM_VNC_AB=1 (measurement): log per connection what Hextile, Raw and ZRLE at level 1 would have sent for a ZRLE
  * client's damage.
  *
@@ -338,6 +341,10 @@ static void display_install(struct um_hostops *ops)
 			g_cfg.no_punch = atoi(v) == 0;
 		if (um_opt_kv(o, "damagestat", v, sizeof(v)))
 			g_cfg.damage_stat = atoi(v) != 0;
+		if (um_opt_kv(o, "lookms", v, sizeof(v))) {
+			const unsigned long ms = strtoul(v, NULL, 10);
+			g_cfg.look_ms = ms <= 16 ? (uint32_t)ms : 0;
+		}
 		if (um_opt_kv(o, "lat", v, sizeof(v)))
 			g_cfg.lat = atoi(v) != 0;
 		if (um_opt_kv(o, "pic", v, sizeof(v)))

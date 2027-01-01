@@ -22,6 +22,8 @@
  *     does not lie wholly in the BAR, or has a bad size, stride or format, shows nothing.
  *   lat=1: pointer inputs with their send time, each read from input0 and answered by a write to the scanout, give
  *     one sample each of input -> shown.
+ *   lookms=2 at 10 Hz: a write after an input is shown within a few ms, sent by a look, not torn; the CPU cost of one
+ *     look (a hash of the whole scanout) at 640x400, 1920x1080 and 3840x2160 is printed.
  *
  * Usage: test_pic OUTDIR
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -309,6 +311,12 @@ static void raw_pointer_t(int s, int32_t x, int32_t y)
 	struct umshare_input_t m = { .in = { .type = UMSHARE_INPUT, .kind = UMSHARE_IN_POINTER, .x = x, .y = y },
 	                             .send_ns = now_ns() };
 	send(s, &m, sizeof(m), MSG_NOSIGNAL);
+}
+
+static int cmp_u64(const void *a, const void *b)
+{
+	const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x < y ? -1 : x > y;
 }
 
 /* frames for ms, the last one kept in *last: how many came */
@@ -688,7 +696,7 @@ int main(int argc, char **argv)
 
 	/* ---------------- scanout in the memory BAR ---------------- */
 	/* the BAR as the slot has it: a range of a memfd at an offset (umpci_host.c map_memfd) */
-	enum { BAR_OFF = 1 << 20, BAR_LEN = 16 << 20, REG_OFF = 4 << 20, RW = 640, RH = 400, RST = 640 * 4 + 256 };
+	enum { BAR_OFF = 1 << 20, BAR_LEN = 48 << 20, REG_OFF = 4 << 20, RW = 640, RH = 400, RST = 640 * 4 + 256 };
 	int bfd = memfd_create("test-bar", MFD_CLOEXEC);
 	uint8_t *bar = MAP_FAILED;
 	if (bfd >= 0 && ftruncate(bfd, (off_t)(BAR_OFF + BAR_LEN)) == 0)
@@ -846,6 +854,77 @@ int main(int argc, char **argv)
 	close(c1);
 	raw_unmap();
 	CHECK(wait_looking(0, 1000), "looking %u after the viewer left (memory BAR)", looking());
+	umdisp_destroy(d);
+
+	/* lookms=2: after an input the scanout is also looked at between the vblanks. At 10 Hz here, a vblank alone
+	   takes up to 100 ms; a look finds a whole write within a few ms and sends it once the next look sees it
+	   settled. Then the cost of one look (a hash of the whole scanout) at 640x400, 1920x1080 and 3840x2160. */
+	char sock3[320];
+	snprintf(sock3, sizeof(sock3), "%s/l.sock", run);
+	dc.share_path = sock3;
+	dc.lat = 0;
+	dc.look_ms = 2;
+	dc.modes[0].refresh_mhz = 10000;
+	fill_region(bar + REG_OFF, RW, RH, RST, 0x00010203u);
+	dev_src(UMPIC_SRC_REGION, REG_OFF, RW, RH, RST, UMPIC_FMT_XRGB8888);
+	d = NULL;
+	CHECK(umdisp_create(&de, &dc, &d) == 0, "umdisp_create (lookms)");
+	if (!d)
+		return 1;
+	c1 = raw_connect(sock3, &hl);
+	CHECK(c1 >= 0 && raw_map(&hl) == 0, "connect (lookms)");
+	if (c1 < 0 || vbase == MAP_FAILED)
+		return 1;
+	struct umshare_frame lkf;
+	int lkbad = 0;
+	drain(c1, 500, &lkf, &lkbad);
+	uint64_t lk[8];
+	int nlk = 0, lktorn = 0;
+	struct umdisp_perf q0, q1;
+	umdisp_perf_get(d, &q0);
+	for (int i = 0; i < 8; i++) {
+		raw_pointer_t(c1, 20 + i, 30);
+		msleep(3);
+		const uint32_t want = 0x00500000u + (uint32_t)i;
+		const uint64_t t0 = now_ns();
+		fill_region(bar + REG_OFF, RW, RH, RST, want);
+		for (int k = 0; k < 20; k++)
+			if (raw_frame(c1, &f, 200, &bad, &col) == 0 && col == want) {
+				lk[nlk++] = now_ns() - t0;
+				lktorn += bad;
+				break;
+			}
+		msleep(300);                             /* the look window ends */
+	}
+	umdisp_perf_get(d, &q1);
+	qsort(lk, (size_t)nlk, sizeof(lk[0]), cmp_u64);
+	const double lkmed = nlk ? (double)lk[nlk / 2] / 1e6 : -1;
+	CHECK(nlk == 8 && lkmed >= 0 && lkmed < 25 && q1.look_sent - q0.look_sent >= 6 && !lktorn,
+	      "lookms: %d of 8 writes shown, median %.1f ms after the write (want < 25 at 10 Hz), %llu sent by a look "
+	      "(want >= 6), %d torn", nlk, lkmed, (unsigned long long)(q1.look_sent - q0.look_sent), lktorn);
+	printf("lookms=2 at 10 Hz: %d writes shown, median %.1f ms after the write, %llu of them sent by a look\n", nlk,
+	       lkmed, (unsigned long long)(q1.look_sent - q0.look_sent));
+	static const struct { uint32_t w, h; } lsz[] = { { RW, RH }, { 1920, 1080 }, { 3840, 2160 } };
+	for (size_t i = 0; i < sizeof(lsz) / sizeof(lsz[0]); i++) {
+		const uint32_t w = lsz[i].w, h = lsz[i].h, st = w * 4, want = 0x00a0b000u + (uint32_t)i;
+		fill_region(bar + REG_OFF, w, h, st, want);
+		dev_src(UMPIC_SRC_REGION, REG_OFF, w, h, st, UMPIC_FMT_XRGB8888);
+		int seen = 0;
+		for (int k = 0; k < 40 && !seen; k++)
+			seen = raw_frame(c1, &f, 100, &bad, &col) == 0 && f.src_w == w && f.src_h == h && col == want;
+		umdisp_perf_get(d, &q0);
+		raw_pointer_t(c1, 5, 5);
+		msleep(300);
+		umdisp_perf_get(d, &q1);
+		const uint64_t nlooks = q1.look_scans - q0.look_scans;
+		const double us = nlooks ? (double)(q1.look_cpu_ns - q0.look_cpu_ns) / (double)nlooks / 1e3 : 0;
+		CHECK(seen && nlooks >= 20, "lookms %ux%u: shown %d, %llu looks in 300 ms (want >= 20)", w, h, seen,
+		      (unsigned long long)nlooks);
+		printf("lookms: one look at %ux%u costs %.0f us CPU (%llu looks; %.1f MB hashed each)\n", w, h, us,
+		       (unsigned long long)nlooks, (double)st * h / 1e6);
+	}
+	close(c1);
+	raw_unmap();
 	umdisp_destroy(d);
 	munmap(bar, BAR_LEN);
 	close(bfd);

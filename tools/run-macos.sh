@@ -75,6 +75,9 @@
 #            ("umdisplay: lat" lines every 10 s and when the viewer leaves; --display lat=1), and the script prints
 #            the umview --lag command (a window dragged there and back: the picture's lag as presented, one line).
 #            Measurement only
+#   LOOKMS   [0] with PCI_SLOT pic=1 and VIEW=window: N (1..16) = for 250 ms after each input the host also hashes
+#            the device's scanout every N ms between the vblanks, and sends a change once it has settled
+#            (--display lookms=N); 0 = only at the vblank
 #   LAYERS_ONLY=1  print the overlay stack this run would mount (a pinned upper's own, else the current layers)
 #            and stop; nothing is written (tools/macos-root/test_run_macos_layers.py)
 #   TMO      seconds before `timeout` stops the run [150; CMD mode 360; SHELL=1 0]; 0 = no timeout
@@ -607,6 +610,12 @@ case ",${PCI_SLOT:-}," in *,pic=1,*)
 esac
 # LAT=1 (measurement): the host splits input -> shown of the window viewer into its steps (--display lat=1)
 if [ "${LAT:-0}" = 1 ] && [ -n "$DISPO" ]; then DISPO="$DISPO,lat=1"; fi
+# LOOKMS=N (1..16): after the window's input the host also looks at the device's scanout every N ms (--display lookms=N)
+case "${LOOKMS:-0}" in
+	0) ;;
+	[1-9]|1[0-6]) if [ -n "$DISPO" ]; then DISPO="$DISPO,lookms=$LOOKMS"; fi ;;
+	*) echo "run-macos: LOOKMS=$LOOKMS: 0..16"; exit 1 ;;
+esac
 OSKE=()      # OSK=1: only the key file's path goes to the host; its contents are never touched here
 SMCO=
 if [ "${OSK:-0}" = 1 ]; then

@@ -61,6 +61,11 @@ int umdisp_share_fd(const struct umdisp_share *sh)
 	return !sh ? -1 : sh->cfd >= 0 ? sh->cfd : sh->lfd;
 }
 
+uint64_t umdisp_share_inputs(const struct umdisp_share *sh)
+{
+	return sh ? sh->inputs : 0;
+}
+
 int umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, uint64_t shm_off,
                       uint64_t shm_size, const struct umdisp_shm *s, int fd2, uint64_t fd2_size,
                       struct umdisp_share **out)

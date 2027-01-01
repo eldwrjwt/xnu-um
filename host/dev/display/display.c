@@ -43,6 +43,7 @@ _Static_assert(offsetof(struct umdisp_shm, clip) == 1000 && sizeof(struct umdisp
 #define LAT_POLL_NS 1000000ull   /* lat=1: input0's tail is looked at this often */
 #define LAT_MAX     (1u << 16)   /* lat=1: samples kept */
 #define LAT_LOG_NS  10000000000ull
+#define LOOK_FOR_NS 250000000ull  /* lookms: how long after an input the scanout is looked at between vblanks */
 
 struct umdisp_dev {
 	struct umdev_env env;
@@ -147,6 +148,10 @@ struct umdisp_dev {
 	uint64_t lat_prev_scan, lat_next_ns;
 	int lat_cur_on;                       /* the pointer's hot spot in the last share frame */
 	int32_t lat_cx, lat_cy;
+	/* lookms (cfg.look_ms), vsync thread only: looks until look_until, the next at look_next; pend: a look saw a
+	   change not sent yet; scanned: the hashes are of the scanout as it is now (the emit need not hash again) */
+	uint64_t look_until, look_next, look_inputs;
+	int look_pend, look_scanned;
 	pthread_mutex_t lat_lock;             /* lat_in and the lat thread's use of it */
 	struct umin_dev *lat_in;
 	pthread_t lat_thr;
@@ -1427,6 +1432,11 @@ static void perf_log(struct umdisp_dev *d, const char *when)
 		        (unsigned long long)p->stat_frames, (unsigned long long)p->stat_changed, (unsigned long long)p->stat_px,
 		        (unsigned long long)(p->stat_changed ? p->stat_px / p->stat_changed : 0),
 		        (unsigned long long)p->stat_cursor, (unsigned long long)(p->cpu_ns / 1000000));
+	if (d->cfg.look_ms)
+		fprintf(stderr, "umdisplay: look %s: every %u ms after input: %llu looks (cpu %llu us each), %llu frames sent "
+		        "by a look\n", when, d->cfg.look_ms, (unsigned long long)p->look_scans,
+		        (unsigned long long)(p->look_scans ? p->look_cpu_ns / p->look_scans / 1000 : 0),
+		        (unsigned long long)p->look_sent);
 }
 
 /*
@@ -1461,9 +1471,12 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 	if (key != d->src_key || !d->tile_dirty) {
 		d->src_key = key;
 		tiles_reset(d, px ? w : 1, px ? h : 1);
+		d->look_scanned = 0;
 	}
 	if (px && d->tile_dirty && region) {
-		tiles_scan(d, px, w, h, st, 0, d->nty);
+		if (!d->look_scanned)             /* a look just hashed it (lookms) */
+			tiles_scan(d, px, w, h, st, 0, d->nty);
+		d->look_scanned = 0;
 		d->pic_region_frames++;
 	} else if (px && d->tile_dirty && d->pic) {
 		if (d->pic_dirty || !d->tiles_valid)
@@ -1705,6 +1718,14 @@ static void share_poll(struct umdisp_dev *d)
 	if (!d->share)
 		return;
 	int live = umdisp_share_poll(d->share, on_ack, d);
+	const uint64_t nin = umdisp_share_inputs(d->share);
+	if (d->cfg.look_ms && nin != d->look_inputs) {   /* lookms: input came, the answer is looked for */
+		const uint64_t t = now_ns();
+		if (d->look_until <= t)
+			d->look_next = t + (uint64_t)d->cfg.look_ms * 1000000ull;
+		d->look_until = t + LOOK_FOR_NS;
+	}
+	d->look_inputs = nin;
 	if (live && !d->share_live && d->tile_dirty) {
 		memset(d->tile_dirty, DIRTY_ALL, (size_t)d->ntx * d->nty);   /* new viewer: full first frame */
 		d->cur_key_share = 0;
@@ -1793,6 +1814,10 @@ void umdisp_tick(struct umdisp_dev *d)
 	if ((d->sdl || png_due || d->share_live || d->vnc_ready || d->cfg.damage_stat) &&
 	    (d->pic ? pic_have(d) : !s->blank))
 		emit_frame(d, W, H, png_due, t_latch);
+	if (d->look_pend) {   /* lookms: the change a look saw went out with this vblank, as without looks */
+		d->look_pend = 0;
+		d->look_until = 0;
+	}
 	if (d->cfg.perf_log_ms && t_latch >= d->next_perf_ns) {
 		if (d->next_perf_ns)
 			perf_log(d, "periodic");
@@ -1846,6 +1871,47 @@ static void wake_now(struct umdisp_dev *d)
 	pthread_mutex_unlock(&d->lock);
 }
 
+/*
+ * lookms (cfg.look_ms): one look at the guest's scanout between two vblanks, after a viewer's input. The guest's
+ * software compositor writes the scanout in place with no signal, so a look can find a frame half drawn, as the
+ * vblank's own scan can. A change a look finds is therefore not sent at once: it is sent when the next look finds
+ * nothing new (the drawing has stopped), or at the vblank as without looks. Looking ends when that answer is sent,
+ * when LOOK_FOR_NS passed without one, or when the picture is not the scanout.
+ */
+static void look_now(struct umdisp_dev *d)
+{
+	pthread_mutex_lock(&d->lock);
+	const uint64_t c0 = thread_cpu_ns();
+	uint32_t w = 0, h = 0, st = 0, fmt = 0;
+	const int region = d->pic && d->pic_src.src == UMPIC_SRC_REGION;
+	const uint8_t *px = region && d->share_live ? pic_pixels(d, &w, &h, &st, &fmt) : NULL;
+	const uint64_t key = px ? ((uint64_t)w << 48 ^ (uint64_t)h << 32 ^ (uint64_t)st << 8 ^ fmt ^ d->pic_src.off ^
+	                           1ull << 63) : 0;
+	int r = -1;
+	if (px && d->tile_dirty && d->tiles_valid && key == d->src_key && d->pic_w == d->fw && d->pic_h == d->fh)
+		r = tiles_scan(d, px, w, h, st, 0, d->nty) != 0;
+	d->perf.look_scans++;
+	if (r < 0) {
+		d->look_until = 0;
+	} else if (r) {
+		d->look_pend = 1;
+	} else if (!d->look_pend) {
+		d->lat_prev_scan = now_ns();             /* lat=1: nothing new at this look either */
+	} else {                   /* settled: sent now, with the hashes as they are */
+		const int vr = d->vnc_ready;
+		d->vnc_ready = 0;                        /* VNC keeps its own rate */
+		d->look_scanned = 1;
+		emit_frame(d, d->fw, d->fh, 0, now_ns());
+		d->look_scanned = 0;
+		d->vnc_ready = vr;
+		d->look_pend = 0;
+		d->look_until = 0;
+		d->perf.look_sent++;
+	}
+	d->perf.look_cpu_ns += thread_cpu_ns() - c0;
+	pthread_mutex_unlock(&d->lock);
+}
+
 static void *vsync_main(void *arg)
 {
 	struct umdisp_dev *d = arg;
@@ -1862,9 +1928,15 @@ static void *vsync_main(void *arg)
 				next = t;               /* late: the grid starts again from now, no burst of vblanks */
 				break;
 			}
+			const int looking = d->cfg.look_ms && d->look_until > t;   /* lookms: after input, between vblanks */
+			if (looking && t >= d->look_next) {
+				look_now(d);
+				d->look_next = now_ns() + (uint64_t)d->cfg.look_ms * 1000000ull;
+				continue;
+			}
 			struct pollfd pf[2];
 			nfds_t n = 0;
-			uint64_t until = next;
+			uint64_t until = looking && d->look_next < next ? d->look_next : next;
 			if (t >= wake_ok) {
 				pthread_mutex_lock(&d->lock);
 				const int sfd = umdisp_share_fd(d->share);

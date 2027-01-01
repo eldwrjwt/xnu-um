@@ -37,6 +37,10 @@ struct umdisp_config {
 	uint32_t damage_stat;                        /* measurement: track damage every vblank with no sink (perf stat_*) */
 	uint32_t lat;                                /* measurement (lat=1): split input -> changed frame of the share
 	                                                viewer into its steps (the "lat" lines); 0: off, costs nothing */
+	uint32_t look_ms;                            /* lookms=N (1..16): after a share viewer's input, the guest's
+	                                                scanout in the memory BAR (pic=1) is also hashed every N ms
+	                                                between the vblanks, and a change is sent once a look finds it
+	                                                settled; 0: only at the vblank */
 	/* live RFB (VNC) viewer (vnc.c): filesystem unix socket path (must not exist; its directory must be ours, 0700),
 	   NULL: off. Never a TCP socket. */
 	const char *vnc_path;
@@ -89,6 +93,7 @@ struct umdisp_perf {
 	uint64_t lat_samples, lat_unrelated;         /* lat=1: samples of input -> shown; changed frames before the
 	                                                guest took the input (not caused by it) */
 	uint64_t lat_by_pointer;                     /* lat=1: of the samples, moves answered by the pointer alone */
+	uint64_t look_scans, look_sent, look_cpu_ns; /* lookms: looks between vblanks, frames they sent, their CPU */
 };
 struct umdisp_dev;
 void umdisp_perf_get(struct umdisp_dev *d, struct umdisp_perf *p);
@@ -130,6 +135,8 @@ int  umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, 
 /* the fd that becomes readable when the share has something for umdisp_share_poll: the viewer's socket, or the
    listening one while no viewer is connected */
 int  umdisp_share_fd(const struct umdisp_share *sh);
+/* INPUT messages taken from the viewers so far (the thread that polls) */
+uint64_t umdisp_share_inputs(const struct umdisp_share *sh);
 /* non-blocking: accept a viewer, drain its ACKs into ack() and its INPUT messages into input0. Returns 1 while a
    viewer is connected; a malformed message closes the connection. */
 int  umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const struct umshare_ack *a), void *ctx);
