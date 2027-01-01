@@ -3071,10 +3071,10 @@ umhfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 	if (np == NULL) {
 		return 0;
 	}
-	umhfs_node_unhash(np);
 	if (umhfs_fs != NULL && vnode_isreg(vp)) {
-		umhfs_fs->reclaim(vp);
+		umhfs_fs->reclaim(vp);      /* can be its last change, which umhfs_node_unhash notes */
 	}
+	umhfs_node_unhash(np);
 	if (umhfs_dax != NULL && umhfs_dax->reclaim != NULL && vnode_isreg(vp)) {
 		umhfs_dax->reclaim(vp);     /* before the host handle (and its DAX extents) goes */
 	}
