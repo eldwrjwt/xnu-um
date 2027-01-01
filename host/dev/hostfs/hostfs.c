@@ -39,6 +39,7 @@
 #include <unistd.h>
 
 #include "inproc.h"
+#include "um_sighold.h"
 #include "hostfs.h"
 #include "hostfs_darwin.h"
 #include "hostfs_internal.h"
@@ -665,7 +666,7 @@ meta_put_fd(int fd, const struct hostfs_meta *m)
 		return -EOVERFLOW;
 	}
 	procpath(fd, pp);
-	if (setxattr(pp, HOSTFS_XA_META, buf, (size_t)len, 0) < 0) {
+	if (UM_SIGHELD(setxattr(pp, HOSTFS_XA_META, buf, (size_t)len, 0)) < 0) {   /* may copy the file up: um_sighold.h */
 		return -errno;
 	}
 	return 0;
@@ -697,7 +698,7 @@ meta_put_iofd(int fd, const struct hostfs_meta *m)
 	if (len < 0) {
 		return -EOVERFLOW;
 	}
-	if (fsetxattr(fd, HOSTFS_XA_META, buf, (size_t)len, 0) < 0) {
+	if (UM_SIGHELD(fsetxattr(fd, HOSTFS_XA_META, buf, (size_t)len, 0)) < 0) {
 		return -errno;
 	}
 	return 0;
@@ -886,12 +887,13 @@ get_iofd(struct hnode *n, int want_rw)
 		pthread_mutex_unlock(&n->lk);
 		return -ENFILE;
 	}
-	fd = open(pp, om | O_CLOEXEC | O_NOCTTY);
+	/* for writing: may copy the file up (um_sighold.h) */
+	fd = want_rw ? UM_SIGHELD(open(pp, om | O_CLOEXEC | O_NOCTTY)) : open(pp, om | O_CLOEXEC | O_NOCTTY);
 	if (fd < 0 && !ro && errno == EACCES) {
 		/* host perms lost u+rw (e.g. tree not produced by hostfs-import): restore them */
 		struct statx st;
-		if (xstatx(n->fd, &st) == 0 && chmod(pp, (st.stx_mode & 07777 & ~07000u) | 0600) == 0) {
-			fd = open(pp, om | O_CLOEXEC | O_NOCTTY);
+		if (xstatx(n->fd, &st) == 0 && UM_SIGHELD(chmod(pp, (st.stx_mode & 07777 & ~07000u) | 0600)) == 0) {
+			fd = UM_SIGHELD(open(pp, om | O_CLOEXEC | O_NOCTTY));
 		}
 	}
 	if (fd >= 0) {
@@ -2143,7 +2145,7 @@ hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 				ts[1].tv_sec--;
 			}
 		}
-		if (utimensat(n->fd, "", ts, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) < 0) {
+		if (UM_SIGHELD(utimensat(n->fd, "", ts, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) < 0) {
 			RET(n, derr(errno));
 		}
 	}
@@ -2178,7 +2180,7 @@ hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 		}
 		if (mask & UM_HFS_SET_MODE) {
 			m.mode = (m.mode & D_S_IFMT) | (a->mode & D_ALLPERMS);
-			if ((iofd >= 0 ? fchmod(iofd, hostfs_host_perms(a->mode, 0)) :
+			if (UM_SIGHELD(iofd >= 0 ? fchmod(iofd, hostfs_host_perms(a->mode, 0)) :
 			    chmod(pp, hostfs_host_perms(a->mode, S_ISDIR(n->hmode)))) < 0) {
 				RET(n, derr(errno));
 			}
@@ -2563,7 +2565,7 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 				if (!(flags & D_RENAME_SWAP)) {
 					/* replace the existing case variant, then give it the requested case */
 					sidecars_if_last(e, t->fd, tact, &sc);
-					if (syscall(SYS_renameat2, f->fd, fnm, t->fd, tact, 0) < 0) {
+					if (UM_SIGHELD(syscall(SYS_renameat2, f->fd, fnm, t->fd, tact, 0)) < 0) {
 						r = errno;
 						fold_invalidate(f->dev, f->ino);
 						fold_invalidate(t->dev, t->ino);
@@ -2572,7 +2574,7 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 					}
 					fnm = tact;
 					fold_invalidate(f->dev, f->ino);
-					if (syscall(SYS_renameat2, t->fd, tact, t->fd, to, 0) < 0) {
+					if (UM_SIGHELD(syscall(SYS_renameat2, t->fd, tact, t->fd, to, 0)) < 0) {
 						r = errno;
 						fold_invalidate(t->dev, t->ino);
 						hput(t);
@@ -2594,14 +2596,14 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 			fold_pre_get(t, &tpre);
 		}
 	}
-	r = (int)syscall(SYS_renameat2, f->fd, fnm, t->fd, to, lflags);
+	r = (int)UM_SIGHELD(syscall(SYS_renameat2, f->fd, fnm, t->fd, to, lflags));   /* a file rename copies it up */
 	if (r < 0 && errno == EINVAL && lflags == RENAME_NOREPLACE) {
 		/* filesystem without renameat2 flag support: emulate EXCL (best effort, not atomic) */
 		struct statx st;
 		if (statx(t->fd, to, AT_SYMLINK_NOFOLLOW, STATX_TYPE, &st) == 0) {
 			errno = EEXIST;
 		} else {
-			r = (int)syscall(SYS_renameat2, f->fd, fnm, t->fd, to, 0);
+			r = (int)UM_SIGHELD(syscall(SYS_renameat2, f->fd, fnm, t->fd, to, 0));
 		}
 	}
 	if (r < 0) {
@@ -2677,10 +2679,10 @@ hostfs_link(um_hfd_t fh, um_hfd_t todir, const char *to)
 	}
 	/* AT_EMPTY_PATH needs CAP_DAC_READ_SEARCH on older kernels; /proc + AT_SYMLINK_FOLLOW does not
 	   (and for an O_PATH symlink fd the magic link resolves to the symlink itself). */
-	r = linkat(n->fd, "", t->fd, to, AT_EMPTY_PATH);
+	r = UM_SIGHELD(linkat(n->fd, "", t->fd, to, AT_EMPTY_PATH));   /* copies the file up */
 	if (r < 0 && (errno == ENOENT || errno == EPERM || errno == EINVAL)) {
 		procpath(n->fd, pp);
-		r = linkat(AT_FDCWD, pp, t->fd, to, AT_SYMLINK_FOLLOW);
+		r = UM_SIGHELD(linkat(AT_FDCWD, pp, t->fd, to, AT_SYMLINK_FOLLOW));
 	}
 	r = r < 0 ? errno : 0;
 	fold_invalidate(t->dev, t->ino);
@@ -3247,7 +3249,8 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 	}
 	rr = -1;
 	if (len <= e->o.xattr_inline_max) {
-		rr = setxattr(pp, xn, len ? um_ip_touch(buf, (size_t)len) : "", (size_t)len, 0);
+		const void *tb = len ? um_ip_touch(buf, (size_t)len) : "";   /* may fault: outside the hold */
+		rr = UM_SIGHELD(setxattr(pp, xn, tb, (size_t)len, 0));
 		if (rr < 0 && errno != E2BIG && errno != ENOSPC && errno != ERANGE) {
 			int er = errno;
 			pthread_mutex_unlock(&g_xattr_lock);
@@ -3256,7 +3259,7 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 	}
 	if (rr == 0) {
 		if (have_old) {
-			(void)removexattr(pp, rn);
+			(void)UM_SIGHELD(removexattr(pp, rn));
 			sidecar_unlink(e, oldid);
 		}
 	} else {
@@ -3295,13 +3298,13 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 			done += (uint64_t)k;
 		}
 		close(sfd);
-		if (setxattr(pp, rn, id, 16, 0) < 0) {
+		if (UM_SIGHELD(setxattr(pp, rn, id, 16, 0)) < 0) {
 			int er = errno;
 			(void)unlinkat(s, id, 0);
 			pthread_mutex_unlock(&g_xattr_lock);
 			RET(n, derr(er));
 		}
-		(void)removexattr(pp, xn);
+		(void)UM_SIGHELD(removexattr(pp, xn));
 		if (have_old) {
 			sidecar_unlink(e, oldid);
 		}
@@ -3400,7 +3403,7 @@ hostfs_removexattr(um_hfd_t f, const char *name)
 	}
 	procpath(n->fd, pp);
 	pthread_mutex_lock(&g_xattr_lock);
-	if (removexattr(pp, xn) == 0) {
+	if (UM_SIGHELD(removexattr(pp, xn)) == 0) {
 		gone = 1;
 	} else if (errno != ENODATA) {
 		int er = errno;
@@ -3408,7 +3411,7 @@ hostfs_removexattr(um_hfd_t f, const char *name)
 		RET(n, derr(er));
 	}
 	if (xa_sidecar_id(pp, rn, id) == 0) {
-		(void)removexattr(pp, rn);
+		(void)UM_SIGHELD(removexattr(pp, rn));
 		sidecar_unlink(e, id);
 		gone = 1;
 	}

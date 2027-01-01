@@ -6,7 +6,7 @@ B      ?= /tmp/xnu-um-hostfs/build
 SRC     = $(R)/host/dev/hostfs/hostfs.c $(R)/host/dev/hostfs/hostfs_util.c \
           $(R)/include/um/hostops.h $(wildcard $(R)/host/dev/hostfs/hostfs*.h)
 # -I host/user/fast: hostfs.c includes "inproc.h"
-CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I$(R)/include -I$(R)/host/user/fast -I$(R)/host/dev/hostfs
+CFLAGS  = -std=c11 -O2 -g -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I$(R)/include -I$(R)/host/user/fast -I$(R)/host/dev/hostfs -I$(R)/host/core
 CC     ?= cc
 XCC    ?= aarch64-linux-gnu-gcc
 
@@ -34,6 +34,13 @@ $(B)/x86_64/test_rdfault: test_rdfault.c $(SRC)
 # a regular file keeps one fd
 $(B)/x86_64/test_fdone: test_fdone.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_fdone.c $(filter %.c,$(SRC))
+
+# copy-up calls under a storm of signals (host/core/um_sighold.h); needs an overlay mount: run cpup.sh, not `make run`.
+# test_cpup_off is the same without the hold (shows what the host does)
+$(B)/x86_64/test_cpup: test_cpup.c $(SRC) $(R)/host/core/um_sighold.h
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_cpup.c $(filter %.c,$(SRC))
+$(B)/x86_64/test_cpup_off: test_cpup.c $(SRC) $(R)/host/core/um_sighold.h
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -DUM_SIGHOLD_TEST_OFF -pthread -o $@ test_cpup.c $(filter %.c,$(SRC))
 
 $(B)/x86_64/hfsls: hfsls.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ hfsls.c $(filter %.c,$(SRC))
