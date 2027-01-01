@@ -49,6 +49,7 @@ fetch)
 	done
 	mv /w/src.new /w/src
 	if [ "${HEADERS_GIVEN:-0}" != 1 ]; then
+		[ -n "${HEADERS_URL:-}" ] || { echo "build-lib.sh: give HEADERS=DIR or HEADERS_URL=ADDRESS (README.md)"; exit 2; }
 		mkdir -p /w/hdr
 		grep -v '^#' "$C/headers.sha256" | while read -r sum dest proj tag path; do
 			mkdir -p "$(dirname "/w/hdr/$dest")"

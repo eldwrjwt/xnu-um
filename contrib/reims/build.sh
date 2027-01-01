@@ -15,6 +15,7 @@
 #   OUT=DIR        [required for device, kext, bundle] the output folder; made if missing
 #   REIMS_SRC=DIR  [none] a clean upstream checkout at the pin, taken instead of the fetch over https
 #   HEADERS=DIR    [none] a folder with the files of headers.sha256 at their places, taken instead of the fetch
+#   HEADERS_URL=ADDRESS  [none] without HEADERS: fetch takes them from ADDRESS/project/tag/path
 #   KC=DIR KERNEL=FILE  [none] for kext: link check against the macOS root's kernel collections (the folder with
 #                  BootKernelExtensions.kc and SystemKernelExtensions.kc) and the xnu-um kernel image
 #   FAKEROOT=DIR   [xnu/out/x86_64/fakeroot of this repository] for kext: the folder of XNU's exported headers that
@@ -40,7 +41,7 @@ run() {   # run NAME NETWORK IMAGE MOUNTS... -- CMD...
 	shift
 	"$R/tools/drun.sh" -u "$(id -u):$(id -g)" --network="$net" --memory="${MB}m" --memory-swap="${MB}m" \
 		--pids-limit=4096 --cap-drop=ALL --security-opt no-new-privileges --name "xnu-um-reims-$name-$$" \
-		-e JOBS="$JOBS" -e ICD="${ICD:-}" -e HEADERS_GIVEN="$([ -n "${HEADERS:-}" ] && echo 1 || echo 0)" \
+		-e HEADERS_URL="${HEADERS_URL:-}" -e JOBS="$JOBS" -e ICD="${ICD:-}" -e HEADERS_GIVEN="$([ -n "${HEADERS:-}" ] && echo 1 || echo 0)" \
 		-v "$R:/r:ro" "${mounts[@]}" "$image" "$@"
 }
 for step in "$@"; do

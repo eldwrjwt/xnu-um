@@ -1,6 +1,6 @@
 # The Apple open-source headers the kext build needs beyond XNU's own (build-kext.sh), under the Apple Public
 # Source License 2.0, each unchanged. One line each: sha256, the file's place below the header folder, the
-# project and tag at Apple's open-source projects, the file's path in that project.
+# open-source project and its tag, the file's path in that project.
 4199bda0880142f69425f52202394035eb070eb1f5e31018637d5e390007191a IOKit/pci/IOPCIDevice.h IOPCIFamily IOPCIFamily-726.100.6 IOKit/pci/IOPCIDevice.h
 91ea0f8cf0fe6cfae7f4645be6ef918e1b542f1eb5f7e2c0adc477a06c4c7250 IOKit/pci/IOPCIFamilyDefinitions.h IOPCIFamily IOPCIFamily-726.100.6 IOKit/pci/IOPCIFamilyDefinitions.h
 a3a1cf856319ed1567cff77c8d69e3842ec6f18c6468213f71b3c19d06886a46 IOKit/hidsystem/IOHIDSystem.h IOHIDFamily IOHIDFamily-2238.120.5 IOHIDSystem/IOKit/hidsystem/IOHIDSystem.h

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent (this file); vendored headers: APSL, see APPLE_LICENSE -->
 # Vendored IOHIDFamily headers
 
-- Upstream: Apple's open-source project IOHIDFamily tag `IOHIDFamily-2238.120.5`
+- Upstream: Apple's open-source project IOHIDFamily, tag `IOHIDFamily-2238.120.5`
   (commit e31e90a24c27ad6cbe981650d12a1a4124065b03, 2026-06-15). Apple Public Source License 2.0 (`APPLE_LICENSE`,
   the same APSL 2.0 text as ../IOGraphics; each header carries the APSL header).
 - Copied unmodified into `include/IOKit/hid/`: from `IOHIDFamily/`: IOHIDDevice.h, IOHIDKeys.h, IOHIDDeviceKeys.h,

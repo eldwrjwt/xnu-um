@@ -61,7 +61,7 @@ in a container through `tools/drun.sh`; only `image` and `fetch` have network. T
 - Upstream: `REIMS_SRC=DIR` takes a clean checkout of yours at the pin; without it `fetch` fetches the pin from
   GitHub over https. Either way the commit must be the pin and the tree clean.
 - Apple's headers: `HEADERS=DIR` takes a folder with the files of `headers.sha256` at their places; without it
-  `fetch` takes them from `Apple's open-source projects` on GitHub by tag. Each file's sha256 is checked.
+  `HEADERS_URL=ADDRESS` names the place `fetch` takes them from, as `ADDRESS/project/tag/path`. Each file's sha256 is checked.
 - Link check of the kext: `KC=DIR KERNEL=FILE` (the macOS root's folder with `BootKernelExtensions.kc` and
   `SystemKernelExtensions.kc`, and `xnu/out/xnu-um.kernel`) links it as the guest will, with
   `host/build/x86_64/umld-kextlink`.

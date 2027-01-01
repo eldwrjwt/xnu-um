@@ -108,7 +108,8 @@ The build has no network. It reads these inputs from `$WORK`:
 
 To use another place, give the variable to the container (`-e PRISTINE=/k/...`; `$WORK` is `/k` there).
 
-**XNU and libdispatch** are public:
+**XNU and libdispatch** are open source. Put the addresses of their published git repositories in `XNU_GIT` and
+`LIBDISPATCH_GIT`:
 
     export S="$WORK/UniXNU/out/feeds/xnu-3199e8bc"
     export C="$WORK/UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache"

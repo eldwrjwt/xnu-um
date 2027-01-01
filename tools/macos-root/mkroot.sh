@@ -52,13 +52,14 @@
 #                 $M/layer/lean is switched to it. No boot. Rerun it after the warm step
 #        clean    list the re-derivable intermediates and print the standalone rm commands that remove them
 # Env:   M    work dir OUTSIDE any repo (default: macos26 beside this repo)
-#        PROD product id (default 140-93587 = macOS 26.6.2 25G83), URL its swcdn directory
+#        PROD product id (default 140-93587 = macOS 26.6.2 25G83), URL its download folder
+#        (the download step needs it), CATALOG the address of the software catalog (the catalog step needs it)
 #        J    parallel jobs (default 16)
 # Apple data only ever lands under $M; nothing here executes an Apple binary: every step parses files
 # with the scripts next to this one (or 7z / cctools otool), inside docker as the calling user.
 # Memory (AGENTS.md "Host resources"): every container is capped at XNU_UM_JOB_MB [2500] MiB; run heavy steps (system, apfs, verify,
 # import) through tools/bootslot.sh with XNU_UM_JOB_MB set, e.g. XNU_UM_JOB_MB=4000 tools/bootslot.sh mkroot.sh import.
-# Network: plain HTTPS GETs to $CATALOG and $URL only (catalog + download steps).
+# Network: plain HTTPS GETs from $CATALOG and $URL only (catalog + download steps).
 set -euo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd)
 KR=/k/${R##*/}   # this tree in the containers (/k = its parent folder), under its own folder name
@@ -112,13 +113,17 @@ s_image() {
 	docker build -q -t xnu-um-rootfs -f "$R/tools/macos-root/Dockerfile" "$R/tools/macos-root"; done_ image
 }
 s_catalog() {
-	step catalog || return 0; fresh catalog
+	step catalog || return 0
+	[ -n "$CATALOG" ] || { echo "mkroot: the catalog step needs CATALOG, the software catalog's address"; exit 2; }
+	fresh catalog
 	dknet catalog "cd /m/catalog && curl -sS -f -o sucatalog.gz '$CATALOG' && mkdir dist &&
 	    python3 -I $T/sucatalog.py sucatalog.gz --fetch-dist dist --json installers.json"
 	done_ catalog
 }
 s_download() {
-	step download || return 0; fresh dl
+	step download || return 0
+	[ -n "$URL" ] || { echo "mkroot: the download step needs URL, the product's download folder"; exit 2; }
+	fresh dl
 	dknet dl "cd /m/dl && for f in InstallAssistant.pkg.integrityDataV1 InstallAssistant.pkm InstallInfo.plist \
 	      com_apple_MobileAsset_MacSoftwareUpdate.plist; do curl -sS -f -O '$URL'/\$f || exit 1; done &&
 	    for i in 1 2 3 4 5 6; do curl -sS -f -C - --retry 5 -O '$URL'/InstallAssistant.pkg && break; sleep 10; done &&
