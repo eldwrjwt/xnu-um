@@ -82,7 +82,9 @@ The full list is in [hostfs.md](hostfs.md#limits). The most important:
 - When a file changes or shrinks, pages of it that a program locked with `mlock` are no longer locked when they come
   back. If another program has locked the same page meanwhile, a later `munlock` can take away its lock.
 - With `um_fs_priv` (off by default): a truncate that would cut changed pages of a private mapping fails with `EIO`
-  when the guest has no memory to save these pages for several seconds.
+  when these pages cannot be saved in 100 tries: the guest stays short of memory, or programs keep mapping the file
+  private. After the first change to a file of the overlay's lower layer by a mapped write (not by `write(2)` or a
+  truncate), a private mapping made before it can show the old bytes for a moment.
 
 ## Hosts without memory limits
 

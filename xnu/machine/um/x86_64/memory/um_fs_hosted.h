@@ -31,8 +31,22 @@ um_fs_object_new(vm_object_t o, uint64_t size)
 	       o->wired_page_count == 0;
 }
 
+struct um_nobj *
+um_fs_nobj_new(void)
+{
+	return kalloc_type(struct um_nobj, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+}
+
+void
+um_fs_nobj_free(struct um_nobj *h)
+{
+	if (h != NULL) {
+		kfree_type(struct um_nobj, h);
+	}
+}
+
 bool
-um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa)
+um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa, struct um_nobj **hp)
 {
 	const vm_object_t object = e->object;
 	const pmap_t pmap = vm_map_pmap(map);
@@ -46,7 +60,7 @@ um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa)
 	if (um_ho_ask(size, &need, &near) < size) {
 		return um_fs_refuse(3);
 	}
-	struct um_nobj *h = kalloc_type(struct um_nobj, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+	struct um_nobj *const h = *hp;
 	h->pmap = pmap;
 	h->kind = &um_kind_hosted;
 	h->va = e->start;
@@ -56,7 +70,7 @@ um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa)
 	vm_object_lock(object);
 	if (!um_fs_object_new(object, size)) {
 		vm_object_unlock(object);
-		kfree_type(struct um_nobj, h);
+		*h = (struct um_nobj){ 0 };
 		return um_fs_refuse(4);
 	}
 	h->pa = os_atomic_add_orig(&um_ho_next, size, relaxed);
@@ -67,9 +81,10 @@ um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa)
 	if (gated || !um_ho_charge(h, size, size)) {
 		um_np_unlock(h->np);
 		vm_object_unlock(object);
-		kfree_type(struct um_nobj, h);
+		*h = (struct um_nobj){ 0 };
 		return um_fs_refuse(gated ? 5 : 6);
 	}
+	*hp = NULL;                     /* the record is the object's now, also when the mapping fails (um_ho_forget) */
 	um_nreg_add_locked(h, e->alias);
 	os_atomic_inc(&um_ho_n, relaxed);
 	um_np_unlock(h->np);

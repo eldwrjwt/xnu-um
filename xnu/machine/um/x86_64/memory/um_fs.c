@@ -60,6 +60,7 @@ struct umhfs_fs_hooks {
 	void (*reclaim)(struct vnode *vp);
 	void (*moved)(struct vnode *vp);
 	int (*shrink)(struct vnode *vp, int look);
+	void (*after)(struct vnode *vp);
 };
 #define UMHFS_FS_ON     0x1u
 #define UMHFS_FS_NEVER  0x2u
@@ -83,6 +84,8 @@ struct um_fs_pm {
 	pmap_t           pmap;
 };
 enum { UM_FS_IDLE, UM_FS_OPENING, UM_FS_OPEN, UM_FS_CLOSING };
+struct um_fs_job;
+static void um_fs_job_gone(struct um_fs_job *j);
 struct um_fs {
 	lck_mtx_t        lock;
 	struct um_fs_pm *pms;           /* um_nreg_lock: pmaps that have, or had, a shared range of this file */
@@ -96,6 +99,8 @@ struct um_fs {
 	bool             taking;        /* lock: a take-back of all is at work */
 	bool             spoiled;       /* lock: XNU asked for a page during this OPENING */
 	bool             rw;            /* lock, while OPEN: the slot is open for writing too, so no copy-up is to come */
+	bool             due;           /* lock: moved() came and private ranges are still to come back */
+	struct um_fs_job *job;          /* the thread call's for this file, made with it: moved() allocates nothing */
 };
 /* the open files, for the checker; changed with the file's fs lock held */
 LCK_MTX_DECLARE(um_fs_slots_lock, &um_fs_grp);
@@ -232,6 +237,7 @@ um_fs_reclaim(struct vnode *vp)
 	if (umhfs_fs_info(vp, &r) == 0) {
 		struct um_fs *f = os_atomic_xchg(r.fs, NULL, seq_cst);
 		if (f != NULL) {
+			um_fs_job_gone(f->job);
 			lck_mtx_destroy(&f->lock, &um_fs_grp);
 			kfree_type(struct um_fs, f);
 		}
@@ -257,6 +263,7 @@ um_fs_privs_off(struct vnode *vp)
 	while (f->taking) {
 		(void)lck_mtx_sleep(&f->lock, LCK_SLEEP_DEFAULT, (event_t)&f->taking, THREAD_UNINT);
 	}
+	f->due = false;                 /* a take-back that was at work took all there were */
 	if (f->privs != 0) {
 		f->taking = true;
 		f->privs = 0;
@@ -267,6 +274,7 @@ um_fs_privs_off(struct vnode *vp)
 		if (left != 0) {
 			ST(15, left);
 			f->privs++;             /* asked again next time */
+			f->due = true;
 		}
 		f->taking = false;
 		thread_wakeup((event_t)&f->taking);
@@ -277,28 +285,37 @@ um_fs_privs_off(struct vnode *vp)
 
 /*
  * What is left for a thread of its own, which holds no lock: references to maps, whose last one may end a map and with it mappings of the very file
- * that the caller has locked; and files whose private ranges are still to come back.
+ * that the caller has locked; and files whose private ranges are still to come back. A file's job is made with its um_fs and lives on its own: when
+ * the file goes while the job is queued or at work, the thread frees it.
  */
+enum { UM_FJ_IDLE, UM_FJ_QUEUED, UM_FJ_RUNNING };
 struct um_fs_job {
 	struct um_fs_job *next;
 	vm_map_t         *maps;         /* NULL: a file */
 	uint32_t          n, size;
-	struct vnode     *vp;           /* with a hold */
+	struct vnode     *vp;           /* with a hold while queued or at work */
 	uint32_t          vid;
+	uint8_t           state;        /* um_fs_jobs_lock, a file's job: UM_FJ_* */
+	bool              again;        /* um_fs_jobs_lock: moved() came while it was at work */
+	bool              orphan;       /* um_fs_jobs_lock: the file's um_fs is gone; the thread frees the job */
 };
 static LCK_MTX_DECLARE(um_fs_jobs_lock, &um_fs_grp);
 static struct um_fs_job *um_fs_jobs;
 static struct thread_call um_fs_jobs_tc;
 
+/* um_fs_jobs_lock held */
 static void
-um_fs_job_add(struct um_fs_job *j, uint32_t ms)
+um_fs_job_push_locked(struct um_fs_job *j)
+{
+	j->next = um_fs_jobs;
+	um_fs_jobs = j;
+}
+
+static void
+um_fs_jobs_arm(uint32_t ms)
 {
 	uint64_t at;
 
-	lck_mtx_lock(&um_fs_jobs_lock);
-	j->next = um_fs_jobs;
-	um_fs_jobs = j;
-	lck_mtx_unlock(&um_fs_jobs_lock);
 	if (ms == 0) {
 		(void)thread_call_enter(&um_fs_jobs_tc);
 	} else {
@@ -315,17 +332,68 @@ um_fs_maps_put(vm_map_t *maps, uint32_t n, uint32_t size)
 	j->maps = maps;
 	j->n = n;
 	j->size = size;
-	um_fs_job_add(j, 0);
+	lck_mtx_lock(&um_fs_jobs_lock);
+	um_fs_job_push_locked(j);
+	lck_mtx_unlock(&um_fs_jobs_lock);
+	um_fs_jobs_arm(0);
+}
+
+/* the private ranges of vp come back in the thread call. The caller has an iocount; allocates nothing */
+static void
+um_fs_job_file(struct um_fs *f, struct vnode *vp)
+{
+	struct um_fs_job *const j = f->job;
+	bool queued = false, used = false;
+
+	vnode_hold(vp);                 /* before the lock; given up again when the job has one already */
+	lck_mtx_lock(&um_fs_jobs_lock);
+	if (j->state == UM_FJ_IDLE) {
+		j->vp = vp;
+		j->vid = vnode_vid(vp);
+		j->again = false;
+		j->state = UM_FJ_QUEUED;
+		um_fs_job_push_locked(j);
+		queued = used = true;
+	} else if (j->state == UM_FJ_RUNNING) {
+		j->again = true;
+	}
+	lck_mtx_unlock(&um_fs_jobs_lock);
+	if (!used) {
+		(void)vnode_drop(vp);
+	}
+	if (queued) {
+		um_fs_jobs_arm(0);
+	}
+}
+
+/* VNOP_RECLAIM: the file's um_fs goes. A job that is queued or at work is the thread's from here */
+static void
+um_fs_job_gone(struct um_fs_job *j)
+{
+	lck_mtx_lock(&um_fs_jobs_lock);
+	const bool idle = j->state == UM_FJ_IDLE;
+	j->orphan = !idle;
+	lck_mtx_unlock(&um_fs_jobs_lock);
+	if (idle) {
+		kfree_type(struct um_fs_job, j);
+	}
 }
 
 static void
 um_fs_jobs_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	struct um_fs_job *j, *next;
+	uint32_t arm = UINT32_MAX;
 
 	lck_mtx_lock(&um_fs_jobs_lock);
 	j = um_fs_jobs;
 	um_fs_jobs = NULL;
+	for (struct um_fs_job *k = j; k != NULL; k = k->next) {
+		if (k->maps == NULL) {
+			k->state = UM_FJ_RUNNING;
+			k->again = false;
+		}
+	}
 	lck_mtx_unlock(&um_fs_jobs_lock);
 	for (; j != NULL; j = next) {
 		next = j->next;
@@ -334,26 +402,46 @@ um_fs_jobs_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 				vm_map_deallocate(j->maps[i]);
 			}
 			kfree_type(vm_map_t, j->size, j->maps);
-		} else if (vnode_getwithvid(j->vp, j->vid) == 0) {
-			const bool done = um_fs_privs_off(j->vp);
-			(void)vnode_put(j->vp);
-			if (!done) {            /* no memory just now: until it is done, or the mappings or the file are gone */
-				um_fs_job_add(j, 100);
-				continue;
-			}
-			(void)vnode_drop(j->vp);
-		} else {
-			(void)vnode_drop(j->vp);
+			kfree_type(struct um_fs_job, j);
+			continue;
 		}
-		kfree_type(struct um_fs_job, j);
+		struct vnode *const vp = j->vp;
+		bool done = true, got = false;
+		lck_mtx_lock(&um_fs_jobs_lock);
+		const bool orphan = j->orphan;
+		lck_mtx_unlock(&um_fs_jobs_lock);
+		if (!orphan && vnode_getwithvid(vp, j->vid) == 0) {
+			got = true;
+			done = um_fs_privs_off(vp);
+			(void)vnode_put(vp);    /* from here the file may go: j is looked at under the lock only */
+		}
+		lck_mtx_lock(&um_fs_jobs_lock);
+		const bool mine = j->orphan, more = !mine && got && (!done || j->again);
+		if (more) {                     /* no memory just now, or moved again: until it is done, or the mappings or the file are gone */
+			j->state = UM_FJ_QUEUED;
+			um_fs_job_push_locked(j);
+			arm = MIN(arm, done ? 0u : 100u);
+		} else if (!mine) {
+			j->state = UM_FJ_IDLE;
+		}
+		lck_mtx_unlock(&um_fs_jobs_lock);
+		if (!more) {
+			(void)vnode_drop(vp);
+		}
+		if (mine) {
+			kfree_type(struct um_fs_job, j);
+		}
+	}
+	if (arm != UINT32_MAX) {
+		um_fs_jobs_arm(arm);
 	}
 }
 
 /*
  * The first change through the node: on an overlay root another host file is behind it from here on. A slot that is open for reading only may
  * still name the old one, and private ranges do: their pages that were never written would show the old file for ever, and after a fork or another
- * conversion the new one. So they come back to XNU too, whose DAX window shows the new file by now. The caller may hold n_rwlock. A page-out thread
- * leaves it to the thread call: the take-back may wait for the pages that it makes
+ * conversion the new one. So they come back to XNU too, whose DAX window shows the new file by now. The caller may hold n_rwlock, or be a page-out
+ * thread: the take-back may wait for free pages, so it is left to the thread call, and a write(2) or truncate does it itself at its end (um_fs_after)
  */
 static void
 um_fs_moved(struct vnode *vp)
@@ -371,14 +459,26 @@ um_fs_moved(struct vnode *vp)
 			um_fs_off_locked(f, &r, UM_FW_MOVED);
 		}
 		const bool privs = f->privs != 0 || f->taking;
+		f->due = f->due || privs;
 		lck_mtx_unlock(&f->lock);
-		if (privs && ((current_thread()->options & TH_OPT_VMPRIV) != 0 || !um_fs_privs_off(vp))) {
-			struct um_fs_job *j = kalloc_type(struct um_fs_job, Z_WAITOK | Z_ZERO | Z_NOFAIL);
-			vnode_hold(vp);
-			j->vp = vp;
-			j->vid = vnode_vid(vp);
-			um_fs_job_add(j, 0);
+		if (privs) {
+			um_fs_job_file(f, vp);
 		}
+	}
+}
+
+/*
+ * The end of a write(2) or of a change of size; no lock held. Private ranges that moved() left to the thread call come back now, so the writer
+ * finds the new bytes in them when it returns; a take-back that is at work already is waited for. Otherwise nothing
+ */
+static void
+um_fs_after(struct vnode *vp)
+{
+	struct umhfs_fs_ref r;
+	struct um_fs *f;
+
+	if (umhfs_fs_info(vp, &r) == 0 && (f = os_atomic_load(r.fs, seq_cst)) != NULL && os_atomic_load(&f->due, relaxed)) {
+		(void)um_fs_privs_off(vp);      /* what is left, the thread call does */
 	}
 }
 
@@ -417,7 +517,7 @@ um_fs_shrink(struct vnode *vp, int look)
 	return 1;
 }
 static const struct umhfs_fs_hooks um_fs_hooks = { .gate = um_fs_gate, .unmapped = um_fs_unmapped, .reclaim = um_fs_reclaim, .moved = um_fs_moved,
-	                                           .shrink = um_fs_shrink };
+	                                           .shrink = um_fs_shrink, .after = um_fs_after };
 
 void
 um_fs_never(struct vnode *vp, enum um_fs_why why)
@@ -575,10 +675,12 @@ um_fs_prepare(struct vnode *vp, struct umhfs_fs_ref *r, bool write)
 		struct um_fs *n = kalloc_type(struct um_fs, Z_WAITOK | Z_ZERO | Z_NOFAIL);
 		lck_mtx_init(&n->lock, &um_fs_grp, LCK_ATTR_NULL);
 		n->vp = vp;
+		n->job = kalloc_type(struct um_fs_job, Z_WAITOK | Z_ZERO | Z_NOFAIL);
 		void *was = NULL;
 		if (os_atomic_cmpxchgv(r->fs, NULL, (void *)n, &was, seq_cst)) {
 			f = n;
 		} else {
+			kfree_type(struct um_fs_job, n->job);
 			lck_mtx_destroy(&n->lock, &um_fs_grp);
 			kfree_type(struct um_fs, n);
 			f = was;
@@ -671,6 +773,7 @@ struct um_fs_gr {
 	struct umhfs_fs_ref *r;
 	struct vnode        *vp;
 	struct um_fs_pm     *m;         /* for the list; NULL when used */
+	struct um_nobj      *h;         /* for a private range (um_fs_adopt); NULL when used */
 	uint64_t             va;
 	uint32_t             access;
 	enum um_fs_kind      kind;
@@ -764,7 +867,7 @@ um_fs_grant(void *ctx, vm_map_t map, const struct um_fs_ent *e)
 		f->paged = 0;
 		os_atomic_or(g->r->fl, UMHFS_FS_HOLD, seq_cst);
 	} else if (e->kind == UM_FE_PRIV) {
-		if (um_fs_adopt(map, e, COOKIE(f) | UM_FS_PRIV | off)) {
+		if (um_fs_adopt(map, e, COOKIE(f) | UM_FS_PRIV | off, &g->h)) {
 			ST(8, 1);
 			ST(12, size);
 			f->privs++;
@@ -866,8 +969,10 @@ um_fs_fault(vm_map_t map, uint64_t va, uint32_t access)
 			if (g.f != NULL) {
 				g.m = kalloc_type(struct um_fs_pm, Z_WAITOK | Z_NOFAIL);
 				if (e.kind == UM_FE_PRIV) {
+					g.h = um_fs_nobj_new();         /* here: a page-out thread may wait for the fs lock that the grant holds */
 					um_pmap_fs_around_wait(vm_map_pmap(map));
 					ret = um_fs_locked_ex(map, e.start, e.end, um_fs_grant, &g);
+					um_fs_nobj_free(g.h);
 				} else {
 					ret = um_fs_locked(map, va, um_fs_grant, &g);
 				}

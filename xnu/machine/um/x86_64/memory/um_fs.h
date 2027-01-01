@@ -82,8 +82,14 @@ void um_pmap_fs_around_wait(pmap_t pmap);
 bool um_pmap_fs_copy_begin(pmap_t pmap, uint64_t va, uint64_t len, uint32_t access, const void *kbuf, uint64_t klen, bool kwrite);
 void um_pmap_fs_copy_end(pmap_t pmap);
 
-/* um_fs_hosted.h (in um_hosted.c): e's object becomes host-owned, its memory a private mapping of the file range fpa. The entry is locked exclusive */
-bool um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa);
+/*
+ * um_fs_hosted.h (in um_hosted.c): e's object becomes host-owned, its memory a private mapping of the file range fpa. The entry is locked exclusive.
+ * *hp is a record from um_fs_nobj_new, made before any lock: it allocates nothing. *hp is NULL when the record was used, else it is the caller's
+ */
+struct um_nobj;
+struct um_nobj *um_fs_nobj_new(void);
+void um_fs_nobj_free(struct um_nobj *h);
+bool um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa, struct um_nobj **hp);
 #define UM_FS_REF_N 8
 extern uint64_t um_fs_ref[UM_FS_REF_N];         /* why not, by number */
 /* all private mappings of vp are taken back; how many could not be. The caller may hold n_rwlock, and nothing else */

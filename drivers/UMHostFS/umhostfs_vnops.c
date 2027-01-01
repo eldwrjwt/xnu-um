@@ -1615,8 +1615,10 @@ static void umhfs_wait_writes(vnode_t vp);   /* "Coherence with UBC pages" */
 
 /*
  * n_rwlock exclusive, for a new size. Before the file gets shorter Linux gives changed pages of private mappings back to XNU. That can wait for
- * memory and for another program, so it happens without the lock; then the lock again and another look, for a mapping made meanwhile. Only
- * when guest memory stays short for seconds the pages cannot be saved: EIO, and the file is as it was.
+ * memory and for another program, so it happens without the lock; then the lock again and another look, for a mapping made meanwhile. Each
+ * take-back can wait long for free pages when guest memory is short, so a truncate may take much longer than the 100 rounds of 20 ms. EIO,
+ * with the file as it was, after 100 rounds that still found such pages: memory that stays short, or programs that keep making new private
+ * mappings of the file.
  */
 #define UMHFS_SHRINK_TRIES 100
 static int
@@ -1717,6 +1719,9 @@ umhfs_vnop_setattr(struct vnop_setattr_args *ap)
 		} else
 #endif
 		umhfs_mutated(vp);
+		if (umhfs_fs != NULL) {
+			umhfs_fs->after(vp);
+		}
 		VATTR_SET_SUPPORTED(vap, va_data_size);
 		bzero(&a, sizeof(a));
 	}
@@ -2372,6 +2377,9 @@ umhfs_vnop_write(struct vnop_write_args *ap)
 	__atomic_store_n(&np->n_writer, THREAD_NULL, __ATOMIC_SEQ_CST);
 	umhfs_dax_settle(vp);
 	lck_rw_unlock_exclusive(np->n_rwlock);
+	if (umhfs_fs != NULL) {
+		umhfs_fs->after(vp);    /* private mappings that still name the file of before the copy-up */
+	}
 	return error;
 }
 

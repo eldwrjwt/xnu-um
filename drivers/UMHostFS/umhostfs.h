@@ -269,9 +269,11 @@ uint32_t umhfs_dax_wmaps(vnode_t vp);
  *                             program and no kernel copy reaches the host file through a mapping. The pages are busy; takes no n_rwlock.
  *   unmapped(vp)              VNOP_MNOMAP.
  *   reclaim(vp)               VNOP_RECLAIM, before the host handle is closed.
- *   moved(vp)                 the first change through the node (copy-up), after the DAX zap; n_rwlock may be held.
+ *   moved(vp)                 the first change through the node (copy-up), after the DAX zap; n_rwlock may be held. Waits for nothing
+ *                             long: what may wait for memory is left to a thread, or to after().
  *   shrink(vp, look)          before the file gets shorter. look: n_rwlock held exclusive, only says whether Linux would throw away changed
  *                             pages of a private mapping now (not 0). Otherwise no lock held: takes these pages back; not 0: not all yet.
+ *   after(vp)                 the end of a write(2) or of a change of size, no lock held: what moved() left comes back now.
  * read() and write() go straight to the host file while the object has no pages; they need nothing.
  */
 struct umhfs_fs_hooks {
@@ -280,6 +282,7 @@ struct umhfs_fs_hooks {
 	void (*reclaim)(vnode_t vp);
 	void (*moved)(vnode_t vp);
 	int (*shrink)(vnode_t vp, int look);
+	void (*after)(vnode_t vp);
 };
 #define UMHFS_FS_ON     0x1u        /* mapped, or may be, by programs directly: the host changes the file's times on its own */
 #define UMHFS_FS_NEVER  0x2u        /* has or gets a signature, or is executed */
