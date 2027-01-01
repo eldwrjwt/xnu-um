@@ -123,6 +123,18 @@ struct um_kb_pair;
 extern bool um_kb_host_gives;
 struct um_kb_pair *um_kb_host_begin(void *frame);
 void     um_kb_host_end(struct um_kb_pair *p);
+void     um_kb_host_mark(void *frame);         /* only the mark, for a sleep that keeps the slot; NULL: over */
+
+/* a native thread as the stall record sees it */
+struct um_kb_look {
+	uint32_t    slot;                      /* UM_KB_NO_SLOT: none */
+	bool        wants;                     /* it waits for a slot */
+	uint64_t    since;                     /* the time of the first look that found it on this slot, or waiting */
+	const void *frame;                     /* of its kernel stack, NULL while it runs kernel code or its program */
+};
+#define UM_KB_NO_SLOT 0xffffffffu
+/* false: not a native thread. One caller at a time; since is as exact as the time between two looks */
+bool     um_kb_look(struct thread *t, uint64_t now, struct um_kb_look *l);
 void     um_kb_host_enable(void);              /* x86_64/um_kb_host.c: boot-arg um_kb_host=1, the file calls */
 
 __END_DECLS

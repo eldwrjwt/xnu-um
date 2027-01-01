@@ -7,7 +7,12 @@
  * use, memory, unfair locks and mutexes of programs, the reply to a message, and threads that are ready and do not run.
  * A thread that waits for work is not listed. Below it: the kernel call chain, then the same for the owners. An owner
  * that runs is asked for its call chain by an interrupt; the time until it answers shows a long host call.
- * Not seen: a native thread that waits for a slot to enter the kernel, or that Linux gives no CPU in its program.
+ * For a reply that a process owes, its threads are listed too: those that ran since the wait began, and those that wait
+ * for something another thread has. For one that is in its program "went on at" is where it last left the kernel.
+ * When a native thread has waited <ms> for a slot to enter the kernel, and at most once in ten times <ms>, all slots
+ * are listed with the thread that has each: how long already, and its call chain if it is in a file call or waits for a
+ * lock of the page maps. A chain is missing when the thread runs kernel code or is in another call to the host.
+ * Not seen: a native thread that Linux gives no CPU in its program.
  * The lines hold kernel addresses.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -47,6 +52,9 @@ extern int task_pid(task_t task);
 #define UM_STALL_WAITS 16
 #define UM_STALL_OWNERS 8
 #define UM_STALL_ASK_MS 20
+#define UM_STALL_SLOTS 64
+#define UM_STALL_DEBTORS 2
+#define UM_STALL_THREADS 24
 
 struct um_stall_rec {
 	uint64_t tid, owner, event;
@@ -56,6 +64,7 @@ struct um_stall_rec {
 	int pid, dpid;                  /* dpid: the process that owes the reply, -1: not known */
 	int cpu;                        /* it runs there, -1: it does not run */
 	bool prog;                      /* a native thread in its program */
+	uint64_t upc;                   /* prog: where it last went on there */
 	int npc;
 	uint64_t pc[UM_STALL_PC];
 	char name[20], group[40];       /* of the program; of the lock */
@@ -63,6 +72,12 @@ struct um_stall_rec {
 
 static uint32_t um_stall_ms;
 static struct um_stall_rec um_stall_wait[UM_STALL_WAITS], um_stall_own[UM_STALL_OWNERS]; /* only um_stall_thread */
+static struct um_stall_rec um_stall_slot[UM_STALL_SLOTS];      /* the slots' threads, cpu = the slot */
+
+/* the threads of processes that owe a reply, and how many of their threads are not listed; only um_stall_thread */
+static struct um_stall_rec um_stall_debt[UM_STALL_DEBTORS][UM_STALL_THREADS];
+static uint32_t um_stall_debt_n[UM_STALL_DEBTORS], um_stall_debt_more[UM_STALL_DEBTORS];
+static int um_stall_debt_pid[UM_STALL_DEBTORS];
 
 /* the answer of a running owner; written by the interrupt, one question at a time */
 static struct {
@@ -257,12 +272,17 @@ static void
 um_stall_chain(thread_t th, struct um_stall_rec *r)
 {
 	uint64_t fp, top = th->kernel_stack + kernel_stack_size;
+	struct um_kb_look l;
 
 	if (th->kernel_stack == 0) {
 		return;
 	}
-	r->pc[r->npc++] = STACK_IKS(th->kernel_stack)->k_rip;
-	fp = STACK_IKS(th->kernel_stack)->k_rbp;
+	if (um_kb_look(th, mach_absolute_time(), &l)) {
+		fp = (uint64_t)l.frame;         /* it never leaves its stack: nothing is saved as for a switch */
+	} else {
+		r->pc[r->npc++] = STACK_IKS(th->kernel_stack)->k_rip;
+		fp = STACK_IKS(th->kernel_stack)->k_rbp;
+	}
 	while (r->npc < UM_STALL_PC && (fp & 7) == 0 && fp > th->kernel_stack && fp <= top - 16) {
 		const uint64_t *f = (const uint64_t *)fp;
 
@@ -272,6 +292,53 @@ um_stall_chain(thread_t th, struct um_stall_rec *r)
 		}
 		fp = f[0];
 	}
+}
+
+/*
+ * Native threads that wait for a slot: how many, and the one that waits longest in *w. If that is um_stall_ms or more,
+ * the threads that have the slots go to um_stall_slot, *n of them.
+ */
+static uint32_t
+um_stall_slots(uint64_t now, struct um_stall_rec *w, uint32_t *n)
+{
+	uint32_t waiting = 0;
+	struct um_kb_look l;
+	thread_t th;
+
+	*n = 0;
+	w->ms = 0;
+	queue_iterate(&threads, th, thread_t, threads) {
+		if (um_kb_look(th, now, &l) && l.wants) {
+			waiting++;
+			if (um_stall_to_ms(now - l.since) >= w->ms) {
+				um_stall_who(th, w);
+				w->ms = um_stall_to_ms(now - l.since);
+			}
+		}
+	}
+	if (w->ms < um_stall_ms || waiting == 0) {
+		return waiting;
+	}
+	queue_iterate(&threads, th, thread_t, threads) {
+		struct um_stall_rec *r = &um_stall_slot[*n];
+		spl_t s;
+
+		if (!um_kb_look(th, now, &l) || l.wants || l.slot == UM_KB_NO_SLOT) {
+			continue;
+		}
+		um_stall_who(th, r);
+		r->cpu = (int)l.slot;
+		r->ms = um_stall_to_ms(now - l.since);
+		s = splsched();
+		thread_lock(th);
+		um_stall_chain(th, r);
+		thread_unlock(th);
+		splx(s);
+		if (++*n == UM_STALL_SLOTS) {
+			break;
+		}
+	}
+	return waiting;
 }
 
 /* has a wait of ms milliseconds passed um_stall_ms, or ten times that, since the last look tick milliseconds ago? */
@@ -367,6 +434,77 @@ um_stall_owners(uint64_t now, uint32_t waits)
 		}
 	}
 	return n;
+}
+
+/* the threads of process pid, which has owed a reply since begin */
+static void
+um_stall_debtor(uint64_t now, uint64_t begin, int pid, uint32_t k)
+{
+	thread_t th;
+
+	um_stall_debt_pid[k] = pid;
+	um_stall_debt_n[k] = um_stall_debt_more[k] = 0;
+	queue_iterate(&threads, th, thread_t, threads) {
+		struct um_stall_rec *r = &um_stall_debt[k][um_stall_debt_n[k]];
+		bool show = true;
+		spl_t s;
+
+		if (task_pid(get_threadtask(th)) != pid) {
+			continue;
+		}
+		if (um_stall_debt_n[k] == UM_STALL_THREADS) {
+			um_stall_debt_more[k]++;
+			continue;
+		}
+		um_stall_who(th, r);
+		s = splsched();
+		thread_lock(th);
+		if ((th->state & TH_RUN) != 0) {
+			r->prog = um_kb_in_program(th);
+			r->cpu = um_stall_on_cpu(th) && !r->prog ? th->last_processor->cpu_id : -1;
+			r->kind = um_stall_wants_cpu(th) ? "a CPU" : NULL;
+			r->ms = um_stall_to_ms(now - MIN(now, th->last_made_runnable_time));
+			if (r->prog && th->machine.iss != NULL) {
+				r->upc = th->machine.iss->ss_64.isf.rip;
+			}
+		} else {
+			if (!um_stall_what(th, r)) {
+				r->kind = "something else";
+				show = th->last_run_time >= begin;
+			}
+			r->ms = um_stall_to_ms(now - MIN(now, th->last_run_time));
+			um_stall_chain(th, r);
+		}
+		thread_unlock(th);
+		splx(s);
+		if (show) {
+			um_stall_debt_n[k]++;
+		} else {
+			um_stall_debt_more[k]++;
+		}
+	}
+}
+
+/* the processes that owe a reply to one of the n waits listed, at most UM_STALL_DEBTORS: how many */
+static uint32_t
+um_stall_debtors(uint64_t now, uint32_t n)
+{
+	uint32_t m = 0;
+
+	for (uint32_t i = 0; i < n && m < UM_STALL_DEBTORS; i++) {
+		const struct um_stall_rec *r = &um_stall_wait[i];
+		uint64_t age;
+		uint32_t k;
+
+		for (k = 0; k < m && um_stall_debt_pid[k] != r->dpid; k++) {
+		}
+		if (r->dpid < 0 || k < m) {
+			continue;
+		}
+		nanoseconds_to_absolutetime(r->ms * NSEC_PER_MSEC, &age);
+		um_stall_debtor(now, now - MIN(now, age), r->dpid, m++);
+	}
+	return m;
 }
 
 /* the numbers of the owners: a thread on the list is there as long as the list is locked */
@@ -473,7 +611,24 @@ um_stall_print(const struct um_stall_rec *r, const char *verb)
 	}
 	printf("xnu-um stall: %d %s tid %llu %s%s%s%s event 0x%llx\n", r->pid, r->name,
 	    (unsigned long long)r->tid, verb, what, owner, reply, (unsigned long long)r->event);
+	if (r->upc != 0) {
+		printf("xnu-um stall:   went on at 0x%llx\n", (unsigned long long)r->upc);
+	}
 	um_stall_print_chain(r->pc, r->npc);
+}
+
+static void
+um_stall_print_slots(const struct um_stall_rec *w, uint32_t waiting, uint32_t n)
+{
+	printf("xnu-um stall: ---- %u native threads wait for a slot, longest %d %s tid %llu for %llu ms; "
+	    "%u slots in use\n", waiting, w->pid, w->name, (unsigned long long)w->tid, (unsigned long long)w->ms, n);
+	for (uint32_t i = 0; i < n; i++) {
+		const struct um_stall_rec *r = &um_stall_slot[i];
+
+		printf("xnu-um stall: slot %d: %d %s tid %llu for %llu ms%s\n", r->cpu, r->pid, r->name,
+		    (unsigned long long)r->tid, (unsigned long long)r->ms, r->npc == 0 ? ", no chain" : "");
+		um_stall_print_chain(r->pc, r->npc);
+	}
 }
 
 __attribute__((noreturn))
@@ -482,9 +637,11 @@ um_stall_thread(__unused void *param, __unused wait_result_t wr)
 {
 	const uint32_t sleep = MAX(um_stall_ms / 4, 10);
 	uint64_t last = mach_absolute_time(), slept = last;     /* the last look; the last time it went to sleep */
+	uint64_t slots_at = 0;                                  /* the last list of the slots */
 
 	for (;;) {
-		uint32_t n, own = 0, more;
+		uint32_t n, own = 0, more, waiting, slots, debtors = 0;
+		struct um_stall_rec w;
 		uint64_t now, tick;
 
 		assert_wait_timeout((event_t)&um_stall_ms, THREAD_UNINT, sleep, NSEC_PER_MSEC);
@@ -507,10 +664,19 @@ um_stall_thread(__unused void *param, __unused wait_result_t wr)
 		n = um_stall_collect(now, tick, &more);
 		if (n != 0) {
 			own = um_stall_owners(now, n);
+			debtors = um_stall_debtors(now, n);
+			for (uint32_t k = 0; k < debtors; k++) {
+				um_stall_number(um_stall_debt[k], um_stall_debt_n[k]);
+			}
 			um_stall_number(um_stall_wait, n);
 			um_stall_number(um_stall_own, own);
 		}
+		waiting = um_stall_slots(now, &w, &slots);
 		lck_mtx_unlock(&tasks_threads_lock);
+		if (slots != 0 && (slots_at == 0 || um_stall_to_ms(now - slots_at) >= 10ull * um_stall_ms)) {
+			slots_at = now;
+			um_stall_print_slots(&w, waiting, slots);
+		}
 		if (n == 0) {
 			continue;
 		}
@@ -518,6 +684,12 @@ um_stall_thread(__unused void *param, __unused wait_result_t wr)
 		    (unsigned long long)um_stall_to_ms(now));
 		for (uint32_t i = 0; i < n; i++) {
 			um_stall_print(&um_stall_wait[i], "");
+		}
+		for (uint32_t k = 0; k < debtors; k++) {
+			for (uint32_t i = 0; i < um_stall_debt_n[k]; i++) {
+				um_stall_print(&um_stall_debt[k][i], "owes the reply, ");
+			}
+			printf("xnu-um stall: %d has %u threads more\n", um_stall_debt_pid[k], um_stall_debt_more[k]);
 		}
 		for (uint32_t i = 0; i < own; i++) {
 			um_stall_print(&um_stall_own[i], "owner, ");

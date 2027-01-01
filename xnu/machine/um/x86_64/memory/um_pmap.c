@@ -502,7 +502,9 @@ um_lksl_sleep(volatile uint32_t *w, uint32_t v, uint32_t kind, uint64_t most)
 {
 	const uint64_t dl = um_ops->now_ns() + most;
 
+	um_kb_host_mark(__builtin_frame_address(0));
 	um_lksl_ops->lock_wait(w, v, dl);
+	um_kb_host_mark(NULL);
 	__atomic_fetch_add(&um_lksl_st[kind], 1, __ATOMIC_RELAXED);
 	if (most == UM_LKSL_NS && um_ops->now_ns() >= dl) {
 		__atomic_fetch_add(&um_lksl_st[3], 1, __ATOMIC_RELAXED);

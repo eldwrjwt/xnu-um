@@ -161,6 +161,9 @@ struct um_kb_pair {
 	uint64_t          t_create;     /* mach_absolute_time at try_pair (pair start latency) */
 	uint64_t          ip_as;        /* in-process mode: the guest process the host thread runs in, 0 = the first process */
 	void *volatile    off_fp;       /* a frame of T while it is parked or in a host call, else NULL */
+	volatile uint32_t turn;         /* odd: T waits for a slot; 2 more for each slot it got */
+	uint32_t          seen;         /* um_kb_look: turn at the last look, and since when it is that */
+	uint64_t          seen_abs;
 	/* um_kb_keep: mean of the user runs (weight 1/8, ns); the row of kept slots (runs, start, end of the last run) */
 	uint64_t          run_avg_ns, kstreak_t0, last_end_ns;
 	uint32_t          kstreak;
@@ -519,7 +522,10 @@ um_kb_bind_slot(struct um_kb_pair *p, uint32_t slot)
 static void
 um_kb_bind(struct um_kb_pair *p)
 {
-	um_kb_bind_slot(p, um_slot_kb_claim());
+	p->turn++;
+	const uint32_t slot = um_slot_kb_claim();
+	p->turn++;
+	um_kb_bind_slot(p, slot);
 }
 
 static void
@@ -865,6 +871,40 @@ um_kb_host_end(struct um_kb_pair *p)
 	} else {
 		p->off_fp = NULL;
 	}
+}
+
+void
+um_kb_host_mark(void *frame)
+{
+	struct um_kb_pair *p = um_kb_on ? um_kb_self() : NULL;
+
+	if (p != NULL) {
+		p->off_fp = frame;
+	}
+}
+
+bool
+um_kb_look(thread_t t, uint64_t now, struct um_kb_look *l)
+{
+	struct um_kb_pair *p = um_kb_on ? um_kb_lookup(t) : NULL;
+	uint32_t turn;
+
+	if (p == NULL) {
+		return false;
+	}
+	turn = os_atomic_load(&p->turn, acquire);
+	if (p->seen != turn) {
+		p->seen = turn;
+		p->seen_abs = now;
+	}
+	l->wants = (turn & 1) != 0;
+	l->since = MIN(p->seen_abs, now);
+	l->slot = *(volatile uint32_t *)&p->slot;
+	l->frame = p->off_fp;
+	if (os_atomic_load(&p->in_user, relaxed) != 0 && !l->wants) {
+		l->slot = UM_KB_NO_SLOT;        /* kept for the program's run, but anyone may take it */
+	}
+	return true;
 }
 
 static void __attribute__((noreturn))
