@@ -39,6 +39,10 @@ struct umdisp_share {
 	uint32_t keys[8];        /* keyboard usages the viewer holds down in the guest */
 	uint32_t buttons;        /* buttons it holds down (bit = button index) */
 	uint64_t inputs;         /* INPUT messages taken from this viewer */
+	/* lat=1: the first input since the last umdisp_share_lat_take (vsync thread only, as the poll) */
+	int lat_on, lat_have;
+	uint64_t lat_send, lat_recv, cur_send;
+	uint32_t lat_idx;
 };
 
 /* the viewer's own fd for fd: O_RDWR dup with rw, else the same file reopened read-only (the viewer cannot map it
@@ -113,7 +117,8 @@ int umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, u
 		return err;
 	}
 	sh->hello = (struct umshare_hello){ .type = UMSHARE_HELLO, .magic = UMSHARE_MAGIC, .version = UMSHARE_VERSION,
-		.flags = (rw ? UMSHARE_HELLO_RW : 0) | UMSHARE_HELLO_INPUT | (sh->share_fd2 >= 0 ? UMSHARE_HELLO_FD2 : 0),
+		.flags = (rw ? UMSHARE_HELLO_RW : 0) | UMSHARE_HELLO_INPUT | UMSHARE_HELLO_INTIME |
+		         (sh->share_fd2 >= 0 ? UMSHARE_HELLO_FD2 : 0),
 		.fd_size = ram_size, .fd2_size = sh->share_fd2 >= 0 ? fd2_size : 0, .shm_off = shm_off,
 		.shm_size = shm_size, .fb_offset = s->fb_offset, .fb_size = s->fb_size, .fb_count = s->fb_count,
 		.cursor_offset = s->cursor_offset };
@@ -135,6 +140,12 @@ static void push(struct umdisp_share *sh, uint16_t type, uint32_t code, int32_t 
 	if (!in)
 		return;
 	struct umin_event e = { .type = type, .code = code, .value = value, .x = x, .y = y, .time_ns = mono_ns() };
+	if (sh->lat_on && !sh->lat_have) {
+		sh->lat_have = 1;
+		sh->lat_send = sh->cur_send;
+		sh->lat_recv = e.time_ns;
+		sh->lat_idx = umin_head(in);
+	}
 	umin_push(in, &e);
 	struct umin_event sync = { .type = UMIN_EV_SYNC, .time_ns = e.time_ns };
 	umin_push(in, &sync);
@@ -222,6 +233,23 @@ void umdisp_share_set_input(struct umdisp_share *sh, struct umin_dev *input)
 		__atomic_store_n(&sh->input, input, __ATOMIC_RELEASE);
 }
 
+void umdisp_share_set_lat(struct umdisp_share *sh, int on)
+{
+	if (sh)
+		sh->lat_on = on != 0;
+}
+
+int umdisp_share_lat_take(struct umdisp_share *sh, uint64_t *send_ns, uint64_t *recv_ns, uint32_t *idx)
+{
+	if (!sh || !sh->lat_have)
+		return 0;
+	*send_ns = sh->lat_send;
+	*recv_ns = sh->lat_recv;
+	*idx = sh->lat_idx;
+	sh->lat_have = 0;
+	return 1;
+}
+
 static int send_hello(struct umdisp_share *sh)
 {
 	union { char buf[CMSG_SPACE(2 * sizeof(int))]; struct cmsghdr align; } u;
@@ -265,7 +293,7 @@ int umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const stru
 	   we read cannot hold the vsync thread here; the rest waits in the socket for the next vblank */
 	for (int k = 0; k < SHARE_POLL_MAX; k++) {
 		/* MSG_TRUNC: n is the message's real length, so an oversized one is seen as such */
-		union { struct umshare_ack a; struct umshare_input in; uint8_t raw[64]; } m;
+		union { struct umshare_ack a; struct umshare_input in; struct umshare_input_t it; uint8_t raw[64]; } m;
 		ssize_t n = recv(sh->cfd, &m, sizeof(m), MSG_DONTWAIT | MSG_TRUNC);
 		if (n < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
@@ -282,9 +310,14 @@ int umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const stru
 				ack(ctx, &m.a);
 			continue;
 		}
-		if (n == (ssize_t)sizeof(m.in) && m.in.type == UMSHARE_INPUT && take_input(sh, &m.in) == 0) {
-			sh->inputs++;
-			continue;
+		if ((n == (ssize_t)sizeof(m.in) || n == (ssize_t)sizeof(m.it)) && m.in.type == UMSHARE_INPUT) {
+			sh->cur_send = n == (ssize_t)sizeof(m.it) ? m.it.send_ns : 0;
+			const int r = take_input(sh, &m.in);
+			sh->cur_send = 0;
+			if (r == 0) {
+				sh->inputs++;
+				continue;
+			}
 		}
 		char why[96];
 		snprintf(why, sizeof(why), "malformed message: %zd bytes, type %u", n, n >= 4 ? m.a.type : 0u);

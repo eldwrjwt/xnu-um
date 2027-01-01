@@ -18,8 +18,10 @@
  *             its hot spot) at once, not where the guest's last frame had it. Closing the window ends this viewer
  *             only; the guest goes on, and a new umview can connect. At the end it prints the time from an input
  *             event to the first frame that changed the picture (p50/p90/p99/max).
- *   --events FILE  with --window, test aid: after the first frame, feed the window these SDL events, one per line:
- *             key USAGE 0|1, motion X Y, button SDLBUTTON 0|1, wheel X Y, focuslost, close.
+ *   --events FILE  with --window, test aid and measurement: after the first frame, feed the window these SDL events,
+ *             one per line, each at its time: key USAGE 0|1, motion X Y, button SDLBUTTON 0|1, wheel X Y, focuslost,
+ *             close; wait MS (the following lines come MS later); drag X0 Y0 X1 Y1 N MS (left button down at X0 Y0,
+ *             N moves MS apart to X1 Y1, up); keys USAGE N MS (N presses MS apart).
  *   --frames N  exit after N frames.  --quiet  no per-frame lines.
  *
  * A frame names the fd its pixels and its pointer image are in (px_fd, cursor_fd); with pic=1 the first fd is the
@@ -427,6 +429,11 @@ static struct {
 	uint64_t in_ns;
 	uint64_t *in_lat;
 	uint32_t in_n, in_cap;
+	int intime;                  /* xnu-um takes INPUT with its send time (UMSHARE_HELLO_INTIME) */
+	/* --events: the script's events and when each is due */
+	struct scr_ev { uint64_t at_ms; SDL_Event_ e; } *scr;
+	uint32_t scr_n, scr_cap, scr_i;
+	uint64_t scr_t0;
 } WN;
 
 static int win_init(int sock, const struct umshare_hello *hl)
@@ -444,6 +451,7 @@ static int win_init(int sock, const struct umshare_hello *hl)
 	}
 	WN.sock = sock;
 	WN.input = (hl->flags & UMSHARE_HELLO_INPUT) != 0;
+	WN.intime = (hl->flags & UMSHARE_HELLO_INTIME) != 0;
 	WN.blend_pm = SDL_BLENDMODE_BLEND;
 	if (WN.sdl.ComposeCustomBlendMode)   /* the pointer image is premultiplied */
 		WN.blend_pm = WN.sdl.ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
@@ -464,6 +472,8 @@ static void win_close(void)
 		WN.sdl.Quit();
 		umsdl_unload(&WN.sdl);
 	}
+	free(WN.scr);
+	WN.scr = NULL;
 }
 
 /* a window and a texture for the mode w x h (the texture cleared to black); 1 fresh, 0 as it was, -1 failed */
@@ -646,11 +656,13 @@ static void win_send(uint32_t kind, uint32_t code, int32_t value, int32_t x, int
 {
 	if (!WN.input)
 		return;
-	struct umshare_input m = { .type = UMSHARE_INPUT, .kind = kind, .code = code, .value = value, .x = x, .y = y };
-	if (send(WN.sock, &m, sizeof(m), MSG_NOSIGNAL) == (ssize_t)sizeof(m)) {
+	struct umshare_input_t m = { .in = { .type = UMSHARE_INPUT, .kind = kind, .code = code, .value = value, .x = x,
+	                                     .y = y }, .send_ns = mono_ns(CLOCK_MONOTONIC) };
+	const size_t len = WN.intime ? sizeof(m) : sizeof(m.in);   /* with the send time where xnu-um takes it */
+	if (send(WN.sock, &m, len, MSG_NOSIGNAL) == (ssize_t)len) {
 		WN.inputs++;
 		if (!WN.in_ns)
-			WN.in_ns = mono_ns(CLOCK_MONOTONIC);
+			WN.in_ns = m.send_ns;
 	} else {
 		WN.ninputs_dropped++;
 	}
@@ -786,7 +798,27 @@ static int win_pump(void)
 	return 0;
 }
 
-/* --events FILE: the lines as SDL events, queued behind whatever SDL has (test aid; same path as real events) */
+/* one scripted event at ms after the start */
+static int script_add(uint64_t at_ms, const SDL_Event_ *e)
+{
+	if (WN.scr_n == WN.scr_cap) {
+		const uint32_t nc = WN.scr_cap ? WN.scr_cap * 2 : 256;
+		void *p = nc <= 1u << 20 ? realloc(WN.scr, (size_t)nc * sizeof(*WN.scr)) : NULL;
+		if (!p) {
+			fprintf(stderr, "umview: --events: too many events\n");
+			return -1;
+		}
+		WN.scr = p;
+		WN.scr_cap = nc;
+	}
+	WN.scr[WN.scr_n].at_ms = at_ms;
+	WN.scr[WN.scr_n].e = *e;
+	WN.scr_n++;
+	return 0;
+}
+
+/* --events FILE: the lines as SDL events, each at its time (wait MS moves the time on; test aid and measurement:
+   the same path as real events) */
 static int win_script(const char *path)
 {
 	FILE *fp = fopen(path, "r");
@@ -796,13 +828,61 @@ static int win_script(const char *path)
 	}
 	char line[128];
 	int n = 0, rc = 0;
+	uint64_t at = 0;                             /* ms after the script starts */
 	while (fgets(line, sizeof(line), fp)) {
 		SDL_Event_ e;
 		memset(&e, 0, sizeof(e));
-		int a = 0, b = 0;
+		int a = 0, b = 0, c3 = 0, c4 = 0, c5 = 0, c6 = 0;
 		char w[16] = "";
-		if (sscanf(line, "%15s %d %d", w, &a, &b) < 1 || w[0] == '#')
+		if (sscanf(line, "%15s %d %d %d %d %d %d", w, &a, &b, &c3, &c4, &c5, &c6) < 1 || w[0] == '#')
 			continue;
+		if (!strcmp(w, "wait")) {
+			if (a < 0 || a > 600000) {
+				fprintf(stderr, "umview: --events: wait %d: 0..600000 ms\n", a);
+				rc = -1;
+				break;
+			}
+			at += (uint64_t)a;
+			continue;
+		}
+		if (!strcmp(w, "drag") || !strcmp(w, "keys")) {
+			/* drag X0 Y0 X1 Y1 N MS: left button down at X0 Y0, N moves MS apart to X1 Y1, up.
+			   keys SCANCODE N MS: N presses MS apart (up half way) */
+			const int drag = w[0] == 'd', steps = drag ? c5 : b, ms = drag ? c6 : c3;
+			if (steps < 1 || steps > 10000 || ms < 1 || ms > 10000 || (!drag && (a < 4 || a > 231))) {
+				fprintf(stderr, "umview: --events: bad %s line: %s", w, line);
+				rc = -1;
+				break;
+			}
+			for (int i = 0; i <= steps + 1 && !rc; i++) {
+				SDL_Event_ g, u;
+				memset(&g, 0, sizeof(g));
+				memset(&u, 0, sizeof(u));
+				if (drag) {
+					g.type = SDL_MOUSEMOTION;
+					const int k = i < steps ? i : steps;
+					g.motion.x = a + (c3 - a) * k / steps;
+					g.motion.y = b + (c4 - b) * k / steps;
+					if (i == 0 || i == steps + 1) {       /* down at the start, up at the end */
+						u.type = i ? SDL_MOUSEBUTTONUP : SDL_MOUSEBUTTONDOWN;
+						u.button.button = 1;
+						u.button.state = (uint8_t)(i == 0);
+					}
+					rc = script_add(at, &g) || (u.type && script_add(at, &u));
+					at += (uint64_t)ms;
+				} else if (i < steps) {
+					g.type = SDL_KEYDOWN;
+					g.key.state = 1;
+					g.key.scancode = a;
+					u.type = SDL_KEYUP;
+					u.key.scancode = a;
+					rc = script_add(at, &g) || script_add(at + (uint64_t)ms / 2, &u);
+					at += (uint64_t)ms;
+				}
+				n += drag ? 1 + (u.type != 0) : (i < steps ? 2 : 0);
+			}
+			continue;
+		}
 		if (!strcmp(w, "key")) {
 			e.type = b ? SDL_KEYDOWN : SDL_KEYUP;
 			e.key.state = (uint8_t)(b != 0);
@@ -830,17 +910,28 @@ static int win_script(const char *path)
 			rc = -1;
 			break;
 		}
-		if (WN.sdl.PushEvent(&e) != 1) {
-			fprintf(stderr, "umview: --events: SDL_PushEvent: %s\n", WN.sdl.GetError());
+		if (script_add(at, &e)) {
 			rc = -1;
 			break;
 		}
 		n++;
 	}
 	fclose(fp);
+	WN.scr_t0 = mono_ns(CLOCK_MONOTONIC);
 	if (!rc)
-		fprintf(stderr, "umview: --events: %d events queued\n", n);
+		fprintf(stderr, "umview: --events: %d events over %llu ms\n", n, (unsigned long long)at);
 	return rc;
+}
+
+/* the script's events that are due go into SDL's queue, as real ones would */
+static void script_tick(void)
+{
+	const uint64_t now = mono_ns(CLOCK_MONOTONIC);
+	while (WN.scr_i < WN.scr_n && now >= WN.scr_t0 + WN.scr[WN.scr_i].at_ms * 1000000ull) {
+		if (WN.sdl.PushEvent(&WN.scr[WN.scr_i].e) != 1)
+			fprintf(stderr, "umview: --events: SDL_PushEvent: %s\n", WN.sdl.GetError());
+		WN.scr_i++;
+	}
 }
 
 /* ---------------- CPU consumer ---------------- */
@@ -953,6 +1044,7 @@ int main(int argc, char **argv)
 		if (use_win) {   /* the window's events while waiting for the next frame */
 			struct pollfd pf = { .fd = s, .events = POLLIN };
 			for (;;) {
+				script_tick();
 				if (win_pump()) {
 					closed = 1;
 					break;
@@ -1015,7 +1107,8 @@ int main(int argc, char **argv)
 			struct pollfd q = { .fd = s, .events = POLLIN };
 			if (poll(&q, 1, 0) == 1 && (q.revents & POLLIN)) {
 				carry_add(&f);
-				struct umshare_ack a = { .type = UMSHARE_ACK, .seq = f.seq, .done_ns = mono_ns(CLOCK_MONOTONIC) };
+				struct umshare_ack a = { .type = UMSHARE_ACK, .flags = UMSHARE_ACK_PASSED, .seq = f.seq,
+				                         .done_ns = mono_ns(CLOCK_MONOTONIC) };
 				send(s, &a, sizeof(a), MSG_NOSIGNAL);
 				n++;
 				nskip++;

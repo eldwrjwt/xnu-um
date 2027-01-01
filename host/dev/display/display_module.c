@@ -44,6 +44,10 @@
  * input=FILE replays a scripted keyboard/pointer session into input0 once the guest opens it (inscript.c; a file,
  * nothing listens).
  *
+ * lat=1 (measurement, default 0): the time from a share viewer's input to the first changed frame it shows, split
+ * into steps (viewer -> host, host -> input0, input0 -> the guest takes it, the guest's answer -> a change seen at a
+ * vblank, -> shown), logged as "umdisplay: lat" lines every 10 s and at the end. It polls input0's tail every 1 ms.
+ *
  * Registers "display0" (include/um/dev_display.h) and "input0" (include/um/dev_input.h). The backends are
  * created when the kernel opens them (UMFramebuffer: ops->dev_open("display0")). Default sink: headless,
  * without PNG output.
@@ -333,6 +337,8 @@ static void display_install(struct um_hostops *ops)
 			g_cfg.no_punch = atoi(v) == 0;
 		if (um_opt_kv(o, "damagestat", v, sizeof(v)))
 			g_cfg.damage_stat = atoi(v) != 0;
+		if (um_opt_kv(o, "lat", v, sizeof(v)))
+			g_cfg.lat = atoi(v) != 0;
 		if (um_opt_kv(o, "pic", v, sizeof(v)))
 			g_pic = atoi(v) != 0;
 		if (um_opt_kv(o, "perfms", v, sizeof(v)))

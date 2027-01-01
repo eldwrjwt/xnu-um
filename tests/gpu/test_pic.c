@@ -20,6 +20,8 @@
  *     (at the BAR offset plus the scanout's) and the second for the cursor; a write to the scanout shows without any
  *     frame from the device; a buffer frame shows again from the second fd when the source says so. A scanout that
  *     does not lie wholly in the BAR, or has a bad size, stride or format, shows nothing.
+ *   lat=1: pointer inputs with their send time, each read from input0 and answered by a write to the scanout, give
+ *     one sample each of input -> shown.
  *
  * Usage: test_pic OUTDIR
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -290,7 +292,7 @@ static int raw_frame(int s, struct umshare_frame *f, int ms, int *bad, uint32_t 
 	}
 	if (ack_ms)
 		msleep(ack_ms);
-	struct umshare_ack a = { .type = UMSHARE_ACK, .seq = f->seq };
+	struct umshare_ack a = { .type = UMSHARE_ACK, .seq = f->seq, .done_ns = now_ns() };
 	send(s, &a, sizeof(a), MSG_NOSIGNAL);
 	return 0;
 }
@@ -298,6 +300,14 @@ static int raw_frame(int s, struct umshare_frame *f, int ms, int *bad, uint32_t 
 static void raw_pointer(int s, int32_t x, int32_t y)
 {
 	struct umshare_input m = { .type = UMSHARE_INPUT, .kind = UMSHARE_IN_POINTER, .x = x, .y = y };
+	send(s, &m, sizeof(m), MSG_NOSIGNAL);
+}
+
+/* the same with its send time (UMSHARE_HELLO_INTIME) */
+static void raw_pointer_t(int s, int32_t x, int32_t y)
+{
+	struct umshare_input_t m = { .in = { .type = UMSHARE_INPUT, .kind = UMSHARE_IN_POINTER, .x = x, .y = y },
+	                             .send_ns = now_ns() };
 	send(s, &m, sizeof(m), MSG_NOSIGNAL);
 }
 
@@ -698,6 +708,7 @@ int main(int argc, char **argv)
 	dc.pic_bar_fd = bfd;
 	dc.pic_bar_off = BAR_OFF;
 	dc.pic_bar_len = BAR_LEN;
+	dc.lat = 1;                                  /* the input -> shown split, below */
 	d = NULL;
 	CHECK(umdisp_create(&de, &dc, &d) == 0, "umdisp_create (memory BAR)");
 	if (!d)
@@ -741,6 +752,36 @@ int main(int argc, char **argv)
 			seen = row[10] == 0x00445566u;
 		}
 	CHECK(seen, "scanout: a write to it did not show");
+	/* lat=1: an input with its send time, taken by the "guest" (the ring read), answered by a write to the scanout:
+	   each is one sample of input -> shown */
+	CHECK(hl.flags & UMSHARE_HELLO_INTIME, "hello: no INTIME flag (flags %#x)", hl.flags);
+	struct umdisp_perf lp0, lp1;
+	struct umin_event le0;
+	while (next(&le0, 0) == 0)
+		;                                        /* events of the parts before */
+	umdisp_perf_get(d, &lp0);
+	int lgot = 0;
+	for (int i = 0; i < 10; i++) {
+		raw_pointer_t(c1, 10 + i, 20);
+		struct umin_event le;
+		int lr = next(&le, 1000);
+		CHECK(lr == 0 && le.type == UMIN_EV_ABS && le.x == 10 + i, "lat: input %d did not reach input0", i);
+		msleep(5);                               /* the host's 1 ms look at the tail */
+		const uint32_t want = 0x00600000u + (uint32_t)i;
+		fill_region(bar + REG_OFF, RW, RH, RST, want);
+		for (int k = 0; k < 40; k++)
+			if (raw_frame(c1, &f, 50, &bad, &col) == 0 && col == want) {
+				lgot++;
+				break;
+			}
+	}
+	msleep(100);                                 /* the last ACK */
+	umdisp_perf_get(d, &lp1);
+	CHECK(lgot == 10 && lp1.lat_samples - lp0.lat_samples >= 8, "lat: %d answers shown, %llu samples (want 10 and "
+	      "at least 8)", lgot, (unsigned long long)(lp1.lat_samples - lp0.lat_samples));
+	printf("lat: %llu samples of input -> shown from %d answers, %llu changes before the input was taken\n",
+	       (unsigned long long)(lp1.lat_samples - lp0.lat_samples), lgot,
+	       (unsigned long long)(lp1.lat_unrelated - lp0.lat_unrelated));
 	/* a buffer published meanwhile is not what is shown */
 	fill_region(bar + REG_OFF, RW, RH, RST, 0x00778899u);
 	dev_publish(320, 200, 320 * 4, UMPIC_FMT_XRGB8888, 0x00abcdefu);

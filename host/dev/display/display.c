@@ -39,6 +39,10 @@ _Static_assert(offsetof(struct umdisp_shm, clip) == 1000 && sizeof(struct umdisp
 #define DIRTY_VNC   8u   /* RFB viewer (vnc.c) */
 #define DIRTY_ALL   (DIRTY_PNG | DIRTY_SHARE | DIRTY_STAT | DIRTY_VNC)
 #define LAT_RING    64u
+#define LAT_NSTEP   7u           /* lat=1: the steps of struct lat_done, in lat_names order */
+#define LAT_POLL_NS 1000000ull   /* lat=1: input0's tail is looked at this often */
+#define LAT_MAX     (1u << 16)   /* lat=1: samples kept */
+#define LAT_LOG_NS  10000000000ull
 
 struct umdisp_dev {
 	struct umdev_env env;
@@ -132,6 +136,18 @@ struct umdisp_dev {
 	int pic_efd;                          /* the device's wake eventfd, or -1 */
 	uint32_t pic_share_fd;                /* the picture memory's fd in the share: 1 next to the BAR's, else 0 */
 	uint64_t pic_src_bad, pic_wakes, pic_region_frames;
+	/* lat=1 (cfg.lat): input -> shown, in steps. A changed share frame takes the first input since the last one:
+	   its viewer send time, our receive, its push into input0, the guest's take (lat thread: input0's tail seen
+	   every LAT_POLL_NS), the vblank that saw the change (and the scan before it), then the viewer's ACK */
+	struct lat_open { uint64_t seq, send, recv, push, take, change, prev; } lat_open[LAT_RING];
+	struct lat_done { uint64_t v[LAT_NSTEP]; } *lat_done;
+	struct lat_pend { int have; uint64_t send, recv; uint32_t idx; } lat_pend;   /* the input followed */
+	uint32_t lat_n, lat_cap;
+	uint64_t lat_prev_scan, lat_next_ns;
+	pthread_mutex_t lat_lock;             /* lat_in and the lat thread's use of it */
+	struct umin_dev *lat_in;
+	pthread_t lat_thr;
+	int lat_running;
 };
 
 /* the cursor as the sinks draw it: the guest's cursor plane, or the picture memory's cursor */
@@ -941,6 +957,130 @@ static void vnc_emit(struct umdisp_dev *d, const uint8_t *px, uint32_t w, uint32
 	}
 }
 
+/* ---- lat=1: input -> shown, in steps (measurement; d->lock held) ---- */
+#define LAT_NA UINT64_MAX
+static const char *const lat_names[LAT_NSTEP] = {
+	"viewer sent -> host got it",
+	"host got it -> in input0",
+	"in input0 -> the guest took it",
+	"the guest took it -> a change seen",
+	"  of which since the scan before (the guest's write lies in here)",
+	"change seen -> viewer shown",
+	"input -> viewer shown (all)",
+};
+
+/* a changed share frame seq, its pixels scanned at t_latch: the input followed (one at a time) gets it as its answer
+   once the guest has taken that input; a change before that is not its answer */
+static void lat_frame(struct umdisp_dev *d, uint64_t seq, uint64_t t_latch)
+{
+	struct lat_pend *p = &d->lat_pend;
+	if (!p->have && !umdisp_share_lat_take(d->share, &p->send, &p->recv, &p->idx))
+		return;
+	p->have = 1;
+	uint64_t push = 0, take = 0;
+	if (!d->input || !umin_lat_get(d->input, p->idx, &push, &take)) {
+		p->have = 0;                         /* no longer in input0's record: lost */
+		return;
+	}
+	if (!take || take > t_latch) {
+		d->perf.lat_unrelated++;
+		return;
+	}
+	d->lat_open[seq % LAT_RING] = (struct lat_open){ seq, p->send, p->recv, push, take, t_latch, d->lat_prev_scan };
+	p->have = 0;
+}
+
+/* the viewer's ACK of seq: shown at done_ns, or passed over (its change is shown with the next frame, seq + 1) */
+static void lat_shown(struct umdisp_dev *d, uint64_t seq, uint64_t done_ns, int passed)
+{
+	struct lat_open *o = &d->lat_open[seq % LAT_RING];
+	if (o->seq != seq || !seq || done_ns < o->change)
+		return;
+	if (passed) {
+		struct lat_open *n = &d->lat_open[(seq + 1) % LAT_RING];
+		*n = *o;
+		n->seq = seq + 1;
+		o->seq = 0;
+		return;
+	}
+	struct lat_done s;
+	const int sent = o->send && o->recv >= o->send;
+	s.v[0] = sent ? o->recv - o->send : LAT_NA;
+	s.v[1] = o->push >= o->recv ? o->push - o->recv : 0;
+	s.v[2] = o->take >= o->push ? o->take - o->push : 0;
+	s.v[3] = o->change - o->take;
+	s.v[4] = o->prev && o->change >= o->prev ? o->change - o->prev : LAT_NA;
+	s.v[5] = done_ns - o->change;
+	s.v[6] = done_ns >= (sent ? o->send : o->recv) ? done_ns - (sent ? o->send : o->recv) : LAT_NA;
+	o->seq = 0;
+	if (d->lat_n == d->lat_cap) {
+		const uint32_t nc = d->lat_cap ? d->lat_cap * 2 : 1024;
+		struct lat_done *nv = nc <= LAT_MAX ? realloc(d->lat_done, (size_t)nc * sizeof(*nv)) : NULL;
+		if (!nv)
+			return;
+		d->lat_done = nv;
+		d->lat_cap = nc;
+	}
+	d->lat_done[d->lat_n++] = s;
+	d->perf.lat_samples++;
+}
+
+static int cmp_u64(const void *a, const void *b)
+{
+	const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+static void lat_report(struct umdisp_dev *d, const char *when)
+{
+	fprintf(stderr, "umdisplay: lat (%s): %u samples of input -> shown; %llu changed frames came before the guest "
+	        "took the input (not its answer)\n", when, d->lat_n, (unsigned long long)d->perf.lat_unrelated);
+	uint64_t *v = d->lat_n ? malloc((size_t)d->lat_n * sizeof(*v)) : NULL;
+	for (uint32_t k = 0; v && k < LAT_NSTEP; k++) {
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < d->lat_n; i++)
+			if (d->lat_done[i].v[k] != LAT_NA)
+				v[n++] = d->lat_done[i].v[k];
+		if (!n) {
+			fprintf(stderr, "umdisplay: lat   %-66s none\n", lat_names[k]);
+			continue;
+		}
+		qsort(v, n, sizeof(*v), cmp_u64);
+		const uint32_t m = n - 1;
+		fprintf(stderr, "umdisplay: lat   %-66s p50 %7.1f  p90 %7.1f  p99 %7.1f  max %7.1f ms (%u)\n", lat_names[k],
+		        (double)v[m / 2] / 1e6, (double)v[(uint64_t)m * 90 / 100] / 1e6,
+		        (double)v[(uint64_t)m * 99 / 100] / 1e6, (double)v[m] / 1e6, n);
+	}
+	free(v);
+}
+
+/* lat=1: input0's tail, looked at every LAT_POLL_NS */
+static void *lat_main(void *arg)
+{
+	struct umdisp_dev *d = arg;
+	pthread_setname_np(pthread_self(), "umdisp-lat");
+	const struct timespec ts = { 0, (long)LAT_POLL_NS };
+	while (!atomic_load(&d->stop)) {
+		pthread_mutex_lock(&d->lat_lock);
+		if (d->lat_in)
+			umin_lat_poll(d->lat_in, now_ns());
+		pthread_mutex_unlock(&d->lat_lock);
+		nanosleep(&ts, NULL);
+	}
+	return NULL;
+}
+
+static void lat_set_input(struct umdisp_dev *d, struct umin_dev *in)
+{
+	if (!d->cfg.lat)
+		return;
+	pthread_mutex_lock(&d->lat_lock);
+	if (in && umin_lat_enable(in))
+		in = NULL;                           /* no memory: no record */
+	d->lat_in = in;
+	pthread_mutex_unlock(&d->lat_lock);
+}
+
 /* ---- share: ACK -> latency ---- */
 static void on_ack(void *ctx, const struct umshare_ack *a)
 {
@@ -957,6 +1097,8 @@ static void on_ack(void *ctx, const struct umshare_ack *a)
 		d->perf.lat_max_ns = l;
 	d->perf.viewer_upload_bytes += a->upload_bytes;
 	d->perf.viewer_cpu_ns += a->cpu_ns;
+	if (d->cfg.lat)
+		lat_shown(d, a->seq, a->done_ns, (a->flags & UMSHARE_ACK_PASSED) != 0);
 }
 
 /* ---- picture memory (picture.h): everything the device wrote is checked here before any sink uses it ---- */
@@ -1397,12 +1539,15 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 				uint32_t i = (uint32_t)(f.seq % LAT_RING);
 				d->lat_seq[i] = f.seq;
 				d->lat_vb[i] = t_latch;
+				if (d->cfg.lat && f.ndamage)
+					lat_frame(d, f.seq, t_latch);
 			} else if (r == -EAGAIN) {
 				d->perf.share_busy++;   /* damage stays set: it is coalesced into the next frame */
 			} else {
 				d->share_live = 0;
 			}
 		}
+		d->lat_prev_scan = t_latch;   /* lat=1: a change seen later was written after this scan */
 	}
 	if (d->vnc_ready && d->tile_dirty)
 		vnc_emit(d, px, w, h, st, fmt, x0, y0, W, H, &cv, ck);
@@ -1610,6 +1755,11 @@ void umdisp_tick(struct umdisp_dev *d)
 			perf_log(d, "periodic");
 		d->next_perf_ns = t_latch + (uint64_t)d->cfg.perf_log_ms * 1000000ull;
 	}
+	if (d->cfg.lat && t_latch >= d->lat_next_ns) {
+		if (d->lat_next_ns && d->lat_n)
+			lat_report(d, "so far");
+		d->lat_next_ns = t_latch + LAT_LOG_NS;
+	}
 
 	s->vblank_ns = now_ns();
 	__atomic_store_n(&s->vblank_count, vb, __ATOMIC_RELEASE);
@@ -1721,6 +1871,7 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 	d->input = c.input;
 	d->shm = env->shm;
 	pthread_mutex_init(&d->lock, NULL);
+	pthread_mutex_init(&d->lat_lock, NULL);
 
 	uint32_t mw, mh;
 	uint64_t fb;
@@ -1867,6 +2018,14 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 	}
 	if (c.perf_log_ms)
 		perf_log(d, "at create");
+	if (c.lat) {
+		lat_set_input(d, c.input);
+		umdisp_share_set_lat(d->share, 1);
+		if (pthread_create(&d->lat_thr, NULL, lat_main, d) == 0)
+			d->lat_running = 1;
+		fprintf(stderr, "umdisplay: lat=1: input -> shown is split into its steps (\"lat\" lines every %llu s and "
+		        "at the end)%s\n", LAT_LOG_NS / 1000000000ull, d->share ? "" : "; no share viewer: nothing to split");
+	}
 	if (c.vsync_thread) {
 		if (pthread_create(&d->thread, NULL, vsync_main, d) != 0) {
 			umdisp_destroy(d);
@@ -1920,6 +2079,13 @@ void umdisp_destroy(struct umdisp_dev *d)
 	atomic_store(&d->stop, 1);
 	if (d->thread_running)
 		pthread_join(d->thread, NULL);
+	if (d->lat_running)
+		pthread_join(d->lat_thr, NULL);
+	if (d->cfg.lat) {
+		lat_report(d, "final");
+		free(d->lat_done);
+	}
+	pthread_mutex_destroy(&d->lat_lock);
 	if (d->sdl)
 		umdisp_sdl_close(d->sdl);
 	if (d->perf.vblanks)
@@ -1958,6 +2124,7 @@ void umdisp_destroy(struct umdisp_dev *d)
 
 void umdisp_set_input(struct umdisp_dev *d, struct umin_dev *input)
 {
+	lat_set_input(d, input);
 	pthread_mutex_lock(&d->lock);
 	d->input = input;
 	if (d->fw && d->fh)

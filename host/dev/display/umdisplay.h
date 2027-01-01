@@ -35,6 +35,8 @@ struct umdisp_config {
 	int no_punch;                                /* keep the runtime-zeroed (resident) framebuffer pages (punch=0) */
 	uint32_t perf_log_ms;                        /* log a umdisp_perf line this often (0: only at destroy) */
 	uint32_t damage_stat;                        /* measurement: track damage every vblank with no sink (perf stat_*) */
+	uint32_t lat;                                /* measurement (lat=1): split input -> changed frame of the share
+	                                                viewer into its steps (the "lat" lines); 0: off, costs nothing */
 	/* live RFB (VNC) viewer (vnc.c): filesystem unix socket path (must not exist; its directory must be ours, 0700),
 	   NULL: off. Never a TCP socket. */
 	const char *vnc_path;
@@ -84,6 +86,8 @@ struct umdisp_perf {
 	uint64_t vsync_thread_cpu_ns;                /* CPU of the vsync thread so far (all its ticks) */
 	uint64_t stat_frames, stat_changed, stat_px; /* damage_stat: vblanks tracked, with a change, damaged px */
 	uint64_t stat_cursor;                        /* damage_stat: vblanks whose cursor plane changed */
+	uint64_t lat_samples, lat_unrelated;         /* lat=1: samples of input -> shown; changed frames before the
+	                                                guest took the input (not caused by it) */
 };
 struct umdisp_dev;
 void umdisp_perf_get(struct umdisp_dev *d, struct umdisp_perf *p);
@@ -133,6 +137,10 @@ int  umdisp_share_send(struct umdisp_share *sh, const struct umshare_frame *f, c
 /* v3: the viewer's INPUT messages go to input (NULL: checked and dropped); any thread */
 struct umin_dev;
 void umdisp_share_set_input(struct umdisp_share *sh, struct umin_dev *input);
+/* lat=1: keep the first input taken since the last call. 1 and its viewer send time (0: the viewer sent none), its
+   receive time and the input0 ring index of its first event; 0 when none came */
+void umdisp_share_set_lat(struct umdisp_share *sh, int on);
+int  umdisp_share_lat_take(struct umdisp_share *sh, uint64_t *send_ns, uint64_t *recv_ns, uint32_t *idx);
 void umdisp_share_close(struct umdisp_share *sh);
 
 /* ---- RFB 3.8 viewer on a unix socket (vnc.c) ---- */
@@ -183,6 +191,14 @@ uint64_t umin_shm_size(uint32_t nevents);
 int  umin_create(const struct umdev_env *env, uint32_t nevents, int pointer_absolute, struct umin_dev **out);
 /* thread-safe producer; returns 0, or -1 if the ring was full (event dropped, counted) */
 int  umin_push(struct umin_dev *in, const struct umin_event *ev);
+/* the index the next pushed event gets (free-running, as the ring's head) */
+uint32_t umin_head(struct umin_dev *in);
+/* measurement (lat=1): remember when each event was pushed and when the guest took it (its tail passed it, seen by
+   umin_lat_poll, which a caller runs often). enable: 0 or -1. get: 1 and the times (take 0: not taken yet), 0 when
+   the index is no longer in the record */
+int  umin_lat_enable(struct umin_dev *in);
+void umin_lat_poll(struct umin_dev *in, uint64_t now_ns);
+int  umin_lat_get(struct umin_dev *in, uint32_t idx, uint64_t *push_ns, uint64_t *take_ns);
 void umin_notify(struct umin_dev *in, uint32_t queue);
 /* range of ABS/TOUCH coordinates = current display mode (dev_input.h v1.1); the display calls it on mode changes */
 void umin_set_abs_range(struct umin_dev *in, uint32_t w, uint32_t h);

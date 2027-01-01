@@ -71,6 +71,8 @@
 #            builds) sets the user's Accessibility "Reduce transparency"; GLASS=1 mounts the layer's -glass whiteout
 #            over it, so the preference is unset. Only on a fresh upper (OVL_FRESH=1 or a new RUN): cfprefsd copies
 #            the preference into the upper on the first boot. A layer without -glass is unchanged (no preference)
+#   LAT      [0] with VIEW=window: 1 = the host logs input -> shown of the window viewer split into its steps
+#            ("umdisplay: lat" lines every 10 s and at the end; --display lat=1). Measurement only
 #   LAYERS_ONLY=1  print the overlay stack this run would mount (a pinned upper's own, else the current layers)
 #            and stop; nothing is written (tools/macos-root/test_run_macos_layers.py)
 #   TMO      seconds before `timeout` stops the run [150; CMD mode 360; SHELL=1 0]; 0 = no timeout
@@ -599,6 +601,8 @@ case ",${PCI_SLOT:-}," in *,pic=1,*)
 	if [ -n "$DISPO" ]; then DISPO="$DISPO,pic=1"; else DISPO="--display sink=headless,pic=1"; fi
 	echo "run-macos: PCI_SLOT pic=1: the viewers show the device's screen" >&2 ;;
 esac
+# LAT=1 (measurement): the host splits input -> shown of the window viewer into its steps (--display lat=1)
+if [ "${LAT:-0}" = 1 ] && [ -n "$DISPO" ]; then DISPO="$DISPO,lat=1"; fi
 OSKE=()      # OSK=1: only the key file's path goes to the host; its contents are never touched here
 SMCO=
 if [ "${OSK:-0}" = 1 ]; then

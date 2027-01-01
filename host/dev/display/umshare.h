@@ -45,6 +45,7 @@ enum { UMSHARE_HELLO = 1, UMSHARE_FRAME = 2, UMSHARE_ACK = 3, UMSHARE_INPUT = 4 
 #define UMSHARE_HELLO_RW    1u          /* the fd is O_RDWR (wl_shm compositors map PROT_WRITE) */
 #define UMSHARE_HELLO_INPUT 2u          /* xnu-um takes INPUT messages */
 #define UMSHARE_HELLO_FD2   4u          /* a second fd comes with the first (both read-only unless RW) */
+#define UMSHARE_HELLO_INTIME 8u         /* xnu-um also takes struct umshare_input_t (an INPUT with its send time) */
 
 struct umshare_hello {
 	uint32_t type, magic, version, flags;
@@ -75,8 +76,9 @@ struct umshare_frame {
 	struct umdisp_rect damage[UMSHARE_MAX_DAMAGE];
 };
 
+#define UMSHARE_ACK_PASSED 1u           /* ACK flags: the viewer passed over this frame (a newer one waited) */
 struct umshare_ack {
-	uint32_t type, _pad;
+	uint32_t type, flags;            /* flags: UMSHARE_ACK_* (0 from older viewers) */
 	uint64_t seq;
 	uint64_t done_ns;                /* viewer finished presenting (or importing) this frame */
 	uint64_t upload_bytes;           /* bytes the viewer moved (GPU DMA of damaged rects), for the stats */
@@ -105,6 +107,13 @@ struct umshare_input {
 	uint32_t code;
 	int32_t  value;
 	int32_t  x, y;
+};
+
+/* UMSHARE_HELLO_INTIME: the same INPUT and the viewer's CLOCK_MONOTONIC time of sending it (measurement only: it is
+   recorded, never trusted for anything else) */
+struct umshare_input_t {
+	struct umshare_input in;
+	uint64_t send_ns;
 };
 
 #endif
