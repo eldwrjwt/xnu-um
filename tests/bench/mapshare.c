@@ -10,7 +10,7 @@
  *                      host: unused pages of files go and macOS warns its programs all the time. Needs um_room=1.
  *   cut PROGRAMS N     each child maps one file private and changes every page; the parent cuts the file in half and
  *                      makes it long again. Every change must be there afterwards, also in the half that was cut off.
- *                      The cut may say EAGAIN; it must work in the end.
+ *                      The cut must work at once: any error of ftruncate is a failure.
  *   storm PROGRAMS N   PROGRAMS programs that know nothing of each other, N times each: memory that was private and
  *                      written becomes shared with three children, which check it, write pages of their own and share it
  *                      on with a child; some are killed at any moment, others end while the rest unmaps. Another program asks for
@@ -33,7 +33,6 @@ int proc_pid_rusage(int, int, void *);
 #define PAGES 2048ul                    /* of each of the three */
 #define BYTES (PAGES * PG * 8)
 #define MOST 128ul
-#define E_AGAIN 35
 #define SLACK_KB 1024                   /* other programs of the guest have such memory too */
 static struct {
 	volatile uint64_t ready, checked, bad, end, done;
@@ -294,12 +293,11 @@ static uint64_t tight(size_t n, size_t times)
 static uint64_t cut(size_t n, size_t times)
 {
 	static const char name[] = "/private/var/tmp/mapshare.c";
-	uint64_t bad = 0, again = 0, never = 0;
+	uint64_t bad = 0, never = 0;
 
 	for (size_t r = 0; r < times; r++) {
 		const int fd = new_file(name, r);
 		pid_t pid[MOST];
-		uint64_t tries = 0;
 
 		if (fd < 0)
 			return 1;
@@ -322,14 +320,10 @@ static uint64_t cut(size_t n, size_t times)
 			_exit(0);
 		}
 		wait_for(&g->ready, n);
-		while (ftruncate(fd, BYTES / 2) != 0) {
-			if (errno != E_AGAIN || ++tries == 500) {
-				never++;
-				break;
-			}
-			usleep(2000);
+		if (ftruncate(fd, BYTES / 2) != 0) {
+			dprintf(1, "@@MS cut: round %lu: ftruncate: %s\n", r, strerror(errno));
+			never++;
 		}
-		again += tries;
 		bad += ftruncate(fd, BYTES) != 0;
 		g->end = 1;
 		for (size_t i = 0; i < n; i++) {
@@ -340,7 +334,7 @@ static uint64_t cut(size_t n, size_t times)
 		(void)close(fd);
 		(void)unlink(name);
 	}
-	dprintf(1, "@@MS cut: wrong %lu, EAGAIN %lu times, never cut %lu\n", bad, again, never);
+	dprintf(1, "@@MS cut: wrong %lu, cuts that failed %lu\n", bad, never);
 	return bad + never;
 }
 

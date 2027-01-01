@@ -54,6 +54,10 @@ $(B)/x86_64/test_lastname: test_lastname.c $(SRC)
 $(B)/x86_64/test_lowstore: test_lowstore.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ test_lowstore.c $(filter %.c,$(SRC))
 
+# what a private mapping shows after another descriptor wrote the file: plain, and in an overlay's lower layer
+$(B)/x86_64/test_privstale: test_privstale.c
+	mkdir -p $(dir $@); $(CC) $(CFLAGS) -o $@ test_privstale.c
+
 # many writers in one folder: files per second against the folder's size; by hand, not part of `make run`
 $(B)/x86_64/bench_names: bench_names.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ bench_names.c $(filter %.c,$(SRC))
@@ -61,7 +65,7 @@ $(B)/x86_64/bench_names: bench_names.c $(SRC)
 $(B)/x86_64/hfsls: hfsls.c $(SRC)
 	mkdir -p $(dir $@); $(CC) $(CFLAGS) -pthread -o $@ hfsls.c $(filter %.c,$(SRC))
 
-native: $(B)/x86_64/test_pure $(B)/x86_64/test_hostfs $(B)/x86_64/test_fdres $(B)/x86_64/test_rdfault $(B)/x86_64/test_fdone $(B)/x86_64/test_linkmeta $(B)/x86_64/test_lastname $(B)/x86_64/test_lowstore $(B)/x86_64/hfsls
+native: $(B)/x86_64/test_pure $(B)/x86_64/test_hostfs $(B)/x86_64/test_fdres $(B)/x86_64/test_rdfault $(B)/x86_64/test_fdone $(B)/x86_64/test_linkmeta $(B)/x86_64/test_lastname $(B)/x86_64/test_lowstore $(B)/x86_64/test_privstale $(B)/x86_64/hfsls
 aarch64: $(B)/aarch64/test_pure $(B)/aarch64/test_hostfs
 
 run: native
@@ -73,6 +77,7 @@ run: native
 	bash linkmeta.sh $(B)/x86_64/test_linkmeta $(or $(TESTDIR),/tmp)
 	bash linkmeta.sh $(B)/x86_64/test_lastname $(or $(TESTDIR),/tmp)
 	bash lowstore.sh $(B)/x86_64/test_lowstore $(or $(TESTDIR),/tmp)
+	bash privstale.sh $(B)/x86_64/test_privstale $(or $(TESTDIR),/tmp)
 	python3 -I test_import.py $(B)/x86_64/hfsls $(R)/tools/hostfs-import $(or $(TESTDIR),/tmp)
 	bash sealed.sh $(abspath $(R)) $(abspath $(B)) $(or $(TESTDIR),/tmp)
 

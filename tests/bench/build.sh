@@ -68,6 +68,9 @@ mv -f "$O/darwin/mapwrite.tmp" "$O/darwin/mapwrite"
 $CC -c "$D/mapshare.c" -o "$O/darwin/mapshare.o"   # macOS only (shared memory and mapped files of programs that end)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/mapshare.tmp" "$O/darwin/mapshare.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/mapshare.tmp" "$O/darwin/mapshare"
+$CC -c "$D/privstale.c" -o "$O/darwin/privstale.o"   # macOS only (a private mapping sees writes of others, um_fs_priv)
+$LD -execute -e _main -adhoc_codesign -o "$O/darwin/privstale.tmp" "$O/darwin/privstale.o" "$O/darwin/libSystem.B.dylib"
+mv -f "$O/darwin/privstale.tmp" "$O/darwin/privstale"
 $CC -c "$D/holdlock.c" -o "$O/darwin/holdlock.o"   # macOS only (long waits for the record of um_stall=MS)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/holdlock.tmp" "$O/darwin/holdlock.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/holdlock.tmp" "$O/darwin/holdlock"
