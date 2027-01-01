@@ -1069,6 +1069,7 @@ struct skas_as {
 	   knows them; set and cleared under lock, read without it by run_enter */
 	_Atomic int evicted;
 	uint32_t ev_kept;                /* runs the eviction left mapped (GPU, DAX without a stub fd): under lock */
+	struct um_drop_own fo;           /* inproc: where files that belong to Linux are mapped shared: under lock */
 	uint32_t map_n, map_look;        /* inproc: map ops since this process's mappings were counted, and when to count again (ip_look) */
 	struct ipp *ip;                  /* inproc: a guest process with the kernel mapped (user/fast/inproc.c), else NULL */
 };
@@ -1835,6 +1836,7 @@ rest:
 	atomic_fetch_sub_explicit(&al_sh_used, as->sh_n, memory_order_relaxed);
 	free(as->sh);
 	free(as->tk);
+	free(as->fo.r);
 	if (as->wpidfd >= 0 && as->wpidfd != as->pidfd)
 		close(as->wpidfd);
 	pthread_mutex_destroy(&as->lock);
@@ -2553,7 +2555,6 @@ static inline int fs_pa(uint64_t pa)
 static struct { int fd, known; char id[48]; } fs_slot[UM_FS_SLOTS];     /* fd 0: free (an fd here is >= 64); id: "dev ino" as in /proc/PID/maps */
 static pthread_mutex_t fs_lk = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t fs_hint;
-static _Atomic uint64_t fs_maps_n, fs_map_pg;
 int64_t um_hostfs_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied) __attribute__((weak));
 
 /* encode an op 1 on a file slot: the file itself, shared or private; read/write, never executable. The caller keeps the slot open */
@@ -2569,8 +2570,6 @@ static int fs_encode(const struct skas_as *as, const struct um_as_op *op, uint64
 	memset(raw, 0, 7 * sizeof(uint64_t));
 	raw[0] = SYS_mmap; raw[1] = op->va; raw[2] = op->size; raw[3] = op->prot;
 	raw[4] = ((op->pa & UM_FS_PRIV) ? MAP_PRIVATE | MAP_NORESERVE : MAP_SHARED) | MAP_FIXED; raw[5] = (uint64_t)fd | (1ull << 40) /* IP_HFD */; raw[6] = off;
-	atomic_fetch_add_explicit(&fs_maps_n, 1, memory_order_relaxed);
-	atomic_fetch_add_explicit(&fs_map_pg, op->size >> 12, memory_order_relaxed);
 	return 0;
 }
 
@@ -3247,6 +3246,11 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 			stub_op_error(as, m, er, " (split DAX map, early send)");
 			m = 0;
 			dx_gen_next(as);
+		}
+		if ((ops[i].op == 1 || ops[i].op == 2) && ops[i].size) {
+			const int own = ops[i].op == 1 && fs_pa(ops[i].pa) && !(ops[i].pa & UM_FS_PRIV);
+			if (own || as->fo.n)
+				um_drop_own_set(&as->fo, ops[i].va, ops[i].va + ops[i].size, own);
 		}
 		if (ops[i].op == 1 && (fs_pa(ops[i].pa) || hosted_pa(ops[i].pa) || gpu_pa(ops[i].pa) || nat_pa(ops[i].pa) || pci_pa(ops[i].pa))) {
 			int r = fs_pa(ops[i].pa) ? fs_encode(as, &ops[i], raw[m]) :
@@ -6929,14 +6933,15 @@ static struct um_drop_id ip_file_id(int fd)
 		return (struct um_drop_id){ 0 };
 	return (struct um_drop_id){ major(st.st_dev), minor(st.st_dev), st.st_ino };
 }
-/* the display's memory: the host follows writes through these mappings (tk_note_locked), and they are few and large */
+/* the display's memory: the host follows writes through these mappings (tk_note_locked), and they are few and large.
+   And files that belong to Linux: XNU does not ask for them again */
 static int ip_drop_keep(void *ctx, uint64_t a, uint64_t z)
 {
 	const struct skas_as *as = ctx;
 	for (uint32_t i = 0; i < as->tk_n; i++)
 		if (as->tk[i].va < z && a < as->tk[i].va + as->tk[i].len)
 			return 1;
-	return 0;
+	return um_drop_own_has(&as->fo, a, z);
 }
 static uint32_t ip_map_top(void)                 /* as many it may have */
 {
@@ -6965,7 +6970,7 @@ static uint32_t ip_drop(struct skas_as *as)
 	d.stay[1] = ip_file_id(NW.fd);
 	d.stay[2] = ip_file_id(PW.fd);
 	d.stay[3] = ip_file_id(RL.mfd);                /* the trampolines are mapped once */
-	d.files = !atomic_load(&fs_maps_n);
+	d.files = 1;
 	const uint32_t gone = d.ram_id.ino ? um_drop_copies(&d) : 0;
 	const uint64_t ns = mono_ns() - t0, n = atomic_fetch_add(&ip_full_n, 1);
 	ip_look_again(as, d.ram + d.file + d.own + d.kernel - gone);

@@ -2,7 +2,7 @@
  * test_ipdrop.c - giving mappings back at Linux's limit (user/fast/ipdrop.h). One file stands for guest RAM; its pages
  * are mapped one by one, far apart, more of them than Linux allows. A page that was given back comes back on a fault, as
  * XNU does it. Meanwhile private memory, a second file and the mappings inside [lo, hi) must stay as they are, and other
- * threads read the pages and change private memory.
+ * threads read the pages and change private memory. One more file is mapped both ways, as a copy and as Linux's own.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #ifndef _GNU_SOURCE
@@ -27,7 +27,11 @@
 #define OWN 0x110000000000ull                   /* private memory, changed all the time */
 #define FIX 0x120000000000ull                   /* the second file; [lo, hi) starts 1 GiB above */
 #define LO  (FIX + (1ull << 30))
-static int ram, other;
+#define BOTH 0x130000000000ull                  /* a third file: every second page is a copy */
+#define NB  64ull
+static int ram, other, both;
+static struct um_drop_own own;
+static int keep(void *ctx, uint64_t a, uint64_t z) { return um_drop_own_has(ctx, a, z); }
 static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;  /* every change of a mapping, as as->lock */
 static _Atomic uint32_t drops, stop, bad, faults, err;
 static _Atomic uint64_t most_ns;
@@ -55,13 +59,14 @@ static struct um_drop_id id(int fd)
 
 static uint32_t drop(void)
 {
-	struct um_drop d = { .ram_id = id(ram), .stay = { id(other) }, .files = 1, .lo = LO, .hi = LO + (1ull << 30), .top = 1ull << 46 };
+	struct um_drop d = { .ram_id = id(ram), .stay = { id(other) }, .files = 1, .lo = LO,
+	    .hi = LO + (1ull << 30), .top = 1ull << 46, .keep = keep, .ctx = &own };
 	const uint64_t t0 = now();
 	const uint32_t n = um_drop_copies(&d), left = um_drop_count();
 	const uint64_t ns = now() - t0;
 	if (ns > atomic_load(&most_ns))
 		atomic_store(&most_ns, ns);
-	if (d.err || d.ram != n || d.kernel < 2 || left > d.own + d.kernel + d.file + 1)
+	if (d.err || n < d.ram || n > d.ram + NB / 2 || d.kernel < 2 || left > d.own + d.kernel + NB / 2 + 1)
 		atomic_fetch_add(&err, 1);
 	atomic_fetch_add(&drops, 1);
 	return n;
@@ -125,6 +130,35 @@ static void *owner(void *arg)
 	return NULL;
 }
 
+/* the list against a plain array of pages: 200000 random changes */
+static int own_wrong(void)
+{
+	static uint8_t is[256];
+	struct um_drop_own o = { 0 };
+	uint32_t s = 12345, wrong = 0;
+	for (int k = 0; k < 200000; k++) {
+		s = s * 1103515245u + 12345u;
+		const uint32_t a = s >> 8 & 255, z = a + 1 + (s >> 16 & 15), on = s >> 28 & 1;
+		um_drop_own_set(&o, a * P, z * P, (int)on);
+		for (uint32_t i = a; i < z && i < 256; i++)
+			is[i] = (uint8_t)on;
+		const uint32_t p = s >> 20 & 255;
+		wrong += um_drop_own_has(&o, p * P, (p + 1) * P) != is[p];
+		for (uint32_t i = 0; i < o.n; i++)
+			wrong += o.r[i][0] >= o.r[i][1] || (i && o.r[i - 1][1] > o.r[i][0]);
+	}
+	for (uint32_t i = 0; i < 256; i++)
+		wrong += um_drop_own_has(&o, i * P, (i + 1) * P) != is[i];
+	free(o.r);
+	return (int)wrong;
+}
+
+static int mapped(uint64_t a)
+{
+	uint8_t v;
+	return mincore((void *)a, P, &v) == 0;
+}
+
 int main(void)
 {
 	static uint8_t alt[65536];
@@ -141,7 +175,11 @@ int main(void)
 			return printf("test_ipdrop: line %d is read wrongly\n", i), 1;
 	ram = memfd_create("ram", MFD_CLOEXEC);
 	other = memfd_create("other", MFD_CLOEXEC);
-	if (ram < 0 || other < 0 || ftruncate(ram, (off_t)(FN * P)) || ftruncate(other, (off_t)(4 * P)) || sigaltstack(&ss, NULL) ||
+	both = memfd_create("both", MFD_CLOEXEC);
+	if (own_wrong())
+		return printf("test_ipdrop: the list of Linux's own ranges is wrong\n"), 1;
+	if (ram < 0 || other < 0 || both < 0 || ftruncate(both, (off_t)(NB * P)) ||
+	    ftruncate(ram, (off_t)(FN * P)) || ftruncate(other, (off_t)(4 * P)) || sigaltstack(&ss, NULL) ||
 	    sigaction(SIGSEGV, &sa, NULL))
 		return 2;
 	for (uint64_t i = 0; i < FN; i++)
@@ -153,6 +191,12 @@ int main(void)
 	    mmap((void *)(LO + 2 * P), P, PROT_READ, MAP_SHARED | MAP_FIXED, ram, (off_t)(7 * P)) == MAP_FAILED)
 		return 2;
 	*(volatile uint64_t *)FIX = 99;
+	for (uint64_t i = 0; i < NB; i++) {             /* the last page first, so that no two become one mapping */
+		if (mmap((void *)(BOTH + i * P), P, PROT_READ, MAP_SHARED | MAP_FIXED, both,
+		    (off_t)((NB - 1 - i) * P)) == MAP_FAILED)
+			return 2;
+		um_drop_own_set(&own, BOTH + i * P, BOTH + (i + 1) * P, i & 1);
+	}
 	for (uint64_t i = 0; i < 2; i++)
 		if (pthread_create(&t[i], NULL, i ? owner : reader, (void *)(i ? 0ul : 1ul)))
 			return 2;
@@ -171,6 +215,9 @@ int main(void)
 	atomic_store(&stop, 1);
 	for (int i = 0; i < 3; i++)
 		pthread_join(t[i], NULL);
+	for (uint64_t i = 0; i < NB; i++)
+		if (mapped(BOTH + i * P) != (int)(i & 1))
+			atomic_fetch_add(&bad, 1);
 	if (*(volatile uint64_t *)FIX != 99 || *(volatile uint64_t *)LO != 5 || *(volatile uint64_t *)(LO + 2 * P) != 7)
 		atomic_fetch_add(&bad, 1);
 	printf("test_ipdrop: %u times given back (longest %llu us), %u faults, %u wrong, %u errors\n", atomic_load(&drops),
