@@ -485,8 +485,12 @@ um_spin_wait(volatile uint32_t *l)
  * value before that let it in, it tries again; else it sleeps while the sequence word is unchanged. The step that ends
  * an exclusive hold, or the last shared one, sees the mark (one atomic order on um_pmap_rw), clears it, moves the
  * sequence word and wakes: all readers, one writer. A writer that has slept sets its mark again once it has the lock,
- * because others may still sleep. A reader that only a waiting writer keeps out (UM_RW_WW) does not sleep: no end of a
- * hold would wake it, and it may pass soon (um_rw_barge_us).
+ * because others may still sleep.
+ *
+ * A reader also sleeps when a waiting writer keeps it out for good (UM_RW_WW, and the mark is hard or readers never
+ * pass). Only a writer that gets the lock clears UM_RW_WW, and it leaves UM_RW_SR: the end of its hold wakes the
+ * reader. While the mark is not hard the reader stays awake, as it may pass soon (um_rw_barge_us). Without this, all
+ * readers yield their CPUs to each other, and the reader inside, for which the writer waits, may not get one.
  */
 #define UM_LKSL_NS 20000000ull
 static TUNABLE(uint32_t, um_lock_sleep, "um_lock_sleep", 0);
@@ -531,12 +535,23 @@ um_rw_wake(uint32_t v)
 	__atomic_fetch_add(&um_lksl_st[2], 1, __ATOMIC_RELAXED);
 }
 
+/* what keeps a writer or a reader out until the end of a hold */
+static inline uint32_t
+um_rw_busy(bool excl)
+{
+	if (excl) {
+		return UM_RW_W | UM_RW_RD;
+	}
+	return __atomic_load_n(&um_rw_barge_t, __ATOMIC_RELAXED) == 0 ||
+	       __atomic_load_n(&um_rw_hard, __ATOMIC_RELAXED) != 0 ? UM_RW_W | UM_RW_WW : UM_RW_W;
+}
+
 /* one sleep of at most most ns for the global lock, if there is something to wait for */
 static void
 um_rw_sleep(bool excl, uint64_t most)
 {
 	const uint32_t q = __atomic_load_n(&um_rw_seq[excl], __ATOMIC_SEQ_CST);
-	const uint32_t v = __atomic_load_n(&um_pmap_rw, __ATOMIC_RELAXED), busy = excl ? UM_RW_W | UM_RW_RD : UM_RW_W;
+	const uint32_t v = __atomic_load_n(&um_pmap_rw, __ATOMIC_RELAXED), busy = um_rw_busy(excl);
 
 	if ((v & busy) == 0 ||
 	    (__atomic_fetch_or(&um_pmap_rw, excl ? UM_RW_SW : UM_RW_SR, __ATOMIC_SEQ_CST) & busy) == 0) {
