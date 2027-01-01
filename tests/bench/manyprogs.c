@@ -1,16 +1,24 @@
 /*
- * manyprogs PROGRAMS ROUNDS: programs that share nothing, all at work on their own memory at once. None may have to wait for
+ * manyprogs CASE N M: programs that share nothing, all at work on their own memory at once. None may have to wait for
  * another one in the kernel.
- *   Each program has two threads. A round maps 64 pages, writes them, gives a part back (munmap), gives another part up
- *   (MADV_FREE) and writes it again, checks what must be there, and unmaps the rest. Every 16th round forks a child that
- *   checks the same pages, maps memory of its own and exits. When a program ends, a new one takes its place, two times.
- * The work is the same for every number of CPUs, so the times of two runs can be compared.
- * Lines: "@@MP ..."; the last one has PASS or FAIL: wrong contents, or a program that ended in another way. The times are only
- * reported. A test kernel also gives its waits for the locks of these records, before and after (machdep.um.hosted, @@LW).
+ *   work PROGRAMS ROUNDS   each program has two threads. A round maps 64 pages, writes them, gives a part back
+ *                          (munmap), gives another part up (MADV_FREE) and writes it again, checks what must
+ *                          be there, and unmaps the rest. Every 16th round forks a child that checks the same pages,
+ *                          maps memory of its own and exits. When a program ends, a new one takes its
+ *                          place, two times. The work is the same for every number of CPUs, so the times of two runs
+ *                          can be compared.
+ *   kill PROGRAMS ALL      ALL programs, PROGRAMS of them at a time. Each has two threads that fork without a pause,
+ *                          with memory of which a part was never touched. They are killed in the middle of it, or exit
+ *                          in the middle of it, while another thread has the kernel read their arguments out of their
+ *                          memory. What they had must come back.
+ * Lines: "@@MP ..."; the last one has PASS or FAIL: wrong contents, or a program that ended in another way. Times are
+ * only reported. A test kernel also gives its waits for the locks of these records, before and after
+ * (machdep.um.hosted, @@LW).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include "darwin.h"
 int madvise(void *, size_t, int);
+int sysctl(int *, unsigned int, void *, size_t *, void *, size_t);
 int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 #define MADV_FREE_IT 5
 #define PG 512ul                        /* words of a page */
@@ -18,8 +26,12 @@ int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 #define MOST 512ul
 #define LIVES 3ul
 /* longest round of each program in us, and how many rounds took over 20 ms */
-static struct { volatile uint64_t bad, go, ready; uint64_t longest[MOST * LIVES], slow[MOST * LIVES], sum[MOST * LIVES]; } *g;
+static struct {
+	volatile uint64_t bad, go, ready;
+	uint64_t longest[MOST * LIVES], slow[MOST * LIVES], sum[MOST * LIVES];
+} *g;
 static size_t rounds, me;
+static char text[16384];
 
 static uint64_t now_us(void)
 {
@@ -91,7 +103,8 @@ static void *work(void *arg)
 		(void)munmap(a + PAGES / 2 * PG, PAGES / 4 * PG * 8);
 		(void)madvise(a, PAGES / 4 * PG * 8, MADV_FREE_IT);
 		write_pages(a, 0, PAGES / 4, ~v);
-		bad += check(a, 0, PAGES / 4, ~v) + check(a, PAGES / 4, PAGES / 2, v) + check(a, PAGES / 4 * 3, PAGES, v);
+		bad += check(a, 0, PAGES / 4, ~v) + check(a, PAGES / 4, PAGES / 2, v) +
+		    check(a, PAGES / 4 * 3, PAGES, v);
 		(void)munmap(a, PAGES / 2 * PG * 8);
 		(void)munmap(a + PAGES / 4 * 3 * PG, PAGES / 4 * PG * 8);
 		const uint64_t us = t1 - t0 + now_us() - t2;
@@ -127,8 +140,8 @@ static void program(size_t id)
 /* the part of the report from "@@LW" to the next "@@" */
 static void waits(const char *when)
 {
-	static char b[16384];
-	size_t len = sizeof(b) - 1, i = 0, e;
+	char *const b = text;
+	size_t len = sizeof(text) - 1, i = 0, e;
 
 	if (sysctlbyname("machdep.um.hosted", b, &len, NULL, 0) != 0)
 		return;
@@ -142,18 +155,153 @@ static void waits(const char *when)
 	dprintf(1, "@@MP %s: %s\n", when, b + i + 2);
 }
 
+/* ---- kill ---- */
+static long figure(const char *tag)
+{
+	size_t n = sizeof(text) - 1;
+
+	if (sysctlbyname("machdep.um.hosted", text, &n, NULL, 0) != 0)
+		return -1;
+	text[n] = 0;
+	for (const char *p = text; *p != 0; p++) {
+		size_t k = 0;
+		while (tag[k] != 0 && p[k] == tag[k])
+			k++;
+		if (tag[k] == 0)
+			return strtol(p + k, NULL, 10);
+	}
+	return -1;
+}
+
+static void *forker(void *arg)
+{
+	for (uint64_t r = 0;; r++) {
+		const uint64_t v = (uint64_t)me << 40 | (uint64_t)(size_t)arg << 36 | (r & 0xfffffff) << 8;
+		uint64_t *const a = new_pages(PAGES * 4);
+		if (a == MAP_FAILED)
+			_exit(20);
+		write_pages(a, 0, PAGES, v);
+		const pid_t c = fork();
+		if (c == 0) {
+			uint64_t bad = check(a, 0, PAGES, v);
+			for (size_t i = PAGES; i < PAGES * 4; i++)
+				bad += a[i * PG] != 0;
+			write_pages(a, 0, PAGES * 2, ~v);
+			bad += check(a, 0, PAGES * 2, ~v);
+			__atomic_fetch_add(&g->bad, bad, __ATOMIC_RELAXED);
+			_exit(0);
+		}
+		if (c < 0)
+			_exit(22);
+		(void)waitpid(c, NULL, 0);
+		__atomic_fetch_add(&g->bad, check(a, 0, PAGES, v), __ATOMIC_RELAXED);
+		(void)munmap(a, PAGES * 4 * PG * 8);
+	}
+	return arg;
+}
+
+static void victim(size_t id)
+{
+	pthread_t th[2];
+
+	me = id;
+	for (size_t k = 0; k < 2; k++)
+		if (pthread_create(&th[k], NULL, forker, (void *)k) != 0)
+			_exit(21);
+	if (id % 3 == 0) {
+		usleep((unsigned int)(id * 37 % 5000));
+		_exit(0);
+	}
+	for (;;)
+		usleep(1000000);
+}
+
+static volatile pid_t pids[MOST];
+static volatile uint64_t copies, stop;
+
+/* the arguments of a program are on its stack: the kernel copies them out of its map */
+static void *reader(void *arg)
+{
+	static char b[4096];
+
+	for (size_t i = 0; stop == 0; i = (i + 1) % (size_t)arg) {
+		int mib[3] = { 1, 49, pids[i] };        /* CTL_KERN, KERN_PROCARGS2 */
+		size_t len = sizeof(b);
+		copies += mib[2] > 0 && sysctl(mib, 3, b, &len, NULL, 0) == 0;
+	}
+	return arg;
+}
+
+static int kill_them(size_t n, size_t all)
+{
+	const long used0 = figure("@@US used:"), none0 = figure(" noslot:");
+	uint64_t odd = 0, killed = 0;
+	long used = 0, owed = 0;
+	pthread_t th;
+
+	for (size_t i = 0; i < n + all; i++) {
+		const size_t at = i % n;
+		if (i >= n) {
+			int st = -1;
+			usleep((unsigned int)(i * 7919 % 3000));
+			(void)kill(pids[at], 9);
+			if (waitpid(pids[at], &st, 0) != pids[at] ||
+			    ((st & 0x7f) != 9 && !(st == 0 && (i - n) % 3 == 0)))
+				odd++;
+			killed += (st & 0x7f) == 9;
+		}
+		if (i < all) {
+			const pid_t c = fork();
+			if (c == 0)
+				victim(i);
+			if (c < 0) {
+				dprintf(1, "@@MP no fork for program %lu\n@@MP kill %lu %lu: FAIL\n", i, n, all);
+				for (size_t k = 0; k < n; k++)
+					if (pids[k] > 0)
+						(void)kill(pids[k], 9);
+				return 1;
+			}
+			pids[at] = c;
+		}
+		if (i == n - 1 && pthread_create(&th, NULL, reader, (void *)n) != 0)
+			return 1;
+	}
+	stop = 1;
+	(void)pthread_join(th, NULL);
+	for (int i = 0; i < 50; i++) {          /* children of killed programs still end */
+		used = figure("@@US used:");
+		owed = figure(" owed:");
+		if (owed <= 0 && used - used0 < 32l << 20)
+			break;
+		usleep(100000);
+	}
+	const long none = figure(" noslot:") - none0;   /* programs that found no free record */
+	const int bad = g->bad != 0 || odd != 0 || copies == 0 || owed > 0 || used - used0 >= 32l << 20 || none != 0;
+	dprintf(1, "@@MP %lu killed, %lu ended by themselves, arguments read %lu times\n", killed,
+	    all - killed, copies);
+	dprintf(1, "@@MP memory held by Linux: %ld KiB before, %ld after; owed %ld, no free record %ld\n",
+	    used0 >> 10, used >> 10, owed, none);
+	dprintf(1, "@@MP wrong %lu, ended oddly %lu\n@@MP kill %lu %lu: %s\n", g->bad, odd, n, all,
+	    bad ? "FAIL" : "PASS");
+	return bad;
+}
+
 int main(int argc, char **argv)
 {
-	const size_t n = argc == 3 ? (size_t)strtol(argv[1], NULL, 10) : 0;
+	const size_t n = argc == 4 ? (size_t)strtol(argv[2], NULL, 10) : 0;
+	const int ending = argc == 4 && strcmp(argv[1], "kill") == 0;
 	uint64_t odd = 0, longest = 0, slow = 0, sum = 0;
 	size_t started = 0, ended = 0;
 
-	rounds = argc == 3 ? (size_t)strtol(argv[2], NULL, 10) : 0;
+	rounds = argc == 4 ? (size_t)strtol(argv[3], NULL, 10) : 0;
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-	if (n < 1 || n > MOST || rounds < 1 || rounds > 1u << 20 || g == MAP_FAILED) {
-		dprintf(2, "usage: manyprogs PROGRAMS ROUNDS\n");
+	if (n < 1 || n > MOST || rounds < 1 || rounds > 1u << 20 || g == MAP_FAILED ||
+	    (ending ? rounds < n : strcmp(argv[1], "work") != 0)) {
+		dprintf(2, "usage: manyprogs work PROGRAMS ROUNDS | kill PROGRAMS ALL\n");
 		return 2;
 	}
+	if (ending)
+		return kill_them(n, rounds);
 	for (; started < n; started++) {
 		const pid_t c = fork();
 		if (c == 0)
@@ -193,9 +341,10 @@ int main(int argc, char **argv)
 		longest = g->longest[i] > longest ? g->longest[i] : longest;
 	}
 	const uint64_t r = started * 2 * rounds;
-	dprintf(1, "@@MP %lu programs, %lu rounds in %lu ms; a round: mean %lu us, longest %lu us, over 20 ms %lu\n", started,
-	    r, ms, sum / (r != 0 ? r : 1), longest, slow);
+	dprintf(1, "@@MP %lu programs, %lu rounds in %lu ms; a round: mean %lu us, longest %lu us, over 20 ms %lu\n",
+	    started, r, ms, sum / (r != 0 ? r : 1), longest, slow);
 	const int bad = g->bad != 0 || odd != 0 || !all || started != n * LIVES || ended != started;
-	dprintf(1, "@@MP wrong %lu, ended oddly %lu\n@@MP %lu %lu: %s\n", g->bad, odd, n, rounds, bad ? "FAIL" : "PASS");
+	dprintf(1, "@@MP wrong %lu, ended oddly %lu\n@@MP work %lu %lu: %s\n", g->bad, odd, n, rounds,
+	    bad ? "FAIL" : "PASS");
 	return bad;
 }
