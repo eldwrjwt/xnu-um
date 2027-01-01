@@ -12,6 +12,7 @@
 #include "umdev_env.h"
 #include "../../../include/um/dev_display.h"
 #include "../../../include/um/dev_input.h"
+#include "../../../include/um/picture.h"
 
 enum umdisp_sink { UMDISP_SINK_HEADLESS = 0, UMDISP_SINK_SDL = 1 };
 
@@ -44,6 +45,11 @@ struct umdisp_config {
 	uint32_t resize_wait_ms;                     /* how long a SetDesktopSize waits for the guest (0: 30000; resizewait=) */
 	uint32_t refresh_mhz;                        /* refresh of the default modes, modes without their own, and viewer
 	                                                modes (0: 60000; refresh=auto picks 1000/vncms for a VNC-only display) */
+	/* picture memory (include/um/picture.h; pic=1): a mapping of UMPIC_SIZE bytes, RW shared, and its memfd. Its
+	   frames and cursor are the picture of vnc=, share= and png=; the guest is told no display is connected; resize
+	   is off. NULL: off (the guest framebuffer) */
+	void *pic_map;
+	int pic_fd;
 };
 
 /*
@@ -140,6 +146,8 @@ int  umdisp_vnc_ready(struct umdisp_vnc *v, uint32_t W, uint32_t H, int *full, i
 /* queue one FramebufferUpdate (the rects plus the cursor shape when it changed); 1 queued, 0 nothing to send */
 int  umdisp_vnc_update(struct umdisp_vnc *v, const struct umdisp_vnc_src *s, const struct umdisp_rect *r, uint32_t n);
 void umdisp_vnc_set_input(struct umdisp_vnc *v, struct umin_dev *in);
+/* 1 while a client is connected and past the handshake */
+int  umdisp_vnc_connected(struct umdisp_vnc *v);
 void umdisp_vnc_stats(struct umdisp_vnc *v, uint64_t *updates, uint64_t *bytes, uint64_t *rects, uint64_t *clients);
 /* ZRLE: tile bytes before zlib and compressed bytes sent, over all clients */
 void umdisp_vnc_zstats(struct umdisp_vnc *v, uint64_t *zin, uint64_t *zout);

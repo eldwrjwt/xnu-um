@@ -3,6 +3,7 @@
  *
  *   --display [sink=headless|sdl][,png=<dir>][,pngmax=<n>][,pngms=<ms>][,modes=1280x800:1920x1080[@<hz>]][,refresh=<hz>|auto][,fbs=<n>][,punch=0][,idlescan=<n>]
  *             [,input=<script file>][,share=<unix socket path>][,sharerw=1][,vnc=<unix socket path>][,vncms=<ms>][,clip=0][,resize=0][,resizemax=<w>x<h>][,resizewait=<s>][,perfms=<ms>][,off=1]
+ *             [,pic=1]
  *
  * share=PATH: live zero-copy scanout for a local viewer (share.c, umshare.h, umview.c): a filesystem AF_UNIX
  * socket (mode 0600 in a directory of ours with mode 0700, same uid only; never a network socket). The path must not
@@ -34,6 +35,12 @@
  * XNU_UM_VNC_AB=1 (measurement): log per connection what Hextile, Raw and ZRLE at level 1 would have sent for a ZRLE
  * client's damage.
  *
+ * pic=1: the picture is the PCI slot's device's (--pci-slot ...,pic=1; include/um/picture.h): its frames and its
+ * cursor go to vnc=, share= and png= in place of the guest framebuffer, and display0 tells the guest it has no
+ * display connected (UMFramebuffer offline), so the device's display is the guest's only one. The display's size
+ * and the pointer's range follow the device's frames; resize= is off. The in-process SDL sink still shows the
+ * guest framebuffer. Without a slot picture (no pic=1 there, or no slot): one line, and the guest framebuffer.
+ *
  * input=FILE replays a scripted keyboard/pointer session into input0 once the guest opens it (inscript.c; a file,
  * nothing listens).
  *
@@ -64,6 +71,7 @@ static char g_in_script[1024];
 static pthread_t g_script_thr;
 static int g_script_running;
 static volatile int g_script_stop;
+static int g_pic;   /* pic=1: the picture memory of the PCI slot's device is the picture */
 
 static void *script_main(void *arg)
 {
@@ -162,6 +170,18 @@ static int64_t disp_open(void *ctx, struct um_dev_info *info)
 	umdev_env_from_info(&env, info);
 	struct umdisp_config c = g_cfg;
 	c.input = g_in;
+	if (g_pic) {
+		uint64_t psz = 0;
+		void *pm = NULL;
+		int pfd = -1;
+		if (um_picture_get(&pfd, &pm, &psz) == 0 && psz == UMPIC_SIZE) {
+			c.pic_map = pm;
+			c.pic_fd = pfd;
+		} else {
+			um_log("display0: pic=1 but the PCI slot has no picture memory (--pci-slot ...,pic=1): the guest "
+			       "framebuffer is shown");
+		}
+	}
 	struct umdisp_dev *d = NULL;
 	int r = umdisp_create(&env, &c, &d);
 	if (r < 0)
@@ -311,6 +331,8 @@ static void display_install(struct um_hostops *ops)
 			g_cfg.no_punch = atoi(v) == 0;
 		if (um_opt_kv(o, "damagestat", v, sizeof(v)))
 			g_cfg.damage_stat = atoi(v) != 0;
+		if (um_opt_kv(o, "pic", v, sizeof(v)))
+			g_pic = atoi(v) != 0;
 		if (um_opt_kv(o, "perfms", v, sizeof(v)))
 			g_cfg.perf_log_ms = (uint32_t)strtoul(v, NULL, 0);
 		/* modes are separated by ':' or '/' because ',' separates options */

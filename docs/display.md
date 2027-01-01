@@ -1,6 +1,7 @@
 # Screen, keyboard, mouse
 
-`GUI=1` gives the guest a screen and input devices. macOS draws the picture in software; there is no GPU device.
+`GUI=1` gives the guest a screen and input devices. macOS draws the picture in software, unless a GPU device runs in
+the PCI slot ([below](#a-gpu-devices-screen)).
 
 ```
 WindowServer -> UMFramebuffer (kext) -> frame buffer in guest memory -> host: PNG files or VNC viewer
@@ -46,6 +47,29 @@ One viewer at a time. It gets changed parts only, at most 30 times a second. An 
 **Glass effects.** Blur is expensive without a GPU. The layer for automatic login therefore turns on "Reduce
 transparency". WindowServer then needs only a fraction of the CPU time.
 
+## A GPU device's screen
+
+With a GPU device in the PCI slot ([pci-slot.md](pci-slot.md)), macOS draws on the device's display, not on
+UMFramebuffer. The slot's `pic=1` key and the display's `pic=1` option bring that picture to the viewers:
+
+```
+WindowServer -> GPU device's driver (kext) -> device program -> picture memory (memfd) -> host: VNC, window, PNG
+hidd         <- UMHID (kext)               <- event ring                              <- host: viewer or script
+```
+
+- `run-macos.sh` gives `--display pic=1` when `PCI_SLOT` has `pic=1`. `VIEW=1`, `VIEW=window` and `SCREEN_PNG` then
+  show the device's screen.
+- The host tells the guest that UMFramebuffer has no display connected. The device's display is then the guest's only
+  one, so the login window and the pointer are both on it.
+- The size of the picture, and the range of the pointer, are those of the device's frames. Viewer-driven resizing is
+  off.
+- The device copies a frame only while a viewer is connected, at most about 60 times a second. The cursor is drawn by
+  the viewer, as with UMFramebuffer.
+- The window viewer maps the picture memory read-only. It never gets guest memory in this mode.
+- The in-process SDL sink (`sink=sdl`) still shows UMFramebuffer.
+
+Without `pic=1` in the slot, `--display pic=1` writes one line and shows the guest framebuffer as before.
+
 ## Clipboard and window size
 
 Two small programs run in the user's session, built from `drivers/UMDisplay/clip`:
@@ -71,5 +95,6 @@ from an external GPU bundle whose device program runs in the PCI slot ([pci-slot
 
 ## Tests
 
-`make -C tests/gpu check-vnc` tests the viewer without a guest. Real pictures from a guest are the only proof that the
-desktop works: use `SCREEN_PNG`.
+`make -C tests/gpu check-vnc` tests the viewer without a guest. `make -C tests/gpu check-pic` tests the picture memory
+without a guest: a fake device's frames reach a viewer whole, and bad values are refused. Real pictures from a guest
+are the only proof that the desktop works: use `SCREEN_PNG`.

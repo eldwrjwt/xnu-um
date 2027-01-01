@@ -653,6 +653,16 @@ int umdisp_vnc_ready(struct umdisp_vnc *v, uint32_t W, uint32_t H, int *full, in
 	return ok;
 }
 
+int umdisp_vnc_connected(struct umdisp_vnc *v)
+{
+	if (!v)
+		return 0;
+	pthread_mutex_lock(&v->mu);
+	int on = v->cfd >= 0 && v->state == ST_NORMAL;
+	pthread_mutex_unlock(&v->mu);
+	return on;
+}
+
 int umdisp_vnc_update(struct umdisp_vnc *v, const struct umdisp_vnc_src *s, const struct umdisp_rect *r, uint32_t n)
 {
 	pthread_mutex_lock(&v->mu);

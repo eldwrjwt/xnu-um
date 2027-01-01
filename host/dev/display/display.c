@@ -109,7 +109,29 @@ struct umdisp_dev {
 	uint32_t rs_slot;                     /* 1 + the offered modes[] index the guest has not taken yet (0: none) */
 	uint64_t rs_offer_ns;
 	uint64_t rs_offers, rs_taken;
+	/* picture memory (cfg.pic_map, picture.h): the device's frames and cursor are the picture */
+	struct umpic_hdr *pic;
+	uint32_t pic_cur;                     /* the buffer held and taken, or UMPIC_NONE */
+	struct umpic_buf pic_desc;            /* its description, copied once when taken */
+	int pic_ok;                           /* pic_desc passed the checks: there is a picture */
+	int pic_dirty;                        /* a buffer was taken since the last damage scan */
+	uint32_t pic_w, pic_h;                /* the display's size: the last good frame's (before it: the mode's) */
+	uint32_t pic_cseq;                    /* the cursor sequence count last taken */
+	struct { uint32_t show, slot, w, h, gen; int32_t x, y; } pic_cursor; /* checked copy */
+	uint64_t pic_share_seq, pic_share_acked, pic_share_ns; /* the share viewer reads a buffer until it ACKs */
+	uint64_t pic_frames, pic_bad, pic_retries, pic_cursor_bad;
 };
+
+/* the cursor as the sinks draw it: the guest's cursor plane, or the picture memory's cursor */
+struct curv {
+	int on;
+	int32_t x, y;                         /* the image's top-left on the screen */
+	uint32_t w, h, gen;                   /* w, h <= UMDISP_CURSOR_MAX */
+	const uint8_t *img;                   /* premultiplied ARGB8888, UMDISP_CURSOR_MAX * 4 bytes a row */
+	uint64_t off;                         /* the image's offset in the fd the share viewer has */
+};
+_Static_assert(UMPIC_CURSOR_MAX == UMDISP_CURSOR_MAX && UMPIC_FMT_XRGB8888 == UMDISP_FMT_XRGB8888,
+               "picture.h and dev_display.h agree on the cursor and the pixel format");
 
 
 static uint64_t now_ns(void)
@@ -734,12 +756,32 @@ static void tiles_clear(struct umdisp_dev *d, uint8_t bit)
 		d->tile_dirty[i] &= (uint8_t)~bit;
 }
 
-static uint64_t cursor_key(const struct umdisp_plane *c, int on)
+static uint64_t cursor_key(const struct curv *c)
 {
-	if (!on)
+	if (!c->on)
 		return 1;
-	return ((uint64_t)(uint32_t)(c->x - (int32_t)c->hot_x) << 40) ^ ((uint64_t)(uint32_t)(c->y - (int32_t)c->hot_y) << 20) ^
-	       ((uint64_t)c->req_gen << 1) ^ ((uint64_t)c->width << 52) ^ 2;
+	return ((uint64_t)(uint32_t)c->x << 40) ^ ((uint64_t)(uint32_t)c->y << 20) ^ ((uint64_t)c->gen << 1) ^
+	       ((uint64_t)c->w << 52) ^ 2;
+}
+
+static void cursor_get(struct umdisp_dev *d, struct curv *cv)
+{
+	if (d->pic) {
+		const uint32_t slot = d->pic_cursor.slot < UMPIC_NCURSOR ? d->pic_cursor.slot : 0;
+		const uint64_t off = UMPIC_CURSOR_OFF + (uint64_t)slot * UMPIC_CURSOR_SIZE;
+		*cv = (struct curv){ .on = d->pic_cursor.show != 0, .x = d->pic_cursor.x, .y = d->pic_cursor.y,
+		                     .w = d->pic_cursor.w, .h = d->pic_cursor.h, .gen = d->pic_cursor.gen,
+		                     .img = (const uint8_t *)d->pic + off, .off = off };
+		return;
+	}
+	const struct umdisp_plane *c = &d->shm->planes[UMDISP_PLANE_CURSOR];
+	*cv = (struct curv){ .on = c->enable && c->width <= UMDISP_CURSOR_MAX && c->height <= UMDISP_CURSOR_MAX &&
+	                           c->width && c->height,
+	                     .x = c->x - (int32_t)c->hot_x, .y = c->y - (int32_t)c->hot_y, .w = c->width, .h = c->height,
+	                     .gen = c->req_gen, .img = (const uint8_t *)d->env.shm + d->shm->cursor_offset,
+	                     .off = d->env.shm_pa - d->env.ram_phys_base + d->shm->cursor_offset };
+	if (!cv->on)
+		cv->w = cv->h = 0;
 }
 
 /* ---- headless PNG: rows straight from the source pixels (guest VRAM), cursor blended per row ---- */
@@ -820,37 +862,36 @@ static void vnc_row(void *ctx, uint32_t y, uint32_t x, uint32_t n, uint32_t *out
 }
 
 /* cursor image identity for the RFB Cursor pseudo-encoding: hashed only when the plane was rewritten */
-static uint64_t vnc_cursor_hash(struct umdisp_dev *d, const struct umdisp_plane *c, int on)
+static uint64_t vnc_cursor_hash(struct umdisp_dev *d, const struct curv *c)
 {
-	if (!on)
+	if (!c->on)
 		return 1;
-	if (c->req_gen != d->vnc_cur_gen || c->width != d->vnc_cur_w || c->height != d->vnc_cur_h || !d->vnc_cur_hash) {
-		const uint32_t *img = (const uint32_t *)(const void *)((const uint8_t *)d->env.shm + d->shm->cursor_offset);
-		uint64_t h = 0xcbf29ce484222325ull ^ ((uint64_t)c->width << 32 | c->height);
-		for (uint32_t y = 0; y < c->height; y++)
-			for (uint32_t x = 0; x < c->width; x++)
+	if (c->gen != d->vnc_cur_gen || c->w != d->vnc_cur_w || c->h != d->vnc_cur_h || !d->vnc_cur_hash) {
+		const uint32_t *img = (const uint32_t *)(const void *)c->img;
+		uint64_t h = 0xcbf29ce484222325ull ^ ((uint64_t)c->w << 32 | c->h);
+		for (uint32_t y = 0; y < c->h; y++)
+			for (uint32_t x = 0; x < c->w; x++)
 				h = (h ^ img[(size_t)y * UMDISP_CURSOR_MAX + x]) * 0x100000001b3ull;
 		d->vnc_cur_hash = h > 1 ? h : 2;
-		d->vnc_cur_gen = c->req_gen;
-		d->vnc_cur_w = c->width;
-		d->vnc_cur_h = c->height;
+		d->vnc_cur_gen = c->gen;
+		d->vnc_cur_w = c->w;
+		d->vnc_cur_h = c->h;
 	}
 	return d->vnc_cur_hash;
 }
 
 static void vnc_emit(struct umdisp_dev *d, const uint8_t *px, uint32_t w, uint32_t h, uint32_t st, uint32_t fmt,
-                     int32_t x0, int32_t y0, uint32_t W, uint32_t H, int cursor, uint64_t ck)
+                     int32_t x0, int32_t y0, uint32_t W, uint32_t H, const struct curv *c, uint64_t ck)
 {
-	struct umdisp_shm *s = d->shm;
-	const struct umdisp_plane *c = &s->planes[UMDISP_PLANE_CURSOR];
-	int32_t cx = c->x - (int32_t)c->hot_x, cy = c->y - (int32_t)c->hot_y;
+	int32_t cx = c->x, cy = c->y;
+	int cursor = c->on;
 	int blend = cursor && !d->vnc_cpseudo;
 	if (!d->vnc_cpseudo && ck != d->cur_key_vnc) {   /* blended cursor moved: old and new place are damage */
 		if (d->vnc_cur_drawn)
 			tiles_mark(d, d->vnc_cur_rect.x0 - x0, d->vnc_cur_rect.y0 - y0, d->vnc_cur_rect.x1 - x0,
 			           d->vnc_cur_rect.y1 - y0, DIRTY_VNC);
 		if (blend)
-			tiles_mark(d, cx - x0, cy - y0, cx + (int32_t)c->width - x0, cy + (int32_t)c->height - y0, DIRTY_VNC);
+			tiles_mark(d, cx - x0, cy - y0, cx + (int32_t)c->w - x0, cy + (int32_t)c->h - y0, DIRTY_VNC);
 	}
 	struct umdisp_rect r[UMDISP_VNC_MAX_RECTS];
 	uint32_t n;
@@ -865,12 +906,12 @@ static void vnc_emit(struct umdisp_dev *d, const uint8_t *px, uint32_t w, uint32
 		}
 	}
 	struct png_ctx pc = { .px = px, .pw = w, .ph = h, .stride = st, .fmt = fmt, .W = W, .px0 = x0, .py0 = y0,
-	                      .cur = (const uint8_t *)d->env.shm + s->cursor_offset, .cursor = blend,
-	                      .cx = cx, .cy = cy, .cw = c->width, .ch = c->height };
+	                      .cur = c->img, .cursor = blend,
+	                      .cx = cx, .cy = cy, .cw = c->w, .ch = c->h };
 	struct umdisp_vnc_src src = { .W = W, .H = H, .row = vnc_row, .ctx = &pc, .cursor_on = cursor,
 	                              .cur = (const uint32_t *)(const void *)pc.cur, .cstride = UMDISP_CURSOR_MAX,
-	                              .cw = c->width, .ch = c->height, .cx = cx, .cy = cy,
-	                              .cur_hash = d->vnc_cpseudo ? vnc_cursor_hash(d, c, cursor) : 1 };
+	                              .cw = c->w, .ch = c->h, .cx = cx, .cy = cy,
+	                              .cur_hash = d->vnc_cpseudo ? vnc_cursor_hash(d, c) : 1 };
 	/* the cap also spaces the damage checks themselves (the tile scan is most of an attached viewer's cost when the
 	   host has no write tracking): look again one interval later, update sent or not */
 	int32_t ms = d->cfg.vnc_interval_ms ? d->cfg.vnc_interval_ms : 33;
@@ -879,7 +920,7 @@ static void vnc_emit(struct umdisp_dev *d, const uint8_t *px, uint32_t w, uint32
 		tiles_clear(d, DIRTY_VNC);
 		d->cur_key_vnc = ck;
 		d->vnc_cur_drawn = blend;
-		d->vnc_cur_rect = (struct umdisp_rect){ cx, cy, cx + (int32_t)c->width, cy + (int32_t)c->height };
+		d->vnc_cur_rect = (struct umdisp_rect){ cx, cy, cx + (int32_t)c->w, cy + (int32_t)c->h };
 		for (uint32_t i = 0; i < n; i++)
 			d->perf.damage_px += (uint64_t)(r[i].x1 - r[i].x0) * (uint64_t)(r[i].y1 - r[i].y0);
 	}
@@ -889,6 +930,8 @@ static void vnc_emit(struct umdisp_dev *d, const uint8_t *px, uint32_t w, uint32
 static void on_ack(void *ctx, const struct umshare_ack *a)
 {
 	struct umdisp_dev *d = ctx;
+	if (a->seq > d->pic_share_acked && a->seq <= d->share_seq)
+		d->pic_share_acked = a->seq;   /* the viewer is done with every frame up to this one */
 	uint32_t i = (uint32_t)(a->seq % LAT_RING);
 	if (d->lat_seq[i] != a->seq || a->done_ns < d->lat_vb[i])
 		return;
@@ -899,6 +942,113 @@ static void on_ack(void *ctx, const struct umshare_ack *a)
 		d->perf.lat_max_ns = l;
 	d->perf.viewer_upload_bytes += a->upload_bytes;
 	d->perf.viewer_cpu_ns += a->cpu_ns;
+}
+
+/* ---- picture memory (picture.h): everything the device wrote is checked here before any sink uses it ---- */
+#define PIC_SHARE_WAIT_NS 500000000ull   /* a share viewer that has not ACKed for this long no longer holds a buffer */
+#define PIC_TRIES 4u
+
+static int pic_desc_ok(const struct umpic_buf *b)
+{
+	return b->width >= 1 && b->width <= UMPIC_MAX_W && b->height >= 1 && b->height <= UMPIC_MAX_H &&
+	       b->stride >= b->width * 4u && (b->stride & 3u) == 0 && (uint64_t)b->stride * b->height <= UMPIC_BUF_SIZE &&
+	       b->format == UMPIC_FMT_XRGB8888;
+}
+
+/* the cursor fields when the device is not writing them (an even count, the same before and after), checked */
+static void pic_cursor_take(struct umdisp_dev *d)
+{
+	struct umpic_hdr *h = d->pic;
+	uint32_t s1 = __atomic_load_n(&h->cur_seq, __ATOMIC_ACQUIRE);
+	if ((s1 & 1u) || s1 == d->pic_cseq)
+		return;
+	uint32_t show = __atomic_load_n(&h->cur_show, __ATOMIC_RELAXED);
+	uint32_t slot = __atomic_load_n(&h->cur_slot, __ATOMIC_RELAXED);
+	uint32_t w = __atomic_load_n(&h->cur_w, __ATOMIC_RELAXED), ch = __atomic_load_n(&h->cur_h, __ATOMIC_RELAXED);
+	int32_t x = __atomic_load_n(&h->cur_x, __ATOMIC_RELAXED), y = __atomic_load_n(&h->cur_y, __ATOMIC_RELAXED);
+	uint32_t gen = __atomic_load_n(&h->cur_gen, __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	if (__atomic_load_n(&h->cur_seq, __ATOMIC_RELAXED) != s1)
+		return;                          /* written meanwhile: the next tick takes it */
+	d->pic_cseq = s1;
+	const int32_t lim = (int32_t)UMPIC_CURSOR_MAX;
+	if (show > 1 || (show && (slot >= UMPIC_NCURSOR || w < 1 || w > UMPIC_CURSOR_MAX || ch < 1 ||
+	    ch > UMPIC_CURSOR_MAX || x < -lim || x > (int32_t)UMPIC_MAX_W || y < -lim || y > (int32_t)UMPIC_MAX_H))) {
+		d->pic_cursor_bad++;
+		show = 0;
+	}
+	if (!show) {
+		slot = w = ch = 0;
+		x = y = 0;
+	}
+	d->pic_cursor.show = show;
+	d->pic_cursor.slot = slot;
+	d->pic_cursor.w = w;
+	d->pic_cursor.h = ch;
+	d->pic_cursor.x = x;
+	d->pic_cursor.y = y;
+	d->pic_cursor.gen = gen;
+}
+
+/*
+ * Each tick: take the newest whole buffer (picture.h: hold = latest, then latest again), unless the share viewer may
+ * still read the buffer held now (its frame not ACKed yet, for at most PIC_SHARE_WAIT_NS). The description is copied
+ * once and checked; a buffer that fails shows nothing new (the last good picture stays). Then the cursor.
+ */
+static void pic_tick(struct umdisp_dev *d, uint64_t now)
+{
+	struct umpic_hdr *h = d->pic;
+	uint32_t L = __atomic_load_n(&h->latest, __ATOMIC_SEQ_CST);
+	int busy = d->share_live && d->pic_cur != UMPIC_NONE && d->pic_share_acked < d->pic_share_seq &&
+	           now - d->pic_share_ns < PIC_SHARE_WAIT_NS;
+	if (L < UMPIC_NBUF && L != d->pic_cur && !busy) {
+		uint32_t tries = 0;
+		for (;;) {
+			__atomic_store_n(&h->hold, L, __ATOMIC_SEQ_CST);
+			uint32_t L2 = __atomic_load_n(&h->latest, __ATOMIC_SEQ_CST);
+			if (L2 == L)
+				break;
+			d->pic_retries++;
+			if (++tries == PIC_TRIES || L2 >= UMPIC_NBUF) {
+				L = UMPIC_NONE;          /* the device keeps publishing under us: no buffer this tick */
+				break;
+			}
+			L = L2;
+		}
+		if (L == UMPIC_NONE) {
+			/* the old buffer is no longer held: nothing reads it until a buffer is taken */
+			d->pic_cur = UMPIC_NONE;
+			d->pic_ok = 0;
+		} else {
+			struct umpic_buf b;
+			memcpy(&b, (const void *)&h->buf[L], sizeof(b));
+			d->pic_cur = L;
+			d->pic_desc = b;
+			d->pic_ok = pic_desc_ok(&b);
+			d->pic_dirty = 1;
+			if (d->pic_ok) {
+				d->pic_w = b.width;
+				d->pic_h = b.height;
+				if (!d->pic_frames++)
+					boot_event(d, EV_PIXELS, "first frame from the picture memory");
+			} else {
+				d->pic_bad++;
+			}
+		}
+	}
+	pic_cursor_take(d);
+}
+
+/* the held buffer's pixels, or NULL */
+static const uint8_t *pic_pixels(struct umdisp_dev *d, uint32_t *w, uint32_t *h, uint32_t *st, uint32_t *fmt)
+{
+	if (!d->pic_ok || d->pic_cur >= UMPIC_NBUF)
+		return NULL;
+	*w = d->pic_desc.width;
+	*h = d->pic_desc.height;
+	*st = d->pic_desc.stride;
+	*fmt = UMDISP_FMT_XRGB8888;
+	return (const uint8_t *)d->pic + UMPIC_BUF_OFF + (uint64_t)d->pic_cur * UMPIC_BUF_SIZE;
 }
 
 /* host-resident pages of the display0 window (page cache of the RAM memfd), in KiB */
@@ -1023,23 +1173,31 @@ static void perf_log(struct umdisp_dev *d, const char *when)
 static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due, uint64_t t_latch)
 {
 	struct umdisp_shm *s = d->shm;
-	struct umdisp_plane *p = &s->planes[0], *c = &s->planes[UMDISP_PLANE_CURSOR];
+	struct umdisp_plane *p = &s->planes[0];
 	uint64_t cpu0 = thread_cpu_ns();
-	int cursor = c->enable && c->width <= UMDISP_CURSOR_MAX && c->height <= UMDISP_CURSOR_MAX && c->width && c->height;
+	struct curv cv;
+	cursor_get(d, &cv);
+	int cursor = cv.on;
 	uint8_t *tmp = NULL;
 	uint32_t w = 0, h = 0, st = 0, fmt = 0;
-	const uint8_t *px = plane_pixels(d, p, &tmp, &w, &h, &st, &fmt);
-	int32_t x0 = p->x, y0 = p->y;
+	const uint8_t *px = d->pic ? pic_pixels(d, &w, &h, &st, &fmt) : plane_pixels(d, p, &tmp, &w, &h, &st, &fmt);
+	int32_t x0 = d->pic ? 0 : p->x, y0 = d->pic ? 0 : p->y;
 	d->perf.consumed++;
 
-	/* damage */
-	uint64_t key = px ? ((uint64_t)(uintptr_t)px ^ (uint64_t)w << 48 ^ (uint64_t)h << 32 ^ (uint64_t)st << 8 ^ fmt ^
-	                     (uint64_t)p->req_gen << 20) : 0;
+	/* damage. The picture memory: its buffers take turns, so the key is the size and not the buffer; only a buffer
+	   taken since the last scan is hashed (a held buffer does not change) */
+	uint64_t key = px ? ((uint64_t)w << 48 ^ (uint64_t)h << 32 ^ (uint64_t)st << 8 ^ fmt) : 0;
+	if (px && !d->pic)
+		key ^= (uint64_t)(uintptr_t)px ^ (uint64_t)p->req_gen << 20;
 	if (key != d->src_key || !d->tile_dirty) {
 		d->src_key = key;
 		tiles_reset(d, px ? w : 1, px ? h : 1);
 	}
-	if (px && d->tile_dirty) {
+	if (px && d->tile_dirty && d->pic) {
+		if (d->pic_dirty || !d->tiles_valid)
+			tiles_scan(d, px, w, h, st, 0, d->nty);
+		d->pic_dirty = 0;
+	} else if (px && d->tile_dirty) {
 		if (s->damage.guest_reports)
 			ring_drain(d, w, h);
 		else if (!d->tiles_valid || pages_drain(d, px, w, h, st, t_latch) < 0)
@@ -1047,7 +1205,7 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 		else
 			d->perf.tracked_frames++;
 	}
-	uint64_t ck = cursor_key(c, cursor);
+	uint64_t ck = cursor_key(&cv);
 
 	if (d->sdl) {
 		const uint32_t *fr = compose(d, W, H);
@@ -1076,9 +1234,7 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 		if (nd || ck != d->cur_key_png) {
 			d->cur_key_png = ck;
 			struct png_ctx pc = { .px = px, .pw = w, .ph = h, .stride = st, .fmt = fmt, .W = W, .px0 = x0, .py0 = y0,
-			                      .cur = (const uint8_t *)d->env.shm + s->cursor_offset, .cursor = cursor,
-			                      .cx = c->x - (int32_t)c->hot_x, .cy = c->y - (int32_t)c->hot_y,
-			                      .cw = c->width, .ch = c->height };
+			                      .cur = cv.img, .cursor = cursor, .cx = cv.x, .cy = cv.y, .cw = cv.w, .ch = cv.h };
 			char path[4096];
 			snprintf(path, sizeof(path), "%s/frame-%06llu.png", d->cfg.png_dir, (unsigned long long)d->frames_written);
 			uint64_t nb = 0;
@@ -1100,7 +1256,6 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 		uint64_t npx = 0;
 		f.ndamage = tiles_rects(d, DIRTY_SHARE, px ? w : 1, px ? h : 1, f.damage, UMSHARE_MAX_DAMAGE, 0, &npx);
 		if (f.ndamage || ck != d->cur_key_share) {
-			uint64_t shm_off = d->env.shm_pa - d->env.ram_phys_base;
 			f.type = UMSHARE_FRAME;
 			f.seq = ++d->share_seq;
 			f.vblank_ns = t_latch;
@@ -1109,7 +1264,9 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 			f.plane_x = x0; f.plane_y = y0;
 			f.px_off = UMSHARE_NO_PIXELS;
 			uint32_t nseg = 0;
-			if (px && !tmp && d->ram_hva && px >= d->ram_hva && px + (size_t)st * h <= d->ram_hva + d->env.ram_size)
+			if (px && d->pic)   /* the share fd is the picture memfd */
+				f.px_off = (uint64_t)(px - (const uint8_t *)d->pic);
+			else if (px && !tmp && d->ram_hva && px >= d->ram_hva && px + (size_t)st * h <= d->ram_hva + d->env.ram_size)
 				f.px_off = (uint64_t)(px - d->ram_hva);
 			else if (px && !tmp && px == d->pv_va && share_seg_list(d, (uint64_t)st * h, &nseg) == 0) {
 				f.px_off = UMSHARE_SEGS;   /* v2: the viewer remaps the same pages itself */
@@ -1117,14 +1274,18 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 				f.nsegs = d->share_seg_gen == d->pv_gen ? 0 : nseg;
 			}
 			f.cursor_enable = (uint32_t)cursor;
-			f.cursor_w = c->width; f.cursor_h = c->height; f.cursor_gen = c->req_gen;
-			f.cursor_x = c->x - (int32_t)c->hot_x; f.cursor_y = c->y - (int32_t)c->hot_y;
-			f.cursor_off = shm_off + s->cursor_offset;
+			f.cursor_w = cv.w; f.cursor_h = cv.h; f.cursor_gen = cv.gen;
+			f.cursor_x = cv.x; f.cursor_y = cv.y;
+			f.cursor_off = cv.off;
 			f.send_ns = now_ns();
 			int r = umdisp_share_send(d->share, &f, f.nsegs ? d->share_segs : NULL);
 			if (r == 0) {
 				if (f.nsegs)
 					d->share_seg_gen = f.seg_gen;
+				if (d->pic && px) {   /* the viewer reads this buffer until it ACKs this frame */
+					d->pic_share_seq = f.seq;
+					d->pic_share_ns = f.send_ns;
+				}
 				tiles_clear(d, DIRTY_SHARE);
 				d->cur_key_share = ck;
 				d->perf.share_frames++;
@@ -1140,7 +1301,7 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 		}
 	}
 	if (d->vnc_ready && d->tile_dirty)
-		vnc_emit(d, px, w, h, st, fmt, x0, y0, W, H, cursor, ck);
+		vnc_emit(d, px, w, h, st, fmt, x0, y0, W, H, &cv, ck);
 	free(tmp);
 	uint64_t dt = thread_cpu_ns() - cpu0;
 	d->perf.cpu_ns += dt;
@@ -1271,6 +1432,11 @@ void umdisp_tick(struct umdisp_dev *d)
 	}
 	uint32_t W = s->modes[s->cur_mode < s->nmodes ? s->cur_mode : 0].width;
 	uint32_t H = s->modes[s->cur_mode < s->nmodes ? s->cur_mode : 0].height;
+	if (d->pic) {   /* the device's picture sets the size, so the pointer's range and the viewers' size follow it */
+		pic_tick(d, now_ns());
+		W = d->pic_w;
+		H = d->pic_h;
+	}
 	if (W != d->fw || H != d->fh) {
 		free(d->frame);
 		d->frame = NULL;            /* reallocated by compose() only if composing is needed */
@@ -1308,7 +1474,15 @@ void umdisp_tick(struct umdisp_dev *d)
 			d->cur_key_share = 0;
 			d->share_seg_gen = 0;                                        /* and the segment list again */
 		}
+		if (live != d->share_live)
+			d->pic_share_acked = d->pic_share_seq;   /* a viewer that left holds nothing; a new one nothing yet */
 		d->share_live = live;
+	}
+	if (d->pic) {   /* the device copies frames only while a viewer is there */
+		uint32_t look = d->share_live || umdisp_vnc_connected(d->vnc) || png_due || d->cfg.damage_stat ||
+		                (d->cfg.png_dir && d->frames_written < d->cfg.png_max);
+		if (__atomic_load_n(&d->pic->looking, __ATOMIC_RELAXED) != look)
+			__atomic_store_n(&d->pic->looking, look, __ATOMIC_RELEASE);
 	}
 	if (d->rs_on)
 		irq |= resize_tick(d, W, H);
@@ -1318,7 +1492,7 @@ void umdisp_tick(struct umdisp_dev *d)
 	if (d->vnc && s->clip.size)
 		clip_tick(d);
 	d->perf.vblanks++;
-	if ((d->sdl || png_due || d->share_live || d->vnc_ready || d->cfg.damage_stat) && !s->blank)
+	if ((d->sdl || png_due || d->share_live || d->vnc_ready || d->cfg.damage_stat) && (d->pic ? d->pic_ok : !s->blank))
 		emit_frame(d, W, H, png_due, t_latch);
 	if (d->cfg.perf_log_ms && t_latch >= d->next_perf_ns) {
 		if (d->next_perf_ns)
@@ -1387,7 +1561,15 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 	s->magic = UMDISP_MAGIC;
 	s->version = UMDISP_VERSION;
 	s->header_size = sizeof(*s);
-	s->connected = 1;
+	if (c.pic_map && ((struct umpic_hdr *)c.pic_map)->magic == UMPIC_MAGIC &&
+	    ((struct umpic_hdr *)c.pic_map)->size == UMPIC_SIZE && c.pic_fd >= 0) {
+		d->pic = c.pic_map;
+		d->pic_cur = UMPIC_NONE;
+		c.resize = 0;            /* the device's frames keep their size */
+		d->cfg.resize = 0;
+	}
+	/* pic: the guest is told no display is connected here, so the device's display is its only one */
+	s->connected = d->pic ? 0 : 1;
 	s->nmodes = c.nmodes;
 	memcpy(s->modes, c.modes, sizeof(s->modes));
 	s->max_width = mw;
@@ -1423,6 +1605,11 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 	p->stride = c.modes[pref].width * 4;
 	p->src_kind = UMDISP_SRC_FB;
 	p->src = 0;
+	d->pic_w = c.modes[pref].width;   /* the display's size until the device's first frame */
+	d->pic_h = c.modes[pref].height;
+	if (d->pic)
+		fprintf(stderr, "umdisplay: pic: the picture is the device's picture memory (%ux%u until its first frame); "
+		        "the guest framebuffer is reported disconnected\n", d->pic_w, d->pic_h);
 
 	if (c.sink == UMDISP_SINK_SDL) {
 		d->sdl = umdisp_sdl_open(c.modes[pref].width, c.modes[pref].height, c.input);
@@ -1453,7 +1640,9 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 		        ", hash scan of written tile rows only" : "runtime write tracking refused, hash scan");
 	}
 	if (c.share_path) {
-		int r = d->ram_hva ? umdisp_share_open(c.share_path, c.share_rw, env->ram_fd, env->ram_size,
+		/* pic: the viewer gets the picture memfd, read-only (the header's host fields are the host's alone) */
+		int r = d->pic ? umdisp_share_open(c.share_path, 0, c.pic_fd, UMPIC_SIZE, 0, 0, s, &d->share) :
+		        d->ram_hva ? umdisp_share_open(c.share_path, c.share_rw, env->ram_fd, env->ram_size,
 		                                       env->shm_pa - env->ram_phys_base, env->shm_size, s, &d->share) : -ENODEV;
 		if (r < 0)
 			fprintf(stderr, "umdisplay: share %s: %s (live viewer off)\n", c.share_path, strerror(-r));
@@ -1549,6 +1738,12 @@ void umdisp_destroy(struct umdisp_dev *d)
 		        (unsigned long long)d->clip_to_guest_bytes, (unsigned long long)d->clip_to_client,
 		        (unsigned long long)d->clip_to_client_bytes, (unsigned long long)d->clip_retries,
 		        (unsigned long long)d->clip_bad);
+	if (d->pic)
+		__atomic_store_n(&d->pic->looking, 0u, __ATOMIC_RELEASE);   /* nobody looks any more */
+	if (d->pic)
+		fprintf(stderr, "umdisplay: pic: %llu frames taken, %llu refused (bad description), %llu retries, %llu bad "
+		        "cursors\n", (unsigned long long)d->pic_frames, (unsigned long long)d->pic_bad,
+		        (unsigned long long)d->pic_retries, (unsigned long long)d->pic_cursor_bad);
 	if (d->rs_offers)
 		fprintf(stderr, "umdisplay: resize: %llu modes offered to the guest, %llu taken\n",
 		        (unsigned long long)d->rs_offers, (unsigned long long)d->rs_taken);
