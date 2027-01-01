@@ -153,6 +153,7 @@ static struct um_ho_acct {
 	uint64_t  gen;                          /* goes up with every change of the ranges; never reset */
 	uint64_t  added;                        /* bytes ever charged; never reset */
 	uint64_t  t_count;                      /* mach time of the last count, 0 none */
+	uint64_t  t_asked;                      /* the same, never reset: an answer of the host older than this is not used */
 	uint64_t  gone, gone_seen;              /* mapped bytes ever given up (atomic), and what of it went before the last count that worked began: both only go up, never reset */
 	ledger_amount_t peak[2];       /* true peak of the footprint: life, interval */
 	bool      ending;                       /* counted while its map is being torn down */
@@ -560,7 +561,7 @@ figure:
 		moved += h->pmap == a->pmap ? h->moved : 0;
 	}
 	a->untouched = a->bound - MIN(a->bound, sum + moved + late);
-	a->t_count = mach_absolute_time();
+	a->t_asked = a->t_count = mach_absolute_time();
 	if (a == from) {                        /* closed and opened again in another slot: that one has its own sum */
 		a->gone_seen = MAX(a->gone_seen, gone0);        /* two counts can run at once */
 	}
@@ -573,6 +574,48 @@ figure:
 	um_ho_cw[who][1] += ns;
 	um_ho_cw[who][2] = MAX(um_ho_cw[who][2], ns);
 	return a;
+}
+
+/*
+ * um_nreg_lock held: a count for a delete whose question to the host was asked without the lock. held: the host's answer at the time t0;
+ * was, added0, gone0: the account then. What was opened since may be touched or not. It is no part of the peak, which is that of the
+ * time t0, but the figure that stays is never too low.
+ */
+static void
+um_ho_count_at(ledger_t l, uint64_t t0, uint64_t held, const struct um_ho_acct *was, uint64_t added0, uint64_t gone0)
+{
+	struct um_ho_acct *a = um_ho_acct(l, false);
+	uint64_t ns = 0;
+
+	if (a == NULL || a->t_asked > t0) {
+		return;                         /* closed meanwhile: its peaks were put right then. Or counted later than this, with what goes now still in it */
+	}
+	for (struct um_nobj *h = um_nreg_of_pmap(a->pmap); h != NULL; h = h->pnext) {
+		if (h->kind == &um_kind_hosted && h->pmap == a->pmap) {
+			held += os_atomic_load(&h->fly, acquire);       /* before moved, as in um_ho_count */
+			held += os_atomic_load(&h->moved, relaxed);
+		}
+	}
+	for (struct um_nobj *h = um_ho_owed; h != NULL; h = h->next) {
+		held += h->pmap == a->pmap ? h->moved : 0;
+	}
+	const uint64_t late = a == was ? a->added - added0 : a->bound;
+	a->untouched = a->bound - MIN(a->bound, held);
+	if (a == was) {
+		a->gone_seen = MAX(a->gone_seen, gone0);
+	}
+	um_ho_peaks(a);
+	a->untouched -= MIN(a->untouched, late);
+	a->t_asked = t0;
+	a->t_count = 0;                         /* no fresh figure for a reader: memory can have gone since */
+	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+	um_ho_qk[0]++;
+	um_ho_cs[0]++;
+	um_ho_cs[1] = MAX(um_ho_cs[1], ns);
+	um_ho_cs[9]++;
+	um_ho_cw[UM_HO_C_DELETE][0]++;
+	um_ho_cw[UM_HO_C_DELETE][1] += ns;
+	um_ho_cw[UM_HO_C_DELETE][2] = MAX(um_ho_cw[UM_HO_C_DELETE][2], ns);
 }
 
 /*
@@ -649,7 +692,25 @@ um_hosted_before_delete(pmap_t pmap, uint64_t size, bool ending)
 		os_atomic_add(&um_ho_skip[1], size, relaxed);
 		return;
 	}
-	um_nreg_take();
+	/*
+	 * The answer of the host takes longer than all else here, and um_nreg_lock is one for all programs: ask without it. The caller's
+	 * map keeps the page map and its process, so there is no pin.
+	 */
+	if (!ending && um_hosted_quick != 0 && __probable(!um_hand_on)) {
+		const uint64_t t0 = mach_absolute_time();
+		const uint64_t gone0 = os_atomic_load(&a->gone, relaxed), added0 = os_atomic_load(&a->added, acquire);
+		const uint64_t moves = os_atomic_load(&um_ho_moves, acquire);
+		const int64_t held = um_pmap_hosted_anon(pmap);
+
+		um_nreg_take();
+		if (held >= 0 && os_atomic_load(&um_ho_moves, relaxed) == moves) {      /* else pages that moved would count twice */
+			um_ho_count_at(l, t0, (uint64_t)held, a, added0, gone0);
+			um_nreg_drop();
+			return;
+		}
+	} else {
+		um_nreg_take();
+	}
 	struct um_ho_acct *c = um_ho_count(l, UM_HO_C_DELETE);
 	if (c != NULL) {
 		c->ending = ending;
@@ -1568,7 +1629,7 @@ um_hosted_p1_ok(void)
 #endif
 }
 
-/* um_native_grant (map locked exclusive): a host-owned object for the new entry [va, va + size), or VM_OBJECT_NULL */
+/* um_native_grant (the new entry locked exclusive, its map perhaps not): a host-owned object for the new entry [va, va + size), or VM_OBJECT_NULL */
 static vm_object_t um_ho_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot, vm_prot_t maxprot, int alias);
 vm_object_t
 um_hosted_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot, vm_prot_t maxprot, int alias)
