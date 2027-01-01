@@ -89,7 +89,8 @@ Tests: `make -C tests/hostfs`.
 - Pages that a program locked in memory are not updated by a `write` of another program.
 - Symbolic links have no extended attributes. Their owner, mode and flags are in `.xnu-um/link` of the shared folder,
   not on the link: a copy of the folder made on the host loses them, and its links belong to the default owner.
-  A link that the host removes leaves its small record there; no later link can get it.
+  A link that the host removes leaves its small record there. A link made by the guest never gets it. One made by the
+  host can, but only with the same inode number and within the same clock tick (up to 10 ms) as the removed one.
 - A listing shows devices as ordinary files; `stat` shows the real type.
 - A file can be found by its number only while XNU has it in memory.
 - A file with two hard links, one inside and one outside a writable folder, can be changed through the writable name.

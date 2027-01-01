@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,6 +133,55 @@ changer(void *p)
 	return NULL;
 }
 
+static int64_t left[200][2];
+static int nleft;
+
+/* a link was made here: a record of that name is gone. 1 if there was one */
+static int
+forget(const struct um_hfs_attr *a)
+{
+	for (int i = 0; i < nleft; i++) {
+		if (left[i][0] == (int64_t)a->ino && left[i][1] == a->btime_ns) {
+			nleft--;
+			left[i][0] = left[nleft][0];
+			left[i][1] = left[nleft][1];
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void *
+maker(void *p)
+{
+	uint32_t uid = (uint32_t)(uintptr_t)p;
+	char name[16];
+	snprintf(name, sizeof(name), "u%u", uid);
+	for (int i = 0; i < 3000; i++) {
+		struct um_hfs_attr a, o;
+		um_hfd_t h = -1;
+		memset(&a, 0, sizeof(a));
+		a.uid = uid;
+		if (hostfs_create(root, name, 0755, D_VLNK, "t", &h, &o) != 0 || o.uid != 0 ||
+		    hostfs_getattr(h, &o) != 0 || o.uid != 0 || hostfs_setattr(h, &a, UM_HFS_SET_UID) != 0 ||
+		    (i % 2 && sched_yield() != 0) || hostfs_getattr(h, &o) != 0 || o.uid != uid ||
+		    hostfs_remove(root, name, 0) != 0) {
+			CHECK(!"a link had another link's owner, or lost its own");
+			hostfs_close(h);
+			break;
+		}
+		hostfs_close(h);
+	}
+	return NULL;
+}
+
+static void *
+remover(void *name)
+{
+	CHECKEQ(hostfs_remove(root, name, 0), 0);
+	return NULL;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -139,7 +189,7 @@ main(int argc, char **argv)
 	struct um_hfs_attr a, b;
 	char p[4400];
 	um_hfd_t h, h2, d;
-	int n0;
+	int n0, same;
 	if (argc < 2) {
 		return 2;
 	}
@@ -226,22 +276,42 @@ main(int argc, char **argv)
 	CHECKEQ(look(root, "y").uid, 0);
 	CHECKEQ(records(), 0);
 
-	/* an inode number used again never gets the old record: the host removes the link behind our back */
-	n0 = 0;
-	for (int i = 0; i < 200; i++) {
+	/* an inode number used again, also within one tick of the clock (ext4 does that at once): a new link never gets the
+	   old owner. First removed by the guest, then by the host behind our back: there the old record stays until a
+	   link made here has its name. left: the names whose records must still be there */
+	n0 = same = nleft = 0;
+	for (int i = 0; i < 400; i++) {
 		mkl("re", 501);
-		uint64_t ino = look(root, "re").ino;
-		snprintf(p, sizeof(p), "%s/re", dir);
-		CHECKEQ(unlink(p), 0);
-		usleep(5000);
+		b = look(root, "re");
+		same += forget(&b);
+		if (i < 200) {
+			CHECKEQ(hostfs_remove(root, "re", 0), 0);
+			CHECKEQ(records(), 0);
+		} else {
+			snprintf(p, sizeof(p), "%s/re", dir);
+			CHECKEQ(unlink(p), 0);
+			left[nleft][0] = (int64_t)b.ino;
+			left[nleft++][1] = b.btime_ns;
+		}
 		hostfs_close(mk(root, "re", D_VLNK, "other"));
 		a = look(root, "re");
-		n0 += a.ino == ino;
+		n0 += a.ino == b.ino;
+		same += forget(&a);
 		CHECKEQ(a.uid, 0);
+		CHECKEQ(a.gid, 0);
 		CHECKEQ(hostfs_remove(root, "re", 0), 0);
 	}
-	printf("  inode number used again in %d of 200 rounds\n", n0);
-	CHECKEQ(records(), 200);
+	printf("  inode number used again at once in %d of 400 rounds; %d new links had the name of an old record\n", n0, same);
+	n0 = records();
+	CHECKEQ(n0, nleft);
+	CHECKEQ(nleft, 200 - same);
+	/* take the old records away: a later link may rightly drop one of them, and from here every count is exact */
+	for (int i = 0; i < nleft; i++) {
+		snprintf(p, sizeof(p), "%s/.xnu-um/link/%llx.%llx", dir, (unsigned long long)left[i][0],
+		    (unsigned long long)left[i][1]);
+		CHECKEQ(unlink(p), 0);
+	}
+	CHECKEQ(records(), 0);
 	/* the same without luck: a record for this inode number with another birth time, and one with the right name */
 	a = look(root, "plain");
 	snprintf(p, sizeof(p), "%s/.xnu-um/link/%llx.%llx", dir, (unsigned long long)a.ino, (unsigned long long)a.btime_ns - 1);
@@ -262,7 +332,43 @@ main(int argc, char **argv)
 	for (int i = 0; i < 4; i++) {
 		pthread_join(t[i], NULL);
 	}
-	CHECKEQ(records(), 201);
+	CHECKEQ(records(), 1);
+
+	/* links of four users made and removed at once: each keeps its own owner, and no record stays */
+	for (int i = 0; i < 4; i++) {
+		pthread_create(&t[i], NULL, maker, (void *)(uintptr_t)(701 + i));
+	}
+	for (int i = 0; i < 4; i++) {
+		pthread_join(t[i], NULL);
+	}
+	CHECKEQ(records(), 1);
+
+	/* two names of one link removed at once: whoever is last drops the record */
+	for (int i = 0; i < 500; i++) {
+		mkl("h0", 501);
+		CHECKEQ(hostfs_lookup(root, "h0", 0, &h, &a), 0);
+		CHECKEQ(hostfs_link(h, root, "h1"), 0);
+		hostfs_close(h);
+		pthread_create(&t[0], NULL, remover, "h0");
+		pthread_create(&t[1], NULL, remover, "h1");
+		pthread_join(t[0], NULL);
+		pthread_join(t[1], NULL);
+	}
+	CHECKEQ(records(), 1);
+
+	/* a change after the removal leaves no record; a refused replace leaves the one that is there */
+	mkl("gone", 501);
+	CHECKEQ(hostfs_lookup(root, "gone", 0, &h, &a), 0);
+	CHECKEQ(hostfs_remove(root, "gone", 0), 0);
+	CHECKEQ(hostfs_setattr(h, &a, UM_HFS_SET_UID), 0);
+	hostfs_close(h);
+	CHECKEQ(records(), 1);
+	mkl("keep", 501);
+	hostfs_close(mk(root, "other", D_VLNK, "t"));
+	CHECKEQ(hostfs_rename(root, "other", root, "keep", D_RENAME_EXCL), -D_EEXIST);
+	CHECKEQ(hostfs_remove(root, "keep", 1) < 0, 1);
+	CHECKEQ(look(root, "keep").uid, 501);
+	CHECKEQ(records(), 2);
 
 	/* a lower link of an overlay: changed, then copied up by a rename, then looked up again */
 	if (argc > 2) {

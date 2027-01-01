@@ -7,11 +7,12 @@ t=$(realpath "$1")
 w=$(mktemp -d "$(realpath "$2")/linkmeta-XXXXXX")
 mkdir "$w/plain" "$w/lower" "$w/upper" "$w/work" "$w/merged"
 ln -s lowtarget "$w/lower/low"
-"$t" "$w/plain"
+rc=0; "$t" "$w/plain" || rc=1
 if unshare -Urm mount -t overlay overlay -o "userxattr,lowerdir=$w/lower,upperdir=$w/upper,workdir=$w/work" "$w/merged"; then
 	unshare -Urm bash -c 'mount -t overlay overlay -o "userxattr,lowerdir=$1/lower,upperdir=$1/upper,workdir=$1/work" \
-	    "$1/merged" && exec "$2" "$1/merged" low' sh "$w" "$t"
+	    "$1/merged" && exec "$2" "$1/merged" low' sh "$w" "$t" || rc=1
 	[ "$(readlink "$w/lower/low")" = lowtarget ]
 else
 	echo "test_linkmeta (overlay): SKIP, no overlay in a user namespace here"
 fi
+exit $rc

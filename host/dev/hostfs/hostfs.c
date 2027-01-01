@@ -715,9 +715,11 @@ ts_ns(const struct statx_timestamp *t)
 /*
  * Metadata of symlinks. Linux allows no user.* xattrs on them, so the record (the text of HOSTFS_XA_META) is in
  * <export>/.xnu-um/link, as the target of a symlink named "<inode>.<birth time>": one call reads it, and a rename
- * replaces it whole, so no lock is needed. A new file that gets an old inode number has another birth time and never
- * finds the old record. A symlink without a record has the export's default owner and mode 0755. Returns the
- * folder's fd or -errno; only with create is a missing one made.
+ * replaces it whole, so no lock is needed. Linux may give a freed inode number to a new symlink within one tick of its
+ * clock, so with the same birth time too: a create here drops what it finds under the new name, and whoever removes the
+ * last name keeps the symlink open until its record is gone, so the number is not free before that. Only a symlink that
+ * the host itself makes can get a record of one that the host removed in the same tick. A symlink without a record has
+ * the export's default owner and mode 0755. Returns the folder's fd or -errno; only with create is a missing one made.
  */
 static int
 link_store(struct hexport *e, int create)
@@ -793,6 +795,16 @@ link_meta_get(struct hexport *e, const struct statx *st, struct hostfs_meta *m)
 	r = readlinkat(s, nm, buf, sizeof(buf));
 	if (r > 0 && hostfs_meta_decode(buf, (size_t)r, m) != 0) {
 		memset(m, 0, sizeof(*m));
+	}
+}
+
+static void
+link_meta_drop(struct hexport *e, const struct statx *st)
+{
+	char nm[LINK_NAME];
+	int s = link_store(e, 0);
+	if (s >= 0 && link_name(st, nm)) {
+		(void)unlinkat(s, nm, 0);
 	}
 }
 
@@ -1818,7 +1830,7 @@ sidecar_unlink(struct hexport *e, const char *id)
 /* collect sidecar ids referenced by an inode (to drop them when its last link goes away) */
 #define SC_MAX 64
 struct sclist {
-	char link[LINK_NAME];                   /* a symlink: the name of its record, else "" */
+	int link;                       /* a symlink, held open so that its inode number stays taken, else -1 */
 	int n;
 	char id[SC_MAX][17];
 };
@@ -1852,39 +1864,50 @@ sidecars_of(int fd, struct sclist *l)
 	free(names);
 }
 
-/* if dir/name is the last link of a regular file or symlink, return its sidecars in l */
+static void
+sidecars_keep(struct sclist *l)                 /* nothing was removed */
+{
+	if (l->link >= 0) {
+		close(l->link);
+		l->link = -1;
+	}
+}
+
+/* if dir/name is the last link of a regular file, return its sidecars in l; a symlink: sidecars_drop looks again */
 static void
 sidecars_if_last(struct hexport *e, int dirfd, const char *name, struct sclist *l)
 {
 	struct statx st;
 	int fd;
 	l->n = 0;
-	l->link[0] = 0;
+	l->link = -1;
 	fd = open_beneath(e, dirfd, name, O_PATH, 0);
 	if (fd < 0) {
 		return;
 	}
-	if (xstatx(fd, &st) == 0 && st.stx_nlink == 1) {
-		if (S_ISREG(st.stx_mode)) {
+	if (xstatx(fd, &st) == 0) {
+		if (S_ISREG(st.stx_mode) && st.stx_nlink == 1) {
 			sidecars_of(fd, l);
-		} else if (S_ISLNK(st.stx_mode)) {
-			(void)link_name(&st, l->link);
+		} else if (S_ISLNK(st.stx_mode) && link_store(e, 0) >= 0) {
+			l->link = fd;
+			return;
 		}
 	}
 	close(fd);
 }
 
 static void
-sidecars_drop(struct hexport *e, const struct sclist *l)
+sidecars_drop(struct hexport *e, struct sclist *l)
 {
 	for (int i = 0; i < l->n; i++) {
 		sidecar_unlink(e, l->id[i]);
 	}
-	if (l->link[0]) {
-		int s = link_store(e, 0);
-		if (s >= 0) {
-			(void)unlinkat(s, l->link, 0);
+	if (l->link >= 0) {
+		struct statx st;
+		if (xstatx(l->link, &st) == 0 && st.stx_nlink == 0) {
+			link_meta_drop(e, &st);
 		}
+		sidecars_keep(l);
 	}
 }
 
@@ -2366,6 +2389,9 @@ hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 		if (rr < 0) {
 			r = derr(-rr);
 		}
+		if (S_ISLNK(n->hmode) && xstatx(n->fd, &st) == 0 && st.stx_nlink == 0) {
+			link_meta_drop(nexp(n), &st);   /* removed meanwhile: nobody else would drop it */
+		}
 	}
 	RET(n, r);
 }
@@ -2586,6 +2612,9 @@ hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, cons
 			close(fd);
 			RET(n, rr);
 		}
+		if (fmt == D_S_IFLNK) {
+			link_meta_drop(e, &st);         /* of an earlier symlink, see link_store */
+		}
 		if (fmt == D_S_IFREG && (st.stx_mode & 07777) != hostfs_host_perms(mode, 0)) {
 			(void)fchmod(fd, hostfs_host_perms(mode, 0));                 /* undo the host umask */
 			if (xstatx(fd, &st) < 0) {
@@ -2633,7 +2662,7 @@ hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
 	}
 	nm = ci_resolve(n, name, act);
 	sc.n = 0;
-	sc.link[0] = 0;
+	sc.link = -1;
 	if (!is_dir) {
 		sidecars_if_last(e, n->fd, nm, &sc);
 	}
@@ -2646,6 +2675,7 @@ hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
 			er = EPERM;          /* Darwin unlink(2) of a directory */
 		}
 		fold_invalidate(n->dev, n->ino);
+		sidecars_keep(&sc);
 		RET(n, derr(er));
 	}
 	if (e->o.case_insensitive) {
@@ -2711,7 +2741,7 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 
 	fnm = ci_resolve(f, from, fact);
 	sc.n = 0;
-	sc.link[0] = 0;
+	sc.link = -1;
 	if (e->o.case_insensitive) {
 		r = fold_find(t, to, tact);
 		if (r == 1 && strcmp(tact, to) != 0) {
@@ -2729,6 +2759,7 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 						fold_invalidate(f->dev, f->ino);
 						fold_invalidate(t->dev, t->ino);
 						hput(t);
+						sidecars_keep(&sc);
 						RET(f, derr(r));
 					}
 					fnm = tact;
@@ -2737,6 +2768,7 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 						r = errno;
 						fold_invalidate(t->dev, t->ino);
 						hput(t);
+						sidecars_keep(&sc);
 						RET(f, derr(r));
 					}
 					fold_invalidate(t->dev, t->ino);
@@ -2770,6 +2802,7 @@ hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to
 		fold_invalidate(f->dev, f->ino);
 		fold_invalidate(t->dev, t->ino);
 		hput(t);
+		sidecars_keep(&sc);
 		RET(f, derr(r));
 	}
 	if (!e->o.case_insensitive) {
