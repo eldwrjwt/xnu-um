@@ -1,0 +1,138 @@
+vm_map_enter: memory that Linux owns is made after the map is unlocked. The new entry stays locked exclusive until it has its object; stock
+makes objects under that lock alone too (vm_map_entry_lock_allocate_object). Only with um_hosted=1, for a mapping of one entry, and when
+the caller does not want the map or the entries kept locked. All else gets its object as before.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -3056,6 +3056,35 @@
+ extern vm_object_t um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot,
+     vm_prot_t maxprot, int alias);
+ extern bool um_native_nocow_defer(int alias, uint64_t size, vm_prot_t prot, vm_prot_t maxprot);
++extern bool um_hosted_on;
++
++/* the new entry e is locked exclusive and has no object. grant: offer it to um_native_grant; nocow: else it gets a no-cow object */
++static void
++vm_map_enter_um_object(vm_map_t map, vm_map_entry_t e, bool grant, bool nocow)
++{
++	vm_object_t o = VM_OBJECT_NULL;
++
++	if (grant) {
++		o = um_native_grant(map->pmap, map->serial_id, e->vme_start, e->vme_end - e->vme_start, e->protection,
++		    e->max_protection, VME_ALIAS(e));
++	}
++	if (o == VM_OBJECT_NULL && __improbable(nocow)) {
++		/* not granted after all: the no-cow object stock makes up front */
++		o = vm_object_allocate(e->vme_end - e->vme_start, map->serial_id);
++		vm_object_lock(o);
++		o->copy_strategy = MEMORY_OBJECT_COPY_NONE;
++		VM_OBJECT_SET_TRUE_SHARE(o, FALSE);
++		if (malloc_no_cow_except_fork) {
++			o->copy_strategy = MEMORY_OBJECT_COPY_DELAY_FORK;
++			VM_OBJECT_SET_TRUE_SHARE(o, TRUE);
++		}
++		vm_object_unlock(o);
++	}
++	if (o != VM_OBJECT_NULL) {
++		VME_OBJECT_SET(e, o, false, 0);
++		VME_OFFSET_SET(e, 0);
++	}
++}
+ #endif /* XNU_UM */
+ kern_return_t
+ vm_map_enter(
+@@ -3135,6 +3164,8 @@
+ 	vm_map_size_t           chunk_size = 0;
+ #if XNU_UM
+ 	bool                    um_nocow_defer = false; /* the no-cow object is left to um_native_grant's caller below */
++	vm_map_entry_t          um_late = VM_MAP_ENTRY_NULL;    /* made and locked; its object comes when the map is unlocked */
++	bool                    um_late_grant = false;
+ #endif /* XNU_UM */
+ 	vm_object_t             caller_object;
+ 	VM_MAP_ZAP_DECLARE(zap_old_list);
+@@ -3822,32 +3853,16 @@
+ 
+ #if XNU_UM
+ 			/* xnu-um: a plain anonymous entry may get a native object (um_native_grant decides) */
+-			if (__improbable(um_native_hook) && !is_submap && object == VM_OBJECT_NULL && superpage_size == 0 &&
+-			    VME_OBJECT(new_entry) == VM_OBJECT_NULL && !new_entry->needs_copy && new_entry->use_pmap &&
+-			    !new_entry->iokit_acct && !new_entry->vme_permanent && !new_entry->used_for_jit &&
+-			    map->pmap != kernel_pmap) {
+-				vm_object_t um_nobj = um_native_grant(map->pmap, map->serial_id, new_entry->vme_start,
+-				    new_entry->vme_end - new_entry->vme_start, new_entry->protection,
+-				    new_entry->max_protection, VME_ALIAS(new_entry));
+-				if (um_nobj != VM_OBJECT_NULL) {
+-					VME_OBJECT_SET(new_entry, um_nobj, false, 0);
+-					VME_OFFSET_SET(new_entry, 0);
+-				}
+-			}
+-			if (__improbable(um_nocow_defer) && VME_OBJECT(new_entry) == VM_OBJECT_NULL) {
+-				/* not granted after all: the no-cow object stock makes up front */
+-				vm_object_t um_sobj = vm_object_allocate(new_entry->vme_end - new_entry->vme_start,
+-				    map->serial_id);
+-				vm_object_lock(um_sobj);
+-				um_sobj->copy_strategy = MEMORY_OBJECT_COPY_NONE;
+-				VM_OBJECT_SET_TRUE_SHARE(um_sobj, FALSE);
+-				if (malloc_no_cow_except_fork) {
+-					um_sobj->copy_strategy = MEMORY_OBJECT_COPY_DELAY_FORK;
+-					VM_OBJECT_SET_TRUE_SHARE(um_sobj, TRUE);
+-				}
+-				vm_object_unlock(um_sobj);
+-				VME_OBJECT_SET(new_entry, um_sobj, false, 0);
+-				VME_OFFSET_SET(new_entry, 0);
++			const bool um_grant = __improbable(um_native_hook) && !is_submap && object == VM_OBJECT_NULL &&
++			    superpage_size == 0 && VME_OBJECT(new_entry) == VM_OBJECT_NULL && !new_entry->needs_copy &&
++			    new_entry->use_pmap && !new_entry->iokit_acct && !new_entry->vme_permanent &&
++			    !new_entry->used_for_jit && map->pmap != kernel_pmap;
++			if (um_hosted_on && (um_grant || um_nocow_defer) && !keep_entries_locked && !keep_map_ilocked &&
++			    tmp_start == vmsr_start(rsv) && tmp_end == end) {
++				um_late = new_entry;    /* the only one: after the map is unlocked, below */
++				um_late_grant = um_grant;
++			} else {
++				vm_map_enter_um_object(map, new_entry, um_grant, um_nocow_defer);
+ 			}
+ #endif /* XNU_UM */
+ 
+@@ -3962,6 +3977,11 @@
+ 			 * Unlock the new entry we created locked at
+ 			 * vm_map_entry_create_locked_and_insert.
+ 			 */
++#if XNU_UM
++			if (um_late != VM_MAP_ENTRY_NULL) {
++				continue;       /* to the loop's condition, which ends it */
++			}
++#endif /* XNU_UM */
+ 			if (!keep_entries_locked) {
+ 				vm_entry_unlock_exclusive(map, entry);
+ 			}
+@@ -4141,6 +4161,13 @@
+ 		}
+ 	}
+ 
++#if XNU_UM
++	if (__improbable(um_late != VM_MAP_ENTRY_NULL && result != KERN_SUCCESS)) {
++		vm_entry_unlock_exclusive(map, um_late);        /* it goes again, without an object */
++		um_late = VM_MAP_ENTRY_NULL;
++	}
++#endif /* XNU_UM */
++
+ 	if (result != KERN_SUCCESS) {
+ 		if (new_mapping_established) {
+ 			kern_return_t remove_kr = KERN_SUCCESS;
+@@ -4267,6 +4294,17 @@
+ 	if (map_ilocked && (!keep_map_ilocked || result != KERN_SUCCESS)) {
+ 		vm_map_ilk_unlock(map);
+ 	}
++
++#if XNU_UM
++	if (um_late != VM_MAP_ENTRY_NULL) {
++		/*
++		 * xnu-um: Linux maps the memory now, and the books are written. The entry's lock is enough, as when a fault makes the
++		 * object of an entry: whoever wants the range waits for it, and the rest of the map goes on.
++		 */
++		vm_map_enter_um_object(map, um_late, um_late_grant, um_nocow_defer);
++		vm_entry_unlock_exclusive(map, um_late);
++	}
++#endif /* XNU_UM */
+ 
+ 	vm_map_zap_dispose(map, &zap_old_list);
+ 	vm_map_zap_dispose(map, &zap_new_list);

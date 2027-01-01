@@ -3542,7 +3542,7 @@ um_ho_in(struct um_pmap_ext *x)
 
 #include "um_fs_pmap.h"         /* file mappings that belong to Linux: records with UMNR_FILE */
 
-/* map [va, va + size) to fresh private memory of the pmap's host process. The caller holds the map lock exclusive and
+/* map [va, va + size) to fresh private memory of the pmap's host process. The caller holds the range's map entry locked exclusive and
  * guarantees that the va range has no leaves. pa: the object's cookie range, never used before. zero: a zero piece (UMNR_ZERO), for prot without write */
 kern_return_t
 um_pmap_hosted_map(pmap_t pmap, uint64_t va, uint64_t size, uint64_t pa, vm_prot_t prot, bool zero)
@@ -3559,7 +3559,7 @@ um_pmap_hosted_map(pmap_t pmap, uint64_t va, uint64_t size, uint64_t pa, vm_prot
 		return KERN_FAILURE;
 	}
 	/*
-	 * No leaf lies inside the new range: a grant is made only in vm_map_enter, for a new entry and with the map exclusive, and an
+	 * No leaf lies inside the new range: a grant is made only in vm_map_enter, for a new entry and with that locked exclusive, and an
 	 * enter or remove under a live, locked entry cannot be in it.
 	 */
 	uint64_t st[UMNR_ST] = { 0 };
@@ -3592,7 +3592,7 @@ um_pmap_hosted_map(pmap_t pmap, uint64_t va, uint64_t size, uint64_t pa, vm_prot
 		}
 	}
 	if (__improbable(direct && kr != KERN_SUCCESS)) {
-		panic("xnu-um pmap: 0x%llx+0x%llx was mapped while its map was held", (unsigned long long)va,
+		panic("xnu-um pmap: 0x%llx+0x%llx was mapped while its entry was held", (unsigned long long)va,
 		    (unsigned long long)size);
 	}
 	um_nr_unlock(x, own);

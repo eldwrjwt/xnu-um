@@ -565,7 +565,7 @@ um_native_discard(uint64_t pa, uint64_t size)
 }
 
 /*
- * vm_map_enter (patch; map locked exclusive): a new anonymous entry [va, va + size) of pmap with no object yet.
+ * vm_map_enter (patch; the entry locked exclusive, the map only if it has to be): a new anonymous entry [va, va + size) of pmap, no object yet.
  * Returns a native object for it (the caller sets it as the entry's object at offset 0), or VM_OBJECT_NULL: stock.
  */
 vm_object_t um_native_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot,
