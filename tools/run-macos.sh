@@ -1283,9 +1283,9 @@ fi
 SWAPMB=${CAPMB}m
 # um_hosted=1: the programs' private memory is Linux memory and comes on top of MEM, so MEM says nothing about its size.
 # The cap is then 80 % of the host's memory, and the host's swap may be used; XNU ends the largest program before the
-# cap is reached. Started by tools/bootslot.sh, the job's own estimate stays the cap
+# cap is reached. A cap given by hand as XNU_UM_JOB_MB stays; the mere estimate of tools/bootslot.sh does not count
 case " $BA " in *" um_hosted=1 "*)
-	if [ -z "${XNU_UM_JOB_MB:-}" ]; then
+	if [ -z "${XNU_UM_JOB_MB:-}" ] || [ "${XNU_UM_JOB_EST:-0}" = 1 ]; then
 		HMB=$(awk '/^MemTotal:/ {print int($2 / 1024 * 8 / 10)}' /proc/meminfo)
 		[ "$HMB" -gt "$CAPMB" ] && CAPMB=$HMB
 		SWAPMB=-1

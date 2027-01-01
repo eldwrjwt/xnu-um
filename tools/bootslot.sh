@@ -27,6 +27,8 @@ est_mb() {
 		if [ "$cpus" -ge 3 ]; then echo $((mem + 2560)); else echo $((mem + 2048)); fi
 	else echo $((mem + 1024)); fi
 }
+# XNU_UM_JOB_EST=1 tells run-macos.sh that the number is only our estimate, not a cap somebody asked for
+export XNU_UM_JOB_EST=0; [ -n "${XNU_UM_JOB_MB:-}" ] || XNU_UM_JOB_EST=1
 JOB_MB=${XNU_UM_JOB_MB:-$(est_mb "$@")}
 LIMIT_PCT=${XNU_UM_MEM_LIMIT_PCT:-80}
 # One lock folder for the whole host, beside this repo. A copy of the repo elsewhere has no such folder and must not

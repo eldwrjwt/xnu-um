@@ -117,6 +117,8 @@ are then real Linux threads.
 | `um_heapf=3` | the kernel's heap in one host file |
 | `um_sysrw=1` | system calls of `libsystem_kernel` enter the kernel without a signal; in the host `XNU_UM_INPROC_SYSRW=1` |
 | `um_kb_keep=1 um_kb_light=1 um_spin_yield=1` | fewer hand-overs of CPU slots, shorter waits on a CPU |
+| `um_hosted=1` | programs' private memory belongs to Linux, see [below](#memory-that-linux-owns) |
+| `um_lock_one=1 um_lock_sleep=50 um_enter_share=1` | a wait for a kernel lock sleeps instead of spinning on many CPUs at once |
 | `um_pvlock=0 um_ip_prewait=1` | the kernel's defaults, named so that they stay |
 | `XNU_UM_GSBASE_INSN=1 XNU_UM_SLOT_WAKE1=1` | the host sets the CPU base with an instruction, and wakes threads that wait for a CPU slot one at a time |
 
@@ -127,8 +129,8 @@ mode itself off are refused, and so are:
 - `NET=1`: the fast host program has no network;
 - an engine other than ring, a missing fast host program, and a kernel without the mode.
 
-Other limits: text guests are tested, the macOS 26 desktop is not. The mode can be combined with `OS27=1`. The switches
-that leave memory to Linux (below) stay off.
+Other limits: text guests are tested; the macOS 26 desktop starts and logs in, but has had few runs. The mode can be
+combined with `OS27=1`.
 
 The host half is `host/user/fast`. `make -C host` builds it with the rest, `make -C host fast` alone.
 
@@ -144,7 +146,7 @@ The host half is `host/user/fast`. `make -C host` builds it with the rest, `make
 Normally XNU hands out every page of a program's memory, also in fast mode. The switches below leave that to Linux: XNU
 keeps the map entry with its rights and limits, and Linux makes the page at the first touch. When XNU needs such a page
 itself, for example to share or copy it, it takes it back first. A page has one owner at a time. All switches are kernel
-boot-args, off by default, and all but the last need fast mode.
+boot-args, and all but the last need fast mode. `FAST=1` sets `um_hosted=1`; the others are off by default.
 
 | switch | what Linux owns | needs also |
 |---|---|---|
@@ -158,8 +160,8 @@ boot-args, off by default, and all but the last need fast mode.
 With `um_hosted=1` Linux alone manages a program's private memory, from the moment the program asks for it. It is not
 part of `MEM`: that is the memory XNU itself manages, and this comes on top, up to what the container or the machine
 has. XNU does not compress it, and memory pressure in the guest does not see it. It goes back to Linux when the program
-frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. When less than
-384 MiB is left, XNU ends the program that holds the most of it, as macOS does when memory runs out, and logs its name
+frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. The launcher lets
+the container use 80 % of the host's memory; `XNU_UM_JOB_MB` sets another cap in MiB. When less than 384 MiB is left, XNU ends the program that holds the most of it, as macOS does when memory runs out, and logs its name
 and size. If memory gets less still while that program's comes back, the next one is the program that has grown the most
 since then. `launchd` and programs with less than 64 MiB are never chosen.
 
