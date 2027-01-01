@@ -66,3 +66,12 @@ differ from machine to machine.
 | `tools/bench/perfrec.py`, `flame.py` | sample the host program and the kernel; flame graph as one HTML page |
 
 The programs that run in the guest are in `tests/bench`.
+
+### More CPUs must not be slower
+
+Run this after every change to locks, slots or the memory code. `tests/bench/guest/manythreads.sh` runs the cases that
+once made threads of one process wait for each other in the kernel. Boot it with the same kernel and the same host CPUs,
+but with 4, 14 and 32 CPUs shown to macOS (`XNU_UM_ALLOW_CPUS`), and one of these twice. `tests/bench/cpuuse.py` beside
+each boot records the CPU time that the host really spent; the guest's own figure is not that. Then
+`tests/bench/scaling.py LOG LOG ...` compares the boots. It fails when more shown CPUs mean fewer operations, fewer
+frames or longer frames, beyond the noise.

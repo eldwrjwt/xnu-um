@@ -106,19 +106,23 @@ static uint64_t count_vmas(void)
 	return n;
 }
 
+/* how many mappings Linux allows a process (hostops_b.h map_limit) */
+uint64_t um_map_limit(void)
+{
+	char b[32];
+	const int fd = open("/proc/sys/vm/max_map_count", O_RDONLY | O_CLOEXEC);
+	const ssize_t r = fd >= 0 ? read(fd, b, sizeof(b) - 1) : -1;
+	if (fd >= 0)
+		close(fd);
+	const uint64_t n = r > 0 ? (b[r] = 0, strtoull(b, NULL, 10)) : 0;
+	return n ? n : 65530;
+}
+
 /* g_lk held: room for one more extent (2 VMAs) under 90% of vm.max_map_count? */
 static int vma_room_locked(void)
 {
-	if (!g_map_limit) {
-		char b[32];
-		int fd = open("/proc/sys/vm/max_map_count", O_RDONLY | O_CLOEXEC);
-		ssize_t r = fd >= 0 ? read(fd, b, sizeof(b) - 1) : -1;
-		if (fd >= 0)
-			close(fd);
-		g_map_limit = r > 0 ? (b[r] = 0, strtoull(b, NULL, 10)) : 65530;
-		if (!g_map_limit)
-			g_map_limit = 65530;
-	}
+	if (!g_map_limit)
+		g_map_limit = um_map_limit();
 	const uint64_t hi = g_map_limit / 10 * 9;
 	if (!g_vmas_at || g_ext_n - g_vmas_at >= 256 || g_ext_n < g_vmas_at || g_vmas + 2 * (g_ext_n - g_vmas_at) + 512 >= hi) {
 		g_vmas = count_vmas();

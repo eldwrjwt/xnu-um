@@ -79,10 +79,8 @@ uint64_t um_native_live;                /* bytes of live native objects (granted
 uint64_t um_nat_hw;                     /* high-water offset of nat_alloc ranges in the window */
 /* balloon (at the end): [0] held pages, [1] target, [2] native resident pages (last sample),
    [3] grabbed, [4] given back, [5] passes short of free pages, [6] passes, [7] peak held, [8] host punches,
-   [9] last shortfall pages, [10] sample failures. The balloon of host-owned memory (um_hosted_exact=1) also: [11] runs punched,
-   [12] pages waiting for their punch, [13] of these given back unpunched, [14] punch time (ns), [15] wakes during a pass,
-   [16] grab time (ns), [17] most pages waiting for a punch, [18] pages whose host copy was gone already */
-uint64_t um_nb_st[21];
+   [9] last shortfall pages, [10] sample failures */
+uint64_t um_nb_st[11];
 static void um_nb_start(void);
 bool um_pmap_discarded(ppnum_t pn);     /* <arch>/um_pmap.c: host copy already discarded */
 
@@ -129,9 +127,6 @@ um_native_start(void)
 		printf("xnu-um native: off (%s)\n", um_native_why);
 		um_native_hook = um_anon_census || um_hosted_arg;
 		um_native_policy = 0;
-		if (um_hosted_arg && um_hosted_exact != 0) {
-			um_nb_start();
-		}
 		return;
 	}
 	um_nat_alloc_op = um_hostop_sz(nat_alloc);
@@ -157,7 +152,7 @@ um_native_start(void)
 	if (um_native_policy == UINT32_MAX) {
 		um_native_policy = um_native_on ? UM_NP_GRANT : 0;
 	}
-	if (um_native_on || (um_hosted_arg && um_hosted_exact != 0)) {
+	if (um_native_on) {
 		um_nb_start();
 	}
 }
@@ -958,398 +953,6 @@ um_nb_shrink(uint32_t n)
 	return done;
 }
 
-/*
- * The balloon of host-owned memory (um_hosted.c, um_hosted_exact=1), as a thread of its own that runs instead of um_nb_thread when
- * host-owned memory with this balloon was asked for at boot. What is open is what the host can come to hold without anybody asking:
- * the balloon holds at least that much, beside what the window needs. What a waiting program needs (um_ho_wait) is that XNU cannot use
- * the pages any more: that is so once they are grabbed. The punch only makes the host's copy go. It costs about ten times the grab, one
- * host call each, and most pages come back within a second when programs start and end. So pages are grabbed, counted
- * (um_hosted_nb_cover) and the waiters woken first. They are punched afterwards, sorted and in runs, when nobody has asked for 100 ms or
- * when more than UM_NB_RAW of them wait; and they are the first to be given back. Until then the host holds up to UM_NB_RAW pages more
- * than counted. um_native_balloon_late=0: punch before counting.
- */
-#define UM_NB_PAGES(kb) ((uint32_t)((kb) * 1024u / PAGE_SIZE))
-#define UM_NB_SLICE     UM_NB_PAGES(2048)       /* grabbed before the waiters are told, and sorted for one round of punches: 2 MiB */
-#define UM_NB_RAW       UM_NB_PAGES(32768)      /* may wait for their punch: 32 MiB */
-static TUNABLE(uint32_t, um_native_balloon_late, "um_native_balloon_late", 0);
-static vm_page_t um_nb_raw;             /* held pages whose host copy is still there, the same way; um_nb_st[12] counts them */
-static vm_page_t um_nb_sort[UM_NB_SLICE];
-static uint32_t  um_nb_again;           /* somebody asked since the thread last began a pass */
-/*
- * What vm_page_wire_count has of the balloon: up in the same hold of the page queue lock, down before the page is freed. The two are read one after the
- * other, so the result can be off by what the balloon did in between: it shifts a soft limit and nothing else. The pages stand for memory of programs that
- * stock could page out; mlock's limit for all programs (vm_map_preflight_global_wire_space, the only caller) must not count them as wired. Nobody can page
- * them out here, though. So over the stock limit there must be memory left that can be had, the compressor's pages not counted: the request and 1/16 of
- * memory. Else the answer stays the stock refusal (um_nb_wire[2]), not a kill.
- */
-static uint32_t um_nb_wired;
-uint64_t um_nb_reserve;
-uint64_t um_nb_wire[3];                 /* [0] looks, [1] of these over the limit only because of the balloon, [2] refused for want of memory */
-unsigned int um_nb_wire_count(uint64_t size);
-unsigned int
-um_nb_wire_count(uint64_t size)
-{
-	const unsigned int all = vm_page_wire_count, b = os_atomic_load(&um_nb_wired, relaxed);
-	const uint64_t rsv = os_atomic_load(&um_nb_reserve, relaxed);   /* goes back when XNU is short: memory that can be had */
-
-	if (!um_hosted_on || b == 0 || b > all) {
-		return all;
-	}
-	os_atomic_inc(&um_nb_wire[0], relaxed);
-	if (size + ptoa_64(all) > vm_global_user_wire_limit) {
-		if (size + ptoa_64(all) > max_mem - max_mem / 16 + rsv || ptoa_64(AVAILABLE_NON_COMPRESSED_MEMORY) + rsv < size + max_mem / 16) {
-			os_atomic_inc(&um_nb_wire[2], relaxed);
-			return all;
-		}
-		os_atomic_inc(&um_nb_wire[1], relaxed);
-	}
-	return all - b;
-}
-
-/* punch the host copies of up to UM_NB_SLICE pages that wait for it (balloon thread, no locks) */
-static void
-um_nb_punch(void)
-{
-	const uint64_t t0 = mach_absolute_time();
-	uint64_t ns = 0;
-	uint32_t n = 0, k = 0;
-
-	while (n < UM_NB_SLICE && um_nb_raw != VM_PAGE_NULL) {
-		um_nb_sort[n] = um_nb_raw;
-		um_nb_raw = um_nb_raw->vmp_snext;
-		n++;
-	}
-	um_nb_st[12] -= n;
-	for (uint32_t gap = n / 2; gap != 0; gap /= 2) {
-		for (uint32_t i = gap; i < n; i++) {
-			const vm_page_t m = um_nb_sort[i];
-			uint32_t j = i;
-			for (; j >= gap && VM_PAGE_GET_PHYS_PAGE(um_nb_sort[j - gap]) > VM_PAGE_GET_PHYS_PAGE(m); j -= gap) {
-				um_nb_sort[j] = um_nb_sort[j - gap];
-			}
-			um_nb_sort[j] = m;
-		}
-	}
-	for (uint32_t i = 0; i < n; i = k) {
-		const ppnum_t pn = VM_PAGE_GET_PHYS_PAGE(um_nb_sort[i]);
-		const bool gone = um_pmap_discarded(pn);
-		for (k = i + 1; k < n && VM_PAGE_GET_PHYS_PAGE(um_nb_sort[k]) == pn + (k - i) && um_pmap_discarded(pn + (k - i)) == gone; k++) {
-		}
-		if (!gone) {
-			um_native_discard(ptoa_64(pn), ptoa_64((uint64_t)(k - i)));
-			um_nb_st[8] += k - i;
-			um_nb_st[11]++;
-		} else {
-			um_nb_st[18] += k - i;
-		}
-	}
-	for (uint32_t i = 0; i < n; i++) {
-		um_nb_sort[i]->vmp_snext = um_nb_list;
-		um_nb_list = um_nb_sort[i];
-	}
-	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-	um_nb_st[14] += ns;
-}
-
-/* um_nb_grow for host-owned memory; returns how many. Their host copies go later (um_nb_punch) */
-static uint32_t
-um_nbh_grow(uint32_t want)
-{
-	vm_page_t got[UM_NB_BATCH];
-	uint32_t done = 0;
-
-	while (done < want) {
-		uint32_t n = 0, b = MIN(want - done, UM_NB_BATCH);
-
-		while (n < b && vm_page_free_count > vm_page_free_min) {
-			vm_page_t m = vm_page_grab_options(VM_PAGE_GRAB_NOPAGEWAIT);
-			if (m == VM_PAGE_NULL) {
-				break;
-			}
-			got[n++] = m;
-		}
-		if (n == 0) {
-			break;
-		}
-		vm_page_lockspin_queues();
-		for (uint32_t i = 0; i < n; i++) {
-			/* the cpm convention: gobbled pages count as wired until vm_page_free_prepare_queues */
-			got[i]->vmp_gobbled = TRUE;
-			vm_page_gobble_count++;
-			vm_page_wire_count++;
-		}
-		os_atomic_add(&um_nb_wired, n, relaxed);
-		vm_page_unlock_queues();
-		for (uint32_t i = 0; i < n; i++) {
-			got[i]->vmp_snext = um_nb_raw;
-			um_nb_raw = got[i];
-		}
-		um_nb_st[12] += n;
-		um_nb_st[17] = MAX(um_nb_st[17], um_nb_st[12]);
-		done += n;
-		if (n < b) {
-			break;
-		}
-	}
-	return done;
-}
-
-/* um_nb_shrink for host-owned memory: unpunched pages go first; returns how many */
-static uint32_t
-um_nbh_shrink(uint32_t n)
-{
-	uint32_t done = 0;
-
-	while (done < n && (um_nb_raw != VM_PAGE_NULL || um_nb_list != VM_PAGE_NULL)) {
-		vm_page_t m = um_nb_raw;
-		if (m != VM_PAGE_NULL) {
-			um_nb_raw = m->vmp_snext;
-			um_nb_st[12]--;
-			um_nb_st[13]++;
-		} else {
-			m = um_nb_list;
-			um_nb_list = m->vmp_snext;
-		}
-		m->vmp_snext = VM_PAGE_NULL;
-		os_atomic_dec(&um_nb_wired, relaxed);
-		vm_page_free_unlocked(m);       /* ungobbles; the host makes a zero page at the next touch */
-		done++;
-	}
-	return done;
-}
-
-void
-um_nb_wake(void)
-{
-	os_atomic_store(&um_nb_again, 1, seq_cst);      /* what it is to see (um_ho_want) is written before this, under um_nreg_lock */
-	thread_wakeup((event_t)&um_nb_list);
-}
-
-/*
- * The reserve (um_hosted_reserve_mb, 0: none). When a program ends, the balloon would give back what the next one needs again a moment later, as other
- * pages whose host copies must go first. So it gives back later: it keeps what it holds up to the highest target of the last 2 s, at most
- * um_hosted_reserve_mb above the target of now. Without a new peak that halves each second. It never grabs for it. The kept pages count as cover, have no
- * host copy, and are XNU's again as soon as XNU is short: pressure level not normal; available pages not clearly above the level where it would leave
- * normal (stock's own test for going back to normal, 1.2 x); or free pages below XNU's target (so also when a pass of ours got too few). Then all goes in
- * one pass and no reserve is made for UM_NB_HOLD. All of this is the balloon thread's own; only um_nb_reserve is read by others.
- */
-static TUNABLE(uint32_t, um_hosted_reserve_mb, "um_hosted_reserve_mb", 0);
-#define UM_NB_SEEN      20u                     /* the last 2 s of targets, 100 ms each */
-#define UM_NB_HOLD      (5 * NSEC_PER_SEC)
-enum { UM_NB_OK, UM_NB_LEVEL, UM_NB_AVAIL, UM_NB_FREE, UM_NB_WHY };
-extern vm_pressure_level_t memorystatus_vm_pressure_level;
-extern boolean_t VM_PRESSURE_WARNING_TO_NORMAL(void);
-static struct { uint64_t slot, lo, hi; } um_nb_seen[UM_NB_SEEN];
-static uint64_t um_nb_last;                     /* target of the pass before */
-static const uint32_t um_nb_try_mb[4] = { 64, 128, 256, 512 };
-/* pages. Always counted: [0] rises of the target, [1] of these up to a peak of the 2 s before, [2..5] what a reserve of um_nb_try_mb would have kept of [1],
-   [6] deepest dip that was filled again within 2 s */
-static uint64_t um_nb_dip[7];
-/* [0] pages taken again out of the reserve, [1] given back while XNU was short, [2] most kept, [3] longest time with one, [4] longest pass that gave all back
-   (ns), [5] passes that would have kept pages but for the hold; um_nb_why: how often it was given up, by reason */
-static uint64_t um_nb_rs[6], um_nb_why[UM_NB_WHY];
-
-static uint32_t
-um_nb_xnu_short(void)
-{
-	if (memorystatus_vm_pressure_level != kVMPressureNormal) {
-		return UM_NB_LEVEL;
-	}
-	if (!VM_PRESSURE_WARNING_TO_NORMAL()) {
-		return UM_NB_AVAIL;
-	}
-	return vm_page_free_count < vm_page_free_target ? UM_NB_FREE : UM_NB_OK;
-}
-
-/* one pass's target goes into the last 2 s; returns the highest one of them */
-static uint64_t
-um_nb_peak(uint64_t now, uint64_t target)
-{
-	const uint64_t slot = now / (100 * NSEC_PER_MSEC) + UM_NB_SEEN;         /* an empty entry (0) is never one of the last */
-	uint64_t peak = 0, low = um_nb_last, run = um_nb_last;
-
-	for (uint32_t i = 0; i < UM_NB_SEEN; i++) {                             /* newest first */
-		const uint32_t k = (uint32_t)((slot - i) % UM_NB_SEEN);
-		if (um_nb_seen[k].slot != slot - i) {
-			continue;
-		}
-		if (um_nb_seen[k].hi > peak) {
-			peak = um_nb_seen[k].hi;
-			low = run;                                              /* the lowest since that peak */
-		}
-		run = MIN(run, um_nb_seen[k].lo);
-	}
-	if (target > um_nb_last) {
-		const uint64_t top = MIN(target, peak);
-		um_nb_dip[0] += target - um_nb_last;
-		if (top > um_nb_last) {
-			um_nb_dip[1] += top - um_nb_last;
-			um_nb_dip[6] = MAX(um_nb_dip[6], top - low);
-			for (uint32_t i = 0; i < 4; i++) {
-				const uint64_t kept = MIN(top, low + atop_64((uint64_t)um_nb_try_mb[i] << 20));
-				um_nb_dip[2 + i] += kept > um_nb_last ? kept - um_nb_last : 0;
-			}
-		}
-	}
-	const uint32_t k = (uint32_t)(slot % UM_NB_SEEN);
-	if (um_nb_seen[k].slot != slot) {
-		um_nb_seen[k].slot = slot;
-		um_nb_seen[k].lo = um_nb_seen[k].hi = target;
-	}
-	um_nb_seen[k].lo = MIN(um_nb_seen[k].lo, target);
-	um_nb_seen[k].hi = MAX(um_nb_seen[k].hi, target);
-	return MAX(peak, target);
-}
-
-/* how many of the held pages stay above the target; *all: XNU is short, what is above the target goes in this pass */
-static uint64_t
-um_nb_keep(uint64_t held, uint64_t target, bool *all)
-{
-	static uint64_t keep, t_half, t_from, t_hold;
-	uint64_t now;
-
-	*all = false;
-	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
-	const uint64_t peak = um_nb_peak(now, target), most = atop_64((uint64_t)um_hosted_reserve_mb << 20);
-	const uint64_t rise = target > um_nb_last ? target - um_nb_last : 0, had = keep;
-	um_nb_last = target;
-	if (most == 0 || !um_hosted_on || um_hosted_exact == 0) {
-		return 0;
-	}
-	um_nb_rs[0] += MIN(rise, had);
-	if (now - t_half >= NSEC_PER_SEC) {
-		keep /= 2;
-		t_half = now;
-	}
-	keep = MIN(MIN(MAX(keep, peak - target), most), held > target ? held - target : 0);
-	if (keep < UM_NB_HYST) {
-		keep = 0;
-	}
-	if (keep != 0 || had != 0 || held < target) {
-		const uint32_t why = um_nb_xnu_short();
-		if (why != UM_NB_OK) {
-			um_nb_why[why] += had != 0 && held > target;
-			t_hold = now + UM_NB_HOLD;
-		}
-	}
-	if (now < t_hold) {
-		um_nb_rs[5] += keep != 0;
-		keep = 0;
-		*all = true;
-	}
-	if (keep != 0 && had == 0) {
-		t_from = now;
-	} else if (keep == 0 && had != 0) {
-		um_nb_rs[3] = MAX(um_nb_rs[3], now - t_from);
-	}
-	um_nb_rs[2] = MAX(um_nb_rs[2], keep);
-	os_atomic_store(&um_nb_reserve, ptoa_64(keep), relaxed);
-	return keep;
-}
-
-#if XNU_UM_TESTS
-/* machdep.um.hosted_reserve (um_sysctl.c) */
-int um_nb_reserve_report(char *buf, size_t len);
-int
-um_nb_reserve_report(char *buf, size_t len)
-{
-	return scnprintf(buf, len, "max_mb:%u now_kb:%llu most_kb:%llu again:%llu short_back:%llu longest_ms:%llu back_us:%llu held_off:%llu "
-	           "short level:%llu avail:%llu free:%llu rise:%llu dip:%llu dip64/128/256/512:%llu/%llu/%llu/%llu deepest_kb:%llu",
-	           um_hosted_reserve_mb, os_atomic_load(&um_nb_reserve, relaxed) >> 10, ptoa_64(um_nb_rs[2]) >> 10, um_nb_rs[0], um_nb_rs[1],
-	           um_nb_rs[3] / NSEC_PER_MSEC, um_nb_rs[4] / NSEC_PER_USEC, um_nb_rs[5], um_nb_why[UM_NB_LEVEL], um_nb_why[UM_NB_AVAIL],
-	           um_nb_why[UM_NB_FREE], um_nb_dip[0], um_nb_dip[1], um_nb_dip[2], um_nb_dip[3], um_nb_dip[4], um_nb_dip[5],
-	           ptoa_64(um_nb_dip[6]) >> 10);
-}
-#endif /* XNU_UM_TESTS */
-
-static void
-__attribute__((noreturn)) um_nbh_thread(void *arg __unused, wait_result_t wr __unused)
-{
-	const uint64_t slack = atop_64((uint64_t)um_native_slack_mb << 20);
-	/* with a reserve no page keeps a host copy: what is kept must cost the host nothing */
-	const uint32_t raw = um_native_balloon_late && um_hosted_reserve_mb == 0 ? UM_NB_RAW : 0;
-	bool quiet = false;
-
-	for (;;) {
-		(void)os_atomic_xchg(&um_nb_again, 0, seq_cst);         /* before anything is read: a wake after this makes one more pass */
-		uint64_t held = um_nb_st[0], target, ms = um_native_balloon_ms;
-		int64_t res = um_nb_resident();
-
-		if (res < 0) {
-			um_nb_st[10]++;
-		} else {
-			/* the window as before, and what the processes hold themselves or could come to hold (um_hosted.c) */
-			const uint64_t win = (uint64_t)res > slack ? (uint64_t)res - slack : 0;
-			target = win + um_hosted_nb_want();
-			(void)um_hosted_nb_cover(held > win ? held - win : 0);  /* each pass: the window can have grown into it */
-			bool all;
-			const uint64_t goal = target + um_nb_keep(held, target, &all);  /* only what is given back looks at it */
-			if (held < target) {
-				uint32_t want = (uint32_t)MIN(target - held, (uint64_t)UM_NB_STEP), got = 0, one, ask;
-				do {
-					const uint64_t g0 = mach_absolute_time();
-					uint64_t ns = 0;
-					ask = MIN(want - got, UM_NB_SLICE);
-					one = um_nbh_grow(ask);
-					absolutetime_to_nanoseconds(mach_absolute_time() - g0, &ns);
-					um_nb_st[16] += ns;
-					while (um_nb_st[12] > raw) {
-						um_nb_punch();
-					}
-					got += one;
-					held += one;
-					(void)um_hosted_nb_cover(held > win ? held - win : 0);  /* the waiters go on */
-				} while (one == ask && got < want);
-				um_nb_st[3] += got;
-				if (got < want) {
-					um_nb_st[5]++;
-					um_hosted_nb_short(target - held);
-					ms = 20;
-				} else if (held < target) {
-					ms = 20;
-				}
-			} else if (held > goal + UM_NB_HYST) {
-				const uint64_t b0 = mach_absolute_time();
-				uint64_t ns = 0;
-				uint32_t want = (uint32_t)MIN(held - goal, all ? (uint64_t)UINT32_MAX : (uint64_t)UM_NB_STEP);
-				const uint64_t less = held - want;
-				const uint32_t r = um_hosted_nb_cover(less > win ? less - win : 0) ? um_nbh_shrink(want) : 0;
-				held -= r;
-				um_nb_st[4] += r;
-				if (all) {
-					absolutetime_to_nanoseconds(mach_absolute_time() - b0, &ns);
-					um_nb_rs[1] += r;
-					um_nb_rs[4] = MAX(um_nb_rs[4], ns);
-				}
-				if (held > goal + UM_NB_HYST) {
-					ms = 20;
-				}
-			}
-			if (goal != target) {
-				ms = MIN(ms, 100);      /* XNU can become short at any time */
-			}
-			um_nb_st[1] = target;
-			um_nb_st[2] = (uint64_t)res;
-			um_nb_st[9] = held < target ? target - held : 0;
-			um_nb_st[0] = held;
-			um_nb_st[7] = MAX(um_nb_st[7], held);
-			um_nb_st[6]++;
-		}
-		while (quiet && um_nb_st[12] != 0 && os_atomic_load(&um_nb_again, relaxed) == 0) {
-			um_nb_punch();
-		}
-		if (um_nb_st[12] != 0) {
-			ms = MIN(ms, 100);
-		}
-		assert_wait_timeout((event_t)&um_nb_list, THREAD_UNINT, (uint32_t)MAX(ms, 1), NSEC_PER_MSEC);
-		if (os_atomic_load(&um_nb_again, seq_cst) != 0) {       /* asked while the pass ran, when nobody waited here to be woken */
-			clear_wait(current_thread(), THREAD_AWAKENED);
-			um_nb_st[15]++;
-		}
-		quiet = thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT && ms > 20;
-	}
-}
-
 static void
 um_nb_thread(void *arg __unused, wait_result_t wr __unused)
 {
@@ -1399,14 +1002,13 @@ um_nb_start(void)
 	thread_t th;
 
 	if (os_atomic_xchg(&started, true, relaxed)) {
-		return;                 /* um_native_start for host-owned memory, then um_native_use for um_shm.c */
+		return;                 /* um_native_start or um_native_use */
 	}
 	if (!um_native_balloon) {
 		printf("xnu-um native: balloon off (um_native_balloon=0)\n");
 		return;
 	}
-	const thread_continue_t body = um_hosted_arg && um_hosted_exact != 0 ? (thread_continue_t)um_nbh_thread : um_nb_thread;
-	if (kernel_thread_start_priority(body, NULL, MINPRI_KERNEL, &th) == KERN_SUCCESS) {
+	if (kernel_thread_start_priority(um_nb_thread, NULL, MINPRI_KERNEL, &th) == KERN_SUCCESS) {
 		thread_set_thread_name(th, "um_native_balloon");
 		thread_deallocate(th);
 		printf("xnu-um native: balloon on, slack %u MiB, every %u ms\n", um_native_slack_mb, um_native_balloon_ms);

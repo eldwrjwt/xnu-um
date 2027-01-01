@@ -155,6 +155,14 @@ boot-args, off by default, and all but the last need fast mode.
 | `um_fs_priv=1` | private writable mappings of such files | `um_hosted=1` |
 | `um_native_anon=1` | some anonymous memory (small malloc zones, stacks): whole ranges of one host file that Linux fills; works in the normal mode too | `um_native_demote` left at 1 |
 
+With `um_hosted=1` Linux alone manages a program's private memory, from the moment the program asks for it. It is not
+part of `MEM`: that is the memory XNU itself manages, and this comes on top, up to what the container or the machine
+has. XNU does not compress it, and memory pressure in the guest does not see it. It goes back to Linux when the program
+frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. When less than
+384 MiB is left, XNU ends the program that holds the most of it, as macOS does when memory runs out, and logs its name
+and size. If memory gets less still while that program's comes back, the next one is the program that has grown the most
+since then. `launchd` and programs with less than 64 MiB are never chosen.
+
 Files and pages with a code signature always stay with XNU. `um_ip_reuse=1` belongs to the same work: a finished host
 process is cleaned, checked and used again for the next program. A program whose rights changed at its start always gets
 a process that no other program had. None of these switches makes the weak isolation of fast mode better.
@@ -172,8 +180,9 @@ The host program itself runs as your user in a container without network. The la
 party has reviewed this design. Do not run untrusted programs in this mode either.
 
 **Fast mode.** Isolation is weak. Guest code shares its address space with the kernel and the host program. It can read
-their memory. With protection keys in the CPU, accidental writes are stopped, but a program made for it can get around
-that; without keys it can write too. Do not run untrusted programs in it.
+their memory. With protection keys in the CPU, accidental writes are stopped (the log says whether keys are on; the host
+tries at the start whether Linux can deliver a signal while a key is closed, and does without them if not), but a program made
+for it can get around that; without keys it can write too. Do not run untrusted programs in it.
 
 Between macOS programs, XNU's own rules hold (users, code signing, sandbox), with the limits listed in
 [known-issues.md](known-issues.md).

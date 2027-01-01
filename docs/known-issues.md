@@ -34,8 +34,9 @@ the points below are open.
 ### Fast mode
 
 Isolation is weak by design. Guest programs, the kernel and the host program share one address space. A guest program
-can read their memory. Protection keys stop accidental writes, but a program made for it can get around them. On a CPU
-without them it can write as well. See [architecture.md](architecture.md#isolation).
+can read their memory. Protection keys stop accidental writes, but a program made for it can get around them. Without keys
+(an older CPU, or a Linux that cannot deliver a signal while a key is closed) it can write as well. See
+[architecture.md](architecture.md#isolation).
 
 ### The PCI slot
 
@@ -57,11 +58,12 @@ with no time limit, and the guest hangs. There is no way around it: run only dev
 
 | fault | effect | way around |
 |---|---|---|
-| **Linux runs out of mappings.** Every separate mapping counts against `vm.max_map_count`. | At the limit a program is killed or the guest panics. | Set it to 1048576. The launcher refuses to start the desktop below 262144; `XNU_UM_LOW_MAPS=1` starts it anyway, at that risk. |
+| **Linux runs out of mappings.** Every separate mapping counts against `vm.max_map_count`. | At the limit a program is killed or the guest panics. Fast mode gives the mappings of XNU's own pages back before the limit, and a fault brings them again: the program goes on, only slower. A program whose private memory alone is in more pieces than three quarters of the limit is ended. | Set it to 1048576. The launcher refuses to start the desktop below 262144; `XNU_UM_LOW_MAPS=1` starts it anyway, at that risk. |
 | **A virtual CPU does nothing.** In a few boots one virtual CPU is hardly used from the start. The cause is not known. | The guest runs, but slower. | `host/tests/vcpuexit.py LOG` finds such boots. Boot again. |
 | **"Library missing".** A program that needs its own copy of the shared library region, for example after `chroot`, cannot get it. | The program stops. | None. See [hostfs.md](hostfs.md#limits). |
 | **Very many mappings of one page.** The kernel holds its page table lock while it visits all of them. | Around a million mappings can bring the watchdog's report of a hold over 20 seconds (estimate). | None. |
 | **A host timer during a stackshot.** With native threads (`um_shape_b`, fast mode) a stackshot or the debugger waits for threads in kernel code, but not for a host timer that enters the kernel on such a thread's slot. Found by reading. | The stackshot can show a moving thread. | None. |
+| **Many programs that grow a little at the same moment with `um_hosted=1`.** After XNU ended a program for lack of memory it waits up to a second, and ends another one meanwhile only if that one has grown by 64 MiB. Seven or more that each grow by less can use up the last 384 MiB. Found by reading. | Linux ends a program itself, and the guest can stop | Give the container more memory |
 | **`um_native_anon=1` with `um_native_demote=0` in the fast mode.** Both are test switches. Memory that becomes shared then keeps its window pages mapped. Found by reading. | A page can come back with old data. | Leave `um_native_demote` at 1 (default). |
 
 ## Files

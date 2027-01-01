@@ -1,0 +1,295 @@
+/*
+ * memlimit CASE: private memory that belongs to Linux (um_hosted=1), at and beyond what the guest and the container
+ * have.
+ *   over MB ROUNDS     more than XNU has, less than the container: each round a child writes MB, checks it, gives half
+ *                      back by munmap and the rest by its exit. It must not be ended, and "used" (what Linux holds for
+ *                      all programs) must fall back each time.
+ *   endless THREADS ROUNDS   each round a child takes memory without end with THREADS threads. XNU must end it
+ *                      (SIGKILL); a second program works on meanwhile, with memory of its own, and must neither end nor
+ *                      see a wrong byte; "used" must fall back. In the first round programs of the guest's start may
+ *                      still come; so the later rounds are compared with the end of the first.
+ *   twice THREADS ROUNDS     endless, and at the moment XNU ends the first child another one starts to take memory as
+ *                      fast, while the first one's comes back. Both must be ended, and nothing else: a third program
+ *                      with 1 GiB that only waits must find its memory whole at the end.
+ * In endless and twice the room at the host must never fall below half of the margin at which XNU acts.
+ * Run it in a container whose limit is above MB plus what the guest needs, and below what the machine has free.
+ * Lines: "@@ML ..."; the last one of a case has PASS or FAIL. Needs a test kernel for "used" (machdep.um.hosted).
+ * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
+ */
+#include "darwin.h"
+#define PG 512u                         /* words of a page */
+#define LEAST_MB 192                    /* half of UM_HR_MARGIN (um_hosted_room.c) */
+int sysctlbyname(const char *, void *, size_t *, void *, size_t);
+static char g_buf[8192];
+struct shared {
+	volatile uint64_t pages, stop, turns, bad, late;        /* late: longest turn of the second program, us */
+	volatile uint64_t go;                                   /* twice: the other child starts */
+	volatile uint64_t ready;                                /* twice: the third program has its memory */
+};
+static struct shared *g;
+
+static uint64_t now_us(void)
+{
+	static struct mach_timebase_info tb;
+	if (tb.denom == 0)
+		(void)mach_timebase_info(&tb);
+	return mach_absolute_time() * tb.numer / tb.denom / 1000;
+}
+
+static uint64_t *mem(size_t sz)
+{
+	uint64_t *const p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (p == MAP_FAILED)
+		_exit(20);
+	return p;
+}
+
+/* the number after tag in the text of a sysctl; -1: not there */
+static long figure(const char *name, const char *tag)
+{
+	size_t n = sizeof(g_buf) - 1;
+
+	if (sysctlbyname(name, g_buf, &n, NULL, 0) != 0)
+		return -1;
+	g_buf[n] = 0;
+	for (const char *p = g_buf; *p != 0; p++) {
+		size_t k = 0;
+		while (tag[k] != 0 && p[k] == tag[k])
+			k++;
+		if (tag[k] == 0)
+			return strtol(p + k, NULL, 10);
+	}
+	return -1;
+}
+
+static long used_mb(void)
+{
+	const long v = figure("machdep.um.hosted", "@@US used:");
+	return v < 0 ? -1 : v >> 20;
+}
+
+static void room(void)
+{
+	size_t n = sizeof(g_buf) - 1;
+
+	if (sysctlbyname("machdep.um.hosted_room", g_buf, &n, NULL, 0) == 0) {
+		g_buf[n] = 0;
+		dprintf(1, "@@ML room %s\n", g_buf);
+	}
+}
+
+static int over(long mb, long rounds)
+{
+	const size_t half = (size_t)mb << 19;
+	int bad = 0;
+
+	for (long r = 0; r < rounds; r++) {
+		int st = -1;
+		const long u0 = used_mb();
+		const pid_t c = fork();
+		if (c == 0) {
+			uint64_t *const a = mem(half), *const b = mem(half);
+			for (size_t i = 0; i < half / 8; i += PG) {
+				a[i] = i + (size_t)r;
+				b[i] = ~i;
+			}
+			const long u1 = used_mb();
+			for (size_t i = 0; i < half / 8; i += PG)
+				if (a[i] != i + (size_t)r || b[i] != ~i || a[i + 1] != 0)
+					_exit(21);
+			(void)munmap(a, half);
+			dprintf(1, "@@ML over round %ld used_mb before %ld written %ld half %ld\n", r, u0, u1, used_mb());
+			_exit(0);
+		}
+		if (c < 0 || waitpid(c, &st, 0) != c || st != 0)
+			bad++;
+		const long u3 = used_mb();
+		bad += u3 > u0 + 32;
+		dprintf(1, "@@ML over round %ld after_exit_mb %ld status %d\n", r, u3, st);
+	}
+	return bad;
+}
+
+static void *taker(void *arg)
+{
+	for (;;) {
+		uint64_t *const p = mem(16u << 20);
+		for (size_t i = 0; i < (16u << 20) / 8; i += PG) {
+			p[i] = 1;
+			__atomic_fetch_add(&g->pages, 1, __ATOMIC_RELAXED);
+		}
+	}
+	return arg;
+}
+
+/* the second program: 32 MiB of its own, written and checked again and again, a page of new memory each turn */
+static void second(void)
+{
+	const size_t n = (32u << 20) / 8;
+	uint64_t *const p = mem(n * 8);
+
+	for (uint64_t k = 0; g->stop == 0; k++) {
+		const uint64_t t0 = now_us();
+		for (size_t i = 0; i < n; i += PG) {
+			if (k != 0 && p[i] != k - 1 + i)
+				g->bad++;
+			p[i] = k + i;
+		}
+		uint64_t *const q = mem(PG * 8);
+		if (*q != 0)
+			g->bad++;
+		*q = k;
+		(void)munmap(q, PG * 8);
+		const uint64_t t = now_us() - t0;
+		if (t > g->late)
+			g->late = t;
+		g->turns++;
+		usleep(1000);
+	}
+	_exit(0);
+}
+
+/* the third program: 1 GiB, written once and read again at the end */
+static void quiet(void)
+{
+	const size_t n = ((size_t)1 << 30) / 8;
+	uint64_t *const p = mem(n * 8);
+
+	for (size_t i = 0; i < n; i += PG)
+		p[i] = ~i;
+	g->ready = 1;
+	while (g->stop == 0)
+		usleep(1000);
+	for (size_t i = 0; i < n; i += PG)
+		if (p[i] != ~i)
+			_exit(21);
+	_exit(0);
+}
+
+/* right after the start of the guest other programs still grow: wait until used stays within 8 MiB for 3 s */
+static void settle(void)
+{
+	long u = used_mb();
+	const long u0 = u;
+	int k = 0, s = 0;
+
+	for (; k < 3 && s < 20; s++) {
+		usleep(1000000);
+		const long v = used_mb();
+		if (v > u + 8 || v < u - 8) {
+			u = v;
+			k = 0;
+		} else {
+			k++;
+		}
+	}
+	dprintf(1, "@@ML settled after %d s: used_mb %ld then %ld\n", s, u0, used_mb());
+}
+
+/* the threads of a child that takes memory without end */
+static void take(long threads)
+{
+	pthread_t th;
+
+	for (long i = 1; i < threads; i++)
+		if (pthread_create(&th, NULL, taker, NULL) != 0)
+			_exit(22);
+	(void)taker(NULL);
+}
+
+static int endless(long threads, long rounds, int twice)
+{
+	int bad = 0;
+	long base = -1;                         /* used after the first round */
+	long low = figure("machdep.um.hosted_room", " shortlow_mb:");   /* the kernel's least since the start */
+
+	settle();
+	for (long r = 0; r < rounds; r++) {
+		int st = -1, s2 = -1, s3 = 9, s4 = 0;
+		pid_t d = 0, w = 0, q = 0;
+		uint64_t tg = 0;
+
+		g->pages = g->stop = g->turns = g->bad = g->late = g->go = g->ready = 0;
+		const long u0 = used_mb();
+		const pid_t b = fork();
+		if (b == 0)
+			second();
+		if (twice && (d = fork()) == 0) {
+			while (g->go == 0)
+				usleep(100);
+			take(threads);
+		}
+		if (twice && (q = fork()) == 0)
+			quiet();
+		if (q < 0)
+			return bad + 1;
+		while (q != 0 && g->ready == 0)
+			usleep(1000);
+		usleep(200000);
+		const long e0 = figure("machdep.um.hosted_room", " ended:");
+		const uint64_t t0 = now_us();
+		const pid_t c = fork();
+		if (c == 0)
+			take(threads);
+		if (b < 0 || c < 0 || d < 0)
+			return bad + 1;
+		while (figure("machdep.um.hosted_room", " ended:") <= e0 && (w = waitpid(c, &st, WNOHANG)) == 0)
+			usleep(200);
+		const uint64_t p0 = g->pages;
+		tg = now_us();
+		g->go = 1;
+		if (w == 0)
+			w = waitpid(c, &st, 0);
+		const uint64_t t1 = now_us();
+		if (w != c || (twice && waitpid(d, &s3, 0) != d))
+			return bad + 1;
+		const uint64_t t2 = now_us();
+		const uint64_t before = g->turns;
+		usleep(500000);
+		const uint64_t after = g->turns;
+		g->stop = 1;
+		if (waitpid(b, &s2, 0) != b || (q != 0 && waitpid(q, &s4, 0) != q))
+			return bad + 1;
+		const long u1 = used_mb(), e1 = figure("machdep.um.hosted_room", " ended:");
+		const long least = figure("machdep.um.hosted_room", " shortlow_mb:");
+		const long most = base >= 0 ? base + 32 : rounds == 1 ? u0 + 32 : __LONG_MAX__;
+		const int f = (st & 0177) != 9 || (s3 & 0177) != 9 || s2 != 0 || g->bad != 0 || before == 0 ||
+		    after == before || u1 > most || (e0 >= 0 && e1 - e0 != 1 + twice) || s4 != 0 ||
+		    (least >= 0 && least < LEAST_MB && (low <= 0 || least < low));
+
+		if (twice)
+			dprintf(1, "@@ML twice round %ld: the other one started %ld us before the first had gone, status %d, "
+			    "gone %lu ms later; the quiet one: status %d\n", r, (long)(t1 - tg), s3, (t2 - tg) / 1000,
+			    s4);
+		else
+			dprintf(1, "@@ML endless round %ld: %lu MiB more after it was ended, gone %lu us later\n", r,
+			    (g->pages - p0) / 256, t1 - tg);
+		dprintf(1, "@@ML endless round %ld threads %ld: status %d after %lu ms, %lu MiB in all, ended %ld; second "
+		    "program: status %d, turns %lu then %lu, wrong %lu, longest turn %lu us; "
+		    "used_mb %ld then %ld, least room %ld: %s\n",
+		    r, threads, st, (t1 - t0) / 1000, g->pages / 256, e1 - e0, s2, before, after - before, g->bad,
+		    g->late, u0, u1, least, f ? "FAIL" : "ok");
+		base = base >= 0 ? base : u1;
+		low = least;
+		bad += f;
+	}
+	return bad;
+}
+
+int main(int argc, char **argv)
+{
+	const long a = argc == 4 ? strtol(argv[2], NULL, 10) : 0, n = argc == 4 ? strtol(argv[3], NULL, 10) : 0;
+	const int ov = argc == 4 && strcmp(argv[1], "over") == 0, tw = argc == 4 && strcmp(argv[1], "twice") == 0;
+
+	if (a < 1 || n < 1 || (!ov && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
+		dprintf(2, "usage: memlimit over MB ROUNDS | endless THREADS ROUNDS | twice THREADS ROUNDS\n");
+		return 2;
+	}
+	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	if (g == MAP_FAILED)
+		return 3;
+	const int bad = ov ? over(a, n) : endless(a, n, tw);
+	room();
+	dprintf(1, "@@ML %s %ld %ld: %s\n", argv[1], a, n, bad ? "FAIL" : "PASS");
+	return bad != 0;
+}

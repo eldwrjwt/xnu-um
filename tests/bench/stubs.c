@@ -26,3 +26,5 @@ void *_NSConcreteStackBlock[32];
 void stat_inode64(void) __asm("_stat$INODE64");
 void stat_inode64(void) {}
 unsigned int mach_task_self_;
+S(mprotect) S(dup) S(sem_open) S(sem_post) S(sem_trywait) S(sem_unlink) S(kqueue) S(kevent) S(dispatch_apply_f)
+S(mach_port_mod_refs)

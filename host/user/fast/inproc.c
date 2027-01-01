@@ -18,6 +18,7 @@
 #include "um/hostops.h"
 #include "um/hostops_b.h"
 #include "iptrim.h"
+#include "um_falloc.h"
 #include <dirent.h>
 #include <elf.h>
 #include <errno.h>
@@ -66,7 +67,8 @@ struct ipp {
 	_Atomic uint32_t gen;             /* counts the uses of this slot: the watcher must not mix up two processes */
 	int pid, pidfd;
 	int ufd;                          /* its userfaultfd for the heap file; the fd table is everybody's */
-	_Atomic int mfd;                  /* its /proc/PID/statm, opened at the first use, -1 before */
+	/* its /proc/PID/statm (with swap: status), opened at the first use, -1 before */
+	_Atomic int mfd;
 	_Atomic uint32_t bell;            /* futex: work for the helper */
 	_Atomic uint32_t zreq;            /* the last unmap it was asked to serve */
 	_Atomic uint32_t zdone;           /* futex: last served unmap */
@@ -860,29 +862,64 @@ void um_ip_dax_see(uint64_t va, uint64_t size) { see(me(), va, size); }
 #define KTMP_SZ 0x200000000ull                        /* 8 GiB: larger than any piece */
 static __thread uint32_t t_ktmp;
 static _Atomic uint64_t st_ktmp_no;
+/* a failed mapping call of the kernel window ends in a kernel panic with only an error number: say which call it was */
+static void map_failed(const char *call, uint64_t va, uint64_t size, int e)
+{
+	static _Atomic int said;
+	static char b[16384];
+	char maps[24] = "an unknown number of";
+	long n = 0, r;
+
+	if (atomic_fetch_add(&said, 1) >= 8)                   /* the first one is the cause */
+		return;
+	const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+	while (fd >= 0 && (r = read(fd, b, sizeof(b))) > 0)
+		for (long i = 0; i < r; i++)
+			n += b[i] == '\n';
+	if (fd >= 0) {
+		close(fd);
+		snprintf(maps, sizeof(maps), "%ld", n);
+	}
+	um_log("inproc: %s for %#llx + %#llx failed: Linux error %d (%s); this process has %s mappings", call,
+	       (unsigned long long)va, (unsigned long long)size, e, strerror(e), maps);
+}
 /* klk held: map kernel memory in this process, with the key in a guest process. 0 or errno */
 int um_ip_kmmap(uint64_t va, uint64_t size, int pr, int fd, uint64_t off)
 {
 	const int k = um_ip_self ? um_ip_pk : -1;
 	if (va < UM_KWIN_END)
 		see(me(), va, size);
-	if (k < 0)
-		return UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, va, size, pr, MAP_SHARED | MAP_FIXED, fd, off)) == (long)va ? 0 : errno;
+	if (k < 0) {
+		if (UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, va, size, pr, MAP_SHARED | MAP_FIXED, fd, off)) == (long)va)
+			return 0;
+		const int e = errno;
+		map_failed("mmap", va, size, e);
+		return e;
+	}
 	const uint32_t l = t_ktmp++;
 	atomic_signal_fence(memory_order_seq_cst);
 	const int away = size <= KTMP_SZ && l < (IP_END - IP_KTMP) / KTMP_SZ;
 	const uint64_t at = away ? IP_KTMP + l * KTMP_SZ : va;
+	const char *call = NULL;
 	int e = 0;
 	if (!away)
 		atomic_fetch_add(&st_ktmp_no, 1);
-	if (UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, at, size, PROT_NONE, MAP_SHARED | MAP_FIXED, fd, off)) != (long)at)
+	if (UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, at, size, PROT_NONE, MAP_SHARED | MAP_FIXED, fd, off)) != (long)at) {
 		e = errno;
-	else if (UM_IP_LK(LK_KPROT, 0, ia_key_set(at, size, pr, k)) ||
-	         (away && UM_IP_LK(LK_KREMAP, 0, syscall(SYS_mremap, at, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, va)) != (long)va)) {
-		e = errno;
-		if (away)
-			UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, at, size));
+		call = "mmap";
+	} else {
+		if (UM_IP_LK(LK_KPROT, 0, ia_key_set(at, size, pr, k)))
+			call = "pkey_mprotect";
+		else if (away && UM_IP_LK(LK_KREMAP, 0, syscall(SYS_mremap, at, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, va)) != (long)va)
+			call = "mremap";
+		if (call) {
+			e = errno;
+			if (away)
+				UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, at, size));
+		}
 	}
+	if (call)
+		map_failed(call, va, size, e);
 	atomic_signal_fence(memory_order_seq_cst);
 	t_ktmp--;
 	return e;
@@ -924,7 +961,7 @@ void um_ip_hot(uint64_t addr)
 	}
 }
 
-/* klk held, see() done: map the run of pages around va as the table says, 1 = mapped */
+/* klk held, see() done: map the run of pages around va as the table says. 1 = mapped, -1 = no room for one more mapping */
 static int kmap_one(struct ipp *p, uint64_t va, uint64_t err, int again)
 {
 	const uint64_t lo0 = va & ~0x1fffffull, hi0 = lo0 + 0x200000;
@@ -951,7 +988,10 @@ static int kmap_one(struct ipp *p, uint64_t va, uint64_t err, int again)
 		uint64_t w = um_ip_self && um_ip_pk > 0 && pr == (PROT_READ | PROT_WRITE) && !again ? um_ip_ram_va(pa, b - a) : 0;
 		if (w && UM_IP_LK(LK_KREMAP, 0, syscall(SYS_mremap, w, 0, b - a, MREMAP_MAYMOVE | MREMAP_FIXED, a)) != (long)a)
 			w = 0;
-		if (w || (um_ip_backing(pa, &fd, &off) == 0 && um_ip_kmmap(a, b - a, pr, fd, off) == 0)) {
+		const int bad = w ? 0 : um_ip_backing(pa, &fd, &off) ? EINVAL : um_ip_kmmap(a, b - a, pr, fd, off);
+		if (bad == ENOMEM)
+			rc = -1;
+		if (!bad) {
 			rc = 1;
 			if (um_ip_lk_on && um_ip_self) {
 				const uint64_t np = (b - a) >> IP_PGSH, ib = (va - UM_KIMAGE_BASE) >> 21;
@@ -991,7 +1031,7 @@ static void warm(struct ipp *p)
 	for (uint32_t i = 0; i < n && i < NWARM; i++) {
 		const uint64_t a = UM_KWIN_BASE + ((uint64_t)va[i] << IP_PGSH);
 		see(p, a, IP_PG);
-		did += (uint64_t)kmap_one(p, a, 0, 0);
+		did += kmap_one(p, a, 0, 0) > 0;
 	}
 	klk_unlock(p);
 	atomic_fetch_add(&st_warm, did);
@@ -1012,7 +1052,7 @@ static void wake_set(struct ipp *p, uint32_t s)
 		for (uint32_t e = i + 8; i < n && i < e; i++) {
 			const uint64_t a = UM_KWIN_BASE + ((uint64_t)p->wa[i] << IP_PGSH);
 			see(p, a, IP_PG);
-			if (kmap_one(p, a, 0, 0)) {
+			if (kmap_one(p, a, 0, 0) > 0) {
 				have[p->wa[i] >> 6 & 127] |= 1ull << (p->wa[i] & 63);
 				p->wa[w++] = p->wa[i];
 				uint32_t j = 0;
@@ -1035,7 +1075,7 @@ static void wake_set(struct ipp *p, uint32_t s)
 		if (!trim_in(p, s))
 			break;
 		see(p, a, IP_PG);
-		if (kmap_one(p, a, 0, 0))
+		if (kmap_one(p, a, 0, 0) > 0)
 			all++;
 		else
 			atomic_store_explicit(&g_wkg[i], 0, memory_order_relaxed);
@@ -1072,7 +1112,7 @@ int64_t um_ip_hf_range_ok(uint64_t v, uint64_t size);      /* mem.c */
 static int g_hf_fd = -1, g_hf_guard = 1;              /* XNU_UM_INPROC_HFGUARD=0: a touched hole gives a zero page (tests) */
 static uint64_t g_hf_ro, g_hf_rosz;                    /* the read-only zones */
 static int g_hf_sfd = -1;                              /* the server's userfaultfd */
-static _Atomic uint64_t st_hf_map, st_hf_map_ns, st_hf_had, st_hf_noguard[2], st_hf_fill, st_hf_fillp, st_hf_fill_ns, st_hf_pun, st_hf_punp, st_hf_pun_ns,
+static _Atomic uint64_t st_hf_map, st_hf_map_ns, st_hf_had, st_hf_noguard[2], st_hf_fill, st_hf_intr, st_hf_fillp, st_hf_fill_ns, st_hf_pun, st_hf_punp, st_hf_pun_ns,
 	st_hf_pun_max, st_hf_reg, st_hf_reg_ns;
 static _Atomic int st_hf_errno[2];                     /* the last failure of each caller of hf_guard: hf_map, child_main */
 static void hf_noguard(int who, int e)
@@ -1185,8 +1225,14 @@ int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 		return EINVAL;
 	}
 	const uint64_t t0 = um_now_ns();
-	if (fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, (off_t)(va - um_ip_hf_base), (off_t)size))
-		return errno;
+	int again;
+	const int e = um_fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, va - um_ip_hf_base, size, &again);
+	if (again)
+		atomic_fetch_add_explicit(&st_hf_intr, 1, memory_order_relaxed);
+	if (e) {
+		map_failed("fallocate (heap file)", va, size, e);
+		return e;
+	}
 	atomic_fetch_add_explicit(&st_hf_fill, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&st_hf_fillp, size >> IP_PGSH, memory_order_relaxed);
 	atomic_fetch_add_explicit(&st_hf_fill_ns, um_now_ns() - t0, memory_order_relaxed);
@@ -1197,8 +1243,9 @@ int um_ip_hf_punch(uint64_t va, uint64_t size)
 	if (va + size > um_ip_hf_base + um_ip_hf_size)
 		return EINVAL;
 	const uint64_t t0 = um_now_ns();
-	if (UM_IP_LK(LK_PUNCH, size, fallocate(g_hf_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)(va - um_ip_hf_base), (off_t)size)))
-		return errno;
+	const int e = UM_IP_LK(LK_PUNCH, size, um_fpunch(g_hf_fd, va - um_ip_hf_base, size));
+	if (e)
+		return e;
 	const uint64_t d = um_now_ns() - t0;
 	atomic_fetch_add_explicit(&st_hf_pun, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&st_hf_punp, size >> IP_PGSH, memory_order_relaxed);
@@ -1257,10 +1304,11 @@ static void hf_stats(void)
 	       (unsigned long long)sb.st_blocks / 2, (unsigned long long)m, (unsigned long long)(m ? atomic_load(&st_hf_map_ns) / m : 0),
 	       (unsigned long long)atomic_load(&st_hf_had), (unsigned long long)r, (unsigned long long)(r ? atomic_load(&st_hf_reg_ns) / r : 0),
 	       (unsigned long long)atomic_load(&st_hf_noguard[0]), atomic_load(&st_hf_errno[0]), (unsigned long long)atomic_load(&st_hf_noguard[1]), atomic_load(&st_hf_errno[1]));
-	um_log("inproc: heap file: made %llu pages in %llu calls (avg %llu ns), punched %llu pages in %llu calls (avg %llu ns, max %llu ns), processes now %u",
+	um_log("inproc: heap file: made %llu pages in %llu calls (avg %llu ns), punched %llu pages in %llu calls (avg %llu ns, max %llu ns), processes now %u, "
+	       "made again after a signal %llu",
 	       (unsigned long long)atomic_load(&st_hf_fillp), (unsigned long long)f, (unsigned long long)(f ? atomic_load(&st_hf_fill_ns) / f : 0),
 	       (unsigned long long)atomic_load(&st_hf_punp), (unsigned long long)u, (unsigned long long)(u ? atomic_load(&st_hf_pun_ns) / u : 0),
-	       (unsigned long long)atomic_load(&st_hf_pun_max), atomic_load(&g_nlive));
+	       (unsigned long long)atomic_load(&st_hf_pun_max), atomic_load(&g_nlive), (unsigned long long)atomic_load(&st_hf_intr));
 	const uint64_t tf = atomic_load(&st_hf_tmf);
 	if (tf)
 		um_log("inproc: heap file: test: %llu pages touched with %llu Linux faults, %llu ns per fault", (unsigned long long)atomic_load(&st_hf_tn),
@@ -1296,6 +1344,16 @@ static int um_ip_kfault(uint64_t addr, uint64_t err)
 		n1 = um_now_ns();
 	see(p, va, IP_PG);
 	rc = kmap_one(p, va, err, t_kf_rep != 0);
+	if (__builtin_expect(rc < 0, 0)) {
+		/* the program's own mappings have used up Linux's limit. Whoever has the address space may wait for klk */
+		if (lk)
+			klk_unlock(p);
+		const int room = um_ip_self && um_skas_ip_room(p->as);
+		if (lk)
+			klk_lock(p);
+		see(p, va, IP_PG);
+		rc = room && kmap_one(p, va, err, t_kf_rep != 0) > 0;
+	}
 	if (smp)
 		n2 = um_now_ns();
 	if (rc && um_ip_lk_on && um_ip_self) {
@@ -2662,6 +2720,16 @@ static void parent_loop(void *a)
 	}
 }
 
+/* When memory runs out Linux takes a program, not the process that the kernel started in: its score is as high as it
+   goes. Raising it needs no right. Every later program process is a clone of this one and has the score too */
+static void oom_first(void)
+{
+	const int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+	if (fd < 0 || write(fd, "1000", 4) != 4)
+		(void)!write(2, "xnu-um: inproc: oom_score_adj cannot be set\n", 44);
+	if (fd >= 0)
+		close(fd);
+}
 static void proc_main(void *a)
 {
 	struct ipthr *h = a;
@@ -2670,6 +2738,7 @@ static void proc_main(void *a)
 	if (syscall(SYS_getppid) != g_p[0].pid)
 		_exit(1);
 	syscall(SYS_setsid);
+	oom_first();
 	if (__rseq_size && syscall(SYS_rseq, p->rseq, 32, 1, IA_RSEQ_SIG) < 0)
 		(void)syscall(SYS_rseq, p->rseq, __rseq_size, 1, IA_RSEQ_SIG);
 	thr_enter(h);
@@ -2796,7 +2865,8 @@ int64_t um_ip_lazy_of(int pid)
  * made in one go, shared first.
  */
 static _Atomic uint64_t g_mf_n, g_mf_max;          /* files opened for it, the longest open (ns) */
-static _Atomic int g_swap;                         /* 1: this host has swap, and pages in it are not in the count */
+/* 1: this host has swap. Pages in it are not in statm; /proc/PID/status has both figures */
+static _Atomic int g_swap;
 static void swap_look(void)
 {
 	char b[512];
@@ -2811,7 +2881,7 @@ static void swap_look(void)
 }
 int64_t um_ip_anon(struct ipp *p)
 {
-	char b[128];
+	char b[4096];
 	char *q = b;
 	int fd = atomic_load(&p->mfd);
 	if (fd < 0) {
@@ -2819,11 +2889,10 @@ int64_t um_ip_anon(struct ipp *p)
 		if (p->pid <= 0)
 			return -ESRCH;
 		const uint64_t t0 = um_now_ns();
-		snprintf(b, sizeof b, "/proc/%d/statm", p->pid);
+		snprintf(b, sizeof b, "/proc/%d/%s", p->pid, atomic_load(&g_swap) ? "status" : "statm");
 		if ((fd = open(b, O_RDONLY | O_CLOEXEC)) < 0)
 			return -errno;
 		const uint64_t dt = um_now_ns() - t0;
-		swap_look();
 		atomic_fetch_add(&g_mf_n, 1);
 		for (uint64_t m = atomic_load(&g_mf_max); m < dt && !atomic_compare_exchange_weak(&g_mf_max, &m, dt);)
 			;
@@ -2832,12 +2901,16 @@ int64_t um_ip_anon(struct ipp *p)
 			fd = none;
 		}
 	}
-	if (atomic_load(&g_swap))
-		return -EOPNOTSUPP;                    /* the caller scans, then */
 	const ssize_t n = pread(fd, b, sizeof b - 1, 0);
 	if (n <= 0)
 		return n ? -errno : -ESRCH;
 	b[n] = 0;
+	if (atomic_load(&g_swap)) {
+		const char *an = strstr(b, "\nRssAnon:"), *sw = strstr(b, "\nVmSwap:");
+		if (!an || !sw)
+			return -ESRCH;                 /* no address space any more */
+		return (int64_t)((strtoull(an + 9, NULL, 10) + strtoull(sw + 8, NULL, 10)) << 10);
+	}
 	/* no address space any more: all zero */
 	const unsigned long long v = strtoull(q, &q, 10), res = strtoull(q, &q, 10), sh = strtoull(q, &q, 10);
 	if (!v || *q != ' ' || res < sh)
@@ -3601,6 +3674,7 @@ void um_ip_init(void)
 		um_host_abort("inproc: unknown thread control block layout");
 	g_p[0].pid = getpid();
 	g_p[0].pidfd = -1;
+	swap_look();                               /* before the first count: which file it reads depends on it */
 	if (fcntl(0, F_GETFD) < 0)
 		(void)!open("/dev/null", O_RDONLY);        /* no pidfd may be descriptor 0 */
 	atomic_store(&g_p[0].used, 2);

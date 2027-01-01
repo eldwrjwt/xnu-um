@@ -599,6 +599,8 @@ struct um_as_op { uint32_t op; uint32_t prot; uint64_t va, pa, size; }; /* op: 1
    resume it. Ignored on unmap. */
 #define UM_AS_OP_ADDITIVE 0x100u
 #define UM_AS_OP_ORIG     0x200u  /* This task wants the original library pages (ignored by a host without the rewrite) */
+#define UM_AS_OP_COPY     0x400u  /* protect of a mapping that the kernel can ask for again: the host may have dropped it, or may
+                                     unmap it instead (an older host ignores this) */
 
 /* hostfs attributes: Darwin semantics. Ownership/mode/flags/btime are persisted by the host in
    xattrs ("user.xnu-um.*") so a rootless host can represent root-owned, setuid, flagged files. */

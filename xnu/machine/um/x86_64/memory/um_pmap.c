@@ -185,12 +185,12 @@ struct um_pmap_ext {
 	uint32_t              nrun;                /* vCPUs inside uthread_run on this pmap (um_pmap_user_enter) */
 	uint32_t              rw_skip;             /* 0 not looked up, 1 rewrite allowed, 2 original library pages (um_sysrw_orig) */
 	volatile uint32_t     lk;                  /* this pmap's spin lock, taken with um_pmap_rw shared */
+	/* um_enter_share: q was sent this many times; somebody may sleep on qseq; qseq moves at the end of a hold of
+	   lk */
+	volatile uint32_t     qdone, qwait, qseq;
 	/* native anonymous memory (um_native.c): native ranges, sorted by va, disjoint, never overlapping a leaf (see um_nr_*) */
 	struct umnr_set       nr;
 	bool                  nr_ever;             /* had a range once: pmap_destroy tells um_native.c */
-	/* additive ops: the last fast fault resumed as spurious (um_add_spurious); racy by design, either outcome is safe */
-	uint64_t              spur_va;
-	void                 *spur_thr;
 	/* um_nreg_lock */
 	uint32_t              nr_pins;             /* uses that keep the pmap and its host address space from going away */
 	bool                  nr_nopin;            /* being destroyed, no new ones */
@@ -200,6 +200,10 @@ struct um_pmap_ext {
 	uint64_t              ho_due_t;            /* mach time of the last one */
 	uint64_t              ho_spur_va;          /* the last fault on a host-owned piece that had the rights (racy, as spur_va) */
 	void                 *ho_spur_thr;
+	uint64_t              ho_seen;             /* um_hosted_room.c's alone */
+	bool                  nr_many;             /* too many pieces: its program is to be ended (um_nr_room_n) */
+	/* changes of host-owned memory under way without the lock (um_ho_apply) */
+	uint32_t              ho_out;
 	/* file mappings that belong to Linux (um_fs_pmap.h) */
 	_Atomic uint32_t      fs_around;           /* fault-arounds under way (um_pmap_fs_around) */
 	uint64_t              fs_gen;              /* file ranges ever made here, for the checker (pmap lock) */
@@ -235,13 +239,13 @@ static volatile uint32_t um_pool_lk;
 #define UM_PVLK_N 256
 static struct { volatile uint32_t v; uint32_t pad[15]; } um_pvlk[UM_PVLK_N];
 
+static void um_spin_wait(volatile uint32_t *l);
+
 static inline void
 um_spin_take(volatile uint32_t *l)
 {
-	while (__improbable(__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE) != 0)) {
-		while (*l != 0) {
-			__builtin_ia32_pause();
-		}
+	if (__improbable(__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE) != 0)) {
+		um_spin_wait(l);
 	}
 }
 
@@ -273,7 +277,9 @@ um_pvlk_of(ppnum_t pn)
 static TUNABLE(bool, um_pmlock_split, "um_pmlock_split", true);
 #define UM_RW_W   0x80000000u
 #define UM_RW_WW  0x40000000u
-#define UM_RW_RD  0x3fffffffu
+#define UM_RW_SR  0x20000000u     /* um_lock_sleep: readers may sleep on um_rw_seq[0] */
+#define UM_RW_SW  0x10000000u     /* um_lock_sleep: writers may sleep on um_rw_seq[1] */
+#define UM_RW_RD  0x0fffffffu
 
 /*
  * Lock diagnostics. UM_LOCK records its owner (vCPU, call-site line, TSC at acquisition); every acquire
@@ -289,7 +295,7 @@ static struct {
 	uint32_t w, line;               /* breadcrumb, and the UM_LOCK site line while spinning (lock_spin) */
 	uint64_t arg, t;                /* arg: the vCPU / AS waited for; t: TSC at the start of the wait */
 } __attribute__((aligned(64))) um_lk_where[UM_MAX_CPUS];
-#define UM_LKS_N 128
+#define UM_LKS_N 256
 struct um_lks {
 	uint32_t line, pad;
 	uint64_t acq, cont, spin, hold, maxhold;
@@ -430,15 +436,112 @@ static uint32_t um_rw_hard;
 static uint64_t um_rw_barge_st[2];              /* readers that passed a mark; marks made hard */
 
 /*
- * um_spin_yield=1: the wait for um_pmap_lock gives up its host CPU after 5 us, as every spin lock of XNU does with native
- * threads (um_lock_spin_timebase). More host threads can be ready than there are CPUs; a waiter that only spins may hold the
- * CPU that the holder needs. Interrupts stay masked and preemption off: only the host thread steps back once.
+ * um_spin_yield=1: the wait for um_pmap_lock, for a leaf lock (um_spin_wait) and for a running copy (um_cio_quiesce)
+ * gives up its host CPU after 5 us, as every spin lock of XNU does with native threads (um_lock_spin_timebase). More
+ * host threads can be ready than there are CPUs; a waiter that only spins may hold the CPU that the holder needs.
+ * Interrupts stay masked and preemption off: only the host thread steps back once.
  */
 static TUNABLE(uint32_t, um_spin_yield, "um_spin_yield", 0);
 static bool um_lk_yield;
 
+/* pass i of a wait loop */
+static inline void
+um_spin_pause(uint32_t i, bool yield)
+{
+	__builtin_ia32_pause();
+	if (__improbable(yield) && (i & 15) == 0) {
+		(void)um_lock_spin_timebase();
+	}
+}
+
+/* a leaf lock was taken: wait for it, then take it */
+static void __attribute__((noinline))
+um_spin_wait(volatile uint32_t *l)
+{
+	const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
+	uint32_t i = 0;
+
+	do {
+		while (*l != 0) {
+			um_spin_pause(++i, yield);
+		}
+	} while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE) != 0);
+}
+
+/*
+ * um_lock_sleep=N (in-process mode): a wait for um_pmap_lock or for a pmap's own lock spins for N us and then sleeps in
+ * the host. The waiter keeps its slot, its masked interrupts and its place in the kernel; only its host CPU is free.
+ * The end of the lock wakes it, from whatever process. UM_LKSL_NS bounds each sleep, so an error here costs time only.
+ *
+ * A pmap's lock: 0 free, 1 held, 2 held and somebody may sleep. A waiter puts 2 with an exchange and sleeps while it is
+ * 2; if the exchange returned 0 it has the lock (as 2: one wake too many at worst). The holder's end exchanges 0 in and
+ * wakes one if it was 2. Everybody else takes it only from 0 to 1 with a compare, so no 2 gets lost; one who has slept
+ * always takes it as 2, because others may still sleep.
+ *
+ * The global lock: a waiter reads its sequence word, then sets its mark (UM_RW_SR or UM_RW_SW) in um_pmap_rw. If the
+ * value before that let it in, it tries again; else it sleeps while the sequence word is unchanged. The step that ends
+ * an exclusive hold, or the last shared one, sees the mark (one atomic order on um_pmap_rw), clears it, moves the
+ * sequence word and wakes: all readers, one writer. A writer that has slept sets its mark again once it has the lock,
+ * because others may still sleep. A reader that only a waiting writer keeps out (UM_RW_WW) does not sleep: no end of a
+ * hold would wake it, and it may pass soon (um_rw_barge_us).
+ */
+#define UM_LKSL_NS 20000000ull
+static TUNABLE(uint32_t, um_lock_sleep, "um_lock_sleep", 0);
+static const struct um_slot_ops_b1 *um_lksl_ops;        /* NULL: waits spin */
+static TUNABLE(uint32_t, um_enter_share, "um_enter_share", 0);
+static uint64_t um_ensh_t;                              /* 20 ms in TSC ticks */
+static bool um_ensh_on;                                 /* um_enter_wait is used */
+static uint64_t um_lksl_t;                              /* um_lock_sleep in TSC ticks */
+static volatile uint32_t um_rw_seq[2] __attribute__((aligned(64)));
+/* sleeps for the global lock, for a pmap's; wakes; sleeps that reached the bound */
+static uint64_t um_lksl_st[4];
+
+static void
+um_lksl_sleep(volatile uint32_t *w, uint32_t v, uint32_t kind, uint64_t most)
+{
+	const uint64_t dl = um_ops->now_ns() + most;
+
+	um_lksl_ops->lock_wait(w, v, dl);
+	__atomic_fetch_add(&um_lksl_st[kind], 1, __ATOMIC_RELAXED);
+	if (most == UM_LKSL_NS && um_ops->now_ns() >= dl) {
+		__atomic_fetch_add(&um_lksl_st[3], 1, __ATOMIC_RELAXED);
+	}
+}
+
+/* an exclusive hold ended, or the last shared one: v is um_pmap_rw before that */
+static void __attribute__((noinline))
+um_rw_wake(uint32_t v)
+{
+	const uint32_t s = v & (UM_RW_SR | UM_RW_SW);
+
+	__atomic_fetch_and(&um_pmap_rw, ~s, __ATOMIC_SEQ_CST);
+	if (s & UM_RW_SR) {
+		__atomic_fetch_add(&um_rw_seq[0], 1, __ATOMIC_SEQ_CST);
+		um_lksl_ops->kb_futex_wake(&um_rw_seq[0], INT32_MAX);
+	}
+	if (s & UM_RW_SW) {
+		__atomic_fetch_add(&um_rw_seq[1], 1, __ATOMIC_SEQ_CST);
+		um_lksl_ops->kb_futex_wake(&um_rw_seq[1], 1);
+	}
+	__atomic_fetch_add(&um_lksl_st[2], 1, __ATOMIC_RELAXED);
+}
+
+/* one sleep of at most most ns for the global lock, if there is something to wait for */
+static void
+um_rw_sleep(bool excl, uint64_t most)
+{
+	const uint32_t q = __atomic_load_n(&um_rw_seq[excl], __ATOMIC_SEQ_CST);
+	const uint32_t v = __atomic_load_n(&um_pmap_rw, __ATOMIC_RELAXED), busy = excl ? UM_RW_W | UM_RW_RD : UM_RW_W;
+
+	if ((v & busy) == 0 ||
+	    (__atomic_fetch_or(&um_pmap_rw, excl ? UM_RW_SW : UM_RW_SR, __ATOMIC_SEQ_CST) & busy) == 0) {
+		return;
+	}
+	um_lksl_sleep(&um_rw_seq[excl], q, 0, most);
+}
+
 void
-um_pmap_ip_waits(void)
+um_pmap_ip_waits(const struct um_slot_ops_b1 *o)
 {
 	uint64_t us = (um_tsc_hz ? um_tsc_hz : 1000000000ull) / 1000000;
 
@@ -447,6 +550,18 @@ um_pmap_ip_waits(void)
 	__atomic_store_n(&um_lk_yield, um_spin_yield != 0, __ATOMIC_RELAXED);
 	printf("xnu-um pmap: readers pass a waiting writer after %u us, spin then yield %s\n", um_rw_barge_us,
 	    um_spin_yield != 0 ? "on" : "off");
+	if (um_lock_sleep != 0 && UM_SLOT_OPS_HAS(o, lock_wait) && UM_SLOT_OPS_HAS(o, kb_futex_wake)) {
+		um_lksl_t = um_lock_sleep * us;
+		__atomic_store_n(&um_lksl_ops, o, __ATOMIC_RELEASE);
+		printf("xnu-um pmap: waits for the page map lock sleep after %u us\n", um_lock_sleep);
+	} else if (um_lock_sleep != 0) {
+		printf("xnu-um pmap: um_lock_sleep is off, the host has no lock_wait\n");
+	}
+	if (um_enter_share != 0) {
+		um_ensh_t = 20000 * us;
+		__atomic_store_n(&um_ensh_on, true, __ATOMIC_RELEASE);
+		printf("xnu-um pmap: threads that go back to user code share one send\n");
+	}
 }
 
 static bool
@@ -467,6 +582,15 @@ um_rw_try_barge(void)
 	return true;
 }
 
+/* a pmap's own lock, from free to held */
+static inline bool
+um_plk_try(volatile uint32_t *pl)
+{
+	uint32_t z = 0;
+
+	return __atomic_compare_exchange_n(pl, &z, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
 /* spin (pause) until try() succeeds; the um_pmlock_tmo panic names the exclusive owner and every vCPU's wait */
 static void __attribute__((noinline))
 um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
@@ -476,14 +600,40 @@ um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
 	um_lkw_set(UM_LKW_LOCK_SPIN, pl != NULL ? 0x100000000ull | (uint64_t)(uintptr_t)pl : um_lk_owner_cpu);
 	uint64_t lim = (uint64_t)um_pmlock_tmo * (um_tsc_hz ? um_tsc_hz : 1000000000ull);
 	const bool barge = __atomic_load_n(&um_rw_barge_t, __ATOMIC_RELAXED) != 0;
+	const bool can_sleep = __atomic_load_n(&um_lksl_ops, __ATOMIC_ACQUIRE) != NULL;
 	const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
+	bool slept = false;
+	/* it spins again after each sleep: whoever is woken finds the lock free or soon free */
+	uint64_t ts = t0;
 	for (uint32_t i = 1;; i++) {
-		__builtin_ia32_pause();
-		if (__improbable(yield) && (i & 15) == 0) {
-			(void)um_lock_spin_timebase();
+		if (__improbable(can_sleep) && (i & 15) == 0) {
+			const uint64_t now = __builtin_ia32_rdtsc();
+			if (now - ts > um_lksl_t) {
+				if (pl != NULL) {
+					if (__atomic_exchange_n(pl, 2, __ATOMIC_ACQUIRE) == 0) {
+						break;
+					}
+					um_lksl_sleep(pl, 2, 1, UM_LKSL_NS);
+					slept = true;
+				} else {
+					/* a writer is awake in time to make its mark hard: until then readers may pass
+					   it all the time */
+					const bool soft = excl && barge &&
+					    __atomic_load_n(&um_rw_hard, __ATOMIC_RELAXED) == 0;
+					um_rw_sleep(excl, soft ? MIN(UM_LKSL_NS, um_rw_hard_us * 1000ull) : UM_LKSL_NS);
+					slept = true;
+				}
+				ts = __builtin_ia32_rdtsc();
+				if (lim != 0 && now - t0 > lim) {
+					um_lock_stuck(line, t0);
+				}
+			}
 		}
+		um_spin_pause(i, yield);
 		if (pl != NULL) {
-			if (*pl == 0 && __atomic_exchange_n(pl, 1, __ATOMIC_ACQUIRE) == 0) {
+			if (*pl == 0 &&
+			    (__improbable(slept) ? __atomic_exchange_n(pl, 2, __ATOMIC_ACQUIRE) == 0 :
+			    um_plk_try(pl))) {
 				break;
 			}
 		} else if (excl) {
@@ -501,6 +651,9 @@ um_lock_spin(uint32_t line, uint64_t t0, bool excl, volatile uint32_t *pl)
 			if (um_rw_try_excl()) {
 				if (__improbable(barge)) {
 					__atomic_store_n(&um_rw_hard, 0, __ATOMIC_RELAXED);
+				}
+				if (__improbable(slept)) {
+					__atomic_fetch_or(&um_pmap_rw, UM_RW_SW, __ATOMIC_RELAXED);
 				}
 				break;
 			}
@@ -554,7 +707,11 @@ um_lock_drop(void)
 	}
 	um_lk_owner_cpu = UINT32_MAX;
 	um_lk_owner_thr = THREAD_NULL;
-	__atomic_fetch_and(&um_pmap_rw, ~UM_RW_W, __ATOMIC_RELEASE);
+	/* the bit is set: one xadd */
+	const uint32_t v = __atomic_fetch_sub(&um_pmap_rw, UM_RW_W, __ATOMIC_SEQ_CST);
+	if (__improbable((v & (UM_RW_SR | UM_RW_SW)) != 0)) {
+		um_rw_wake(v);
+	}
 }
 
 /* the try-lock of um_pmap_klazy_refault (may run with the lock held elsewhere, or with interrupts off) */
@@ -591,9 +748,19 @@ um_lock_take_sh(uint32_t line, volatile uint32_t *pl)
 		um_lock_spin(line, t0, false, NULL);
 		cont = true;
 	}
-	if (__improbable(__atomic_exchange_n(pl, 1, __ATOMIC_ACQUIRE) != 0)) {
-		um_lock_spin(line, t0, false, pl);
+	if (__improbable(!um_plk_try(pl))) {
+#if XNU_UM_TESTS
+		/* tests: the wait for the pmap's own lock as a row of its own, line + 100000 */
+		const uint64_t tp = __builtin_ia32_rdtsc();
+#endif
+		um_lock_spin(line, __builtin_ia32_rdtsc(), false, pl);
 		cont = true;
+#if XNU_UM_TESTS
+		struct um_lks *sp = um_lk_site_of(line + 100000);
+		__atomic_fetch_add(&sp->acq, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&sp->cont, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&sp->spin, __builtin_ia32_rdtsc() - tp, __ATOMIC_RELAXED);
+#endif
 	}
 	struct um_lks *s = um_lk_site_of(line);
 	uint64_t now = __builtin_ia32_rdtsc();
@@ -614,8 +781,25 @@ um_lock_drop_sh(volatile uint32_t *pl)
 	uint32_t c = (uint32_t)cpu_number();
 	struct um_lks *s = um_lk_site_of(um_lk_sh_line[c]);
 	__atomic_fetch_add(&s->hold, __builtin_ia32_rdtsc() - um_lk_sh_t[c], __ATOMIC_RELAXED);
-	__atomic_store_n(pl, 0, __ATOMIC_RELEASE);
-	__atomic_fetch_sub(&um_pmap_rw, 1, __ATOMIC_RELEASE);
+	if (__probable(um_lksl_ops == NULL)) {
+		__atomic_store_n(pl, 0, __ATOMIC_RELEASE);
+	} else {
+		struct um_pmap_ext *x = __container_of(pl, struct um_pmap_ext, lk);
+
+		if (__atomic_exchange_n(pl, 0, __ATOMIC_SEQ_CST) == 2) {
+			um_lksl_ops->kb_futex_wake(pl, 1);
+			__atomic_fetch_add(&um_lksl_st[2], 1, __ATOMIC_RELAXED);
+		}
+		if (__atomic_load_n(&x->qwait, __ATOMIC_SEQ_CST) != 0) {
+			__atomic_store_n(&x->qwait, 0, __ATOMIC_SEQ_CST);
+			__atomic_fetch_add(&x->qseq, 1, __ATOMIC_SEQ_CST);
+			um_lksl_ops->kb_futex_wake(&x->qseq, INT32_MAX);
+		}
+	}
+	const uint32_t v = __atomic_fetch_sub(&um_pmap_rw, 1, __ATOMIC_SEQ_CST);
+	if (__improbable((v & UM_RW_RD) == 1 && (v & (UM_RW_SR | UM_RW_SW)) != 0)) {
+		um_rw_wake(v);
+	}
 }
 
 /* machdep.um.pmlock (um_sysctl.c): "tsc_hz N" then "line:acq/cont/spin_us/hold_us/maxhold_us" per site */
@@ -629,6 +813,11 @@ um_pmap_lockstat(char *buf, size_t sz, bool reset)
 	if (um_rw_barge_t != 0 && n < (int)sz) {
 		n += snprintf(buf + n, sz - (size_t)n, " barge:%llu/%llu", (unsigned long long)um_rw_barge_st[0],
 		    (unsigned long long)um_rw_barge_st[1]);
+	}
+	if (um_lksl_ops != NULL && n < (int)sz) {
+		n += snprintf(buf + n, sz - (size_t)n, " sleep:%llu/%llu/%llu/%llu", (unsigned long long)um_lksl_st[0],
+		    (unsigned long long)um_lksl_st[1], (unsigned long long)um_lksl_st[2],
+		    (unsigned long long)um_lksl_st[3]);
 	}
 	for (uint32_t i = 0; i < UM_LKS_N && n < (int)sz - 96; i++) {
 		struct um_lks *s = &um_lk_site[i];
@@ -687,8 +876,9 @@ um_cio_quiesce(void)
 		}
 		um_cio_waits++;
 		um_lkw_set(UM_LKW_CIO_QUIESCE, c);
-		while (__atomic_load_n(&um_cio_busy[c].v, __ATOMIC_ACQUIRE) != 0) {
-			__builtin_ia32_pause();
+		const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
+		for (uint32_t i = 1; __atomic_load_n(&um_cio_busy[c].v, __ATOMIC_ACQUIRE) != 0; i++) {
+			um_spin_pause(i, yield);
 		}
 		um_lkw_clr();
 	}
@@ -1463,6 +1653,9 @@ um_q_flush_locked(struct um_pmap_ext *x)
 		um_lkw_clr();
 	}
 	umq_reset(&x->q);
+	if (__improbable(um_ensh_on)) {
+		__atomic_fetch_add(&x->qdone, 1, __ATOMIC_SEQ_CST);
+	}
 }
 
 /*
@@ -1607,7 +1800,7 @@ uint64_t um_stat_nest_lazy_maps;        /* pages mapped into a grand on its own 
 static TUNABLE(bool, um_as_additive, "um_as_additive", true);
 static uint32_t um_as_add;              /* UMQ_OP_ADDITIVE when the host takes it, else 0 */
 uint64_t um_add_st[3];                  /* [0] additive ops queued [1] faults resumed as spurious [2] repeats re-sent */
-_Static_assert(UMQ_OP_ADDITIVE == UM_AS_OP_ADDITIVE && UMQ_OP_ORIG == 0x200u && UMQ_OP_MASK == UM_AS_OP_MASK, "umq op flags == hostops");
+_Static_assert(UMQ_OP_ADDITIVE == UM_AS_OP_ADDITIVE && UMQ_OP_ORIG == 0x200u && UMQ_OP_COPY == UM_AS_OP_COPY && UMQ_OP_MASK == UM_AS_OP_MASK, "umq op flags == hostops");
 
 static void
 um_as_additive_init(void)
@@ -1624,23 +1817,22 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, um_as_additive_init);
  * A fast fault on a page of x whose table entry already grants the access with the host rights it has (the mirror
  * looks behind). With additive ops that is most likely a sibling that ran ahead of a queued map or widening: resume
  * once without an op (the host applies the chain before this thread runs again). The same thread faulting at the
- * same va again means the mirror really is behind: the caller re-sends, as without additive ops.
+ * same va again means the mirror really is behind: the caller re-sends, as without additive ops. That is usual after
+ * the host gave mappings back (vm.max_map_count), and then for many threads at once: the mark belongs to the thread
+ * (let, in its struct um_uthr). With one mark for the pmap they overwrite each other's and fault for ever.
  */
 static inline bool
-um_add_spurious(struct um_pmap_ext *x, uint64_t va)
+um_add_spurious(uint64_t *let, uint64_t va)
 {
-	void *t = (void *)current_thread();
-
-	if (um_as_add == 0) {
+	if (um_as_add == 0 || let == NULL) {
 		return false;
 	}
-	if (__atomic_load_n(&x->spur_va, __ATOMIC_RELAXED) == va && __atomic_load_n(&x->spur_thr, __ATOMIC_RELAXED) == t) {
-		__atomic_store_n(&x->spur_thr, NULL, __ATOMIC_RELAXED);
+	if (*let == (va | 1)) {         /* 0: no mark */
+		*let = 0;
 		__atomic_fetch_add(&um_add_st[2], 1, __ATOMIC_RELAXED);
 		return false;
 	}
-	__atomic_store_n(&x->spur_va, va, __ATOMIC_RELAXED);
-	__atomic_store_n(&x->spur_thr, t, __ATOMIC_RELAXED);
+	*let = va | 1;
 	__atomic_fetch_add(&um_add_st[1], 1, __ATOMIC_RELAXED);
 	return true;
 }
@@ -1708,7 +1900,7 @@ um_user_host_update_locked(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint
 		if (add != 0) {
 			__atomic_fetch_add(&um_add_st[0], 1, __ATOMIC_RELAXED);
 		}
-		um_host_op2_locked(x, UMQ_OP_PROTECT | add, va, 0, new_hw, widen ? 0 : UMQ_OP_UNMAP);
+		um_host_op2_locked(x, UMQ_OP_PROTECT | UMQ_OP_COPY | add, va, 0, new_hw, widen ? 0 : UMQ_OP_UNMAP);
 	}
 }
 
@@ -2637,11 +2829,49 @@ um_remove_cb_sh(void *ctx, uint64_t va, umpt_entry_t *slot)
  *  - a range only loses access (remove, protect); dropping a piece to the host is always safe (a hole faults into
  *    vm_fault, whose object - the um_native pager - gives the same page back), so when the array has no room for a
  *    split, the cut-off piece is unmapped instead (counted in um_nr_st[3]);
- *  - not so a host-owned range (UMNR_HOSTED): its data is nowhere else. Only a real unmap (PMAP_OPTIONS_UM_DELETE) ends it.
- * Ranges live only in task pmaps that are no one's subord; all access is under UM_LOCK (exclusive), and a pmap
- * with ranges never takes the shared-lock paths.
+ *  - not so a host-owned range (UMNR_HOSTED): its data is nowhere else. Only a real unmap (PMAP_OPTIONS_UM_DELETE) ends
+ *    it. Ranges live only in task pmaps that are no one's subord. They change under um_nr_lock: x's own lock, or
+ *    UM_LOCK when x is nested somewhere; and they are read under either.
  */
 uint64_t um_nr_st[UMNR_ST];     /* [0]-[6] as in um_pmap_x86.h; [7] pmap_remove calls that deleted a host-owned piece. The others belong to um_hosted */
+
+/* true: x's own lock (with the global one shared), so no other pmap waits; false: the global one, as x has grands or
+   the split is off */
+static bool
+um_nr_take(struct um_pmap_ext *x, uint32_t line)
+{
+	if (um_pmlock_split && !x->is_kernel && x->grands == NULL) {
+		um_lock_take_sh(line, &x->lk);
+		if (__probable(x->grands == NULL)) {    /* again, under the lock: see um_enter_user_sh */
+			return true;
+		}
+		UM_UNLOCK_SH(x);
+	}
+	um_lock_take(line);
+	return false;
+}
+#define um_nr_lock(x) um_nr_take(x, __LINE__)
+
+static void
+um_nr_unlock(struct um_pmap_ext *x, bool own)
+{
+	if (own) {
+		UM_UNLOCK_SH(x);
+	} else {
+		UM_UNLOCK();
+	}
+}
+
+/* what one operation counted: other pmaps count at the same time */
+static void
+um_nr_count(const uint64_t st[UMNR_ST])
+{
+	for (uint32_t i = 0; i < UMNR_ST; i++) {
+		if (st[i] != 0) {
+			__atomic_fetch_add(&um_nr_st[i], st[i], __ATOMIC_RELAXED);
+		}
+	}
+}
 
 static void
 um_nr_op(void *ctx, uint32_t op, uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
@@ -2649,24 +2879,35 @@ um_nr_op(void *ctx, uint32_t op, uint64_t va, uint64_t pa, uint64_t size, uint32
 	um_q_push_locked(ctx, op, va, pa, size, prot);
 }
 
+static void
+um_nr_op_none(__unused void *ctx, __unused uint32_t op, __unused uint64_t va, __unused uint64_t pa,
+    __unused uint64_t size,
+    __unused uint32_t prot)
+{
+}
+
 static inline void
 um_nr_clip_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e)
 {
-	umnr_clip(&x->nr, s, e, um_nr_op, x, um_nr_st);
+	uint64_t st[UMNR_ST] = { 0 };
+
+	umnr_clip(&x->nr, s, e, um_nr_op, x, st);
+	um_nr_count(st);
 }
 
 /* remove [s, e) from the ranges; del: host-owned pieces go too (the caller made room), else they stay with no rights */
 static void
 um_nr_remove_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e, bool del)
 {
-	uint64_t n = um_nr_st[4];
+	uint64_t st[UMNR_ST] = { 0 };
 
-	const bool ok = umnr_clip2(&x->nr, s, e, del, um_nr_op, x, um_nr_st);
+	const bool ok = umnr_clip2(&x->nr, s, e, del, um_nr_op, x, st);
 	if (__improbable(!ok)) {
 		panic("xnu-um pmap: no room to split a host-owned range for the unmap of 0x%llx-0x%llx", (unsigned long long)s,
 		    (unsigned long long)e);
 	}
-	um_nr_st[7] += um_nr_st[4] != n;
+	st[7] = st[4] != 0;
+	um_nr_count(st);
 }
 
 /* a leaf never takes a host-owned page over: its data would be lost. The VM converts the object first */
@@ -2685,8 +2926,15 @@ um_nr_enter_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e)
 static inline void
 um_nr_protect_locked(struct um_pmap_ext *x, uint64_t s, uint64_t e, uint32_t mask)
 {
-	umnr_protect(&x->nr, s, e, mask, um_nr_op, x, um_nr_st);
+	uint64_t st[UMNR_ST] = { 0 };
+
+	umnr_protect(&x->nr, s, e, mask, um_nr_op, x, st);
+	um_nr_count(st);
 }
+
+/* Each piece of host-owned memory is a mapping in Linux, which allows a process only so many (vm.max_map_count, 65530
+   unless changed). With more than this its program is ended; the array then grows in small steps until it is gone */
+uint32_t um_nr_many = UINT32_MAX;       /* um_hosted_room_start */
 
 /* make room for at least so many more ranges (outside the lock); false when !canwait and no memory */
 static bool
@@ -2698,15 +2946,21 @@ um_nr_room_n(struct um_pmap_ext *x, uint32_t need, bool canwait)
 			return true;
 		}
 		uint32_t ncap = cap < 8 ? 8 : cap * 2;
+		if (__improbable(ncap > um_nr_many)) {
+			ncap = MAX(um_nr_many, cap + 1024 + need);
+			if (cap >= um_nr_many && !__atomic_exchange_n(&x->nr_many, true, __ATOMIC_RELAXED)) {
+				um_hosted_many();
+			}
+		}
 		struct umnr *n = kalloc_data(ncap * sizeof(*n), canwait ? Z_WAITOK : Z_NOWAIT);
 		struct umnr *old = NULL;
 		if (n == NULL) {
 			return false;
 		}
-		UM_LOCK();
+		const bool own = um_nr_lock(x);
 		if (x->destroying && x->nr.r == NULL) {
 			/* pmap_destroy has freed the array (a pin or a record can still name x): nobody would free a new one */
-			UM_UNLOCK();
+			um_nr_unlock(x, own);
 			kfree_data(n, ncap * sizeof(*n));
 			return false;
 		}
@@ -2719,7 +2973,7 @@ um_nr_room_n(struct um_pmap_ext *x, uint32_t need, bool canwait)
 			x->nr.cap = ncap;
 			n = NULL;
 		}
-		UM_UNLOCK();
+		um_nr_unlock(x, own);
 		if (old != NULL) {
 			kfree_data(old, cap * sizeof(*old));
 		}
@@ -3211,7 +3465,17 @@ um_pmap_pieces(pmap_t pmap)
  * Host-owned ranges (UMNR_HOSTED, um_pmap_x86.h): private anonymous memory of the pmap's own host process, for um_hosted.c. They exist
  * only in an in-process pmap. um_nr_st[4]-[6] as in um_pmap_x86.h; here: [7] pmap_remove calls that deleted a
  * host-owned piece, [8] takes, [9] takes refused or failed, [10] longest take (ns), [11] user accesses on the address itself.
- * The host calls are set by um_hosted_enable; NULL: no host-owned ranges. Writers hold UM_LOCK; readers of a pmap's list UM_LOCK_SH of it.
+ * The host calls are set by um_hosted_enable; NULL: no host-owned ranges.
+ *
+ * Linux's mmap and munmap of such memory run without the pmap lock (they can take long, and Linux makes the threads of
+ * a process wait for each other there). The caller holds the map or its entry until they are done, so nobody else can
+ * use the addresses:
+ *  - new memory: what is still queued for the process goes first, then the memory, then its record;
+ *  - a delete: what is still queued goes first, then the record, then the memory;
+ *  - fewer rights: as a delete, and the call returns when Linux has done it;
+ *  - more rights: Linux first, then the record, so a thread that finds the right in the record finds it in Linux too.
+ *    x->ho_out counts what is between its two steps, for a clone fork: the record does not tell what the clone would
+ *    get. Whoever raised it lowers it: after um_ho_apply, and for more rights only once the record has them.
  */
 int64_t (*um_hosted_take_op)(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present);
 int64_t (*um_hosted_present_op)(um_as_t as, const uint64_t (*r)[2], uint32_t n);
@@ -3225,6 +3489,56 @@ int (*um_ip_self)(um_as_t as);
 #define um_hosted_tfar 1          /* a thread on a vCPU: the process's helper takes the piece */
 int um_hosted_other = 1;    /* 0: another task's host-owned memory is refused */
 uint64_t um_hosted_far;     /* pieces the helper took for a thread on a vCPU */
+
+/* may the calling thread give x memory or take it away itself? */
+static bool
+um_ho_direct(struct um_pmap_ext *x)
+{
+	return x->ip && x->as_valid && um_hosted_advise_op != NULL && um_ip_self != NULL && um_ip_self(x->as) == 1;
+}
+
+#define UM_HO_OUT 16
+struct um_ho_op { uint64_t va, end; uint32_t how; };    /* how: UM_HA_UNMAP, or UM_HA_PROT and the rights */
+
+/*
+ * Without a lock: tell Linux what the records say already (or will say, for more rights). x->ho_out was raised under
+ * the lock. false: Linux did not do all of it. It stops at a hole, and a page can be taken out of the range meanwhile
+ * (um_pmap_hosted_take: under the object lock, without the entry). Then each piece gets the rights in its record, under
+ * the lock.
+ */
+static bool
+um_ho_apply(struct um_pmap_ext *x, um_as_t as, const struct um_ho_op *v, uint32_t n)
+{
+	bool ok = true;
+
+	for (uint32_t i = 0; i < n; i++) {
+		if (__probable(um_hosted_advise_op(as, v[i].va, v[i].end - v[i].va, v[i].how) >= 0)) {
+			continue;
+		}
+		const bool own = um_nr_lock(x);
+		if (v[i].how == UM_HA_UNMAP) {
+			um_nr_op(x, UMQ_OP_UNMAP, v[i].va, 0, v[i].end - v[i].va, 0);
+		}
+		for (uint32_t k = umnr_first(&x->nr, v[i].va); v[i].how != UM_HA_UNMAP && k < x->nr.n &&
+		    x->nr.r[k].va < v[i].end; k++) {
+			const struct umnr *const r = &x->nr.r[k];
+			if (r->flags & UMNR_HOSTED) {
+				um_nr_op(x, UMQ_OP_PROTECT, r->va, 0, r->end - r->va, r->hw);
+			}
+		}
+		um_q_flush_locked(x);
+		um_nr_unlock(x, own);
+		ok = false;
+	}
+	return ok;
+}
+
+/* the change that um_ho_out_locked counted is in the records and in Linux */
+static inline void
+um_ho_in(struct um_pmap_ext *x)
+{
+	__atomic_fetch_sub(&x->ho_out, 1, __ATOMIC_RELEASE);
+}
 
 #include "um_fs_pmap.h"         /* file mappings that belong to Linux: records with UMNR_FILE */
 
@@ -3249,14 +3563,40 @@ um_pmap_hosted_map(pmap_t pmap, uint64_t va, uint64_t size, uint64_t pa, vm_prot
 	 * enter or remove under a live, locked entry cannot be in it.
 	 */
 	uint64_t st[UMNR_ST] = { 0 };
-	UM_LOCK();
-	if (x->ip && x->as_valid && !x->destroying && x->grands == NULL &&
-	    umnr_add_fl(&x->nr, va, va + size, pa, hw, UMNR_HOSTED | (zero ? UMNR_ZERO : 0), um_nr_op, x, st) == 0) {
-		x->nr_ever = true;
-		kr = KERN_SUCCESS;
+	bool own = um_nr_lock(x), direct = own && !x->destroying && um_ho_direct(x);
+	if (direct) {
+		const uint32_t i = umnr_first(&x->nr, va);
+		const um_as_t as = x->as;
+		if (i < x->nr.n && x->nr.r[i].va < va + size) {
+			um_nr_unlock(x, own);
+			return kr;
+		}
+		/* an unmap of the range still in the queue would take the new memory away */
+		um_q_flush_locked(x);
+		um_nr_unlock(x, own);
+		direct = um_hosted_advise_op(as, va, size, (hw & UMP_W) != 0 ? UM_HA_MAP_RW : UM_HA_MAP_R) == 0;
+		own = um_nr_lock(x);
 	}
-	UM_UNLOCK();
-	__atomic_fetch_add(&um_nr_st[0], st[0], __ATOMIC_RELAXED);
+	if (x->ip && x->as_valid && !x->destroying && x->grands == NULL) {
+		int e;
+		while ((e = umnr_add_fl(&x->nr, va, va + size, pa, hw, UMNR_HOSTED | (zero ? UMNR_ZERO : 0),
+		    direct ? um_nr_op_none : um_nr_op,
+		    x, st)) == -2 && direct) {
+			um_nr_unlock(x, own);
+			(void)um_nr_room(x, true);      /* others used the room up */
+			own = um_nr_lock(x);
+		}
+		if (e == 0) {
+			x->nr_ever = true;
+			kr = KERN_SUCCESS;
+		}
+	}
+	if (__improbable(direct && kr != KERN_SUCCESS)) {
+		panic("xnu-um pmap: 0x%llx+0x%llx was mapped while its map was held", (unsigned long long)va,
+		    (unsigned long long)size);
+	}
+	um_nr_unlock(x, own);
+	um_nr_count(st);
 	return kr;
 }
 
@@ -3525,7 +3865,8 @@ um_pmap_hosted_fold(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t pa, uint64
 	*at = va + len;
 	const uint32_t np = (uint32_t)(len >> PAGE_SHIFT);
 	if (um_hosted_fold_op == NULL || um_hosted_pages_op == NULL || x->nr.n > UM_HO_PIECES || x->nr.n + UM_HOSTED_FOLD + 1 > x->nr.cap || um_ip_self == NULL ||
-	    um_ip_self(x->as) != 1) {
+	    /* or rights are on their way to Linux */
+	    um_ip_self(x->as) != 1 || __atomic_load_n(&x->ho_out, __ATOMIC_ACQUIRE) != 0) {
 		*left += len;
 	} else if ((hw & UMP_W) == 0) {
 		/* once the host has these rights nothing can be written to it: a look is enough, and what is not there stays so */
@@ -3570,17 +3911,68 @@ um_pmap_hosted_fold(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t pa, uint64
 	return true;
 }
 
-/* a delete: remove the first piece at [start, end) with a cookie in [pa, pa + size); false: none (left). Adds what it was charged to *charged. May wait
-   for memory */
+/* the n changes go into the records (each lies in one host-owned piece; the caller made room). Then, without the lock,
+   um_ho_apply */
+static void
+um_ho_out_locked(struct um_pmap_ext *x, const struct um_ho_op *v, uint32_t n)
+{
+	uint64_t st[UMNR_ST] = { 0 };
+
+	um_q_flush_locked(x);                   /* what was queued for these addresses may not run after this */
+	for (uint32_t k = 0; k < n; k++) {
+		const uint32_t i = umnr_first(&x->nr, v[k].va);
+		if (v[k].how != UM_HA_UNMAP) {
+			st[5] += v[k].how == UM_HA_PROT;
+			umnr_hlower(&x->nr, i, v[k].va, v[k].end, v[k].how & ~UM_HA_PROT, um_nr_op_none, x, st);
+			continue;
+		}
+		if (__improbable(!umnr_hcut(&x->nr, i, v[k].va, v[k].end))) {
+			panic("xnu-um pmap: no room to split a host-owned range for the unmap of 0x%llx-0x%llx",
+			    (unsigned long long)v[k].va,
+			    (unsigned long long)v[k].end);
+		}
+		st[4]++;
+		st[7] = 1;
+	}
+	__atomic_fetch_add(&x->ho_out, 1, __ATOMIC_RELAXED);
+	um_nr_count(st);
+}
+
+/* the changes that taking [s, *to) away (del), or lowering it to mask, means for host-owned pieces: at most UM_HO_OUT,
+   then *to is less */
+static uint32_t
+um_ho_changes_locked(struct um_pmap_ext *x, uint64_t s, uint64_t *to, bool del, uint32_t mask,
+    struct um_ho_op v[UM_HO_OUT])
+{
+	const uint64_t e = *to;
+	uint32_t n = 0;
+
+	for (uint32_t i = umnr_first(&x->nr, s); i < x->nr.n && x->nr.r[i].va < e; i++) {
+		const struct umnr *const r = &x->nr.r[i];
+		if ((r->flags & UMNR_HOSTED) == 0 || (!del && (r->hw & mask) == r->hw)) {
+			continue;
+		}
+		if (n == UM_HO_OUT) {
+			*to = r->va;
+			break;
+		}
+		v[n++] = (struct um_ho_op){ MAX(r->va, s), MIN(r->end, e),
+			del ? UM_HA_UNMAP : UM_HA_PROT | (r->hw & mask) };
+	}
+	return n;
+}
+
+/* a delete (vm_map_delete, which holds the entry): remove the first piece at [start, end) with a cookie in [pa, pa +
+   size); false: none (left). Adds what it was charged to *charged. May wait for memory */
 bool
 um_pmap_hosted_cut(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, uint64_t *charged)
 {
 	struct um_pmap_ext *x = um_ext(pmap);
 	uint64_t s = 0, e = 0;
-	bool zero = false;
+	bool zero = false, own;
 
 	for (;;) {
-		UM_LOCK();
+		own = um_nr_lock(x);
 		s = e = 0;
 		for (uint32_t i = umnr_first(&x->nr, start); i < x->nr.n && x->nr.r[i].va < end && e == 0; i++) {
 			const struct umnr *r = &x->nr.r[i];
@@ -3594,14 +3986,23 @@ um_pmap_hosted_cut(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint6
 		if (e == 0 || x->nr.n < x->nr.cap || !umnr_hneed(&x->nr, s, e)) {
 			break;
 		}
-		UM_UNLOCK();
+		um_nr_unlock(x, own);
 		(void)um_nr_room(x, true);      /* as um_pmap_remove: the split waits for memory */
 	}
-	if (e != 0) {
-		um_nr_remove_locked(x, s, e, true);     /* no leaf lies inside a host-owned piece */
-		um_flush_tree_locked(x);
+	if (e != 0 && own && um_ho_direct(x)) {
+		const struct um_ho_op v = { s, e, UM_HA_UNMAP };
+		um_ho_out_locked(x, &v, 1);
+		const um_as_t as = x->as;
+		um_nr_unlock(x, own);
+		(void)um_ho_apply(x, as, &v, 1);
+		um_ho_in(x);
+	} else {
+		if (e != 0) {
+			um_nr_remove_locked(x, s, e, true);     /* no leaf lies inside a host-owned piece */
+			um_flush_tree_locked(x);
+		}
+		um_nr_unlock(x, own);
 	}
-	UM_UNLOCK();
 	*charged += zero ? 0 : e - s;
 	return e != 0;
 }
@@ -3645,6 +4046,23 @@ um_pmap_hosted_anon(pmap_t pmap)
 	const um_as_t as = um_pmap_ip(pmap);
 
 	return um_hosted_anon_op != NULL && as != 0 ? um_hosted_anon_op(as) : -1;
+}
+
+/* was it found to have too many pieces? True once for each time it was; *n: how many now */
+bool
+um_pmap_hosted_many(pmap_t pmap, uint32_t *n)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+
+	*n = __atomic_load_n(&x->nr.n, __ATOMIC_RELAXED);
+	return __atomic_load_n(&x->nr_many, __ATOMIC_RELAXED) && __atomic_exchange_n(&x->nr_many, false, __ATOMIC_RELAXED);
+}
+
+/* what um_hosted_room.c keeps for each program */
+uint64_t *
+um_pmap_hosted_seen(pmap_t pmap)
+{
+	return &um_ext(pmap)->ho_seen;
 }
 
 int64_t
@@ -3692,7 +4110,7 @@ um_pmap_hosted_same(pmap_t pmap, const uint64_t (*r)[4], uint32_t n)
 	uint32_t k = 0;
 
 	UM_LOCK_SH(x);
-	bool ok = x->ip && x->as_valid && !x->destroying;
+	bool ok = x->ip && x->as_valid && !x->destroying && x->ho_out == 0;
 	if (ok) {
 		um_q_flush_locked(x);           /* rights lowered while no thread of the process ran can still be queued: the clone must not have more than r says */
 	}
@@ -3708,11 +4126,6 @@ um_pmap_hosted_same(pmap_t pmap, const uint64_t (*r)[4], uint32_t n)
 }
 
 static void um_replay_locked(struct um_pmap_ext *x);
-static void
-um_nr_op_none(__unused void *ctx, __unused uint32_t op, __unused uint64_t va, __unused uint64_t pa, __unused uint64_t size,
-    __unused uint32_t prot)
-{
-}
 
 /* the new pmap of a fork, which nobody uses yet, gets the clone's address space; the memory of the n ranges is in it already.
  * false: as still belongs to the caller */
@@ -3755,7 +4168,7 @@ um_pmap_hosted_give(pmap_t pmap, uint64_t va, uint64_t size, uint64_t cookie, vm
 	const uint32_t hw = um_vmprot_to_ump(prot) & (UMP_R | UMP_W);
 	uint64_t st[UMNR_ST] = { 0 };
 	const uint32_t np = (uint32_t)(size >> PAGE_SHIFT);
-	const bool ro = (hw & UMP_W) == 0 && um_hosted_exact != 0;
+	const bool ro = (hw & UMP_W) == 0;
 	uint32_t runs = 1;
 
 	for (uint32_t i = 1; i < np && ro; i++) {
@@ -3765,13 +4178,13 @@ um_pmap_hosted_give(pmap_t pmap, uint64_t va, uint64_t size, uint64_t cookie, vm
 	    (prot & VM_PROT_EXECUTE) != 0 || um_hosted_give_op == NULL || !um_nr_room_n(x, runs + 1, true)) {
 		return KERN_FAILURE;
 	}
-	UM_LOCK();
+	bool own = um_nr_lock(x);
 	const bool ok = x->ip && x->as_valid && !x->destroying && x->grands == NULL;
 	const um_as_t as = x->as;
 	if (ok) {
 		um_q_flush_locked(x);           /* an unmap of the range still in the queue would take the new memory away */
 	}
-	UM_UNLOCK();
+	um_nr_unlock(x, own);
 	if (!ok) {
 		return KERN_FAILURE;
 	}
@@ -3785,7 +4198,7 @@ um_pmap_hosted_give(pmap_t pmap, uint64_t va, uint64_t size, uint64_t cookie, vm
 	}
 	for (uint32_t i = 0; i < np;) {
 		int e = 0;
-		UM_LOCK();
+		own = um_nr_lock(x);
 		while (i < np && e == 0) {
 			uint32_t j = ro ? i + 1 : np;
 			while (j < np && (pa[j] != 0) == (pa[i] != 0)) {
@@ -3796,7 +4209,7 @@ um_pmap_hosted_give(pmap_t pmap, uint64_t va, uint64_t size, uint64_t cookie, vm
 			i = e == 0 ? j : i;
 		}
 		x->nr_ever = true;
-		UM_UNLOCK();
+		um_nr_unlock(x, own);
 		if (e == -1) {
 			panic("xnu-um pmap: 0x%llx-0x%llx was mapped while its entry was held", (unsigned long long)va, (unsigned long long)(va + size));
 		}
@@ -3806,6 +4219,63 @@ um_pmap_hosted_give(pmap_t pmap, uint64_t va, uint64_t size, uint64_t cookie, vm
 	}
 	__atomic_fetch_add(&um_nr_st[0], st[0], __ATOMIC_RELAXED);
 	return KERN_SUCCESS;
+}
+
+/* host-owned piece i gets the rights hw, Linux first. The lock is given up meanwhile; the caller holds the entry and
+   the object */
+static bool
+um_ho_raise_locked(struct um_pmap_ext *x, bool *own, uint32_t i, uint32_t hw)
+{
+	const struct umnr r = x->nr.r[i];
+	const struct um_ho_op v = { r.va, r.end, UM_HA_PROT | hw };
+	const um_as_t as = x->as;
+
+	if (!*own || !um_ho_direct(x)) {
+		x->nr.r[i].hw = hw;
+		um_nr_op(x, UMQ_OP_PROTECT, r.va, 0, r.end - r.va, hw);
+		um_flush_tree_locked(x);
+		return true;
+	}
+	um_q_flush_locked(x);
+	__atomic_fetch_add(&x->ho_out, 1, __ATOMIC_RELAXED);
+	um_nr_unlock(x, *own);
+	const bool ok = um_ho_apply(x, as, &v, 1);
+	*own = um_nr_lock(x);
+	const uint32_t k = umnr_first(&x->nr, r.va);
+	const bool same = ok && k < x->nr.n && x->nr.r[k].va == r.va && x->nr.r[k].end == r.end &&
+	    x->nr.r[k].pa == r.pa && x->nr.r[k].flags == r.flags;
+	if (same) {
+		x->nr.r[k].hw = hw;
+	}
+	um_ho_in(x);
+	return same;
+}
+
+/*
+ * vm_map_protect: the host-owned pieces of [start, end) with a cookie in [pa, pa + size) get the rights prot now, so no
+ * fault asks for them. A zero piece does not: a write to it needs memory. Nor does one that goes on outside the entry.
+ * The caller holds the entry and the object.
+ */
+void
+um_pmap_hosted_up(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, vm_prot_t prot)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	const uint32_t hw = um_vmprot_to_ump(prot) & (UMP_R | UMP_W);
+	bool own = um_nr_lock(x);
+
+	for (uint64_t at = start; at < end && x->as_valid && !x->destroying;) {
+		const uint32_t i = umnr_first(&x->nr, at);
+		if (i >= x->nr.n || x->nr.r[i].va >= end) {
+			break;
+		}
+		const struct umnr r = x->nr.r[i];
+		at = r.end;
+		if ((r.flags & (UMNR_HOSTED | UMNR_ZERO)) == UMNR_HOSTED && r.pa - pa < size && r.va >= start &&
+		    r.end <= end && (r.hw & hw) != hw) {
+			(void)um_ho_raise_locked(x, &own, i, hw);
+		}
+	}
+	um_nr_unlock(x, own);
 }
 
 /* the host-owned piece at va, which lies inside [start, end), gets the rights prot it had lost. The caller holds the entry, whose rights these
@@ -3818,7 +4288,7 @@ um_pmap_hosted_raise(pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, vm_
 	bool done = false;
 
 	(void)um_nr_room(x, false);
-	UM_LOCK();
+	bool own = um_nr_lock(x);
 	const uint32_t i = umnr_first(&x->nr, va);
 	if (x->as_valid && !x->destroying && i < x->nr.n && x->nr.r[i].va <= va && (x->nr.r[i].flags & UMNR_ZERO) != 0 && (hw & UMP_W) != 0) {
 		const uint64_t s = MAX(start, x->nr.r[i].va), e = MIN(end, x->nr.r[i].end);
@@ -3828,10 +4298,7 @@ um_pmap_hosted_raise(pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, vm_
 		}
 	} else if (x->as_valid && !x->destroying && i < x->nr.n && x->nr.r[i].va <= va && (x->nr.r[i].flags & UMNR_HOSTED) && x->nr.r[i].va >= start &&
 	    x->nr.r[i].end <= end && (x->nr.r[i].hw & hw) != hw) {
-		x->nr.r[i].hw = hw;
-		um_nr_op(x, UMQ_OP_PROTECT, x->nr.r[i].va, 0, x->nr.r[i].end - x->nr.r[i].va, hw);
-		um_flush_tree_locked(x);
-		done = true;
+		done = um_ho_raise_locked(x, &own, i, hw);
 	} else if (x->as_valid && !x->destroying && i < x->nr.n && x->nr.r[i].va <= va && (x->nr.r[i].flags & UMNR_HOSTED) && (x->nr.r[i].hw & hw) == hw) {
 		/* another thread opened or raised it first: go back, once. The same thread at the same address again: the host is really behind */
 		void *const t = (void *)current_thread();
@@ -3840,8 +4307,35 @@ um_pmap_hosted_raise(pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, vm_
 		x->ho_spur_thr = done ? t : NULL;
 		os_atomic_add(&um_ha_n[UM_HA_N_SPUR], done, relaxed);
 	}
-	UM_UNLOCK();
+	um_nr_unlock(x, own);
 	return done;
+}
+
+/* the last case of um_pmap_hosted_raise without the map entry: a look, so that the threads behind the one that opened a
+   range do not queue for it */
+bool
+um_pmap_hosted_there(pmap_t pmap, uint64_t va, vm_prot_t prot)
+{
+	struct um_pmap_ext *x = um_ext(pmap);
+	const uint32_t hw = um_vmprot_to_ump(prot) & (UMP_R | UMP_W);
+	bool there = false;
+
+	UM_LOCK_SH(x);
+	const uint32_t i = umnr_first(&x->nr, va);
+	if (x->as_valid && !x->destroying && i < x->nr.n && x->nr.r[i].va <= va &&
+	    (x->nr.r[i].flags & (UMNR_HOSTED | UMNR_ZERO)) == UMNR_HOSTED &&
+	    (x->nr.r[i].hw & hw) == hw) {
+		void *const t = (void *)current_thread();
+		/* if so um_pmap_hosted_raise is to see it too: the mark stays */
+		there = !(x->ho_spur_va == va && x->ho_spur_thr == t);
+		if (there) {
+			x->ho_spur_va = va;
+			x->ho_spur_thr = t;
+			os_atomic_inc(&um_ha_n[UM_HA_N_SPUR], relaxed);
+		}
+	}
+	UM_UNLOCK_SH(x);
+	return there;
 }
 
 void
@@ -4704,6 +5198,45 @@ um_pmap_activate_user(struct pmap *pmap)
 	um_pmap_flush(pmap);
 }
 
+/*
+ * um_enter_share: x's queue is not empty, and a thread goes back to user code. It needs every op queued before now to
+ * be with the host, nothing else. Most often the op belongs to another thread that holds x's lock and sends it before
+ * the end of its hold. Then waiting for the lock itself would only make a line of threads that find the queue empty.
+ * Ops are queued and sent under the lock, so each send takes all that was queued before it: true once one has ended
+ * since (qdone), or the queue is empty. false: nobody holds the lock, or 20 ms went by: the caller takes it and sends.
+ * With um_lock_sleep the wait sleeps as the lock's does, without it it spins as the lock does.
+ */
+static bool __attribute__((noinline))
+um_enter_wait(struct um_pmap_ext *x)
+{
+	const uint32_t d = __atomic_load_n(&x->qdone, __ATOMIC_SEQ_CST);
+	const uint64_t t0 = __builtin_ia32_rdtsc();
+	const bool can_sleep = __atomic_load_n(&um_lksl_ops, __ATOMIC_ACQUIRE) != NULL;
+	const bool yield = __atomic_load_n(&um_lk_yield, __ATOMIC_RELAXED);
+
+	for (uint32_t i = 1;; i++) {
+		const uint32_t q = __atomic_load_n(&x->qseq, __ATOMIC_SEQ_CST);
+		const bool sl = can_sleep && __builtin_ia32_rdtsc() - t0 > um_lksl_t;
+
+		if (sl) {
+			/* before the looks below: see um_lock_drop_sh */
+			__atomic_store_n(&x->qwait, 1, __ATOMIC_SEQ_CST);
+		}
+		if (__atomic_load_n(&x->q.n, __ATOMIC_SEQ_CST) == 0 ||
+		    __atomic_load_n(&x->qdone, __ATOMIC_SEQ_CST) != d) {
+			return true;
+		}
+		if (__atomic_load_n(&x->lk, __ATOMIC_SEQ_CST) == 0 || __builtin_ia32_rdtsc() - t0 > um_ensh_t) {
+			return false;
+		}
+		if (sl) {
+			um_lksl_sleep(&x->qseq, q, 1, UM_LKSL_NS);
+		} else {
+			um_spin_pause(i, yield);
+		}
+	}
+}
+
 /* this vCPU is about to run user code of pmap: count it and send everything queued */
 void
 um_pmap_user_enter(struct pmap *pmap)
@@ -4725,6 +5258,15 @@ um_pmap_user_enter(struct pmap *pmap)
 	if (__atomic_load_n(&x->q.n, __ATOMIC_SEQ_CST) != 0) {
 		/* only x's queue: shared */
 		if (um_pmlock_split && x->grands == NULL) {
+			if (__improbable(um_ensh_on)) {
+				disable_preemption();
+				const bool ie = um_irq_set_enabled(false), done = um_enter_wait(x);
+				(void)um_irq_set_enabled(ie);
+				enable_preemption();
+				if (done) {
+					return;
+				}
+			}
 			UM_LOCK_SH(x);
 			um_q_flush_locked(x);
 			UM_UNLOCK_SH(x);
@@ -4771,7 +5313,7 @@ extern void um_fwatch_fast(int cause);
 static TUNABLE(bool, um_nest_ff_sh, "um_nest_ff_sh", true);
 
 static int
-um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool nested_only)
+um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool nested_only, uint64_t *let)
 {
 	struct um_pmap_ext *owner;
 	umpt_entry_t *slot;
@@ -4825,7 +5367,7 @@ um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool neste
 			} else if (new_hw != old_hw) {
 				*slot = umpt_set_hwprot(e, new_hw);
 				um_user_host_update_locked(x, va, pa, old_hw, new_hw, false);
-			} else if (!um_add_spurious(x, va)) {
+			} else if (!um_add_spurious(let, va)) {
 				um_host_op2_locked(x, UMQ_OP_MAP, va, pa, new_hw, UMQ_OP_MAP);
 			}
 			handled = 1;
@@ -4837,7 +5379,7 @@ um_fast_fault_sh(struct um_pmap_ext *x, uint64_t va, uint32_t access, bool neste
 }
 
 static bool
-um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only)
+um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only, uint64_t *let)
 {
 	struct um_pmap_ext *x, *owner;
 	umpt_entry_t *slot;
@@ -4849,7 +5391,7 @@ um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only)
 	x = um_ext(pmap);
 	va &= ~(uint64_t)PAGE_MASK;
 	if (um_pmlock_split && x->grands == NULL) {
-		int r = um_fast_fault_sh(x, va, access, nested_only);
+		int r = um_fast_fault_sh(x, va, access, nested_only, let);
 		if (r >= 0) {
 			return r != 0;
 		}
@@ -4876,7 +5418,7 @@ um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only)
 			if (new_hw != old_hw) {
 				*slot = umpt_set_hwprot(e, new_hw);
 				um_user_host_update_locked(owner, va, pa, old_hw, new_hw, false);
-			} else if ((owner == x && !um_add_spurious(x, va)) || (owner != x && !um_nest_lazy)) {
+			} else if ((owner == x && !um_add_spurious(let, va)) || (owner != x && !um_nest_lazy)) {
 				/* the host mirror is behind (queued op not yet flushed, or lost): re-send */
 				um_host_op2_locked(owner, UMQ_OP_MAP, va, pa, new_hw, UMQ_OP_MAP);
 			}
@@ -4911,9 +5453,9 @@ um_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, bool nested_only)
 }
 
 bool
-um_pmap_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access)
+um_pmap_fast_fault(struct pmap *pmap, uint64_t va, uint32_t access, uint64_t *let)
 {
-	return um_fast_fault(pmap, va, access, false);
+	return um_fast_fault(pmap, va, access, false, let);
 }
 
 /*
@@ -4924,7 +5466,7 @@ void
 um_pmap_nested_fault_done(struct pmap *pmap, uint64_t va, uint32_t access)
 {
 	if (um_nest_lazy) {
-		(void)um_fast_fault(pmap, va, access, true);
+		(void)um_fast_fault(pmap, va, access, true, NULL);
 	}
 }
 
@@ -5144,10 +5686,12 @@ um_pmap_user_access_k(struct pmap *pmap, uint64_t va, uint32_t access, const voi
 		return 0;
 	}
 	x = um_ext(pmap);
-	UM_LOCK();
+	/* a subord of x changes only with the global lock exclusive, and so does the kernel's page table:
+	   um_kside_ok_locked */
+	const bool own = um_nr_lock(x);
 	if (kbuf != NULL && !um_kside_ok_locked((uint64_t)(uintptr_t)kbuf, klen, kwrite)) {
-		um_cio_kretry++;
-		UM_UNLOCK();
+		__atomic_fetch_add(&um_cio_kretry, 1, __ATOMIC_RELAXED);
+		um_nr_unlock(x, own);
 		return -1;
 	}
 	slot = um_lookup_slot_locked(x, va & ~(uint64_t)PAGE_MASK, &owner);
@@ -5160,7 +5704,8 @@ um_pmap_user_access_k(struct pmap *pmap, uint64_t va, uint32_t access, const voi
 		if (eff != 0 && (access & ~eff & UMP_RWX) == 0 && um_pa_is_mirrorable(umpt_pa(e))) {
 			struct umpv_head *h = um_pvhead((ppnum_t)atop_64(umpt_pa(e)));
 			if (h != NULL) {
-				h->attrs |= UMPV_REF | ((access & UMP_W) ? UMPV_MOD : 0);
+				__atomic_fetch_or(&h->attrs, UMPV_REF | ((access & UMP_W) ? UMPV_MOD : 0),
+				    __ATOMIC_RELAXED);
 			}
 			fn((char *)um_phystokv(umpt_pa(e)) + (va & PAGE_MASK), ctx);
 			ok = 1;
@@ -5180,7 +5725,7 @@ um_pmap_user_access_k(struct pmap *pmap, uint64_t va, uint32_t access, const voi
 			if (x->as_valid && um_ip_self != NULL && um_ip_self(x->as) == 1) {
 				um_q_flush_locked(x);
 				fn((void *)(uintptr_t)va, ctx);
-				um_nr_st[11]++;
+				__atomic_fetch_add(&um_nr_st[11], 1, __ATOMIC_RELAXED);
 				ok = 1;
 			}
 		} else if (i < x->nr.n && x->nr.r[i].va <= pva && (access & ~x->nr.r[i].hw & UMP_RWX) == 0 &&
@@ -5189,7 +5734,7 @@ um_pmap_user_access_k(struct pmap *pmap, uint64_t va, uint32_t access, const voi
 			ok = 1;
 		}
 	}
-	UM_UNLOCK();
+	um_nr_unlock(x, own);
 	return ok;
 }
 
@@ -5496,8 +6041,11 @@ pmap_enter_options(
 		if (__improbable(x->nr.n != 0)) {
 			(void)um_nr_room(x, canwait);   /* no room: the clip drops the rest of the split range */
 		}
-		if (um_pmlock_split && npages == 1 && !x->is_kernel && x->grands == NULL && x->nr.n == 0) {
+		if (um_pmlock_split && npages == 1 && !x->is_kernel && x->grands == NULL) {
 			UM_LOCK_SH(x);
+			if (x->nr.n != 0 && __probable(x->grands == NULL)) {
+				um_nr_enter_locked(x, vaddr, vaddr + PAGE_SIZE);
+			}
 			int r = um_enter_user_sh(x, vaddr, pa, uprot, ufault, wired, options, cache);
 			UM_UNLOCK_SH(x);
 			if (r > 0) {
@@ -5735,9 +6283,61 @@ pmap_ro_zone_bzero(
 /* ======================================================================================
  * remove / protect / wiring
  * ====================================================================================== */
+/*
+ * um_pmap_remove of a pmap without grands, under its own lock. held: the caller keeps the entry until this returns, so
+ * host-owned memory is unmapped without the lock. false: not such a pmap (any more), what is left is the caller's
+ */
+static bool
+um_pmap_remove_own(struct um_pmap_ext *x, uint64_t s, uint64_t e, bool del, bool held)
+{
+	while (s < e) {
+		struct um_ho_op v[UM_HO_OUT];
+		uint64_t to = e;
+		uint32_t n = 0;
+
+		if (held && x->nr.n != 0) {
+			(void)um_nr_room(x, true);
+		}
+		UM_LOCK_SH(x);
+		if (__improbable(x->grands != NULL)) {  /* again, under the lock: see um_enter_user_sh */
+			UM_UNLOCK_SH(x);
+			return false;
+		}
+		const um_as_t as = x->as;
+		if (x->nr.n != 0) {
+			if (del && x->nr.n >= x->nr.cap && umnr_hneed(&x->nr, s, e)) {
+				UM_UNLOCK_SH(x);
+				/* a host-owned range is split, never dropped: this unmap waits for memory */
+				(void)um_nr_room(x, true);
+				continue;
+			}
+			/* without room for a split a piece loses its rights as a whole, also outside the entry: not
+			   without the lock */
+			if (held && (del || x->nr.cap - x->nr.n >= 2) && um_ho_direct(x)) {
+				n = um_ho_changes_locked(x, s, &to, del, 0, v);
+			}
+			if (n != 0) {
+				um_ho_out_locked(x, v, n);
+			}
+			um_nr_remove_locked(x, s, to, del);
+		}
+		if (x->pt.root != NULL) {
+			(void)umpt_visit(&x->pt, s, to, um_remove_cb_sh, x);
+		}
+		um_q_sync_locked(x);
+		UM_UNLOCK_SH(x);
+		if (n != 0) {
+			(void)um_ho_apply(x, as, v, n);
+			um_ho_in(x);
+		}
+		s = to;
+	}
+	return true;
+}
+
 /* del: a real unmap, which also ends host-owned pieces; else those only lose their rights */
 static void
-um_pmap_remove(pmap_t map, addr64_t s64, addr64_t e64, bool del)
+um_pmap_remove(pmap_t map, addr64_t s64, addr64_t e64, bool del, bool held)
 {
 	struct um_pmap_ext *x;
 
@@ -5745,19 +6345,9 @@ um_pmap_remove(pmap_t map, addr64_t s64, addr64_t e64, bool del)
 		return;
 	}
 	x = um_ext(map);
-	if (um_pmlock_split && !x->is_kernel && x->grands == NULL && x->nr.n == 0) {
-		UM_LOCK_SH(x);
-		const bool alone = x->grands == NULL;   /* again, under the lock: see um_enter_user_sh */
-		if (__probable(alone)) {
-			if (x->pt.root != NULL) {
-				(void)umpt_visit(&x->pt, trunc_page_64(s64), round_page_64(e64), um_remove_cb_sh, x);
-			}
-			um_q_sync_locked(x);
-		}
-		UM_UNLOCK_SH(x);
-		if (__probable(alone)) {
-			return;
-		}
+	if (um_pmlock_split && !x->is_kernel && x->grands == NULL &&
+	    um_pmap_remove_own(x, trunc_page_64(s64), round_page_64(e64), del, held)) {
+		return;
 	}
 	for (;;) {
 		UM_LOCK();
@@ -5779,7 +6369,7 @@ pmap_remove_options(
 	addr64_t        e64,
 	int             options)
 {
-	um_pmap_remove(map, s64, e64, (options & PMAP_OPTIONS_UM_DELETE) != 0);
+	um_pmap_remove(map, s64, e64, (options & PMAP_OPTIONS_UM_DELETE) != 0, (options & PMAP_OPTIONS_UM_HELD) != 0);
 }
 
 void
@@ -5859,12 +6449,12 @@ pmap_protect_options(
 	struct um_protect_ctx c = { 0 };
 
 	(void)arg;
-	(void)options;
 	if (map == PMAP_NULL || sva >= eva) {
 		return;
 	}
 	if (prot == VM_PROT_NONE) {
-		um_pmap_remove(map, sva, eva, false);   /* never a real unmap, whatever the options say */
+		/* never a real unmap, whatever the options say */
+		um_pmap_remove(map, sva, eva, false, (options & PMAP_OPTIONS_UM_HELD) != 0);
 		return;
 	}
 	x = um_ext(map);
@@ -5876,16 +6466,39 @@ pmap_protect_options(
 		c.mask |= UMP_X;
 	}
 #endif
-	UM_LOCK();
-	if (__improbable(x->nr.n != 0)) {
-		um_nr_protect_locked(x, trunc_page_64(sva), round_page_64(eva), c.mask);
+	const uint64_t e = round_page_64(eva);
+	const bool held = (options & PMAP_OPTIONS_UM_HELD) != 0;
+	for (uint64_t s = trunc_page_64(sva), to; s < e; s = to) {
+		struct um_ho_op v[UM_HO_OUT];
+		uint32_t n = 0;
+
+		to = e;
+		if (held && x->nr.n != 0) {
+			(void)um_nr_room(x, true);
+		}
+		const bool own = um_nr_lock(x);
+		const um_as_t as = x->as;
+		if (x->nr.n != 0) {
+			/* as in um_pmap_remove_own */
+			if (held && own && x->nr.cap - x->nr.n >= 2 && um_ho_direct(x)) {
+				n = um_ho_changes_locked(x, s, &to, false, c.mask, v);
+			}
+			if (n != 0) {
+				um_ho_out_locked(x, v, n);
+			}
+			um_nr_protect_locked(x, s, to, c.mask);
+		}
+		if (x->pt.root != NULL) {
+			(void)umpt_visit(&x->pt, s, to, um_protect_cb, &c);
+		}
+		um_kprot_flush(&c);
+		um_flush_tree_locked(x);
+		um_nr_unlock(x, own);
+		if (n != 0) {
+			(void)um_ho_apply(x, as, v, n);
+			um_ho_in(x);
+		}
 	}
-	if (x->pt.root != NULL) {
-		(void)umpt_visit(&x->pt, trunc_page_64(sva), round_page_64(eva), um_protect_cb, &c);
-	}
-	um_kprot_flush(&c);
-	um_flush_tree_locked(x);
-	UM_UNLOCK();
 }
 
 void

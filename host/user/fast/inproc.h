@@ -71,6 +71,7 @@ extern __thread struct ipthr *um_ip_thr;
 void um_ip_init(void);                         /* after um_runtime_init, before the kernel runs */
 /* skas: a guest process for one address space. run(arg) is its main loop (the helper thread) */
 struct ipp *um_ip_new(void *as, int fresh);   /* fresh: never one that another address space had */
+int um_skas_ip_room(void *as);                /* skas: this process has no room for one more mapping. 1: it has now */
 int um_ip_asked(const struct ipp *p);         /* the helper: leave the address space, it is over (return from run) */
 void um_ip_reuse_set(int on);                 /* the kernel's switch, with every address space it makes */
 void um_ip_reuse_drain(void);                 /* reaper: end the processes that wait, when the switch is off */

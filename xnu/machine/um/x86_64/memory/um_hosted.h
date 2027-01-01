@@ -7,7 +7,7 @@
 extern uint32_t um_hosted_bytes;           /* 1: no conversion where stock copies bytes or only looks at the object */
 extern uint64_t um_hosted_bytes_n[3];      /* calls that went without: copyin, overwrite, purgable_control */
 enum { UM_HO_FORK, UM_HO_COPYIN, UM_HO_REMAP, UM_HO_EXTRACT, UM_HO_WIRE, UM_HO_PROTECT, UM_HO_INHERIT, UM_HO_PURGE, UM_HO_ADVICE,
-       UM_HO_OVERWRITE, UM_HO_MOVE, UM_HO_UPL, UM_HO_FAULT, UM_HO_SHARED, UM_HO_LIMIT, UM_HO_NWHY };
+       UM_HO_OVERWRITE, UM_HO_MOVE, UM_HO_UPL, UM_HO_FAULT, UM_HO_SHARED, UM_HO_NWHY };
 extern bool um_hosted_on;
 extern uint32_t um_hosted_arg;          /* asked for at boot (um_hosted=1); um_hosted_on says whether it is on */
 /* the host calls of this mode (um_pmap.c), set by um_hosted_enable; NULL: not there. take and self: both or none */
@@ -24,6 +24,15 @@ extern int64_t (*um_ip_clone_op)(uint64_t *as, uint64_t from, const uint64_t (*r
 extern int (*um_ip_self)(uint64_t as);
 struct um_slot_ops_b1;
 void um_hosted_enable(const struct um_slot_ops_b1 *ops);   /* um_kb_enable, in-process mode on: the host calls of this mode */
+/* um_hosted_room.c: before Linux runs out of memory XNU ends a program */
+void um_hosted_room_start(const struct um_slot_ops_b1 *ops);
+int um_hosted_room_report(char *buf, size_t len);
+void *um_hosted_find(int pid, uint64_t uid);    /* um_hosted_bsd.c */
+void um_hosted_end_proc(void *proc, uint64_t size, uint64_t room);
+void um_hosted_end_pieces(void *proc, uint32_t n);
+void um_hosted_many(void);              /* a program has too many pieces: ends it. Any context */
+bool um_pmap_hosted_many(pmap_t pmap, uint32_t *n);
+extern uint32_t um_nr_many;
 extern uint32_t um_ho_n;
 bool um_hosted_p1_ok(void);
 vm_object_t um_hosted_grant(pmap_t pmap, vm_map_serial_t serial, uint64_t va, uint64_t size, vm_prot_t prot, vm_prot_t maxprot, int alias);
@@ -42,6 +51,9 @@ bool um_hosted_nocow(int alias);
 bool um_ho_zone(int alias);     /* a malloc tag the boot-arg lets in */
 bool um_hosted_zone_ok(int alias, uint64_t size, vm_prot_t prot, vm_prot_t maxprot);     /* a malloc zone a grant could take */
 void um_hosted_unmap(pmap_t pmap, uint64_t start, uint64_t end);                          /* a delete: parts of ranges leave the charge */
+void um_pmap_hosted_up(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, vm_prot_t prot);
+/* vm_map_protect gave more */
+void um_ho_rights(vm_object_t object, pmap_t pmap, uint64_t start, uint64_t end, uint64_t off, vm_prot_t prot);
 bool um_pmap_hosted_cut(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, uint64_t *charged);
 int um_hosted_begin(vm_map_t map, uint64_t start, uint64_t end, int why, uint32_t need);
 int um_hosted_gate(vm_map_t map);        /* no new grants for map until um_hosted_end */
@@ -65,7 +77,7 @@ extern struct um_fp_ev { int pid; char what; int64_t bytes, limit; uint64_t ns; 
 extern uint32_t um_fp_ev_n;
 extern uint64_t um_fp_cb[4];                    /* um_w_task.c */
 void um_ledger_max_set(ledger_t l, ledger_entry_id_t entry, bool interval, ledger_amount_t v);
-bool um_hosted_ast(void);
+void um_hosted_ast(void);
 struct um_nobj *um_hosted_pmap_owed(pmap_t pmap);      /* um_nreg_lock held: the pmap goes. Then without the lock: */
 void um_hosted_owed_free(struct um_nobj *h);
 bool um_hosted_fatal_limit(void *proc);         /* um_hosted_bsd.c: is one of them fatal? */
@@ -89,10 +101,10 @@ uint64_t um_pmap_hosted_bytes(pmap_t pmap);
 int um_pmap_hosted_advise(pmap_t pmap, uint64_t start, uint64_t end, uint64_t pa, uint64_t size, uint32_t how);
 int64_t um_pmap_hosted_lazy(pmap_t pmap);
 int64_t um_pmap_hosted_anon(pmap_t pmap);
+uint64_t *um_pmap_hosted_seen(pmap_t pmap);
 bool um_hosted_advice_ok(vm_map_t map);        /* free and reuse advice for this map needs no conversion */
 void um_hosted_free(vm_object_t object, uint64_t start, uint64_t size, bool reusable);
 int um_pmap_hosted_present(pmap_t pmap, uint64_t *at, uint64_t end, uint64_t *sum, bool unshared, uint64_t base, uint64_t *bits);
-bool um_hosted_room(uint64_t size);             /* no locks: the VM's total allows size more */
 bool um_hosted_exceeded(bool critical);         /* critical: the limit, else its warning level. A limit's callback for the calling task: is it true? */
 void um_task_check_ledger(task_t task);          /* um_w_task.c: its threads run ledger_ast on their way to user mode */
 uint32_t um_pmap_hosted_list(pmap_t pmap, uint64_t (*r)[4], uint32_t max);
@@ -108,7 +120,6 @@ struct um_hofk_e {                        /* an entry that shows a host-owned ob
 	bool        copy, seen;         /* the child gets it; the loop met it, unchanged */
 };
 struct um_hofk_o {                        /* a record */
-	uint8_t         grow;
 	const void *object;
 	uint64_t    va, size, pa, bytes, seen[4];       /* bytes: of its pieces that the child gets */
 	uint32_t    n;                  /* entries */

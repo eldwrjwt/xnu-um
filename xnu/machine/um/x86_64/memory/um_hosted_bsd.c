@@ -1,5 +1,5 @@
 /*
- * um_hosted_bsd.c - the memory limits of a process, for um_hosted.c.
+ * um_hosted_bsd.c - the memory limits of a process, for um_hosted.c; the end of one, for um_hosted_room.c.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: bsd
  */
@@ -8,6 +8,12 @@
 #include <sys/kern_memorystatus.h>
 #include <sys/kauth.h>
 #include <sys/ucred.h>
+#include <sys/signalvar.h>
+#include <sys/reason.h>
+#include <sys/systm.h>
+#include <sys/wait.h>
+#include <kern/thread.h>
+#include <mach/thread_act.h>
 
 int64_t um_hosted_low_limit(void *proc);
 
@@ -39,6 +45,84 @@ um_hosted_fatal_limit(void *proc)
 	return (p->p_memstat_memlimit > 0 && (s & P_MEMSTAT_FATAL_MEMLIMIT) != 0) ||
 	       (p->p_memstat_memlimit_active > 0 && (s & P_MEMSTAT_MEMLIMIT_ACTIVE_FATAL) != 0) ||
 	       (p->p_memstat_memlimit_inactive > 0 && (s & P_MEMSTAT_MEMLIMIT_INACTIVE_FATAL) != 0);
+}
+
+void *um_hosted_find(int pid, uint64_t uid);
+void um_hosted_end_proc(void *proc, uint64_t size, uint64_t room);
+void um_hosted_end_pieces(void *proc, uint32_t n);
+extern kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
+
+/* Ends p as XNU's memory killer does: this thread stops all of p's threads and ends the task, and waits until each has
+   left user code. A SIGKILL is taken by one thread of p, and until Linux runs that one the others go on. */
+__attribute__((noreturn))
+static void
+um_hosted_end_thread(void *arg, __unused wait_result_t wr)
+{
+	const proc_t p = arg;
+
+	if (exit_with_reason(p, W_EXITCODE(0, SIGKILL), NULL, FALSE, FALSE, P_LTERM_JETSAM | P_JETSAM_VMPAGESHORTAGE,
+	    os_reason_create(OS_REASON_JETSAM, JETSAM_REASON_MEMORY_VMPAGESHORTAGE)) != 0) {
+		/* in the middle of an exec or an exit */
+		psignal_with_reason(p, SIGKILL, os_reason_create(OS_REASON_JETSAM,
+		    JETSAM_REASON_MEMORY_VMPAGESHORTAGE));
+	}
+	proc_rele(p);
+	thread_terminate(current_thread());
+	__builtin_unreachable();
+}
+
+/* The process with a reference for um_hosted_end_proc, or NULL: it has gone. uid: its unique id, so that a new process with
+   the pid is safe */
+void *
+um_hosted_find(int pid, uint64_t uid)
+{
+	const proc_t p = proc_find(pid);
+
+	if (p != PROC_NULL && proc_uniqueid(p) != uid) {
+		proc_rele(p);
+		return NULL;
+	}
+	return p;
+}
+
+/* Ends the process and gives the reference back. The caller goes on at once and can watch the memory: a thread of its
+   own waits for the threads of the process, and holds the lock of the task meanwhile. */
+static void
+um_hosted_end_start(proc_t p)
+{
+	thread_t th;
+
+	if (kernel_thread_start_priority(um_hosted_end_thread, p, 95 /* MAXPRI_KERNEL */, &th) == KERN_SUCCESS) {
+		thread_deallocate(th);          /* it gives p back */
+	} else {
+		psignal_with_reason(p, SIGKILL, os_reason_create(OS_REASON_JETSAM,
+		    JETSAM_REASON_MEMORY_VMPAGESHORTAGE));
+		proc_rele(p);
+	}
+}
+
+void
+um_hosted_end_proc(void *proc, uint64_t size, uint64_t room)
+{
+	const int pid = proc_getpid(proc);
+	char name[2 * MAXCOMLEN + 1];
+
+	strlcpy(name, proc_best_name(proc), sizeof(name));
+	um_hosted_end_start(proc);
+	printf("xnu-um hosted: %llu MiB left at the host: ending %s (pid %d), which holds %llu MiB\n", room >> 20, name,
+	    pid, size >> 20);
+}
+
+void
+um_hosted_end_pieces(void *proc, uint32_t n)
+{
+	const int pid = proc_getpid(proc);
+	char name[2 * MAXCOMLEN + 1];
+
+	strlcpy(name, proc_best_name(proc), sizeof(name));
+	um_hosted_end_start(proc);
+	printf("xnu-um hosted: ending %s (pid %d): its memory is in %u pieces, and Linux allows a process only a few more "
+	    "mappings (vm.max_map_count)\n", name, pid, n);
 }
 
 bool um_ip_cred_changed(void *proc);

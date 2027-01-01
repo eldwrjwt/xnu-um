@@ -54,6 +54,12 @@ void um_memstat_report(const char *when);   /* XNU_UM_MEMSTAT (runtime.c) */
 void um_memstat_start(void);
 void um_memlog_start(void);                 /* per-memfd memory log, XNU_UM_MEMLOG_S (memlog.c) */
 void um_memlog_sample(const char *tag);     /* one line now (tag e.g. "exit"; NULL = periodic) */
+/* memroom.c: bytes that Linux can still give, or a negative errno; the pure part, on the text of the files (NULL: not
+   there) */
+int64_t um_mem_room(void);
+uint64_t um_map_limit(void);                /* dax.c: vm.max_map_count */
+int64_t um_mem_room_eval(const char *max, const char *cur, const char *stat, const char *swmax, const char *swcur,
+                         const char *meminfo);
 /* (mem.c): fit slide + GPU window (kernel part, host part) under container memory.max - 512 MiB - RAM; 1 = changed */
 int um_windows_clamp(uint64_t ram, uint64_t mx, uint64_t *slide, uint64_t *gk, uint64_t *gh);
 uint64_t um_native_clamp(uint64_t ram, uint64_t mx, uint64_t used, uint64_t nreq, uint64_t cap);  /* pure */

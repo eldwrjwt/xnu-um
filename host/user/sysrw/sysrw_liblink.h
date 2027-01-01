@@ -185,7 +185,7 @@ static void rwl_tramp(struct skas_as *as, struct rwl_out *o)
 static void rwl_op(struct skas_as *as, struct rwl_out *o, const struct um_as_op *p)
 {
 	const uint64_t base = atomic_load(&RL.base), lend = base + 4096ull * RWL_PAGES, end = p->va + p->size;
-	const uint32_t op = p->op & UM_AS_OP_MASK, fl = p->op & UM_AS_OP_ADDITIVE;
+	const uint32_t op = p->op & UM_AS_OP_MASK, fl = p->op & (UM_AS_OP_ADDITIVE | UM_AS_OP_COPY);
 	const int lib = p->va < lend && end > base;
 	if (p->op & UM_AS_OP_ORIG)
 		rwl_off(as, o, &RL.off_ask);

@@ -61,7 +61,20 @@
 		um_hosted_keep(p, s, e); \
 		um_hosted_unmap(p, s, e); \
 	} \
-	pmap_remove_options(p, s, e, PMAP_OPTIONS_REMOVE | (um_del ? PMAP_OPTIONS_UM_DELETE : 0)); \
+	pmap_remove_options(p, s, e, PMAP_OPTIONS_REMOVE | \
+	    (um_del ? PMAP_OPTIONS_UM_DELETE | PMAP_OPTIONS_UM_HELD : 0)); \
+} while (0)
+/* vm_map_protect keeps its range locked until the page map has the new rights. Stock takes rights away here and leaves
+   it to a fault to give some; Linux gets those of its own memory at once. (Its name is another one here: see above) */
+#define pmap_protect_options(p, s, e, pr, o, a) do { \
+	const bool um_vmp = __builtin_strcmp(__func__, "um_real_vm_map_protect") == 0; \
+	(pmap_protect_options)(p, s, e, pr, (o) | (um_vmp ? PMAP_OPTIONS_UM_HELD : 0), a); \
+	if (um_vmp && __improbable(um_hosted_on) && !entry->is_sub_map && !entry->needs_copy && \
+	    VME_OBJECT(entry) != VM_OBJECT_NULL && \
+	    VME_OBJECT(entry)->um_native && (entry->protection & VM_PROT_READ) != 0 && \
+	    (entry->protection & VM_PROT_EXECUTE) == 0) { \
+		um_ho_rights(VME_OBJECT(entry), p, s, e, VME_OFFSET(entry), entry->protection); \
+	} \
 } while (0)
 /*
  * Fork by clone: vm_map_fork passes over the host-owned entries. Its preflight must not prepare them (needs_copy, read-only), and its
@@ -187,16 +200,13 @@ um_hofk_unprepared(vm_map_entry_t e)      /* the preflight: pass 1 has no use fo
 #include "um_fs.h"
 #define vm_object_copy_strategically(o, ...) \
 	((void)(__improbable(um_fs_on) ? um_fs_object_off(o, UM_FW_COPY) : (void)0), vm_object_copy_strategically(o, __VA_ARGS__))
-/* one reader: vm_map_preflight_global_wire_space, whose size is in scope (um_native.c um_nb_wire_count) */
-extern unsigned int um_nb_wire_count(uint64_t size);
-#define vm_page_wire_count um_nb_wire_count(size)
 #include "src/osfmk/vm/vm_map.c"
-#undef vm_page_wire_count
 #undef vm_object_copy_strategically
 #undef um_pmap_prepare
 #undef vm_object_deactivate_pages
 #undef vm_map_range_stream_next
 #undef pmap_remove
+#undef pmap_protect_options
 #undef vm_map_fork
 #undef vm_map_exec
 #undef vm_map_terminate

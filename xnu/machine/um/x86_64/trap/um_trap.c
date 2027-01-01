@@ -147,6 +147,7 @@ struct um_uthr {
 	struct pmap    *kb_tried;       /* user halves: adoption checked for this address space */
 	uint32_t        kb_idle_n;      /* um_kb_idle: idle detaches within 120 s of each other (backoff shift) */
 	uint64_t        kb_idle_at;     /* mach_absolute_time of the last idle detach */
+	uint64_t        let;            /* the page whose last fault was let through as already mapped (um_add_spurious) */
 };
 
 /*
@@ -1022,7 +1023,7 @@ kb_ran:
 			i386_exception(EXC_SYSCALL, (uint32_t)ss->rax, 1);
 			panic("xnu-um: i386_exception returned");
 		case UM_ACT_FAULT:
-			if (um_pmap_fast_fault(pmap, ev->addr, ev->access)) {
+			if (um_pmap_fast_fault(pmap, ev->addr, ev->access, &e->let)) {
 				__c11_atomic_fetch_add((_Atomic uint64_t *)&um_stat_fast_faults, 1, __ATOMIC_RELAXED);
 				if (__improbable(um_fwatch_on)) {
 					um_fwatch_trap(true, 0, 0, 0);
@@ -1083,8 +1084,9 @@ kb_ran:
 				if (__improbable(um_hosted_on)) {
 					/* private memory that Linux comes to own on the first touch (um_ho_adopt_map.h). May sleep */
 					(void)um_irq_set_enabled(true);
-					if (um_hosted_touch(th->map, fva, VM_PROT_READ | (facc & (UM_PROT_WRITE | UM_PROT_EXEC))) != 0) {
-						continue;       /* 1: touch it again; 2: the thread is being ended, as stock's KERN_ABORTED */
+					if (um_hosted_touch(th->map, fva,
+					    VM_PROT_READ | (facc & (UM_PROT_WRITE | UM_PROT_EXEC)))) {
+						continue;       /* touch it again */
 					}
 					(void)um_irq_set_enabled(false);
 				}

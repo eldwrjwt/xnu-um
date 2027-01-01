@@ -2,6 +2,7 @@
 #
 #   make                      native x86_64 build (primary), with the fast-mode host fast/xnu-um
 #                                                                  -> build/x86_64/{xnu-um,fast/xnu-um,umld-inspect,umld-kextlink,test-loader,test-kmem-lazy,test-helper,test-helper-probe,test-boot-ext,test-kext-vt,test-slideshare,test-opsize}
+#   make UM_TESTS=1           test build: with the code behind XNU_UM_TESTS, never for use (give it its own B=)
 #   make ARCH=aarch64         cross build, static (secondary)      -> build/aarch64/...
 #   make test                 loader unit tests (+ under qemu-aarch64 for ARCH=aarch64), kmem lazy and helper
 #                             sandbox tests (native; XNU_UM_TEST_REQUIRE_NS=1 also requires user+net namespaces)
@@ -43,6 +44,10 @@ ifeq ($(ARCH),aarch64)
 CFLAGS_COMMON += -mbranch-protection=none
 endif
 
+ifeq ($(UM_TESTS),1)
+CFLAGS_COMMON += -DXNU_UM_TESTS=1
+endif
+
 MODULE_SRCS :=
 MODULE_CFLAGS :=
 MODULE_LDLIBS :=
@@ -50,7 +55,7 @@ MODULE_LDLIBS :=
   dev/pci/module.mk
 
 LOADER_SRCS := loader/fixups.c loader/macho_parse.c loader/apply.c loader/load.c loader/pac.c loader/plist.c loader/kext.c loader/kc.c loader/memacct.c loader/imgcache.c
-RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c mem/mem.c mem/swapstate.c mem/dax.c core/dev.c core/stubs.c core/errno.c \
+RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c mem/mem.c mem/swapstate.c mem/memroom.c mem/dax.c core/dev.c core/stubs.c core/errno.c \
                 core/crash.c cpu/hstack.c core/helper.c core/bootext.c mem/slideshare.c core/opsize.c mem/memlog.c core/hostthread.c core/exitrep.c arch/$(ADIR)/arch.c arch/$(ADIR)/irq.S \
                 arch/$(ADIR)/hstack.S
 # Fast mode (inproc's in-process mode). The in-process sources, per architecture: IP_SRCS. Only `make fast` can run
@@ -74,7 +79,7 @@ obj = $(patsubst %,$(B)/obj/%.o,$(1))
 
 all: $(B)/xnu-um $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper \
      $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native \
-     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
+     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-ippages $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
 ifeq ($(ARCH),x86_64)
 all: fast
 endif
@@ -139,6 +144,25 @@ $(B)/test-exitrep: $(call obj,tests/test_exitrep.c core/exitrep.c)
 $(B)/test-swapstate: $(call obj,tests/test_swapstate.c mem/swapstate.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
+# which pages a process has (user/fast/ippages.h)
+$(B)/test-ippages: $(call obj,tests/test_ippages.c)
+	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
+
+# mappings given back at Linux's limit (user/fast/ipdrop.h)
+$(B)/test-ipdrop: $(call obj,tests/test_ipdrop.c)
+	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
+
+# a signal while a protection key is closed (arch/x86_64/inproc_pkey.h)
+$(B)/test-pkey: $(call obj,tests/test_pkey.c)
+	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
+
+# fallocate while signals arrive (core/um_falloc.h, a header)
+$(B)/test-falloc: $(call obj,tests/test_falloc.c)
+	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
+
+$(B)/test-memroom: $(call obj,tests/test_memroom.c mem/memroom.c)
+	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
+
 # IRQ kicks: the real cpu.c (stubs for the rest), a flooded vCPU must not nest kicks; no lost wakeup
 $(B)/test-slots: $(call obj,tests/test_slots.c cpu/cpu.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
@@ -173,12 +197,15 @@ $(B)/test-slidegen: $(call obj,tests/test_slidegen.c $(SLIDEGEN_SRCS))
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 XNU_UM_TEST_REQUIRE_NS ?= 0
-test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax
+test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-ippages $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax
 	$(RUN) $(abspath $(B))/test-loader
 	$(RUN) $(abspath $(B))/test-slidegen
 	$(RUN) $(abspath $(B))/test-abort
 	$(RUN) $(abspath $(B))/test-exitrep
 	$(RUN) $(abspath $(B))/test-swapstate
+	$(RUN) $(abspath $(B))/test-memroom
+	$(RUN) $(abspath $(B))/test-falloc
+	$(RUN) $(abspath $(B))/test-pkey
 	$(RUN) $(abspath $(B))/test-opsize
 	$(RUN) $(abspath $(B))/test-kext-vt
 	$(RUN) $(abspath $(B))/test-irq
@@ -188,6 +215,8 @@ ifeq ($(ARCH),$(HOST_ARCH))
 	$(abspath $(B))/test-kmem-lazy
 	$(abspath $(B))/test-slideshare
 	$(abspath $(B))/test-dax
+	$(abspath $(B))/test-ipdrop
+	$(abspath $(B))/test-ippages
 	$(abspath $(B))/test-hostfit
 	$(abspath $(B))/test-native
 	$(abspath $(B))/test-memlog

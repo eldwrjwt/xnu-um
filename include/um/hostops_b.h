@@ -113,7 +113,7 @@ struct um_slot_ops_b1 {
 	int (*ip_self)(um_as_t as); /* [SPIN] */
 	/* bytes of private anonymous memory the host holds in n ranges { start, end } of as (in RAM or swapped, zero pages left out),
 	   or a negative errno. Any caller, also when the process is stopped: it reads the process's page map and waits for no thread of
-	   it. May sleep. Shared memory in a range is not counted */
+	   it. May sleep. Shared memory in a range is not counted. Linux before 6.7 can not tell zero pages: there they count */
 	int64_t (*hosted_present)(um_as_t as, const uint64_t (*r)[2], uint32_t n); /* [SLEEP] */
 	/* ip_as_create with flags. UM_IP_AS_REUSE: a finished process may be cleaned and used again (also from now on, for those that
 	   end; without it none is). UM_IP_AS_FRESH: not for this one, and it is not used again either */
@@ -129,9 +129,11 @@ struct um_slot_ops_b1 {
 	/* as (from ip_as_create, not run yet) is for one program only: its process is not used again. 1: and no program had it before.
 	   0: one had, or not known: the caller wants another one */
 	int (*ip_as_own)(um_as_t as); /* [SPIN] */
-	/* host-owned memory [va, va + size) of as, which the calling thread runs in: UM_HA_FREE: the pages may go when the host is short,
-	   until they are written again; UM_HA_DROP: they go now and read zero; UM_HA_SETTLE: those given up by UM_HA_FREE and not written
-	   since go now, the others keep their data. 0 or a negative errno */
+	/* host-owned memory [va, va + size) of as, which the calling thread runs in: UM_HA_FREE: the pages may go when
+	   the host is short, until they are written again; UM_HA_DROP: they go now and read zero; UM_HA_SETTLE: those
+	   given up by UM_HA_FREE and not written since go now, the others keep their data. UM_HA_MAP_RW, UM_HA_MAP_R:
+	   new memory that reads zero, over whatever is there; UM_HA_UNMAP: it goes, and the addresses are free;
+	   UM_HA_PROT | rights: it has these rights. 0 or a negative errno */
 	int64_t (*hosted_advise)(um_as_t as, uint64_t va, uint64_t size, uint32_t how); /* [SLEEP] */
 	/* bytes of as given up by UM_HA_FREE, still in memory and not written since; or a negative errno. Any caller. May sleep */
 	int64_t (*hosted_lazy)(um_as_t as); /* [SLEEP] */
@@ -148,7 +150,8 @@ struct um_slot_ops_b1 {
 	int64_t (*hosted_pages)(um_as_t as, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits); /* [SLEEP] */
 	/* all private anonymous memory of as's process in bytes, or a negative errno. Linux's own count, exact and without a scan. Never less than
 	   hosted_present over all its ranges: the program's private copies of file pages, the host's few private pages in that process and
-	   what UM_HA_FREE gave up and is still there are in it as well. Pages in swap are not: an error when the host has swap. Any caller; waits for nothing */
+	   what UM_HA_FREE gave up and is still there are in it as well. Zero pages are not, but hosted_present has them on Linux
+	   before 6.7. Pages in swap are not: an error when the host has swap. Any caller; waits for nothing */
 	int64_t (*hosted_anon)(um_as_t as); /* [SPIN] */
 	/* a fault on a user address by kernel code between lo and hi, in a thread that runs in that user's process, goes on at fix with the other
 	   registers as they are. Set once, at boot */
@@ -178,6 +181,17 @@ struct um_slot_ops_b1 {
 	/* TEST (um_fs_check): what as's process maps of the files of open slots, and all its private file mappings (pa: UM_FS_PA | UM_FS_PRIV | va),
 	   by address. How many, or a negative errno. May sleep */
 	int64_t (*fs_maps)(um_as_t as, struct um_fs_map *out, uint32_t max); /* [SLEEP, test] */
+	/* For the waiter of a spin lock: the calling host thread sleeps while *word == val, until kb_futex_wake on word
+	   or deadline_ns (now_ns clock). It keeps its slot and its interrupt state; a signal may end the sleep early.
+	   The caller looks again in every case */
+	void (*lock_wait)(volatile uint32_t *word, uint32_t val, uint64_t deadline_ns); /* [SPIN] */
+	/* bytes that Linux can still give before it has to end a process: the container's limit or the machine's memory,
+	   whichever is nearer; swap and file cache that can go count. A negative errno: not known. One caller at
+	   a time */
+	int64_t (*mem_room)(void); /* [SLEEP] */
+	/* how many mappings Linux allows one process. The host gives back those that the kernel can ask for again (its own
+	   pages) when a process reaches it, so only the pieces of host-owned memory have to stay well below it */
+	uint64_t (*map_limit)(void);
 };
 #define UM_FS_PA         (1ull << 52)
 #define UM_FS_PRIV       (1ull << 53)
@@ -188,6 +202,10 @@ struct um_slot_ops_b1 {
 #define UM_HA_DROP   1u
 #define UM_HA_SETTLE 2u
 #define UM_HA_FILL   3u         /* hosted_advise: each page gets memory of its own now */
+#define UM_HA_MAP_RW 4u
+#define UM_HA_MAP_R  5u
+#define UM_HA_UNMAP  6u
+#define UM_HA_PROT   8u         /* and UM_PROT_READ, UM_PROT_WRITE */
 #define UM_HOSTED_FOLD 64u
 #define UM_IP_AS_REUSE  1u
 #define UM_IP_AS_FRESH  2u
