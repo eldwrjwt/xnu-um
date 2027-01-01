@@ -64,7 +64,7 @@ void um_hosted_keep(pmap_t pmap, uint64_t start, uint64_t end);
 /* 1: all of it, 0: not from the start on, -1: only the first entries */
 int um_ho_look(vm_map_t map, uint64_t start, uint64_t end, uint32_t need);
 /* charging (um_hosted.c): the footprint of a task with private memory, and the step before the ledger callbacks run */
-ledger_amount_t um_hosted_correct(ledger_t l, ledger_entry_id_t entry);
+kern_return_t um_hosted_balance(ledger_t l, ledger_entry_id_t entry, bool settle, ledger_amount_t *v);
 void um_hosted_peak(ledger_t l, bool reset);
 void um_hosted_before_delete(pmap_t pmap, uint64_t size, bool ending);
 bool um_hosted_limit_set(task_t task);

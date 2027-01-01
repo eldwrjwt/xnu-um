@@ -133,7 +133,7 @@ static LCK_GRP_DECLARE(um_ho_grp, "um_hosted");
 /*
  * Charging. The footprint ledger of a task holds the whole size of each grant from the start: it is never too low, whatever the
  * host does. um_ho_ac has, per ledger, how much of that is such a bound and how much of it the host did not hold when last asked.
- *  - Readers get the ledger less the untouched bytes (um_w_ledger.c, um_hosted_correct); resident and internal memory, which do
+ *  - Readers get the ledger less the untouched bytes (um_w_ledger.c, um_hosted_balance); resident and internal memory, which do
  *    not have these pages, get the touched bytes added. A thread that may sleep asks the host first, so its
  *    figure is fresh; that holds for every reader that decides about a kill (they hold mutexes at most).
  *  - Near a limit a task opens by steps and then by pages, and the callback of a limit first looks at what is there
@@ -619,30 +619,41 @@ um_ho_count_at(ledger_t l, uint64_t t0, uint64_t held, const struct um_ho_acct *
 }
 
 /*
- * Every read of a task's memory figures (um_w_ledger.c): what to add to the ledger's balance of this entry. The footprint has the
- * bound in it, resident and internal memory have nothing of it. A caller that may not sleep gets the last count.
+ * Every read of a task's memory figures (um_w_ledger.c): the ledger's balance of this entry and what is to be added to it. The footprint
+ * has the bound in it, resident and internal memory have nothing of it. Both are read in one hold of um_nreg_lock: a range that is
+ * uncharged in between would take its untouched bytes off twice. A caller that may not sleep gets the last count, and no such promise.
  */
-ledger_amount_t
-um_hosted_correct(ledger_t l, ledger_entry_id_t entry)
+kern_return_t
+um_hosted_balance(ledger_t l, ledger_entry_id_t entry, bool settle, ledger_amount_t *v)
 {
 	const bool fp = entry == task_ledgers.phys_footprint;
 	const struct um_ho_acct *a = um_ho_acct(l, false);
-	ledger_amount_t v = 0;
+	const bool sleeps = get_preemption_level() == 0 && ml_get_interrupts_enabled();
+	uint64_t b = 0, u = 0;
+	ledger_amount_t bal = 0;
 
 	if (a == NULL) {
-		return 0;
+		return um_ledger_balance_raw(l, entry, settle, v);
 	}
-	if (get_preemption_level() != 0 || !ml_get_interrupts_enabled()) {
-		const uint64_t b = os_atomic_load(&a->bound, relaxed), u = os_atomic_load(&a->untouched, relaxed);
+	if (sleeps) {
+		um_nreg_take();
+		a = um_ho_count(l, UM_HO_C_READ);
+	} else {
 		os_atomic_inc(&um_ho_cs[2], relaxed);
-		return fp ? -(ledger_amount_t)MIN(b, u) : (ledger_amount_t)(b - MIN(b, u));
 	}
-	um_nreg_take();
-	if ((a = um_ho_count(l, UM_HO_C_READ)) != NULL) {
-		v = fp ? -(ledger_amount_t)a->untouched : (ledger_amount_t)(a->bound - a->untouched);
+	if (a != NULL) {
+		b = os_atomic_load(&a->bound, relaxed);
+		u = MIN(b, os_atomic_load(&a->untouched, relaxed));
 	}
-	um_nreg_drop();
-	return v;
+	const kern_return_t kr = um_ledger_balance_raw(l, entry, settle, &bal);
+	if (sleeps) {
+		um_nreg_drop();
+	}
+	if (kr == KERN_SUCCESS) {
+		bal += fp ? -(ledger_amount_t)u : (ledger_amount_t)(b - u);
+		*v = b != 0 ? MAX(bal, 0) : bal;
+	}
+	return kr;
 }
 
 /* a reader of a peak, before it reads: put the ledger's maximum right. reset: the interval starts again after it */

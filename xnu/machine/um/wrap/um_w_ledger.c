@@ -86,13 +86,7 @@ ledger_get_balance(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_
 	if (__probable(!um_ledger_task_mem(ledger, entry))) {
 		return um_st_ledger_get_balance(ledger, entry, options, balance);
 	}
-	const ledger_amount_t c = um_hosted_correct(ledger, entry);
-	const kern_return_t kr = um_st_ledger_get_balance(ledger, entry, options, balance);
-
-	if (kr == KERN_SUCCESS && c != 0) {
-		*balance = MAX(*balance + c, 0);
-	}
-	return kr;
+	return um_hosted_balance(ledger, entry, (options & LEO_SETTLE) != 0, balance);
 }
 
 kern_return_t ledger_get_lifetime_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *max);
@@ -139,9 +133,11 @@ ledger_get_task_entry_info_multiple(task_t task, void **buf, int *len, bool v2)
 		if (um_ledger_task_mem(l, id)) {
 			struct ledger_entry_info *e = (void *)((uintptr_t)*buf +
 			    (size_t)i * (v2 ? sizeof(struct ledger_entry_info_v2) : sizeof(struct ledger_entry_info)));
-			const ledger_amount_t c = MAX(um_hosted_correct(l, id), -e->lei_balance);
-			e->lei_balance += c;
-			e->lei_credit += c;
+			ledger_amount_t v = 0;
+			if (um_hosted_balance(l, id, true, &v) == KERN_SUCCESS) {     /* read again: the balance above is older */
+				e->lei_credit += v - e->lei_balance;
+				e->lei_balance = v;
+			}
 		}
 	}
 	return r;
