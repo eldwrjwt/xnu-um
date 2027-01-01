@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """framedone.py [--events] FILE: WindowServer's frame events as a table of frames.
 
-FILE: the output of `sysctl -n machdep.um.framedone_log` in the guest (boot switch um_framedone), or a log that holds
-those lines. A frame is what one thread does between the start and the end of Updater_Overall. Per frame: when it
+FILE: the output of `sysctl -n machdep.um.framedone_log` in the guest (a test build, um_framedone=1), or a log that
+holds those lines. A frame is what one thread does between the start and the end of Updater_Overall. Per frame: when it
 started, and after how many ms each step came; "vbl" is the age of the last vblank at the start and "+N" the number
 of vblanks that passed until the end. Then the spread of each step over all frames. --events: all events, one per line.
 
-With um_framedone=3 the kernel sums up the picture at some events. The last lines then say for each pair of neighbouring
-sums how often the picture changed between them. "loop> -> ..." must be 0 changed: the host is told at loop>, the end of
-Updater_DisplayLoop, so a change after it is a write that came too late.
+With um_framedone_sum=1 the kernel sums up the picture at some events. The last lines then say for each pair of
+neighbouring sums how often the picture changed between them. "loop> -> ..." must be 0 changed: the host is told at
+loop>, the end of Updater_DisplayLoop, so a change after it is a write that came too late.
 
 Times are the host's CLOCK_MONOTONIC, as in the lines of the host side of the display."""
 import argparse

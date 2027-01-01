@@ -165,7 +165,7 @@ are most likely to need:
 | `um_ip_reuse` | 0 | in-process mode: finished host processes are cleaned, checked and used again |
 | `um_pcislot` | 0 | the kernel's part of the PCI slot, see [pci-slot.md](pci-slot.md) |
 | `um_iomfb` | 0 | UMIOMFB offers its display, see [iomfb.md](iomfb.md) |
-| `um_framedone` | 0 | while a viewer looks at a display that WindowServer draws in software, its kdebug events for the steps of a frame enter the kernel. 1: they are only counted, the host is not told; 2: the host is told when a frame is drawn; 3: the same, and sums of the picture prove that nothing is written after it (slow). Other programs map one filter page pair once. A trace session ends it. |
+| `um_framedone` | 0 | while a viewer looks at a display that WindowServer draws in software, its kdebug events for the steps of a frame enter the kernel. At the one that ends a drawn frame the host is told to look. Other programs map one filter page pair once. A trace session ends it. |
 | `um_csr` | 0x7f, launcher 0x6f | System Integrity Protection flags |
 
 "In-process mode" is the fast mode. The switches that give memory to Linux are explained in
