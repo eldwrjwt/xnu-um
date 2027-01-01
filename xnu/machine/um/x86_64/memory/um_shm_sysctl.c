@@ -37,3 +37,29 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, shm, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LO
     (void *)um_shm_report, 0, um_sysctl_shm, "A", "um_shm.c: slots, records, counters, reasons for not taking");
 SYSCTL_PROC(_machdep_um, OID_AUTO, shm_left, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     (void *)um_shm_left_report, 0, um_sysctl_shm, "A", "um_shm.c: pages of taken objects that are XNU's, by reason");
+
+#if XNU_UM_TESTS
+uint64_t um_shm_refuse_test(const uint32_t *nth);
+
+/* machdep.um.shm_refuse: how many objects mapped by several tasks were refused on purpose. New value N: all but one of N, 0: none */
+static int
+um_sysctl_shm_refuse SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	uint32_t nth = 0;
+
+	if (!kauth_cred_issuser(kauth_cred_get())) {
+		return EPERM;
+	}
+	if (req->newptr != USER_ADDR_NULL) {
+		const int e = SYSCTL_IN(req, &nth, sizeof(nth));
+		if (e != 0) {
+			return e;
+		}
+	}
+	const uint64_t n = um_shm_refuse_test(req->newptr != USER_ADDR_NULL ? &nth : NULL);
+	return SYSCTL_OUT(req, &n, sizeof(n));
+}
+SYSCTL_PROC(_machdep_um, OID_AUTO, shm_refuse, CTLTYPE_QUAD | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_MASKED, 0, 0,
+    um_sysctl_shm_refuse, "QU", "um_shm.c: refuse objects, for a test");
+#endif

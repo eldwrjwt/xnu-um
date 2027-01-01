@@ -206,6 +206,7 @@ struct um_pmap_ext {
 	/* changes of host-owned memory under way without the lock (um_ho_apply) */
 	uint32_t              ho_out;
 	uint64_t              shm_held;            /* bytes of window memory its program has (um_shm_held) */
+	struct um_shm_map    *shm_maps;            /* its records of shared objects, um_shm.c's alone */
 	/* file mappings that belong to Linux (um_fs_pmap.h) */
 	_Atomic uint32_t      fs_around;           /* fault-arounds under way (um_pmap_fs_around) */
 	uint64_t              fs_gen;              /* file ranges ever made here, for the checker (pmap lock) */
@@ -3207,8 +3208,19 @@ um_pmap_shm_leaves(ppnum_t pn, struct um_shm_leaf *v, int max)
 		v[n++] = (struct um_shm_leaf){ .pmap = x->pmap, .va = e->va, .alt = (*slot & UMPT_ALTACCT) != 0,
 			                          .free = umpt_acct(*slot) == UM_ACCT_REU };
 	}
+	for (int i = 0; i < n; i++) {
+		(void)um_pmap_pin(v[i].pmap);   /* not dying, see above */
+	}
 	UM_UNLOCK();
 	return n;
+}
+
+void
+um_pmap_shm_leaves_done(const struct um_shm_leaf *v, int n)
+{
+	for (int i = 0; i < n; i++) {
+		um_pmap_unpin(v[i].pmap);
+	}
 }
 
 void
@@ -3413,6 +3425,12 @@ um_shm_held(pmap_t pmap)
 	return pmap == kernel_pmap ? 0 : __atomic_load_n(&um_ext(pmap)->shm_held, __ATOMIC_RELAXED);
 }
 
+struct um_shm_map **
+um_pmap_shm_maps(pmap_t pmap)
+{
+	return &um_ext(pmap)->shm_maps;
+}
+
 void
 um_pmap_shm_count(pmap_t pmap, int64_t bytes)
 {
@@ -3420,7 +3438,7 @@ um_pmap_shm_count(pmap_t pmap, int64_t bytes)
 }
 
 /* its last reference is gone: nothing more is sent to its host address space, and pmap_destroy tells um_shm_pmap_gone. The caller has a record of
- * pmap under um_shm_lock, so it is not freed yet */
+ * pmap in an object it has locked, so it is not freed yet */
 bool um_pmap_dying(pmap_t pmap);
 bool
 um_pmap_dying(pmap_t pmap)

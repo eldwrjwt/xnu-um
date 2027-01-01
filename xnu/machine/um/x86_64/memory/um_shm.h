@@ -37,9 +37,12 @@ bool um_pmap_shm_unmap(pmap_t pmap, uint64_t pa, uint64_t size);       /* false:
 /* owed NULL: bytes of the slot present in pmap's ranges. Else: bytes of the pages with a bit in owed that lie in a range and are not present */
 int64_t um_pmap_shm_present(pmap_t pmap, uint64_t pa, uint64_t size, const uint64_t *owed);
 /* taking an object: the user mappings of a page, how many; the kernel's are left out. -1: one is of a page map that cannot have ranges, without the right to read, or
- * too many. No wait, no sleep. The page maps are marked, so that pmap_destroy tells um_shm_pmap_gone */
+ * too many. No wait, no sleep. The page maps are marked, so that pmap_destroy tells um_shm_pmap_gone, and pinned: that
+ * call comes after um_pmap_shm_leaves_done, which is due for every answer above 0 */
 struct um_shm_leaf { pmap_t pmap; uint64_t va; bool alt, free; };        /* free: marked reusable, not in the footprint */
 int um_pmap_shm_leaves(ppnum_t pn, struct um_shm_leaf *v, int max);
+void um_pmap_shm_leaves_done(const struct um_shm_leaf *v, int n);
+struct um_shm_map **um_pmap_shm_maps(pmap_t pmap);      /* where um_shm.c keeps the records of pmap */
 /* a page goes back to XNU. lower: [pa, pa + size) is read only from now on in pmap, and no write is under way. held: where pmap shows the page at pa and
  * counts as having it (owed, or present), up to max places; -1: not known. back: at those places page pn takes over, to read, and the task is charged
  * as for any page; at others the page goes. In one step: only where pmap still shows it. How many places */

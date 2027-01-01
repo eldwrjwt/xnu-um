@@ -7,8 +7,14 @@
  *  - the bit is set, and the page taken out of every page map, before XNU can put a page at that offset (um_shm_take, called by every
  *    path that finds the offset absent);
  *  - a page map gets a range only over clear bits, with the rights of the entry it was asked through.
- * Locks: map entry (shared) > object (exclusive) > um_shm_lock > pmap lock. The bits change under the object lock and um_shm_lock, so
- * either is enough to read them. The list of page maps and the charges are under um_shm_lock alone: pmap_destroy and the settling thread have no object.
+ * Locks: map entry (shared) > object (exclusive) > the record's own lock > um_shm_lock, and the record's own > pmap lock.
+ * Nobody has the locks of two records. The bits change under the object lock and the record's, so either is enough to read
+ * them. The charges are under the record's lock alone: pmap_destroy and the settling thread have no object.
+ * um_shm_lock is the only one all programs share. It is for the lists: all records, and the records of each page map. It is
+ * held for a few instructions, and never while a page is copied or the host is asked. A list of page maps (r->maps)
+ * changes under the record's lock and um_shm_lock, so either is enough to read it.
+ * Who comes to a record through a list counts as its user (um_shm_step, um_shm_put). One whose object and page maps are
+ * gone is freed by its last user.
  * A range is open from its mapping on: the call that maps shared, named or purgeable memory gives the slot and all of
  * the entry to the task (um_shm_open),
  * and no first touch comes here. This memory comes on top of MEM, as that of um_hosted.c: no balloon follows it. Memory
@@ -71,6 +77,8 @@ struct um_shm_run {
 };
 struct um_shm_map {
 	struct um_shm_map *next;
+	struct um_shm_map *pnext;       /* the others of this pmap; um_shm_lock */
+	struct um_shm     *r;
 	pmap_t             pmap;
 	struct um_shm_chg  c;
 	uint64_t          *owed;        /* pages it had mapped when the object was taken: charged while it has them mapped, present or
@@ -85,7 +93,10 @@ struct um_shm_map {
 };
 struct um_shm {
 	struct um_nobj     n;           /* first: the registry's record */
-	struct um_shm     *next;        /* all records, by id */
+	struct um_shm     *next;        /* all records, by id; um_shm_lock */
+	lck_mtx_t          lock;
+	uint32_t           users;       /* um_shm_lock */
+	bool               gone;        /* of no use any more: the last user frees it */
 	uint64_t           id;
 	uint64_t           npages;
 	uint64_t           pulled;      /* bytes taken since the last settling */
@@ -96,16 +107,18 @@ struct um_shm {
 	bool               closed;      /* no more ranges: later writes must fault */
 	bool               home;        /* all of it is XNU's, for good: every bit is set. The record only keeps it from being taken again */
 	bool               dead;        /* the object is gone; the slot waits for dying page maps */
-	bool               asking;      /* um_shm_ask is at the host without um_shm_lock: r, its slot, its page map records and their page maps stay */
+	bool               asking;      /* um_shm_ask is at the host without the lock: r, its slot, its page map records and their page maps stay */
 	bool               waiting;     /* somebody waits for that to end */
 	uint32_t           ending;      /* so many of them free r or a record of it: no new question, they go first */
 	uint32_t           less;        /* pages taken away or given up, so far: an older answer may count them */
 };
 static LCK_GRP_DECLARE(um_shm_grp, "um_shm");
 static LCK_MTX_DECLARE(um_shm_lock, &um_shm_grp);
-#define SHM_LOCK() lck_mtx_lock(&um_shm_lock)
-#define SHM_UNLOCK() lck_mtx_unlock(&um_shm_lock)
-#define SHM_SLICE (100 * NSEC_PER_USEC)
+#define LIST_LOCK() lck_mtx_lock(&um_shm_lock)
+#define LIST_UNLOCK() lck_mtx_unlock(&um_shm_lock)
+#define SHM_LOCK(r) lck_mtx_lock(&(r)->lock)
+#define SHM_UNLOCK(r) lck_mtx_unlock(&(r)->lock)
+#define SHM_LOOK 64     /* so many records are looked at in one hold of um_shm_lock */
 static struct um_shm *um_shm_list, **um_shm_tail = &um_shm_list;
 static uint64_t um_shm_ids;
 
@@ -167,7 +180,142 @@ um_shm_punch(uint64_t pa, uint64_t size)
 	}
 }
 
-/* ---- charges (um_shm_lock held) ---- */
+/* ---- the lists ---- */
+
+/* r is in no list and nobody can reach it */
+static void
+um_shm_free_record(struct um_shm *r)
+{
+	um_native_free(r->n.pa, r->n.size);     /* punches it */
+	kfree_data(r->bits, SHM_BLOCK(r->npages));
+	lck_mtx_destroy(&r->lock, &um_shm_grp);
+	kfree_type(struct um_shm, r);
+}
+
+/* um_shm_lock held: one user less. true: it was the last one of a record that is gone; it has left the list, the caller frees it */
+static bool
+um_shm_put_locked(struct um_shm *r)
+{
+	struct um_shm **pp = &um_shm_list;
+
+	if (--r->users != 0 || !r->gone) {
+		return false;
+	}
+	while (*pp != r) {
+		pp = &(*pp)->next;
+	}
+	*pp = r->next;
+	if (um_shm_tail == &r->next) {
+		um_shm_tail = pp;
+	}
+	um_shm_live[0]--;
+	um_shm_live[1] -= r->n.size;
+	return true;
+}
+
+static void
+um_shm_put(struct um_shm *r)
+{
+	LIST_LOCK();
+	const bool last = um_shm_put_locked(r);
+	LIST_UNLOCK();
+	if (last) {
+		um_shm_free_record(r);
+	}
+}
+
+static void
+um_shm_use(struct um_shm *r)
+{
+	LIST_LOCK();
+	r->users++;
+	LIST_UNLOCK();
+}
+
+/* does r charge this ledger? r's lock or um_shm_lock held; with the latter alone a hint */
+static bool
+um_shm_charges(const struct um_shm *r, ledger_t l)
+{
+	bool y = r->own.l == l;
+
+	for (const struct um_shm_map *m = r->maps; m != NULL && !y; m = m->next) {
+		y = m->c.l == l;
+	}
+	return y;
+}
+
+/*
+ * The record after r, or the first one for NULL, with the caller as its user; he is no user of r any more. NULL: none
+ * up to the id last. mine: it may charge l (any, for LEDGER_NULL), and the caller looks again under its lock. Not
+ * mine: only the place to go on from
+ */
+static struct um_shm *
+um_shm_step(struct um_shm *r, ledger_t l, uint64_t last, bool *mine)
+{
+	LIST_LOCK();
+	struct um_shm *n = r == NULL ? um_shm_list : r->next;
+	const bool end = r != NULL && um_shm_put_locked(r);
+
+	*mine = l == LEDGER_NULL;
+	for (int k = 0; n != NULL && !*mine && n->id <= last; k++) {
+		*mine = um_shm_charges(n, l);
+		if (*mine || k == SHM_LOOK) {
+			break;
+		}
+		n = n->next;
+	}
+	if (n != NULL && n->id > last) {
+		n = NULL;
+	}
+	if (n != NULL) {
+		n->users++;
+	}
+	LIST_UNLOCK();
+	if (end) {
+		um_shm_free_record(r);
+	}
+	return n;
+}
+
+static void um_shm_charge(struct um_shm_chg *c, ledger_t l, const ledger_entry_id_t id[3], uint64_t bytes);
+
+/* m->r locked: a new record of pmap, or one less. It has its ledger before others find it: who reads the figures of a task
+ * then waits for the end of an um_shm_adopt that moves its pages. The one taken off is the caller's to uncharge and free;
+ * its pmap can be freed from then on, so that is the last use of m->pmap */
+static void
+um_shm_map_add(struct um_shm *r, struct um_shm_map *m, pmap_t pmap, bool alt)
+{
+	struct um_shm_map **const pm = um_pmap_shm_maps(pmap);
+	const ledger_entry_id_t id[3] = { task_ledgers.phys_mem, task_ledgers.internal,
+		                          alt ? task_ledgers.alternate_accounting : task_ledgers.phys_footprint };
+
+	m->r = r;
+	m->pmap = pmap;
+	m->alt = alt;
+	um_shm_charge(&m->c, pmap->ledger, id, 0);
+	LIST_LOCK();
+	m->next = r->maps;
+	r->maps = m;
+	m->pnext = *pm;
+	*pm = m;
+	LIST_UNLOCK();
+}
+
+static void
+um_shm_map_del(struct um_shm_map **pp)
+{
+	struct um_shm_map *const m = *pp, **pm = um_pmap_shm_maps(m->pmap);
+
+	LIST_LOCK();
+	*pp = m->next;
+	while (*pm != m) {
+		pm = &(*pm)->pnext;
+	}
+	*pm = m->pnext;
+	LIST_UNLOCK();
+}
+
+/* ---- charges (the record's lock held) ---- */
 
 static void
 um_shm_charge(struct um_shm_chg *c, ledger_t l, const ledger_entry_id_t id[3], uint64_t bytes)
@@ -285,18 +433,18 @@ um_shm_settle(struct um_shm *r)
 	um_shm_held_all(r);
 }
 
-/* um_shm_lock held, and let go while somebody asks for r: after this r may be gone, unless the caller has something that keeps it */
+/* r locked, and let go while somebody asks for it. The caller is a user of r, or has its object locked */
 static void
 um_shm_asked_wait(struct um_shm *r)
 {
 	ST(US_LETWAIT);
 	r->waiting = true;
-	(void)lck_mtx_sleep(&um_shm_lock, LCK_SLEEP_DEFAULT, (event_t)&r->asking, THREAD_UNINT);
+	(void)lck_mtx_sleep(&r->lock, LCK_SLEEP_DEFAULT, (event_t)&r->asking, THREAD_UNINT);
 }
 
 /*
- * um_shm_settle with the questions to the host asked without um_shm_lock. r is alive and nobody asks for it. The lock is held again at the end, and r
- * is still there and in the list, so the caller may go on from it. Meanwhile whoever wants to free r, a page map record of it, or a page map
+ * um_shm_settle with the questions to the host asked without the lock. r is locked and alive, and nobody asks for it. It
+ * is locked again at the end. The caller is a user of it, or has its object locked. Meanwhile whoever wants to free r, a page map record of it, or a page map
  * (um_shm_drop, um_shm_pmap_gone) waits. New records are put in front of those asked about. A page that was taken away meanwhile has had its charge
  * taken off already: an answer from before may not bring it back, so then a charge only goes down; the next look sets it right.
  * who: only what is charged to this ledger (a reader of one task's figures); LEDGER_NULL: everything.
@@ -317,7 +465,7 @@ um_shm_ask(struct um_shm *r, ledger_t who)
 		m->asked = who == LEDGER_NULL || m->c.l == who ? -1 : SHM_NOT_ASKED;    /* under the lock: c can change later */
 	}
 	ST(US_LETGO);
-	SHM_UNLOCK();
+	SHM_UNLOCK(r);
 	if (own) {
 		slot = um_native_resident(r->n.pa, r->n.size, NULL);
 	}
@@ -329,7 +477,7 @@ um_shm_ask(struct um_shm *r, ledger_t who)
 		const int64_t o = b >= 0 && m->owed != NULL ? um_pmap_shm_present(m->pmap, r->n.pa, r->n.size, m->owed) : 0;
 		m->asked = b < 0 || o < 0 ? -1 : b + o;
 	}
-	SHM_LOCK();
+	SHM_LOCK(r);
 	const bool cap = r->less != less;
 	if (own && slot < 0) {
 		ST(US_CNTFAIL);
@@ -363,30 +511,24 @@ um_shm_ledger_settle(ledger_t l, ledger_entry_id_t entry)
 	    get_preemption_level() != 0 || !ml_get_interrupts_enabled() || um_shm_live[0] == 0) {
 		return;
 	}
+	bool mine;
 	/* ends at the newest object there was at the start: the list is in the order of the ids */
-	SHM_LOCK();
+	LIST_LOCK();
 	const uint64_t last = um_shm_ids;
-	uint64_t at = 0;
-	for (struct um_shm *r = um_shm_list; r != NULL && r->id <= last;) {
-		bool mine = r->id > at && !r->dead && r->own.l == l;
-		for (struct um_shm_map *m = r->id > at && !r->dead ? r->maps : NULL; m != NULL && !mine; m = m->next) {
-			mine = m->c.l == l;
-		}
-		if (mine && r->ending != 0) {
-			mine = false;           /* its charges are about to go */
-		}
-		if (mine && r->asking) {        /* that answer can be from before what the caller has just done: ask again after it */
-			um_shm_asked_wait(r);
-			r = um_shm_list;
+	LIST_UNLOCK();
+	for (struct um_shm *r = NULL; (r = um_shm_step(r, l, last, &mine)) != NULL;) {
+		if (!mine) {
 			continue;
 		}
-		if (mine) {
-			at = r->id;
+		SHM_LOCK(r);
+		while (r->asking && um_shm_charges(r, l)) {     /* that answer can be from before what the caller has just done: ask again after it */
+			um_shm_asked_wait(r);
+		}
+		if (!r->dead && r->ending == 0 && um_shm_charges(r, l)) {       /* ending: its charges are about to go */
 			um_shm_ask(r, l);
 		}
-		r = r->next;
+		SHM_UNLOCK(r);
 	}
-	SHM_UNLOCK();
 }
 
 static void
@@ -394,14 +536,15 @@ um_shm_thread(__unused void *arg, __unused wait_result_t wr)
 {
 	for (;;) {
 		const uint64_t t0 = um_ops->now_ns();
+		bool any;
 
-		SHM_LOCK();
-		for (struct um_shm *r = um_shm_list; r != NULL; r = r->next) {
+		for (struct um_shm *r = NULL; (r = um_shm_step(r, LEDGER_NULL, UINT64_MAX, &any)) != NULL;) {
+			SHM_LOCK(r);
 			if (!r->dead && !r->asking && r->ending == 0) {
 				um_shm_ask(r, LEDGER_NULL);
 			}
+			SHM_UNLOCK(r);
 		}
-		SHM_UNLOCK();
 		const uint64_t d = um_ops->now_ns() - t0;
 		ST(US_PASS);
 		os_atomic_add(&um_shm_st[US_PASSNS], d, relaxed);
@@ -413,7 +556,7 @@ um_shm_thread(__unused void *arg, __unused wait_result_t wr)
 
 /* ---- the object's side ---- */
 
-/* no page map reaches [off, off + size) of the slot once this returns, nor does a kernel copy (um_shm_lock held) */
+/* no page map reaches [off, off + size) of the slot once this returns, nor does a kernel copy (r locked) */
 static void
 um_shm_out(struct um_shm *r, uint64_t off, uint64_t size)
 {
@@ -422,7 +565,7 @@ um_shm_out(struct um_shm *r, uint64_t off, uint64_t size)
 	}
 }
 
-/* the data of these pages is gone: nobody owes for them (um_shm_lock held) */
+/* the data of these pages is gone: nobody owes for them (r locked) */
 static void
 um_shm_unowe(struct um_shm *r, uint64_t p0, uint64_t p1)
 {
@@ -434,7 +577,7 @@ um_shm_unowe(struct um_shm *r, uint64_t p0, uint64_t p1)
 	}
 }
 
-/* no page map writes [off, off + size) of the slot once this returns, nor does a kernel copy; who has it mapped can still read it (um_shm_lock held) */
+/* no page map writes [off, off + size) of the slot once this returns, nor does a kernel copy; who has it mapped can still read it (r locked) */
 static void
 um_shm_lower(struct um_shm *r, uint64_t off, uint64_t size)
 {
@@ -460,7 +603,7 @@ um_shm_take(struct um_nobj *e, vm_object_t object, vm_object_offset_t offset)
 		return 0;
 	}
 	const uint64_t pa = r->n.pa + offset, bit = 1ull << (pg & 63);
-	SHM_LOCK();
+	SHM_LOCK(r);
 	um_shm_lower(r, offset, PAGE_SIZE);
 	/* the object is locked: nothing maps it again before the bit is set */
 	if (um_native_resident(r->n.pa + offset, PAGE_SIZE, &res) < 0) {
@@ -468,9 +611,9 @@ um_shm_take(struct um_nobj *e, vm_object_t object, vm_object_offset_t offset)
 	}
 	vm_page_t m = VM_PAGE_NULL;
 	if (res & 1) {
-		m = vm_page_grab_options(VM_PAGE_GRAB_NOPAGEWAIT); /* no wait: pageout may want um_shm_lock */
+		m = vm_page_grab_options(VM_PAGE_GRAB_NOPAGEWAIT); /* no wait: pageout may want this lock */
 		if (m == VM_PAGE_NULL) {
-			SHM_UNLOCK();
+			SHM_UNLOCK(r);
 			ST(US_SHORT);
 			return -1;
 		}
@@ -482,7 +625,7 @@ um_shm_take(struct um_nobj *e, vm_object_t object, vm_object_offset_t offset)
 		um_shm_out(r, offset, PAGE_SIZE);
 		um_shm_punch(pa, PAGE_SIZE);    /* a read since the question above can have made a zero page */
 		um_shm_unowe(r, pg, pg + 1);
-		SHM_UNLOCK();
+		SHM_UNLOCK(r);
 		ST(US_PULLZERO);
 		return 0;               /* never touched: the stock zero fill is right */
 	}
@@ -512,7 +655,7 @@ um_shm_take(struct um_nobj *e, vm_object_t object, vm_object_offset_t offset)
 	if (r->pulled >= (1ull << 20)) {
 		um_shm_settle(r);
 	}
-	SHM_UNLOCK();
+	SHM_UNLOCK(r);
 	vm_page_insert(m, object, offset);
 	m->vmp_dirty = TRUE;
 	vm_page_wakeup_done(object, m);
@@ -532,9 +675,9 @@ um_shm_discard(struct um_nobj *e, __unused vm_object_t object, vm_object_offset_
 	end = zero ? round_page_64(end) : trunc_page_64(end);
 	if (start < end) {
 		struct um_shm *const r = (struct um_shm *)e;
-		SHM_LOCK();
+		SHM_LOCK(r);
 		um_shm_unowe(r, start >> PAGE_SHIFT, end >> PAGE_SHIFT);
-		SHM_UNLOCK();
+		SHM_UNLOCK(r);
 		um_shm_punch(e->pa + start, end - start);
 		ST(US_DISCARD);
 	}
@@ -569,26 +712,6 @@ um_shm_maps_free(struct um_shm_map *m, uint64_t npages)
 	}
 }
 
-/* off every list (um_shm_lock held): the slot, then the record. Nothing can reach the slot */
-static void
-um_shm_gone(struct um_shm *r)
-{
-	struct um_shm **pp = &um_shm_list;
-
-	while (*pp != r) {
-		pp = &(*pp)->next;
-	}
-	*pp = r->next;
-	if (um_shm_tail == &r->next) {
-		um_shm_tail = pp;
-	}
-	um_native_free(r->n.pa, r->n.size);     /* punches it */
-	um_shm_live[0]--;
-	um_shm_live[1] -= r->n.size;
-	kfree_data(r->bits, SHM_BLOCK(r->npages));
-	kfree_type(struct um_shm, r);
-}
-
 /* um_nkind.drop: the object dies. A map that is being torn down may still have a thread that runs: then the slot waits for um_shm_pmap_gone */
 static void
 um_shm_drop(struct um_nobj *e, vm_object_t object)
@@ -605,9 +728,10 @@ um_shm_drop(struct um_nobj *e, vm_object_t object)
 	}
 	um_nreg_del_locked(e);          /* on no list of a program: no lock but that of the bucket */
 	object->um_native = FALSE;
-	SHM_LOCK();
+	um_shm_use(r);
+	SHM_LOCK(r);
 	r->ending++;                    /* for good */
-	while (r->asking) {             /* r stays: only this call ends it */
+	while (r->asking) {
 		ST(US_ENDWAIT);
 		um_shm_asked_wait(r);
 	}
@@ -620,18 +744,18 @@ um_shm_drop(struct um_nobj *e, vm_object_t object)
 			pp = &m->next;
 			continue;
 		}
-		*pp = m->next;
+		um_shm_map_del(pp);
 		m->next = done;
 		done = m;
 	}
 	r->dead = true;
 	r->n.object = NULL;
-	if (r->maps == NULL) {
-		um_shm_gone(r);
-	} else {
+	r->gone = r->maps == NULL;
+	if (!r->gone) {
 		ST(US_PARK);
 	}
-	SHM_UNLOCK();
+	SHM_UNLOCK(r);
+	um_shm_put(r);
 	ST(US_DROP);
 	um_shm_maps_free(done, npages);
 }
@@ -639,46 +763,51 @@ um_shm_drop(struct um_nobj *e, vm_object_t object)
 void
 um_shm_pmap_gone(pmap_t pmap)
 {
-	struct um_shm_map *done = NULL;
+	struct um_shm_map **const pm = um_pmap_shm_maps(pmap);
 
 	if (!um_shm_on) {
 		return;
 	}
-	SHM_LOCK();
-	/* pmap is marked as dying since before its host address space went: um_shm_drop leaves a record of it to this call, and its r too */
-	for (struct um_shm *r = um_shm_list, *n; r != NULL; r = n) {
-		n = r->next;
-		struct um_shm_map **pp = &r->maps, *m;
-		while ((m = *pp) != NULL && m->pmap != pmap) {
-			pp = &m->next;
+	/* pmap is marked as dying since before its host address space went, and nobody has it pinned: no new record of it comes.
+	 * um_shm_drop leaves those it finds to this call, and their object's record too */
+	for (;;) {
+		struct um_shm_map *m = NULL, **pp;
+
+		LIST_LOCK();
+		struct um_shm *const r = *pm != NULL ? (*pm)->r : NULL;
+		if (r != NULL) {
+			r->users++;
 		}
-		if (m == NULL) {
-			continue;
+		LIST_UNLOCK();
+		if (r == NULL) {
+			return;
 		}
-		if (r->asking) {
+		SHM_LOCK(r);
+		while (r->asking) {
 			r->ending++;
 			ST(US_ENDWAIT);
 			um_shm_asked_wait(r);
-			r->ending--;            /* r is there: a drop meanwhile leaves the record of a dying page map, and r with it */
-			n = um_shm_list;        /* other objects can have gone. What was done has no record of pmap any more */
-			continue;
+			r->ending--;
 		}
-		*pp = m->next;
-		um_shm_uncharge(&m->c);
-		um_shm_held_set(m, 0);
-		if (m->owed != NULL) {
-			kfree_data(m->owed, SHM_HOWMANY(r->npages, 64) * sizeof(uint64_t));
-			m->owed = NULL;
+		/* not there: a drop that had looked before pmap was marked has taken it off */
+		for (pp = &r->maps; *pp != NULL && (*pp)->pmap != pmap; pp = &(*pp)->next) {
 		}
-		m->next = done;
-		done = m;
-		if (r->dead && r->maps == NULL) {
-			ST(US_UNPARK);
-			um_shm_gone(r);
+		if (*pp != NULL) {
+			m = *pp;
+			um_shm_uncharge(&m->c);
+			um_shm_held_set(m, 0);
+			um_shm_map_del(pp);
+			m->next = NULL;
+			if (r->dead && r->maps == NULL) {
+				ST(US_UNPARK);
+				r->gone = true;
+			}
 		}
+		const uint64_t npages = r->npages;
+		SHM_UNLOCK(r);
+		um_shm_put(r);
+		um_shm_maps_free(m, npages);
 	}
-	SHM_UNLOCK();
-	um_shm_maps_free(done, 0);
 }
 
 static int64_t
@@ -705,7 +834,7 @@ um_shm_close(vm_object_t object, bool read)
 	if (r == NULL) {
 		return false;
 	}
-	SHM_LOCK();
+	SHM_LOCK(r);
 	if (!r->closed) {
 		r->closed = true;
 		ST(US_CLOSE);
@@ -716,7 +845,7 @@ um_shm_close(vm_object_t object, bool read)
 	} else {
 		um_shm_out(r, 0, r->n.size);
 	}
-	SHM_UNLOCK();
+	SHM_UNLOCK(r);
 	return true;
 }
 
@@ -743,9 +872,9 @@ um_native_changed(vm_object_t object)
 	struct um_shm *r = um_shm_of(object);
 
 	if (r != NULL) {
-		SHM_LOCK();
+		SHM_LOCK(r);
 		um_shm_owner(r, object);
-		SHM_UNLOCK();
+		SHM_UNLOCK(r);
 	}
 }
 
@@ -759,12 +888,12 @@ um_native_purge(vm_object_t object)
 	if (r == NULL) {
 		return 0;
 	}
-	SHM_LOCK();
+	SHM_LOCK(r);
 	const uint64_t b = um_shm_slot_bytes(r, 0);
 	um_shm_unowe(r, 0, r->npages);
 	um_shm_punch(r->n.pa, r->n.size);
 	um_shm_owner(r, object);
-	SHM_UNLOCK();
+	SHM_UNLOCK(r);
 	ST(US_PURGE);
 	os_atomic_add(&um_shm_st[US_PURGED], b >> PAGE_SHIFT, relaxed);
 	return (unsigned int)(b >> PAGE_SHIFT);
@@ -804,10 +933,10 @@ um_native_home(vm_object_t object)
 
 	vm_object_lock(object);
 	if ((r = um_shm_of(object)) != NULL && !r->home) {
-		SHM_LOCK();
+		SHM_LOCK(r);
 		r->closed = true;
 		um_shm_lower(r, 0, r->n.size);
-		SHM_UNLOCK();
+		SHM_UNLOCK(r);
 		for (uint64_t pg = 0; pg < r->npages;) {
 			if (um_shm_bit(r, pg) || um_shm_take(&r->n, object, pg << PAGE_SHIFT) >= 0) {
 				pg++;
@@ -908,7 +1037,7 @@ um_shm_unused(struct um_shm *r)
 		if (r->pns != NULL) {
 			kfree_data(r->pns, r->npages * sizeof(*r->pns));
 		}
-		um_shm_maps_free(r->maps, r->npages);   /* a refused um_shm_adopt */
+		lck_mtx_destroy(&r->lock, &um_shm_grp);
 		kfree_type(struct um_shm, r);
 	}
 }
@@ -921,6 +1050,7 @@ um_shm_new(uint64_t size, bool pages)
 	if (r == NULL) {
 		return NULL;
 	}
+	lck_mtx_init(&r->lock, &um_shm_grp, LCK_ATTR_NULL);
 	r->n.kind = &um_kind_shm;
 	r->n.size = size;
 	r->npages = size >> PAGE_SHIFT;
@@ -937,7 +1067,7 @@ um_shm_new(uint64_t size, bool pages)
 	return r;
 }
 
-/* the record of pmap in r, made when there is none (um_shm_lock held; no wait). alt: its pages count in the task's other ledger */
+/* the record of pmap in r, made when there is none (r locked; no wait). alt: its pages count in the task's other ledger */
 static struct um_shm_map *
 um_shm_map_of(struct um_shm *r, pmap_t pmap, bool alt)
 {
@@ -958,10 +1088,7 @@ um_shm_map_of(struct um_shm *r, pmap_t pmap, bool alt)
 		kfree_type(struct um_shm_map, m);
 		return NULL;
 	}
-	m->pmap = pmap;
-	m->alt = alt;
-	m->next = r->maps;
-	r->maps = m;
+	um_shm_map_add(r, m, pmap, alt);
 	return m;
 }
 
@@ -998,17 +1125,48 @@ um_shm_run_add(struct um_shm *r, struct um_shm_map *m, uint64_t va, uint64_t pg,
 	m->nrun++;
 }
 
+#if XNU_UM_TESTS
+/* so many of NTH adopts with pages are refused, all but one; how many had the pages of two tasks or more */
+static uint32_t um_shm_nth, um_shm_nths;
+static uint64_t um_shm_forced;
+
+static bool
+um_shm_force(const struct um_shm *r)
+{
+	const uint32_t nth = os_atomic_load(&um_shm_nth, relaxed);
+
+	if (nth == 0 || os_atomic_inc(&um_shm_nths, relaxed) % nth == 0) {
+		return false;
+	}
+	if (r->maps != NULL && r->maps->next != NULL) {
+		os_atomic_inc(&um_shm_forced, relaxed);
+	}
+	return true;
+}
+
+uint64_t um_shm_refuse_test(const uint32_t *nth);
+uint64_t
+um_shm_refuse_test(const uint32_t *nth)
+{
+	if (nth != NULL) {
+		os_atomic_store(&um_shm_nth, *nth, relaxed);
+	}
+	return os_atomic_load(&um_shm_forced, relaxed);
+}
+#endif
+
 /*
  * object (locked exclusive, no record yet) becomes this kind: what it has moves to the slot, what cannot move stays XNU's. false: it cannot, and
- * nothing has changed; r is as good as new only for um_shm_unused.
+ * nothing has changed. r is the caller's only if *fresh still names it: a record that others can have seen ends here.
  * Who had a page mapped keeps it mapped, now in the slot, and keeps the charge for it (owed), touched again or not. The order: no page can be
  * written; copy; then each mapping changes over in one step under the pmap lock, or is gone already because its task unmapped it. So no mapping is
- * made that its task did not have, with no more rights than it had. A page map stays valid while um_shm_lock is held and it has a mapping:
- * um_pmap_shm_leaves marks it, and pmap_destroy then comes to um_shm_pmap_gone.
+ * made that its task did not have, with no more rights than it had. um_pmap_shm_leaves pins the page maps it
+ * names, and then a record of them keeps them: um_shm_pmap_gone comes to it and waits for the lock of r.
  */
 static bool
-um_shm_adopt(struct um_shm *r, vm_object_t object)
+um_shm_adopt(struct um_shm **fresh, vm_object_t object)
 {
+	struct um_shm *const r = *fresh;
 	struct um_shm_leaf lv[SHM_LEAVES];
 	vm_page_t p, next;
 	uint64_t moved = 0, kept = 0;
@@ -1045,7 +1203,17 @@ um_shm_adopt(struct um_shm *r, vm_object_t object)
 		r->pns[pg] = VM_PAGE_GET_PHYS_PAGE(p);
 		moved++;
 	}
-	SHM_LOCK();
+	*fresh = NULL;
+	SHM_LOCK(r);
+	r->n.object = object;
+	r->users = 1;
+	LIST_LOCK();                    /* in the list, but locked until it is whole */
+	r->id = ++um_shm_ids;
+	*um_shm_tail = r;
+	um_shm_tail = &r->next;
+	um_shm_live[0]++;
+	um_shm_live[1] += r->n.size;
+	LIST_UNLOCK();
 	/* 2. who has them mapped, and is there room to go on having them */
 	for (uint64_t pg = 0; pg < r->npages && moved != 0 && ok; pg++) {
 		const int n = r->pns[pg] != 0 ? um_pmap_shm_leaves(r->pns[pg], lv, SHM_LEAVES) : 0;
@@ -1057,13 +1225,33 @@ um_shm_adopt(struct um_shm *r, vm_object_t object)
 				um_shm_run_add(r, m, lv[i].va, pg, false);
 			}
 		}
+		um_pmap_shm_leaves_done(lv, n);
 	}
 	for (struct um_shm_map *m = r->maps; m != NULL && ok; m = m->next) {
 		ok = um_pmap_shm_room_now(m->pmap, 2 * m->nrun + 8);
 		memset(m->run, 0, sizeof(m->run));
 	}
+#if XNU_UM_TESTS
+	ok = ok && !(moved != 0 && um_shm_force(r));
+#endif
 	if (!ok) {
-		SHM_UNLOCK();
+		struct um_shm_map *done = NULL;
+
+		while (r->maps != NULL) {
+			struct um_shm_map *const m = r->maps;
+			um_shm_map_del(&r->maps);
+			um_shm_uncharge(&m->c);
+			m->next = done;
+			done = m;
+		}
+		const uint64_t np = r->npages;
+		kfree_data(r->pns, np * sizeof(*r->pns));       /* only an object with pages can come to this */
+		r->pns = NULL;
+		r->dead = r->gone = true;
+		r->n.object = NULL;
+		SHM_UNLOCK(r);
+		um_shm_put(r);
+		um_shm_maps_free(done, np);
 		return false;
 	}
 	/* 3. nobody writes them any more: copy */
@@ -1085,30 +1273,25 @@ um_shm_adopt(struct um_shm *r, vm_object_t object)
 				um_shm_run_add(r, m, lv[i].va, pg, true);
 			}
 		}
+		um_pmap_shm_leaves_done(lv, n);
 	}
 	for (struct um_shm_map *m = r->maps; m != NULL; m = m->next) {
 		for (int i = 0; i < SHM_RUNS; i++) {
 			um_shm_run_end(r, m, &m->run[i]);
 		}
-		const ledger_entry_id_t id[3] = { task_ledgers.phys_mem, task_ledgers.internal, m->alt ? task_ledgers.alternate_accounting : task_ledgers.phys_footprint };
-		um_shm_charge(&m->c, m->pmap->ledger, id, 0);
 	}
 	for (uint64_t pg = 0; pg < r->npages && moved != 0; pg++) {
 		if (r->pns[pg] != 0) {
-			if (um_pmap_shm_leaves(r->pns[pg], lv, SHM_LEAVES) != 0) {
+			const int n = um_pmap_shm_leaves(r->pns[pg], lv, SHM_LEAVES);
+			if (n != 0) {
 				ST(US_UNOWED);          /* one could not change over: its task pays again when it touches the page. Must be 0 */
 			}
+			um_pmap_shm_leaves_done(lv, n);
 			(void)pmap_disconnect(r->pns[pg]);
 		}
 	}
-	r->n.object = object;
-	r->id = ++um_shm_ids;
-	*um_shm_tail = r;
-	um_shm_tail = &r->next;
-	um_shm_live[0]++;
-	um_shm_live[1] += r->n.size;
 	um_shm_owner(r, object);
-	SHM_UNLOCK();
+	SHM_UNLOCK(r);
 	for (p = (vm_page_t)vm_page_queue_first(&object->memq); !vm_page_queue_end(&object->memq, (vm_page_queue_entry_t)p); p = next) {
 		next = (vm_page_t)vm_page_queue_next(&p->vmp_listq);
 		const uint64_t pg = p->vmp_offset >> PAGE_SHIFT;
@@ -1119,14 +1302,14 @@ um_shm_adopt(struct um_shm *r, vm_object_t object)
 		}
 	}
 	if (paged) {
-		SHM_LOCK();
+		SHM_LOCK(r);
 		for (uint64_t pg = 0; pg < r->npages; pg++) {
 			if (!um_shm_bit(r, pg) && vm_object_compressor_pager_state_get(object, pg << PAGE_SHIFT) == VM_EXTERNAL_STATE_EXISTS) {
 				um_shm_set(r, pg, SL_PAGED);
 				kept++;
 			}
 		}
-		SHM_UNLOCK();
+		SHM_UNLOCK(r);
 	}
 	if (r->pns != NULL) {
 		kfree_data(r->pns, r->npages * sizeof(*r->pns));
@@ -1134,6 +1317,7 @@ um_shm_adopt(struct um_shm *r, vm_object_t object)
 	}
 	um_nreg_add_locked(&r->n, 0);
 	object->um_native = TRUE;
+	um_shm_put(r);                  /* the object has it */
 	if (r->home) {
 		ST(US_SIGNED);
 	}
@@ -1160,7 +1344,7 @@ um_shm_grant(struct um_shm *r, vm_object_t object, pmap_t pmap, vm_map_entry_t e
 	if (object->blocked_access) {
 		return UW_BLOCKED;
 	}
-	SHM_LOCK();
+	SHM_LOCK(r);
 	const uint64_t pg = off >> PAGE_SHIFT;
 	if (r->home) {
 		why = UW_SIGNED;
@@ -1185,20 +1369,14 @@ um_shm_grant(struct um_shm *r, vm_object_t object, pmap_t pmap, vm_map_entry_t e
 		if (m == NULL) {
 			m = *spare;
 			*spare = NULL;
-			m->pmap = pmap;
-			m->alt = !e->use_pmap;
-			m->next = r->maps;
-			r->maps = m;
-			const ledger_entry_id_t id[3] = { task_ledgers.phys_mem, task_ledgers.internal,
-				                          e->use_pmap ? task_ledgers.phys_footprint : task_ledgers.alternate_accounting };
-			um_shm_charge(&m->c, pmap->ledger, id, 0);
+			um_shm_map_add(r, m, pmap, !e->use_pmap);
 		}
 		/* room for the range was made before any lock: no wait for memory here, pageout may want this lock (um_native_purge) */
 		if (um_pmap_shm_map(pmap, va - ((pg - a) << PAGE_SHIFT), va + ((b - pg) << PAGE_SHIFT), r->n.pa + (a << PAGE_SHIFT), prot) != KERN_SUCCESS) {
 			why = UW_MAP;
 		}
 	}
-	SHM_UNLOCK();
+	SHM_UNLOCK(r);
 	return why;
 }
 
@@ -1218,6 +1396,11 @@ um_shm_refused(vm_object_t o)
 {
 	const uint32_t i = um_shm_no_slot(o);
 
+#if XNU_UM_TESTS
+	if (os_atomic_load(&um_shm_nth, relaxed) != 0) {
+		return false;   /* many tries, with the pages of more and more tasks */
+	}
+#endif
 	return os_atomic_load(&um_shm_no[i].object, relaxed) == (uint64_t)o && mach_absolute_time() < os_atomic_load(&um_shm_no[i].until, relaxed);
 }
 
@@ -1312,21 +1495,21 @@ um_shm_fault(vm_map_t map, uint64_t va, uint32_t access)
 				} else if (r == NULL && (fresh == NULL || fresh->n.size != object->vo_size)) {
 					why = UW_SPECIAL;
 				} else {
-					if (r == NULL && um_shm_adopt(fresh, object)) {
-						r = fresh;
-						fresh = NULL;
-						had = r->maps != NULL;
+					struct um_shm *const f = fresh;
+					if (r == NULL && um_shm_adopt(&fresh, object)) {
+						r = f;
+						had = os_atomic_load(&r->maps, relaxed) != NULL;
 					}
 					if (r == NULL) {
 						um_shm_refuse(object);
 					}
 					why = r == NULL ? UW_OTHERMAP : um_shm_grant(r, object, pmap, e, va, need, &spare);
 					if (had) {      /* what moved just left the ledgers; the object is locked: r stays */
-						SHM_LOCK();
+						SHM_LOCK(r);
 						if (!r->asking && r->ending == 0) {
 							um_shm_ask(r, LEDGER_NULL);
 						}
-						SHM_UNLOCK();
+						SHM_UNLOCK(r);
 					}
 				}
 			}
@@ -1543,20 +1726,22 @@ int um_shm_left_report(char *buf, size_t len);
 int
 um_shm_left_report(char *buf, size_t len)
 {
-	uint64_t c[SL_N][5] = { { 0 } }, at = 0, skipped = 0;
+	uint64_t c[SL_N][5] = { { 0 } }, skipped = 0;
+	bool any;
 	int w = 0;
 
-	SHM_LOCK();
-	uint64_t t0 = mach_absolute_time();
+	LIST_LOCK();
 	const uint64_t last = um_shm_ids;
-	for (struct um_shm *r = um_shm_list; r != NULL && r->id <= last;) {
-		if (r->id <= at || r->dead) {
-			r = r->next;
+	LIST_UNLOCK();
+	for (struct um_shm *r = NULL; (r = um_shm_step(r, LEDGER_NULL, last, &any)) != NULL;) {
+		SHM_LOCK(r);
+		if (r->dead) {
+			SHM_UNLOCK(r);
 			continue;
 		}
 		const uint8_t *const why = SHM_WHY(r);
-		const vm_object_t o = (vm_object_t)(uintptr_t)r->n.object;      /* there as long as r is not dead: um_shm_drop needs um_shm_lock */
-		const bool got = vm_object_lock_try_shared(o);  /* the order is object, um_shm_lock: no wait here */
+		const vm_object_t o = (vm_object_t)(uintptr_t)r->n.object;      /* there as long as r is not dead: um_shm_drop needs its lock */
+		const bool got = vm_object_lock_try_shared(o);  /* the order is object, record: no wait here */
 		const bool paged = got && (o->pager != MEMORY_OBJECT_NULL || o->pager_created);
 		skipped += !got;
 		for (uint64_t g = 0; g < r->npages; g++) {
@@ -1582,16 +1767,8 @@ um_shm_left_report(char *buf, size_t len)
 			}
 			vm_object_unlock(o);
 		}
-		at = r->id;
-		r = r->next;
-		if (mach_absolute_time() - t0 >= SHM_SLICE) {
-			if (lck_mtx_yield(&um_shm_lock)) {
-				r = um_shm_list;
-			}
-			t0 = mach_absolute_time();
-		}
+		SHM_UNLOCK(r);
 	}
-	SHM_UNLOCK();
 	w += scnprintf(buf + w, len - (size_t)w, "ever/now/resident/wired/used/compressed");
 	uint64_t t[5] = { 0 }, ever = 0;
 	for (int i = 0; i < SL_N; i++) {
@@ -1609,10 +1786,11 @@ int
 um_shm_report(char *buf, size_t len)
 {
 	uint64_t n = 0, res = 0, xnu = 0, maps = 0, parked = 0;
+	bool any;
 	int w = scnprintf(buf, len, "%s", um_shm_on ? "on" : "off");
 
-	SHM_LOCK();
-	for (struct um_shm *r = um_shm_list; r != NULL; r = r->next) {
+	for (struct um_shm *r = NULL; (r = um_shm_step(r, LEDGER_NULL, UINT64_MAX, &any)) != NULL;) {
+		SHM_LOCK(r);
 		n++;
 		parked += r->dead;
 		res += um_shm_slot_bytes(r, 0);
@@ -1622,10 +1800,10 @@ um_shm_report(char *buf, size_t len)
 		for (struct um_shm_map *m = r->maps; m != NULL; m = m->next) {
 			maps++;
 		}
+		SHM_UNLOCK(r);
 	}
 	w += scnprintf(buf + w, len - (size_t)w, " live:%llu/%llukb records:%llu parked:%llu maps:%llu present_kb:%llu xnupages:%llu", um_shm_live[0],
 	    um_shm_live[1] >> 10, n, parked, maps, res >> 10, xnu);
-	SHM_UNLOCK();
 	for (int i = 0; i < US_N; i++) {
 		w += scnprintf(buf + w, len - (size_t)w, " %s:%llu", um_shm_sn[i], um_shm_st[i]);
 	}
