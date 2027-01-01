@@ -10,8 +10,8 @@
  * a page is never in both places. The DAX window stays under all this: it shows the same page cache of the host as the mappings do, so it may
  * be used beside them: by processes outside the in-process mode, by the kernel, and by everybody whenever a file is off.
  * Never on: a file with a signature, one that is or may be a Mach-O file, one that anybody mapped for execution. Can't tell: off.
- * A private mapping does not go off with the file: it is taken back (its changed pages go to its object) when the file may never be on again, or
- * gets shorter.
+ * A private mapping does not go off with the file: it is taken back (its changed pages go to its object) when the file may never be on again,
+ * gets shorter, or is copied up, so that another host file is behind its node.
  *
  * Locks: map entry, then the file's fs lock (sleeps), then object, um_nreg_lock, pmap lock. Under the fs lock nothing waits for a map or entry
  * lock, a busy page or n_rwlock (that one is only tried). Going on and going off wait (page writes; unmaps) with no lock of um_fs held:
@@ -86,11 +86,13 @@ void um_pmap_fs_copy_end(pmap_t pmap);
 bool um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa);
 #define UM_FS_REF_N 8
 extern uint64_t um_fs_ref[UM_FS_REF_N];         /* why not, by number */
-/* all private mappings of vp are taken back; how many could not be. No lock held */
+/* all private mappings of vp are taken back; how many could not be. The caller may hold n_rwlock, and nothing else */
 uint32_t um_fs_take_back(struct vnode *vp);
 /* the maps of all programs, at most max, each with a reference; how many */
 #define UM_FS_MAPS 1024
 uint32_t um_fs_maps(vm_map_t *maps, uint32_t max);
+/* the references go later, in a thread without locks, and the array with them: the last one can end the map */
+void um_fs_maps_put(vm_map_t *maps, uint32_t n, uint32_t size);
 
 /* um_fs.c */
 struct um_slot_ops_b1;

@@ -1613,6 +1613,28 @@ umhfs_vnop_getattrlistbulk(struct vnop_getattrlistbulk_args *ap)
 #endif /* UM_HOSTOPS_HFS_READDIRPLUS */
 static void umhfs_wait_writes(vnode_t vp);   /* "Coherence with UBC pages" */
 
+/*
+ * n_rwlock exclusive, for a new size. Before the file gets shorter Linux gives changed pages of private mappings back to XNU. That can wait for
+ * memory and for another program, so it happens without the lock; then the lock again and another look, for a mapping made meanwhile. Only
+ * when guest memory stays short for seconds the pages cannot be saved: EIO, and the file is as it was.
+ */
+#define UMHFS_SHRINK_TRIES 100
+static int
+umhfs_lock_size(vnode_t vp, struct umhfs_node *np, off_t size)
+{
+	for (int i = 0;; i++) {
+		lck_rw_lock_exclusive(np->n_rwlock);
+		if (umhfs_fs == NULL || size >= np->n_size || umhfs_fs->shrink(vp, 1) == 0) {
+			return 0;
+		}
+		lck_rw_unlock_exclusive(np->n_rwlock);
+		if (i == UMHFS_SHRINK_TRIES) {
+			return EIO;
+		}
+		(void)umhfs_fs->shrink(vp, 0);
+	}
+}
+
 static int
 umhfs_vnop_setattr(struct vnop_setattr_args *ap)
 {
@@ -1654,7 +1676,9 @@ umhfs_vnop_setattr(struct vnop_setattr_args *ap)
 		if (!vnode_isreg(vp)) {
 			return EPERM;
 		}
-		lck_rw_lock_exclusive(np->n_rwlock);
+		if ((error = umhfs_lock_size(vp, np, (off_t)vap->va_data_size)) != 0) {
+			return error;
+		}
 		a.size = vap->va_data_size;
 		osize = np->n_size;
 		if ((off_t)a.size < osize) {
@@ -1664,10 +1688,6 @@ umhfs_vnop_setattr(struct vnop_setattr_args *ap)
 			 * write already started has finished (one that read the old n_size could otherwise land past the new
 			 * EOF after the host truncate and grow the file back with old bytes), then the host.
 			 */
-			if (umhfs_fs != NULL && (error = umhfs_fs->shrink(vp)) != 0) {
-				lck_rw_unlock_exclusive(np->n_rwlock);
-				return error;
-			}
 			np->n_size = (off_t)a.size;
 			(void)ubc_setsize(vp, np->n_size);
 			umhfs_wait_writes(vp);

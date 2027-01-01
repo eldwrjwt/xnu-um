@@ -127,12 +127,22 @@ um_fs_private_of(pmap_t pmap, const struct vnode *vp, uint64_t *va, uint64_t *en
 	return h != NULL;
 }
 
+extern int tasks_count;
+
 uint32_t
 um_fs_take_back(struct vnode *vp)
 {
-	vm_map_t *maps = kalloc_type(vm_map_t, UM_FS_MAPS, Z_WAITOK | Z_NOFAIL);
-	const uint32_t n = um_fs_maps(maps, UM_FS_MAPS);
-	uint32_t left = n == UM_FS_MAPS;        /* there may be more */
+	vm_map_t *maps;
+	uint32_t n, left = 0, size = (uint32_t)MAX(os_atomic_load(&tasks_count, relaxed), 0) + 32;
+
+	for (;; size *= 2) {                    /* room for every program, also for those that start meanwhile */
+		maps = kalloc_type(vm_map_t, size, Z_WAITOK | Z_NOFAIL);
+		n = um_fs_maps(maps, size);
+		if (n < size) {
+			break;
+		}
+		um_fs_maps_put(maps, n, size);
+	}
 
 	for (uint32_t i = 0; i < n; i++) {
 		uint64_t va, end, last = 0;
@@ -147,8 +157,7 @@ um_fs_take_back(struct vnode *vp)
 			}
 			um_hosted_end(um_hosted_begin(maps[i], va, end, UM_HO_SHARED, 0), maps[i]);
 		}
-		vm_map_deallocate(maps[i]);
 	}
-	kfree_type(vm_map_t, UM_FS_MAPS, maps);
+	um_fs_maps_put(maps, n, size);
 	return left;
 }

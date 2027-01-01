@@ -11,6 +11,8 @@
 #include <kern/misc_protos.h>
 #include <kern/thread.h>
 #include <kern/task.h>
+#include <kern/thread_call.h>
+#include <kern/clock.h>
 #include <vm/vm_object_internal.h>
 #include <vm/vm_map_internal.h>
 #include <vm/vm_protos.h>
@@ -32,6 +34,7 @@ extern uint32_t vnode_vid(struct vnode *);
 extern int vnode_getwithvid(struct vnode *, uint32_t);
 extern int vnode_put(struct vnode *);
 extern struct vnode *vnode_drop(struct vnode *);
+extern void vnode_hold(struct vnode *);
 extern struct cs_blob *ubc_get_cs_blobs(struct vnode *);
 extern int ubc_msync(struct vnode *, long long, long long, long long *, int);
 extern int ubc_pages_resident(struct vnode *);
@@ -56,7 +59,7 @@ struct umhfs_fs_hooks {
 	void (*unmapped)(struct vnode *vp);
 	void (*reclaim)(struct vnode *vp);
 	void (*moved)(struct vnode *vp);
-	int (*shrink)(struct vnode *vp);
+	int (*shrink)(struct vnode *vp, int look);
 };
 #define UMHFS_FS_ON     0x1u
 #define UMHFS_FS_NEVER  0x2u
@@ -237,7 +240,8 @@ um_fs_reclaim(struct vnode *vp)
 
 /*
  * The private ranges of vp go back to XNU, changed pages and all; also those that another caller is just taking back. False: one is left.
- * The caller has made sure that no new one comes. It may hold n_rwlock: a take-back takes object, um_nreg_lock and pmap lock only
+ * It may hold n_rwlock: a take-back takes the object, the program's list and its page map, and maps what it took back, as a fault does. It can wait
+ * for free pages, so never from a thread that makes them (um_fs_moved)
  */
 static bool
 um_fs_privs_off(struct vnode *vp)
@@ -272,8 +276,84 @@ um_fs_privs_off(struct vnode *vp)
 }
 
 /*
+ * What is left for a thread of its own, which holds no lock: references to maps, whose last one may end a map and with it mappings of the very file
+ * that the caller has locked; and files whose private ranges are still to come back.
+ */
+struct um_fs_job {
+	struct um_fs_job *next;
+	vm_map_t         *maps;         /* NULL: a file */
+	uint32_t          n, size;
+	struct vnode     *vp;           /* with a hold */
+	uint32_t          vid;
+};
+static LCK_MTX_DECLARE(um_fs_jobs_lock, &um_fs_grp);
+static struct um_fs_job *um_fs_jobs;
+static struct thread_call um_fs_jobs_tc;
+
+static void
+um_fs_job_add(struct um_fs_job *j, uint32_t ms)
+{
+	uint64_t at;
+
+	lck_mtx_lock(&um_fs_jobs_lock);
+	j->next = um_fs_jobs;
+	um_fs_jobs = j;
+	lck_mtx_unlock(&um_fs_jobs_lock);
+	if (ms == 0) {
+		(void)thread_call_enter(&um_fs_jobs_tc);
+	} else {
+		clock_interval_to_deadline(ms, NSEC_PER_MSEC, &at);
+		(void)thread_call_enter_delayed(&um_fs_jobs_tc, at);
+	}
+}
+
+void
+um_fs_maps_put(vm_map_t *maps, uint32_t n, uint32_t size)
+{
+	struct um_fs_job *j = kalloc_type(struct um_fs_job, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+
+	j->maps = maps;
+	j->n = n;
+	j->size = size;
+	um_fs_job_add(j, 0);
+}
+
+static void
+um_fs_jobs_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+{
+	struct um_fs_job *j, *next;
+
+	lck_mtx_lock(&um_fs_jobs_lock);
+	j = um_fs_jobs;
+	um_fs_jobs = NULL;
+	lck_mtx_unlock(&um_fs_jobs_lock);
+	for (; j != NULL; j = next) {
+		next = j->next;
+		if (j->maps != NULL) {
+			for (uint32_t i = 0; i < j->n; i++) {
+				vm_map_deallocate(j->maps[i]);
+			}
+			kfree_type(vm_map_t, j->size, j->maps);
+		} else if (vnode_getwithvid(j->vp, j->vid) == 0) {
+			const bool done = um_fs_privs_off(j->vp);
+			(void)vnode_put(j->vp);
+			if (!done) {            /* no memory just now: until it is done, or the mappings or the file are gone */
+				um_fs_job_add(j, 100);
+				continue;
+			}
+			(void)vnode_drop(j->vp);
+		} else {
+			(void)vnode_drop(j->vp);
+		}
+		kfree_type(struct um_fs_job, j);
+	}
+}
+
+/*
  * The first change through the node: on an overlay root another host file is behind it from here on. A slot that is open for reading only may
- * still name the old one. The caller may hold n_rwlock; private ranges stay on the old file, whose bytes are the ones it had
+ * still name the old one, and private ranges do: their pages that were never written would show the old file for ever, and after a fork or another
+ * conversion the new one. So they come back to XNU too, whose DAX window shows the new file by now. The caller may hold n_rwlock. A page-out thread
+ * leaves it to the thread call: the take-back may wait for the pages that it makes
  */
 static void
 um_fs_moved(struct vnode *vp)
@@ -290,18 +370,51 @@ um_fs_moved(struct vnode *vp)
 		if (f->state == UM_FS_OPEN && !f->rw) {
 			um_fs_off_locked(f, &r, UM_FW_MOVED);
 		}
+		const bool privs = f->privs != 0 || f->taking;
 		lck_mtx_unlock(&f->lock);
+		if (privs && ((current_thread()->options & TH_OPT_VMPRIV) != 0 || !um_fs_privs_off(vp))) {
+			struct um_fs_job *j = kalloc_type(struct um_fs_job, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+			vnode_hold(vp);
+			j->vp = vp;
+			j->vid = vnode_vid(vp);
+			um_fs_job_add(j, 0);
+		}
 	}
 }
 
+#if XNU_UM_TESTS
+static TUNABLE(uint32_t, um_fs_take_miss, "um_fs_take_miss", 0);     /* so many take-backs for a truncate do nothing before one does */
+#endif
 /*
- * Before the file gets shorter, n_rwlock held exclusive, so no new range: Linux would throw away the changed pages of a private mapping past the new end.
- * Not 0: that cannot be ruled out, the file must keep its size
+ * Before the file gets shorter: Linux would throw away the changed pages of a private mapping past the new end. look: n_rwlock is held exclusive, so
+ * no new range comes; is there one? Otherwise they are taken back, with no lock held. Not 0: one is, or may be, left
  */
 static int
-um_fs_shrink(struct vnode *vp)
+um_fs_shrink(struct vnode *vp, int look)
 {
-	return um_fs_privs_off(vp) ? 0 : 35;   /* EAGAIN */
+	struct umhfs_fs_ref r;
+	struct um_fs *f;
+
+	if (umhfs_fs_info(vp, &r) != 0 || (f = os_atomic_load(r.fs, seq_cst)) == NULL) {
+		return 0;
+	}
+	if (look) {
+		lck_mtx_lock(&f->lock);
+		const bool any = f->privs != 0 || f->taking;
+		lck_mtx_unlock(&f->lock);
+		return any;
+	}
+#if XNU_UM_TESTS
+	static uint32_t calls;
+	if (um_fs_take_miss != 0 && os_atomic_inc_orig(&calls, relaxed) % (um_fs_take_miss + 1) != um_fs_take_miss) {
+		return 1;
+	}
+#endif
+	if (um_fs_privs_off(vp)) {
+		return 0;
+	}
+	delay(20000);
+	return 1;
 }
 static const struct umhfs_fs_hooks um_fs_hooks = { .gate = um_fs_gate, .unmapped = um_fs_unmapped, .reclaim = um_fs_reclaim, .moved = um_fs_moved,
 	                                           .shrink = um_fs_shrink };
@@ -915,6 +1028,7 @@ um_fs_enable(const struct um_slot_ops_b1 *ops)
 		    host, um_pmap_fs_possible());
 		return;
 	}
+	thread_call_setup_with_options(&um_fs_jobs_tc, um_fs_jobs_run, NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
 	um_fs_slots = kalloc_type(struct um_fs *, UM_FS_SLOTS, Z_WAITOK | Z_ZERO);
 	if (um_fs_slots == NULL) {
 		printf("xnu-um: um_fs: no memory: off\n");
