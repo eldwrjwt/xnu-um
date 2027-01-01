@@ -782,20 +782,28 @@ link_name(const struct statx *st, char nm[LINK_NAME])
 	return 1;
 }
 
-static void
+/* 0, also without a record (m is empty then), or -errno when it could not be read: not to be taken for "no record" */
+static int
 link_meta_get(struct hexport *e, const struct statx *st, struct hostfs_meta *m)
 {
 	char nm[LINK_NAME], buf[256];
 	ssize_t r;
-	int s = link_store(e, 0);
+	int s;
 	memset(m, 0, sizeof(*m));
-	if (s < 0 || !link_name(st, nm)) {
-		return;
+	if (!link_name(st, nm)) {
+		return 0;
 	}
-	r = readlinkat(s, nm, buf, sizeof(buf));
-	if (r > 0 && hostfs_meta_decode(buf, (size_t)r, m) != 0) {
+	s = link_store(e, 0);
+	r = s < 0 ? s : readlinkat(s, nm, buf, sizeof(buf));
+	if (r < 0) {
+		int er = s < 0 ? -s : errno;
+		/* none there, or something of the host's own in its place */
+		return er == ENOENT || er == ENOTDIR || er == ELOOP || er == EACCES || er == EINVAL ? 0 : -er;
+	}
+	if (hostfs_meta_decode(buf, (size_t)r, m) != 0) {
 		memset(m, 0, sizeof(*m));
 	}
+	return 0;
 }
 
 static void
@@ -890,8 +898,7 @@ attr_of_fd2(struct hexport *e, int fd, struct um_hfs_attr *a, struct statx *pst,
 		return derr(errno);
 	}
 	if (S_ISLNK(st.stx_mode)) {
-		link_meta_get(e, &st, &m);
-		r = 0;
+		r = link_meta_get(e, &st, &m);
 	} else {
 		r = (byfd && (S_ISREG(st.stx_mode) || S_ISDIR(st.stx_mode))) ? meta_get_iofd(fd, &m) :
 		    meta_get_fd(fd, st.stx_mode, &m);
@@ -2345,8 +2352,7 @@ hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 			if (xstatx(n->fd, &st) < 0) {
 				RET(n, derr(errno));
 			}
-			link_meta_get(nexp(n), &st, &m);
-			rr = 0;
+			rr = link_meta_get(nexp(n), &st, &m);
 		} else {
 			rr = iofd >= 0 ? meta_get_iofd(iofd, &m) : meta_get_fd(n->fd, n->hmode, &m);
 		}
@@ -3058,8 +3064,8 @@ fastlist_ent(struct hexport *e, const char *name, struct um_hfs_attr *at)
 		    s2.stx_ctime.tv_sec != st.stx_ctime.tv_sec || s2.stx_ctime.tv_nsec != st.stx_ctime.tv_nsec) {
 			return -1;
 		}
-	} else if (S_ISLNK(st.stx_mode)) {
-		link_meta_get(e, &st, &m);
+	} else if (S_ISLNK(st.stx_mode) && link_meta_get(e, &st, &m) < 0) {
+		return -1;
 	}
 	fill_attr(e, &st, &m, at);
 	return 0;

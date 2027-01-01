@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -424,6 +425,18 @@ main(int argc, char **argv)
 	o.sealed = 0;
 	CHECKEQ(hostfs_export_add(0, dir, &o), 0);
 	CHECKEQ(hostfs_root(0, &root), 0);
+
+	/* a record that cannot be read is an error, not "no record": one descriptor is left, for the link, none for the store */
+	struct rlimit rl, rl0;
+	int top = dup(0);
+	close(top);
+	CHECKEQ(getrlimit(RLIMIT_NOFILE, &rl0), 0);
+	rl = rl0;
+	rl.rlim_cur = (rlim_t)top + 1;
+	CHECKEQ(setrlimit(RLIMIT_NOFILE, &rl), 0);
+	int64_t lr = hostfs_lookup(root, "l1", 0, &h, &a);
+	CHECKEQ(setrlimit(RLIMIT_NOFILE, &rl0), 0);
+	CHECKEQ(lr, -D_EMFILE);
 	CHECKEQ(look(root, "l1").uid, 501);
 	printf("test_linkmeta%s: %d checks, %d failures\n", argc > 2 ? " (overlay)" : "", checks, fails);
 	return fails ? 1 : 0;
