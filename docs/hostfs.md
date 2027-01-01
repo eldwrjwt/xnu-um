@@ -47,6 +47,12 @@ reaches it.
 
 macOS has a system volume and a data volume joined by "firmlinks". Here both are one tree.
 
+The root mount comes from `hostfs`, not from `/dev/disk0`, although a read-only IOMedia `disk0` with no data lies
+behind it for the kernel's device checks. Disk Arbitration treats a mount from a `/dev/disk` node as a disk and runs
+every file system's probe on its media. None knows hostfs, so the disk would count as unreadable and the desktop would
+show a "not readable" dialog. From any other source the mount is a volume without a disk, like a network file system,
+and is not probed.
+
 An export may ignore upper and lower case, as macOS disks do. Letters with accents must be written the same way (no
 Unicode normalization).
 
