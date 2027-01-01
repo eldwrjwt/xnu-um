@@ -26,6 +26,16 @@
  *     look (a hash of the whole scanout) at 640x400, 1920x1080 and 3840x2160 is printed.
  *   vbphase=10: with the guest's vblanks published at 20 Hz, the host's vblanks follow at 20 Hz, 10 ms after each, and
  *     writes are shown then; ref_on 0 or a period out of range leaves the host at its own 60 Hz.
+ *   frames=1: the device names complete frames in its ring (UMPIC_SRC_SURF), read in place, each answered in the done
+ *     ring. No viewer: each frame kept at once, the one before FREE and DROPPED. One at a time: every frame shown
+ *     whole, SHOWN, then FREE after the next; the time from the device's done to the viewer's present is printed.
+ *     Order: as fast as surfaces come back, the frames' numbers only go up, none torn, at most 2 out. Drop: a frame
+ *     waiting behind the one being sent is replaced (DROPPED, never seen), a surface still held is refused. Late: a
+ *     viewer that holds a frame past 500 ms makes it LATE. A viewer killed while holding a frame: FREE at once, not
+ *     LATE; a second viewer gets the frame kept. A frame in the memory BAR. Bad entries (seq, surface, size, stride,
+ *     format, offsets with overflow, memory kind) are refused and never shown. A ring written past its size stays in
+ *     step. A device that stops, and one that starts again from seq 1. A source that is no longer frames lets every
+ *     frame go; a closed display says frames_on 0.
  *
  * Usage: test_pic OUTDIR
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -217,6 +227,7 @@ static int vfd = -1, vfd2 = -1;   /* the fds of the HELLO: the first, and the se
 static uint8_t *vbase, *vbase2;
 static uint64_t vsize, vsize2;
 static int ack_ms;   /* the viewer's ACK delay */
+static int no_ack;   /* 1: the viewer reads frames and never ACKs them */
 
 static int raw_connect(const char *sock, struct umshare_hello *hl)
 {
@@ -304,11 +315,172 @@ static int raw_frame(int s, struct umshare_frame *f, int ms, int *bad, uint32_t 
 				}
 		}
 	}
+	if (no_ack)
+		return 0;
 	if (ack_ms)
 		msleep(ack_ms);
 	struct umshare_ack a = { .type = UMSHARE_ACK, .seq = f->seq, .done_ns = now_ns() };
 	send(s, &a, sizeof(a), MSG_NOSIGNAL);
 	return 0;
+}
+
+/* the viewer's SHOWN for its frame seq: its present returned at t */
+static void raw_shown(int s, uint64_t seq, uint64_t t)
+{
+	struct umshare_shown m = { .type = UMSHARE_SHOWN, .seq = seq, .present_ns = t, .period_ns = 16666667ull };
+	send(s, &m, sizeof(m), MSG_NOSIGNAL);
+}
+
+/* ---- frames (picture.h UMPIC_SRC_SURF): the fake device's side. Its surfaces are in the picture memory's first
+   buffer, 1 MiB apart; a frame's colour is 0x00300000 + its seq ---- */
+enum { FS_W = 320, FS_H = 200, FS_ST = FS_W * 4 + 64, FS_MAXSEQ = 4096 };
+#define FS_K    0xffffffffu                /* bad entries below: a surface that is the device's ... */
+#define FS_KOFF (~0ull)                    /* ... and its offset */
+static uint64_t fs_seq;                    /* entries written */
+static uint32_t fs_done;                   /* done entries read */
+static uint64_t fs_owner[UMPIC_NSURF];     /* the frame that has surface k out, 0: the device's */
+static uint32_t fd_flags[FS_MAXSEQ];       /* the done flags of each frame, together */
+static uint64_t fd_present[FS_MAXSEQ], fd_done_ns[FS_MAXSEQ];
+static uint32_t fd_odd;                    /* done entries naming no frame written */
+
+static uint64_t fs_off(uint32_t k)
+{
+	return UMPIC_BUF_OFF + (uint64_t)k * (1u << 20);
+}
+
+static uint32_t fs_colour(uint64_t seq)
+{
+	return 0x00300000u + (uint32_t)seq;
+}
+
+/* one entry as given (the ring slot, then frm_head, release; then the wake) */
+static void fs_entry(uint64_t seq, uint32_t surface, uint64_t off, uint32_t w, uint32_t h, uint32_t st, uint32_t fmt,
+                     uint32_t mem)
+{
+	struct umpic_frame *e = &pic->frm[(fs_seq++) % UMPIC_NFRM];
+	const uint64_t t = now_ns();
+	*e = (struct umpic_frame){ .seq = seq, .off = off, .surface = surface, .width = w, .height = h, .stride = st,
+	                           .format = fmt, .mem = mem, .done_ns = t };
+	if (seq < FS_MAXSEQ)
+		fd_done_ns[seq] = t;
+	__atomic_store_n(&pic->frm_head, (uint32_t)fs_seq, __ATOMIC_RELEASE);
+	dev_wake();
+}
+
+/* the host's done entries since the last call: flags noted, surfaces given back */
+static void fs_poll(void)
+{
+	uint32_t head = __atomic_load_n(&pic->done_head, __ATOMIC_ACQUIRE);
+	if (head - fs_done > UMPIC_NDONE)
+		fs_done = head - UMPIC_NDONE;
+	for (; fs_done != head; fs_done++) {
+		const struct umpic_done o = pic->done[fs_done % UMPIC_NDONE];
+		if (!o.seq || o.seq > fs_seq || o.seq >= FS_MAXSEQ) {
+			fd_odd++;
+			continue;
+		}
+		fd_flags[o.seq] |= o.flags;
+		if (o.flags & UMPIC_DONE_SHOWN)
+			fd_present[o.seq] = o.present_ns;
+		if ((o.flags & (UMPIC_DONE_FREE | UMPIC_DONE_BAD)) && o.surface < UMPIC_NSURF && fs_owner[o.surface] == o.seq)
+			fs_owner[o.surface] = 0;
+	}
+}
+
+/* frames out: surfaces not given back */
+static int fs_out(void)
+{
+	int n = 0;
+	for (uint32_t k = 0; k < UMPIC_NSURF; k++)
+		n += fs_owner[k] != 0;
+	return n;
+}
+
+/* a good frame on a surface that is the device's, in its colour: its seq, or 0 with none free */
+static uint64_t fs_frame(void)
+{
+	fs_poll();
+	for (uint32_t k = 0; k < UMPIC_NSURF; k++) {
+		if (fs_owner[k])
+			continue;
+		const uint64_t seq = fs_seq + 1;
+		fill_region((uint8_t *)pic + fs_off(k), FS_W, FS_H, FS_ST, fs_colour(seq));
+		fs_owner[k] = seq;
+		fs_entry(seq, k, fs_off(k), FS_W, FS_H, FS_ST, UMPIC_FMT_XRGB8888, UMPIC_MEM_PIC);
+		return seq;
+	}
+	return 0;
+}
+
+/* until the frame has all of the flags, within ms */
+static int fs_wait(uint64_t seq, uint32_t flags, int ms)
+{
+	for (int t = 0; t <= ms; t += 2) {
+		fs_poll();
+		if (seq < FS_MAXSEQ && (fd_flags[seq] & flags) == flags)
+			return 1;
+		msleep(2);
+	}
+	return 0;
+}
+
+/* the viewer's frames until one in colour want (within ms): 1 got it. *seen_bad: frames torn or outside the fd;
+   *seen (or NULL): bit i for each frame base + i (i < 64) seen on the way */
+static int fs_view(int s, uint32_t want, int ms, int *seen_bad, uint64_t base, uint64_t *seen,
+                   struct umshare_frame *got)
+{
+	struct umshare_frame f;
+	int bad = 0;
+	uint32_t col = 0;
+	const uint64_t end = now_ns() + (uint64_t)ms * 1000000ull;
+	while (now_ns() < end) {
+		if (raw_frame(s, &f, 20, &bad, &col) != 0)
+			continue;
+		*seen_bad += bad;
+		const uint64_t q = (uint64_t)(col - 0x00300000u);
+		if (seen && q >= base && q - base < 64)
+			*seen |= 1ull << (q - base);
+		if (col == want) {
+			if (got)
+				*got = f;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* the eventfd's count read (non-blocking): the wakes the host gave since the last read */
+static uint64_t fs_wakes(int efd)
+{
+	uint64_t v = 0;
+	return read(efd, &v, sizeof(v)) == (ssize_t)sizeof(v) ? v : 0;
+}
+
+/* the surface frame seq has out, or UMPIC_NSURF */
+static uint32_t fs_surface(uint64_t seq)
+{
+	for (uint32_t k = 0; k < UMPIC_NSURF; k++)
+		if (fs_owner[k] == seq)
+			return k;
+	return UMPIC_NSURF;
+}
+
+/* a surface that is the device's, or UMPIC_NSURF */
+static uint32_t fs_free(void)
+{
+	fs_poll();
+	return fs_surface(0);
+}
+
+/* the viewer takes (and ACKs) every frame until none came for 100 ms: how many torn */
+static int fs_drain(int s)
+{
+	struct umshare_frame f;
+	int bad = 0, nbad = 0;
+	uint32_t col;
+	while (raw_frame(s, &f, 100, &bad, &col) == 0)
+		nbad += bad;
+	return nbad;
 }
 
 static void raw_pointer(int s, int32_t x, int32_t y)
@@ -1006,6 +1178,331 @@ int main(int argc, char **argv)
 	close(c1);
 	raw_unmap();
 	umdisp_destroy(d);
+
+	/* ---------------- frames=1 ---------------- */
+	{
+		char sock5[320];
+		snprintf(sock5, sizeof(sock5), "%s/f.sock", run);
+		dev_ref(0, 0, 0);
+		dev_cursor(0, 0, 16, 16, 0, 0, 200);      /* no pointer: every FRAME below is a frame of the device */
+		memset(pic->frm, 0, sizeof(pic->frm));
+		memset(pic->done, 0, sizeof(pic->done));
+		pic->frm_head = pic->done_head = pic->frames_on = 0;
+		pic->view_period_ns = 0;
+		dev_src(UMPIC_SRC_SURF, 0, 0, 0, 0, 0);
+		const int hefd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);   /* fd 7 as the slot makes it */
+		CHECK(hefd > 2, "the device's wake eventfd");
+		dc.share_path = sock5;
+		dc.vb_phase_ms = 0;
+		dc.look_ms = 0;
+		dc.lat = 0;
+		dc.frames = 1;
+		dc.pic_hefd = hefd;
+		d = NULL;
+		CHECK(umdisp_create(&de, &dc, &d) == 0, "umdisp_create (frames)");
+		if (!d)
+			return 1;
+		CHECK(__atomic_load_n(&pic->frames_on, __ATOMIC_ACQUIRE) == 1, "frames_on %u, want 1", pic->frames_on);
+		struct umdisp_perf fq0, fq1;
+		umdisp_perf_get(d, &fq0);
+		int fbad = 0;
+
+		/* no viewer: each frame is kept at once; the one before is FREE and DROPPED (never sent) */
+		const uint64_t n1 = fs_frame();
+		msleep(30);
+		const uint64_t n2 = fs_frame();
+		CHECK(fs_wait(n1, UMPIC_DONE_FREE | UMPIC_DONE_DROPPED, 300), "no viewer: frame %llu not FREE and DROPPED "
+		      "after the next one (flags %#x)", (unsigned long long)n1, fd_flags[n1]);
+		msleep(30);
+		const uint64_t n3 = fs_frame();
+		CHECK(n3 && fs_wait(n2, UMPIC_DONE_FREE | UMPIC_DONE_DROPPED, 300), "no viewer: frame %llu not FREE and "
+		      "DROPPED (flags %#x)", (unsigned long long)n2, fd_flags[n2]);
+		msleep(30);
+		fs_poll();
+		CHECK(fs_out() == 1 && !(fd_flags[n3] & UMPIC_DONE_FREE), "no viewer: %d frames out, want 1 (the last, "
+		      "kept)", fs_out());
+		CHECK(fs_wakes(hefd) > 0, "no wake of the device (fd 7) after its done entries");
+
+		/* a viewer: the frame kept comes first, whole, from the picture memory's fd, in place */
+		struct umshare_hello hl5;
+		int c5 = raw_connect(sock5, &hl5);
+		CHECK(c5 >= 0 && raw_map(&hl5) == 0, "connect (frames)");
+		if (c5 < 0 || vbase == MAP_FAILED)
+			return 1;
+		CHECK(hl5.flags & UMSHARE_HELLO_SHOWN, "hello without UMSHARE_HELLO_SHOWN (flags %#x)", hl5.flags);
+		struct umshare_frame ff = { 0 };
+		const uint32_t k3 = fs_surface(n3);
+		CHECK(fs_view(c5, fs_colour(n3), 1000, &fbad, 0, NULL, &ff) && k3 < UMPIC_NSURF && ff.px_fd == 1 &&
+		      ff.px_off == fs_off(k3) && ff.src_w == FS_W && ff.src_h == FS_H && ff.stride == FS_ST &&
+		      ff.width == FS_W && ff.height == FS_H, "the kept frame to a new viewer: px_fd %u px_off %#llx (want 1, "
+		      "%#llx) %ux%u src %ux%u stride %u", ff.px_fd, (unsigned long long)ff.px_off,
+		      (unsigned long long)(k3 < UMPIC_NSURF ? fs_off(k3) : 0), ff.width, ff.height, ff.src_w, ff.src_h,
+		      ff.stride);
+
+		/* one at a time: each frame is sent, shown (SHOWN at the viewer's present) and FREE after the next one;
+		   the time from the device's done to the viewer's present */
+		uint64_t dl[64];
+		int ndl = 0, one_missed = 0;
+		uint64_t q_prev = 0;
+		for (int i = 0; i < 40; i++) {
+			const uint64_t q = fs_frame();
+			if (!q || !fs_view(c5, fs_colour(q), 500, &fbad, 0, NULL, &ff)) {
+				one_missed++;
+				continue;
+			}
+			raw_shown(c5, ff.seq, now_ns());
+			if (fs_wait(q, UMPIC_DONE_SHOWN, 300) && fd_present[q] >= fd_done_ns[q] && ndl < 64)
+				dl[ndl++] = fd_present[q] - fd_done_ns[q];
+			if (q_prev && !fs_wait(q_prev, UMPIC_DONE_FREE, 300))
+				one_missed++;
+			else if (q_prev && (fd_flags[q_prev] & (UMPIC_DONE_DROPPED | UMPIC_DONE_LATE)))
+				one_missed++;
+			q_prev = q;
+		}
+		qsort(dl, (size_t)ndl, sizeof(dl[0]), cmp_u64);
+		const double dl50 = ndl ? (double)dl[ndl / 2] / 1e6 : -1, dlmax = ndl ? (double)dl[ndl - 1] / 1e6 : -1;
+		CHECK(!one_missed && ndl == 40 && !fbad, "one at a time: %d of 40 not shown or not FREE after the next (or "
+		      "DROPPED, LATE), %d SHOWN, %d torn", one_missed, ndl, fbad);
+		CHECK(ndl && dl50 < 20, "done -> present p50 %.2f ms (want < 20)", dl50);
+		printf("frames: one at a time: 40 frames shown whole, each SHOWN, FREE after the next; device done -> viewer "
+		       "present returned p50 %.2f ms, max %.2f ms\n", dl50, dlmax);
+
+		/* order: as fast as the surfaces come back; the viewer sees the frames' numbers only go up */
+		uint64_t b_prev = 0;
+		int b_back = 0, b_n = 0;
+		const uint64_t b_end = fs_seq + 300;
+		for (int k = 0; k < 20000 && fs_seq < b_end; k++) {
+			fs_frame();
+			struct umshare_frame bf;
+			int bb = 0;
+			uint32_t bc = 0;
+			if (raw_frame(c5, &bf, 1, &bb, &bc) == 0) {
+				const uint64_t q = (uint64_t)(bc - 0x00300000u);
+				fbad += bb;
+				b_back += q < b_prev;
+				b_prev = q;
+				b_n++;
+			}
+		}
+		fbad += fs_drain(c5);
+		msleep(50);
+		fs_poll();
+		CHECK(fs_seq >= b_end && b_n >= 50 && !b_back && !fbad && fs_out() <= (int)UMPIC_MAXOUT && !fd_odd,
+		      "order: %llu of 300 written, %d shown, %d out of order, %d torn, %d out at the end (want <= %u), %u "
+		      "odd done entries", (unsigned long long)(fs_seq + 300 - b_end), b_n, b_back, fbad, fs_out(),
+		      UMPIC_MAXOUT, fd_odd);
+		printf("frames: order: 300 frames as fast as the surfaces came back, %d shown, in order, none torn\n", b_n);
+
+		/* drop: behind the one being sent (no ACK yet), a frame waiting is replaced by a newer one: DROPPED, never
+		   seen; at most 2 out; a surface still held is refused */
+		const uint64_t a1 = fs_frame();
+		msleep(30);                               /* sent: its FRAME waits in the socket */
+		const uint64_t b1 = fs_frame();
+		msleep(10);
+		const uint64_t c1f = fs_frame();
+		const int b1_dropped = fs_wait(b1, UMPIC_DONE_FREE | UMPIC_DONE_DROPPED, 300);
+		const uint64_t d1 = fs_frame();
+		const int c1_dropped = fs_wait(c1f, UMPIC_DONE_FREE | UMPIC_DONE_DROPPED, 300);
+		msleep(20);
+		fs_poll();
+		const int out_drop = fs_out();
+		const uint32_t ka = fs_surface(a1);
+		if (ka < UMPIC_NSURF)
+			fs_entry(fs_seq + 1, ka, fs_off(ka), FS_W, FS_H, FS_ST, UMPIC_FMT_XRGB8888, UMPIC_MEM_PIC);
+		const uint64_t held = fs_seq;
+		const int held_bad = fs_wait(held, UMPIC_DONE_BAD, 300);
+		CHECK(a1 && b1 && c1f && d1 && b1_dropped && c1_dropped && out_drop == 2 && held_bad &&
+		      !(fd_flags[a1] & UMPIC_DONE_FREE), "drop: %llu/%llu/%llu/%llu, the waiting ones DROPPED %d %d, %d out "
+		      "(want 2), a held surface refused %d, the one being sent let go %d", (unsigned long long)a1,
+		      (unsigned long long)b1, (unsigned long long)c1f, (unsigned long long)d1, b1_dropped, c1_dropped,
+		      out_drop, held_bad, !!(fd_flags[a1] & UMPIC_DONE_FREE));
+		uint64_t seen = 0;
+		const int d1_seen = fs_view(c5, fs_colour(d1), 1000, &fbad, a1, &seen, NULL);
+		CHECK(d1_seen && !(seen & (1ull << (b1 - a1))) && !(seen & (1ull << (c1f - a1))) &&
+		      fs_wait(a1, UMPIC_DONE_FREE, 300) && !(fd_flags[a1] & (UMPIC_DONE_DROPPED | UMPIC_DONE_LATE)),
+		      "drop: the newest %s, the dropped ones seen %d %d, the one sent FREE (flags %#x)",
+		      d1_seen ? "shown" : "not shown", !!(seen & (1ull << (b1 - a1))), !!(seen & (1ull << (c1f - a1))),
+		      fd_flags[a1]);
+		fbad += fs_drain(c5);
+
+		/* late: a viewer that holds a frame past 500 ms; the host goes on, the frame is LATE (may tear) */
+		const uint64_t e1 = fs_frame();
+		no_ack = 1;
+		const int e1_seen = fs_view(c5, fs_colour(e1), 500, &fbad, 0, NULL, NULL);
+		no_ack = 0;
+		msleep(650);
+		const uint64_t e2 = fs_frame();
+		CHECK(e1_seen && fs_wait(e1, UMPIC_DONE_FREE | UMPIC_DONE_LATE, 500) &&
+		      fs_view(c5, fs_colour(e2), 1000, &fbad, 0, NULL, NULL), "late: frame %llu flags %#x (want FREE and "
+		      "LATE), the next one shown after it", (unsigned long long)e1, fd_flags[e1]);
+		fbad += fs_drain(c5);
+
+		/* a viewer killed while it holds a frame: the frame is let go of at once (not after 500 ms, not LATE) */
+		const uint64_t g1 = fs_frame();
+		no_ack = 1;
+		const int g1_seen = fs_view(c5, fs_colour(g1), 500, &fbad, 0, NULL, NULL);
+		no_ack = 0;
+		close(c5);
+		raw_unmap();
+		const uint64_t tk = now_ns();
+		msleep(40);
+		const uint64_t g2 = fs_frame();
+		const int g1_free = fs_wait(g1, UMPIC_DONE_FREE, 400);
+		const double g1_ms = (double)(now_ns() - tk) / 1e6;
+		CHECK(g1_seen && g2 && g1_free && g1_ms < 300 && !(fd_flags[g1] & UMPIC_DONE_LATE), "viewer killed: frame "
+		      "%llu FREE %d after %.0f ms (want < 300), flags %#x", (unsigned long long)g1, g1_free, g1_ms,
+		      fd_flags[g1]);
+		/* a second viewer: the frame kept, whole */
+		c5 = raw_connect(sock5, &hl5);
+		CHECK(c5 >= 0 && raw_map(&hl5) == 0, "connect again (frames)");
+		if (c5 < 0 || vbase == MAP_FAILED)
+			return 1;
+		CHECK(fs_view(c5, fs_colour(g2), 1000, &fbad, 0, NULL, NULL), "a second viewer: the kept frame not shown");
+
+		/* a frame in the memory BAR: read there, the viewer gets the BAR's fd */
+		const uint32_t kb = fs_free();
+		fill_region(bar + REG_OFF, RW, RH, RST, 0x00700001u);
+		if (kb < UMPIC_NSURF) {
+			fs_owner[kb] = fs_seq + 1;
+			fs_entry(fs_seq + 1, kb, REG_OFF, RW, RH, RST, UMPIC_FMT_XRGB8888, UMPIC_MEM_BAR);
+		}
+		CHECK(kb < UMPIC_NSURF && fs_view(c5, 0x00700001u, 1000, &fbad, 0, NULL, &ff) && ff.px_fd == 0 &&
+		      ff.px_off == (uint64_t)BAR_OFF + REG_OFF && ff.src_w == RW && ff.src_h == RH && ff.stride == RST,
+		      "a frame in the BAR: px_fd %u px_off %#llx %ux%u stride %u", ff.px_fd, (unsigned long long)ff.px_off,
+		      ff.src_w, ff.src_h, ff.stride);
+		CHECK(fs_view(c5, fs_colour(fs_frame()), 1000, &fbad, 0, NULL, NULL), "after the BAR frame, one in the "
+		      "picture memory");
+		fbad += fs_drain(c5);
+
+		/* bad entries: each refused (BAD), nothing of it shown; the next good frame shows */
+		/* FS_K: a surface that is the device's; FS_KOFF: that surface's offset; XR, MP, MB: format and memories */
+#define XR UMPIC_FMT_XRGB8888
+#define MP UMPIC_MEM_PIC
+#define MB UMPIC_MEM_BAR
+		static const struct bad_entry {
+			const char *what;
+			uint64_t dseq, off;
+			uint32_t surface, w, h, st, fmt, mem;
+		} fbe[] = {
+			{ "seq out of order", 5, FS_KOFF, FS_K, FS_W, FS_H, FS_ST, XR, MP },
+			{ "surface out of range", 0, FS_KOFF, UMPIC_NSURF, FS_W, FS_H, FS_ST, XR, MP },
+			{ "width 0", 0, FS_KOFF, FS_K, 0, FS_H, FS_ST, XR, MP },
+			{ "width 3841", 0, FS_KOFF, FS_K, 3841, 10, 3841 * 4, XR, MP },
+			{ "height 2161", 0, FS_KOFF, FS_K, 16, 2161, 64, XR, MP },
+			{ "stride below the width", 0, FS_KOFF, FS_K, FS_W, FS_H, FS_W * 4 - 4, XR, MP },
+			{ "stride not a multiple of 4", 0, FS_KOFF, FS_K, FS_W, FS_H, FS_ST + 2, XR, MP },
+			{ "stride huge", 0, FS_KOFF, FS_K, FS_W, FS_H, 0xfffffff0u, XR, MP },
+			{ "format 2", 0, FS_KOFF, FS_K, FS_W, FS_H, FS_ST, 2, MP },
+			{ "offset in the header", 0, 0, FS_K, FS_W, FS_H, FS_ST, XR, MP },
+			{ "offset not a multiple of 4", 0, UMPIC_BUF_OFF + 2, FS_K, FS_W, FS_H, FS_ST, XR, MP },
+			{ "the last row past the picture memory", 0, UMPIC_SIZE - (uint64_t)FS_ST * (FS_H - 1), FS_K, FS_W,
+			  FS_H, FS_ST, XR, MP },
+			{ "offset past the picture memory", 0, UMPIC_SIZE + 4096, FS_K, FS_W, FS_H, FS_ST, XR, MP },
+			{ "offset that wraps", 0, 0xfffffffffffff000ull, FS_K, FS_W, FS_H, FS_ST, XR, MP },
+			{ "BAR: offset at its end", 0, BAR_LEN, FS_K, RW, RH, RST, XR, MB },
+			{ "BAR: the last row past it", 0, BAR_LEN - (uint64_t)RST * (RH - 1), FS_K, RW, RH, RST, XR, MB },
+			{ "BAR: offset that wraps", 0, 0xfffffffffffff000ull, FS_K, RW, RH, RST, XR, MB },
+			{ "memory kind 2", 0, FS_KOFF, FS_K, FS_W, FS_H, FS_ST, XR, 2 },
+		};
+#undef XR
+#undef MP
+#undef MB
+		const size_t nfbe = sizeof(fbe) / sizeof(fbe[0]);
+		int be_fail = 0;
+		for (size_t i = 0; i < nfbe; i++) {
+			const uint32_t k = fs_free();
+			if (k >= UMPIC_NSURF) {
+				be_fail++;
+				break;
+			}
+			const uint32_t want = 0x00800000u + (uint32_t)i;   /* shown only if the entry were taken */
+			fill_region((uint8_t *)pic + fs_off(k), FS_W, FS_H, FS_ST, want);
+			fill_region(bar + REG_OFF, RW, RH, RST, want);
+			const uint64_t seq = fs_seq + 1;
+			fs_entry(seq + fbe[i].dseq, fbe[i].surface == FS_K ? k : fbe[i].surface,
+			         fbe[i].off == FS_KOFF ? fs_off(k) : fbe[i].off, fbe[i].w, fbe[i].h, fbe[i].st, fbe[i].fmt,
+			         fbe[i].mem);
+			const int refused = fs_wait(seq, UMPIC_DONE_BAD, 300);
+			const int shown = fs_view(c5, want, 60, &fbad, 0, NULL, NULL);
+			if (!refused || shown || (fd_flags[seq] & ~UMPIC_DONE_BAD)) {
+				be_fail++;
+				printf("FAIL bad entry \"%s\": refused %d, shown %d, flags %#x\n", fbe[i].what, refused, shown,
+				       fd_flags[seq]);
+			}
+		}
+		CHECK(!be_fail, "%d of %zu bad entries taken or shown", be_fail, nfbe);
+		CHECK(fs_view(c5, fs_colour(fs_frame()), 1000, &fbad, 0, NULL, NULL), "after the bad entries, a good frame "
+		      "not shown");
+		fbad += fs_drain(c5);
+		printf("frames: %zu kinds of bad entries refused (BAD), none shown; the next good frame shown\n", nfbe);
+
+		/* the ring written past its size at once (a device that did not wait for done entries): the entries
+		   written over are skipped, the ring stays in step, the next good frame shows */
+		const uint32_t ko = fs_free();
+		const uint64_t o0 = fs_seq;
+		if (ko < UMPIC_NSURF) {
+			fill_region((uint8_t *)pic + fs_off(ko), FS_W, FS_H, FS_ST, fs_colour(o0 + 3));
+			for (uint64_t i = 1; i <= UMPIC_NFRM + 2; i++)
+				pic->frm[(o0 + i - 1) % UMPIC_NFRM] = (struct umpic_frame){ .seq = o0 + i, .off = fs_off(ko),
+					.surface = ko, .width = FS_W, .height = FS_H, .stride = FS_ST, .format = UMPIC_FMT_XRGB8888,
+					.mem = UMPIC_MEM_PIC, .done_ns = now_ns() };
+			fs_owner[ko] = o0 + 3;                /* the first one not written over */
+			fs_seq = o0 + UMPIC_NFRM + 2;
+			__atomic_store_n(&pic->frm_head, (uint32_t)fs_seq, __ATOMIC_RELEASE);
+			dev_wake();
+		}
+		const int ov_shown = ko < UMPIC_NSURF && fs_view(c5, fs_colour(o0 + 3), 1000, &fbad, 0, NULL, NULL);
+		int ov_refused = 1;
+		for (uint64_t i = 4; i <= UMPIC_NFRM + 2; i++)
+			ov_refused &= fs_wait(o0 + i, UMPIC_DONE_BAD, 300);
+		CHECK(ov_shown && ov_refused && !(fd_flags[o0 + 1] | fd_flags[o0 + 2]) &&
+		      fs_view(c5, fs_colour(fs_frame()), 1000, &fbad, 0, NULL, NULL), "overrun: the first one left shown %d, "
+		      "the ones after it (surface held) refused %d, the ones written over answered %#x %#x; then a good frame",
+		      ov_shown, ov_refused, fd_flags[o0 + 1], fd_flags[o0 + 2]);
+		fbad += fs_drain(c5);
+
+		/* the device stops: the picture stays, nothing is sent; one that starts again writes from seq 1 */
+		struct umshare_frame sf;
+		int sb = 0;
+		uint32_t sc = 0;
+		CHECK(raw_frame(c5, &sf, 200, &sb, &sc) != 0, "a frame while the device sends none");
+		fs_seq = 0;
+		fs_done = __atomic_load_n(&pic->done_head, __ATOMIC_ACQUIRE);
+		memset(fs_owner, 0, sizeof(fs_owner));
+		memset(fd_flags, 0, sizeof(fd_flags));
+		const uint64_t r1 = fs_frame();
+		const int r1_seen = fs_view(c5, fs_colour(r1), 1000, &fbad, 0, NULL, NULL);
+		const uint64_t r2 = fs_frame();
+		const int r2_seen = fs_view(c5, fs_colour(r2), 1000, &fbad, 0, NULL, NULL);
+		CHECK(r1 == 1 && r1_seen && r2_seen && fs_wait(r1, UMPIC_DONE_FREE, 300) && !fd_odd, "a device that "
+		      "starts again: seq %llu shown %d, the next %d, the first FREE (flags %#x), %u odd done entries",
+		      (unsigned long long)r1, r1_seen, r2_seen, fd_flags[r1], fd_odd);
+
+		/* the source is no longer frames: every frame is let go of */
+		fbad += fs_drain(c5);
+		dev_src(UMPIC_SRC_BUF, 0, 0, 0, 0, 0);
+		CHECK(fs_wait(r2, UMPIC_DONE_FREE, 300) && fs_out() == 0, "source changed: %d frames out (want 0)",
+		      fs_out());
+		umdisp_perf_get(d, &fq1);
+		CHECK(!fbad, "frames: %d torn frames", fbad);
+		CHECK(fq1.frm_late - fq0.frm_late == 1, "frames: %llu LATE, want 1 (the late case)",
+		      (unsigned long long)(fq1.frm_late - fq0.frm_late));
+		printf("frames: %llu taken, %llu sent, %llu SHOWN, %llu dropped, %llu refused, %llu late; host-side done -> "
+		       "present avg %.2f ms over %llu\n", (unsigned long long)(fq1.frm_taken - fq0.frm_taken),
+		       (unsigned long long)(fq1.frm_sent - fq0.frm_sent), (unsigned long long)(fq1.frm_shown - fq0.frm_shown),
+		       (unsigned long long)(fq1.frm_dropped - fq0.frm_dropped),
+		       (unsigned long long)(fq1.frm_bad - fq0.frm_bad), (unsigned long long)(fq1.frm_late - fq0.frm_late),
+		       fq1.frm_present_n ? (double)fq1.frm_present_sum_ns / (double)fq1.frm_present_n / 1e6 : -1.0,
+		       (unsigned long long)fq1.frm_present_n);
+		close(c5);
+		raw_unmap();
+		umdisp_destroy(d);
+		CHECK(__atomic_load_n(&pic->frames_on, __ATOMIC_ACQUIRE) == 0, "frames_on %u after the display closed",
+		      pic->frames_on);
+		close(hefd);
+		dc.frames = 0;
+		dc.pic_hefd = 0;
+	}
 	munmap(bar, BAR_LEN);
 	close(bfd);
 	close(dev_efd);

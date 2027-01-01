@@ -60,6 +60,8 @@ typedef union {
 } SDL_Event_;
 
 typedef struct { int x, y, w, h; } SDL_Rect_;
+/* refresh_rate in Hz, 0: not known */
+typedef struct { uint32_t format; int w, h, refresh_rate; void *driverdata; } SDL_DisplayMode_;
 
 struct umsdl {
 	void *lib;
@@ -87,6 +89,7 @@ struct umsdl {
 	int (*ComposeCustomBlendMode)(int, int, int, int, int, int);   /* optional (SDL 2.0.6): NULL if missing */
 	int (*RenderReadPixels)(void *, const SDL_Rect_ *, uint32_t, void *, int);   /* optional: tests only */
 	int (*GetRendererOutputSize)(void *, int *, int *);                         /* optional: tests only */
+	int (*GetWindowDisplayMode)(void *, SDL_DisplayMode_ *);                    /* optional: NULL if missing */
 };
 
 /* 0: loaded; -1: no libSDL2-2.0.so.0 (or a symbol missing), *s cleared */
@@ -106,6 +109,7 @@ static inline int umsdl_load(struct umsdl *s, int full)
 		*(void **)&s->ComposeCustomBlendMode = dlsym(lib, "SDL_ComposeCustomBlendMode");
 		*(void **)&s->RenderReadPixels = dlsym(lib, "SDL_RenderReadPixels");
 		*(void **)&s->GetRendererOutputSize = dlsym(lib, "SDL_GetRendererOutputSize");
+		*(void **)&s->GetWindowDisplayMode = dlsym(lib, "SDL_GetWindowDisplayMode");
 	}
 #undef UMSDL_L
 	s->lib = lib;

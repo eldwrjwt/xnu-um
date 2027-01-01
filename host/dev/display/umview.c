@@ -439,6 +439,7 @@ static struct {
 	uint64_t *in_lat;
 	uint32_t in_n, in_cap;
 	int intime;                  /* xnu-um takes INPUT with its send time (UMSHARE_HELLO_INTIME) */
+	int shown;                   /* xnu-um takes SHOWN after each present (UMSHARE_HELLO_SHOWN) */
 	/* --events: the script's events and when each is due */
 	struct scr_ev { uint64_t at_ms; SDL_Event_ e; } *scr;
 	uint32_t scr_n, scr_cap, scr_i;
@@ -518,6 +519,7 @@ static int win_init(int sock, const struct umshare_hello *hl)
 	WN.sock = sock;
 	WN.input = (hl->flags & UMSHARE_HELLO_INPUT) != 0;
 	WN.intime = (hl->flags & UMSHARE_HELLO_INTIME) != 0;
+	WN.shown = (hl->flags & UMSHARE_HELLO_SHOWN) != 0;
 	WN.blend_pm = SDL_BLENDMODE_BLEND;
 	if (WN.sdl.ComposeCustomBlendMode)   /* the pointer image is premultiplied */
 		WN.blend_pm = WN.sdl.ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
@@ -606,6 +608,18 @@ static void win_draw(void)
 		WN.sdl.RenderCopy(WN.ren, WN.ctex, &src, &dst);
 	}
 	WN.sdl.RenderPresent(WN.ren);
+}
+
+/* after a frame's present: SHOWN with the time the present call returned (the window system has the picture; SDL2
+   gives no time of light on the glass) and the screen's refresh period if SDL knows it */
+static void win_shown(uint64_t seq, uint64_t present_ns)
+{
+	SDL_DisplayMode_ m = { 0 };
+	uint64_t period = 0;
+	if (WN.sdl.GetWindowDisplayMode && WN.win && WN.sdl.GetWindowDisplayMode(WN.win, &m) == 0 && m.refresh_rate > 0)
+		period = 1000000000ull / (uint64_t)m.refresh_rate;
+	struct umshare_shown sh = { .type = UMSHARE_SHOWN, .seq = seq, .present_ns = present_ns, .period_ns = period };
+	send(WN.sock, &sh, sizeof(sh), MSG_NOSIGNAL);
 }
 
 /* --verify with --window: the rendered picture (before the pointer) equals the guest's plane where it covers the
@@ -1596,6 +1610,8 @@ int main(int argc, char **argv)
 		if (use_win) {
 			win_draw();
 			const uint64_t tp = mono_ns(CLOCK_MONOTONIC);   /* the present call has returned */
+			if (WN.shown)
+				win_shown(f.seq, tp);
 			if (f.ndamage || all) {
 				win_in_sample(tp);
 				lag_frame(tp);

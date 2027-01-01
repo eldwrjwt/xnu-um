@@ -114,6 +114,16 @@ hidd         <- UMHID (kext)               <- event ring                        
 - **Wake.** The device wakes the host with an eventfd after each frame and each change of what it shows; the host then
   sends the frame at once instead of at its next vertical blank. The host also takes the viewer's input and
   acknowledgements as they come.
+- **Complete frames** (`--display frames=1`, off by default; devices that do not use it work as before). The device
+  says "frame N is complete, in surface S" in a ring in the picture memory; S lies in the memory BAR or in the
+  picture memory's buffers. The host sends the newest frame to the viewer at once, from where it is, with no copy and
+  no hashing: all of it counts as changed, so a frame dropped before it loses nothing. It then answers in a second
+  ring: SHOWN with the time the viewer's present call returned (the window system has the picture; this is not the
+  time light leaves the screen), and FREE when the host and its viewers let go of the surface. A frame waiting
+  behind the one being sent is dropped when a newer one comes, so the host holds at most two. A viewer that leaves
+  holds nothing; one that does not answer for 500 ms is passed over, and that one frame may tear. VNC keeps its own
+  copy, as before. The viewer sends SHOWN after each present when the host asks for it. The display's log has a
+  `umdisplay: frames` line with the counts and the time from the guest's done to the viewer's present.
 - The cursor is drawn by the viewer as its own plane, as with UMFramebuffer. The window viewer draws it at its own
   pointer as soon as the mouse moves, with the guest's hot spot.
 - **What the window viewer sees.** It gets two fds, both read-only: the device's memory BAR (where the scanout is) and

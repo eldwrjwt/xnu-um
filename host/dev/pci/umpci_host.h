@@ -82,8 +82,9 @@ struct umpci_slot {
 	/* pic=1 (include/um/picture.h): the picture memfd (close-on-exec) and the host's RW shared mapping of it, or -1
 	   and NULL. Made before the device starts, given to it as its fd 5; after a good open they stay for the host's
 	   lifetime (the display reads the mapping), also when the device ends. pic_efd: the eventfd (close-on-exec,
-	   non-blocking) the device wakes the display with, its fd 6, or -1. */
-	int pic_fd, pic_efd;
+	   non-blocking) the device wakes the display with, its fd 6, or -1; pic_hefd: the one the display wakes the device
+	   with (frames), its fd 7, or -1. */
+	int pic_fd, pic_efd, pic_hefd;
 	void *pic_map;
 };
 

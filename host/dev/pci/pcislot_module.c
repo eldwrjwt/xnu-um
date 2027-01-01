@@ -403,14 +403,15 @@ static void pcislot_install(struct um_hostops *ops)
 	(void)um_exit_report_register(pcislot_exit_report);
 	if (g_slot.pic_map != NULL) {
 		const int bar = g_slot.memfd_map != NULL && !no_mem;   /* the memory BAR the guest sees */
-		const struct um_picture pp = { .fd = g_slot.pic_fd, .efd = g_slot.pic_efd, .map = g_slot.pic_map,
-			.size = UMPIC_SIZE, .bar_fd = bar ? g_slot.memfd : -1, .bar_off = bar ? g_slot.memfd_off : 0,
-			.bar_len = bar ? g_slot.memfd_len : 0 };
+		const struct um_picture pp = { .fd = g_slot.pic_fd, .efd = g_slot.pic_efd, .hefd = g_slot.pic_hefd,
+			.map = g_slot.pic_map, .size = UMPIC_SIZE, .bar_fd = bar ? g_slot.memfd : -1,
+			.bar_off = bar ? g_slot.memfd_off : 0, .bar_len = bar ? g_slot.memfd_len : 0 };
 		if (um_picture_set(&pp) == 0)
 			um_log("pci-slot: pic=1: picture memory %llu MiB (%u buffers of at most %ux%u, cursor %ux%u) as the "
-			    "device's fd %d, its wake eventfd as fd %d, for --display pic=1; a scanout in the memory BAR is %s",
-			    (unsigned long long)(UMPIC_SIZE >> 20), UMPIC_NBUF, UMPIC_MAX_W, UMPIC_MAX_H, UMPIC_CURSOR_MAX,
-			    UMPIC_CURSOR_MAX, UMPIC_FD, UMPIC_EVFD, bar ? "read in place" : "not shown (no memory BAR)");
+			    "device's fd %d, its wake eventfds as fds %d and %d, for --display pic=1; a scanout in the memory "
+			    "BAR is %s", (unsigned long long)(UMPIC_SIZE >> 20), UMPIC_NBUF, UMPIC_MAX_W, UMPIC_MAX_H,
+			    UMPIC_CURSOR_MAX, UMPIC_CURSOR_MAX, UMPIC_FD, UMPIC_EVFD, UMPIC_HEVFD,
+			    bar ? "read in place" : "not shown (no memory BAR)");
 		else
 			um_log("pci-slot: pic=1: the picture memory could not be registered: the display will not show it");
 	}

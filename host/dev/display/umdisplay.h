@@ -44,6 +44,9 @@ struct umdisp_config {
 	uint32_t vb_phase_ms;                        /* vbphase=MS (1..16): with pic=1 and a device that publishes the
 	                                                guest's vblanks (picture.h ref_*), the host's vblank comes MS ms
 	                                                after the guest's, at its rate; 0: the host's own grid */
+	uint32_t frames;                             /* frames=1: with pic=1 the host takes the device's frame ring
+	                                                (picture.h UMPIC_SRC_SURF): each complete frame is sent at once,
+	                                                read in place, and answered in the done ring; 0: not offered */
 	/* live RFB (VNC) viewer (vnc.c): filesystem unix socket path (must not exist; its directory must be ours, 0700),
 	   NULL: off. Never a TCP socket. */
 	const char *vnc_path;
@@ -63,6 +66,8 @@ struct umdisp_config {
 	void *pic_map;
 	int pic_fd;
 	int pic_efd;
+	int pic_hefd;                                /* frames: the eventfd that wakes the device after done entries;
+	                                                0..2 or -1: none (the device looks at done_head itself) */
 	int pic_bar_fd;
 	uint64_t pic_bar_off, pic_bar_len;
 };
@@ -98,6 +103,12 @@ struct umdisp_perf {
 	uint64_t lat_by_pointer;                     /* lat=1: of the samples, moves answered by the pointer alone */
 	uint64_t look_scans, look_sent, look_cpu_ns; /* lookms: looks between vblanks, frames they sent, their CPU */
 	uint64_t ref_ticks, ref_period_ns;           /* vbphase: vblanks placed after the guest's; its period last seen */
+	uint64_t frm_taken, frm_sent, frm_shown;     /* frames: entries taken (good), sent to the viewer, SHOWN
+	                                                answers */
+	uint64_t frm_dropped, frm_bad, frm_late;     /* frames: FREE without a send; refused entries; FREE after the
+	                                                500 ms wait (may tear) */
+	uint64_t frm_present_n, frm_present_sum_ns, frm_present_max_ns; /* frames: device done_ns -> the viewer's
+	                                                present returned */
 };
 struct umdisp_dev;
 void umdisp_perf_get(struct umdisp_dev *d, struct umdisp_perf *p);

@@ -323,6 +323,7 @@ static void slot_init(struct umpci_slot *s)
 	s->vwake = -1;
 	s->pic_fd = -1;
 	s->pic_efd = -1;
+	s->pic_hefd = -1;
 	pthread_mutex_init(&s->lock, NULL);
 	pthread_mutex_init(&s->vsend_lock, NULL);
 	/* no clock attribute: every timed wait names CLOCK_MONOTONIC itself (pthread_cond_clockwait), which the fast
@@ -381,7 +382,7 @@ static void unmap_memfd(struct umpci_slot *s)
    only where the device writes; and the eventfd the device wakes the display with. 0 or -errno */
 static int fd_high(int fd)
 {
-	if (fd < 0 || fd >= 10)   /* above the numbers the standalone spawn dup2s into (3..6), so none overwrites it */
+	if (fd < 0 || fd >= 10)   /* above the numbers the standalone spawn dup2s into (3..7), so none overwrites it */
 		return fd < 0 ? -errno : fd;
 	const int hi = fcntl(fd, F_DUPFD_CLOEXEC, 10);
 	const int e = errno;
@@ -399,6 +400,12 @@ static int pic_create(struct umpci_slot *s)
 		close(fd);
 		return efd;
 	}
+	const int hefd = fd_high(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));   /* the host wakes the device (frames) */
+	if (hefd < 0) {
+		close(fd);
+		close(efd);
+		return hefd;
+	}
 	void *m = MAP_FAILED;
 	int rc = 0;
 	if (ftruncate(fd, (off_t)UMPIC_SIZE) != 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) != 0)
@@ -408,6 +415,7 @@ static int pic_create(struct umpci_slot *s)
 	if (rc != 0) {
 		close(fd);
 		close(efd);
+		close(hefd);
 		return rc;
 	}
 	struct umpic_hdr *h = m;
@@ -417,6 +425,7 @@ static int pic_create(struct umpci_slot *s)
 		.hold = UMPIC_NONE, .latest = UMPIC_NONE };
 	s->pic_fd = fd;
 	s->pic_efd = efd;
+	s->pic_hefd = hefd;
 	s->pic_map = m;
 	return 0;
 }
@@ -429,9 +438,12 @@ static void pic_drop(struct umpci_slot *s)
 		close(s->pic_fd);
 	if (s->pic_efd >= 0)
 		close(s->pic_efd);
+	if (s->pic_hefd >= 0)
+		close(s->pic_hefd);
 	s->pic_map = NULL;
 	s->pic_fd = -1;
 	s->pic_efd = -1;
+	s->pic_hefd = -1;
 }
 
 #ifdef UMPCI_USE_HELPER
@@ -614,10 +626,10 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		.pass_host_env = 0, .watch_fd = -1, .rlimit_nofile = s->gpu ? 4096 : 64, .oom_score_adj = 500,
 		.require_ns = 1, .root = &root, .on_msg = h_on_msg, .on_exit = h_on_exit, .ctx = s,
 	};
-	int sv[2] = { -1, -1 }, dfd[3] = { -1, -1, -1 };
+	int sv[2] = { -1, -1 }, dfd[4] = { -1, -1, -1, -1 };
 	if (s->proto == UMPCI_PROTO_VFU) {
 		/* vfio-user: a stream socketpair, the device's end as its fd 4; fd 3 (the helper's control socket) unused;
-		   pic=1: the picture memfd as its fd 5, the eventfd as its fd 6 */
+		   pic=1: the picture memfd as its fd 5, the eventfds as its fds 6 (it wakes the host) and 7 (the host, it) */
 		if (o && o->pic) {
 			const int pr = pic_create(s);
 			if (pr != 0) {
@@ -633,8 +645,9 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		dfd[0] = sv[1];
 		dfd[1] = s->pic_fd;
 		dfd[2] = s->pic_efd;
+		dfd[3] = s->pic_hefd;
 		c.fds = dfd;
-		c.nfds = s->pic_fd >= 0 ? 3 : 1;
+		c.nfds = s->pic_fd >= 0 ? 4 : 1;
 		c.on_msg = NULL;                /* nothing on the control socket */
 	}
 	int rc = um_helper_spawn(&c, &h, &why);
@@ -839,8 +852,9 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		if (s->pic_fd >= 0) {
 			posix_spawn_file_actions_adddup2(&fa, s->pic_fd, UMPIC_FD);
 			posix_spawn_file_actions_adddup2(&fa, s->pic_efd, UMPIC_EVFD);
+			posix_spawn_file_actions_adddup2(&fa, s->pic_hefd, UMPIC_HEVFD);
 		}
-		posix_spawn_file_actions_addclosefrom_np(&fa, s->pic_fd >= 0 ? UMPIC_EVFD + 1 : 5);
+		posix_spawn_file_actions_addclosefrom_np(&fa, s->pic_fd >= 0 ? UMPIC_HEVFD + 1 : 5);
 	} else {
 		posix_spawn_file_actions_adddup2(&fa, sv[1], 3);
 		posix_spawn_file_actions_addclosefrom_np(&fa, 4);

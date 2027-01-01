@@ -11,6 +11,7 @@
  *   FRAME {seq, px_off, damage[]}     -->  import / upload damaged rects / present
  *     [+ segs[nsegs] when px_off == UMSHARE_SEGS and the list changed: the viewer remaps them into one view]
  *                                     <--  ACK {seq, done_ns}   (xnu-um: latency = done_ns - vblank_ns)
+ *                                     <--  SHOWN {seq, present_ns, period_ns}   (when HELLO has UMSHARE_HELLO_SHOWN)
  *                                     <--  INPUT {kind, code, value, x, y}   (when HELLO has UMSHARE_HELLO_INPUT)
  *
  * The INPUT message, viewer -> xnu-um: keys, the absolute pointer, buttons, the wheel and "release all", announced
@@ -41,11 +42,12 @@
    piece the source needs. */
 struct umshare_seg { uint64_t off, len; };
 
-enum { UMSHARE_HELLO = 1, UMSHARE_FRAME = 2, UMSHARE_ACK = 3, UMSHARE_INPUT = 4 };
+enum { UMSHARE_HELLO = 1, UMSHARE_FRAME = 2, UMSHARE_ACK = 3, UMSHARE_INPUT = 4, UMSHARE_SHOWN = 5 };
 #define UMSHARE_HELLO_RW    1u          /* the fd is O_RDWR (wl_shm compositors map PROT_WRITE) */
 #define UMSHARE_HELLO_INPUT 2u          /* xnu-um takes INPUT messages */
 #define UMSHARE_HELLO_FD2   4u          /* a second fd comes with the first (both read-only unless RW) */
 #define UMSHARE_HELLO_INTIME 8u         /* xnu-um also takes struct umshare_input_t (an INPUT with its send time) */
+#define UMSHARE_HELLO_SHOWN 16u         /* xnu-um takes SHOWN messages (struct umshare_shown) */
 
 struct umshare_hello {
 	uint32_t type, magic, version, flags;
@@ -84,6 +86,18 @@ struct umshare_ack {
 	uint64_t upload_bytes;           /* bytes the viewer moved (GPU DMA of damaged rects), for the stats */
 	uint64_t cpu_ns;                 /* viewer CPU time for this frame */
 };
+
+/* UMSHARE_HELLO_SHOWN: after the present of a frame it was not passed over for, viewer -> xnu-um. The same size as
+   an ACK; it comes after the frame's ACK (which lets go of the pixels) and gives the time only */
+struct umshare_shown {
+	uint32_t type, flags;            /* UMSHARE_SHOWN, 0 */
+	uint64_t seq;
+	uint64_t present_ns;             /* the viewer's present call returned (the window system has the picture; not
+	                                    light on the glass) */
+	uint64_t period_ns;              /* the refresh period of the viewer's screen; 0: not known */
+	uint64_t zero;                   /* 0 */
+};
+_Static_assert(sizeof(struct umshare_shown) == sizeof(struct umshare_ack), "SHOWN is ACK-sized");
 
 /* v3: one input event, viewer -> xnu-um. Fields a kind does not use must be 0. */
 enum umshare_in_kind {

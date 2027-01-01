@@ -2,7 +2,8 @@
  * Picture memory: the screen of a device program in the PCI slot (docs/pci-slot.md), shown by the host display
  * (docs/display.md). --pci-slot ...,pic=1 makes the slot create one memfd of UMPIC_SIZE bytes, sealed against
  * growing and shrinking, map it, write the host part of the header and hand it to the device as its fd 5 (fd 4 is
- * the vfio-user socket), with an eventfd as its fd 6. --display ...,pic=1 makes display0 take its picture (frames
+ * the vfio-user socket), with an eventfd as its fd 6 (the device wakes the host) and one as its fd 7 (the host wakes
+ * the device: frames' done entries). --display ...,pic=1 makes display0 take its picture (frames
  * and cursor) from the device, for vnc=, share= and png=, in place of the guest framebuffer. No socket and no
  * library of the device is involved on the host: the host reads memory, and the eventfd only wakes it.
  *
@@ -11,6 +12,9 @@
  *                     anyone), as it reads UMFramebuffer's frame buffer, and finds the changed rows itself. A frame
  *                     can be torn by the guest's own writes, as with UMFramebuffer.
  *   UMPIC_SRC_BUF     a frame the device copied into one of the buffers below (a presented surface).
+ *   UMPIC_SRC_SURF    complete frames the device names in the frame ring, each a surface in the memory BAR or in
+ *                     the buffers here, read in place (below; only while the host's frames_on is 1, --display
+ *                     frames=1).
  *   UMPIC_SRC_NONE    nothing (blank, panel off, not set yet): the host shows nothing new.
  *
  * Layout (fixed; every buffer UMPIC_ALIGN aligned, so a page of any of them is a page of the memfd):
@@ -33,6 +37,19 @@
  * Wake: after each store of latest, and after each change of the source, the device adds 1 to the eventfd; the host
  * then takes it at once instead of at its next vblank (at most one wake every UMPIC_WAKE_GAP_MS; the count means
  * nothing). The host never waits in a read of it, whatever the device does with the file's flags or its count.
+ *
+ * Frames (UMPIC_SRC_SURF): the device writes an entry frm[n % UMPIC_NFRM] with seq n + 1, stores frm_head = n + 1
+ * (release) and adds 1 to its fd 6. The host copies each new entry once and checks the copy (seq, surface, offset,
+ * size, stride and format against the memory it names); a bad one gets a BAD entry and is never read. The newest good
+ * frame is sent to the viewer at once; a frame waiting behind the one being sent is DROPPED when a newer one comes.
+ * The host holds at most UMPIC_MAXOUT frames: the one being sent and one waiting, or, when none is being sent, the
+ * last one shown (the picture for VNC, PNG and a viewer that comes later). Each frame gets one done entry with FREE
+ * when the host and its viewers let go of it, and, if the viewer showed it, one with SHOWN (the time its present
+ * returned; it can come after the FREE). The host writes done[n % UMPIC_NDONE], stores done_head = n + 1 (release),
+ * then adds 1 to the device's fd 7. A device that fell more than UMPIC_NDONE entries behind has lost entries. No
+ * viewer: each frame replaces the one kept, which becomes FREE at once. A device that starts again writes from
+ * seq 1: the host drops the frames of the one before without done entries.
+ * The version stays 2: these fields come after the older ones, which a device built before them reads alone.
  *
  * Limits: a share viewer holds the buffer of its frame until it ACKs, for at most 500 ms; a viewer slower than that
  * can see a torn frame. Two image changes faster than the host's tick can show one torn cursor image, healed by
@@ -67,7 +84,45 @@
 #define UMPIC_FMT_XRGB8888 1u           /* = UMDISP_FMT_XRGB8888 */
 #define UMPIC_NONE         UMPIC_NBUF   /* latest / hold: no buffer */
 
-enum { UMPIC_SRC_NONE = 0, UMPIC_SRC_REGION = 1, UMPIC_SRC_BUF = 2 };
+enum { UMPIC_SRC_NONE = 0, UMPIC_SRC_REGION = 1, UMPIC_SRC_BUF = 2, UMPIC_SRC_SURF = 3 };
+
+/* frames (UMPIC_SRC_SURF): the rings' sizes, the frames a device may have out, the done flags */
+#define UMPIC_NFRM      4u
+#define UMPIC_NDONE     16u
+#define UMPIC_NSURF     4u              /* surface names 0..UMPIC_NSURF-1 */
+#define UMPIC_MAXOUT    2u              /* frames without their FREE entry, at most */
+#define UMPIC_HEVFD     7               /* the device's fd: the eventfd the host wakes it with */
+#define UMPIC_MEM_BAR   0u              /* umpic_frame.mem */
+#define UMPIC_MEM_PIC   1u
+#define UMPIC_DONE_SHOWN   1u           /* present_ns is the time the viewer's present call returned */
+#define UMPIC_DONE_FREE    2u           /* the host and its viewers let go of the surface: it is the device's again */
+#define UMPIC_DONE_DROPPED 4u           /* with FREE: never sent to a viewer (a newer frame replaced it, or none
+                                           was there) */
+#define UMPIC_DONE_LATE    8u           /* with FREE: the viewer did not let go within 500 ms; it may still read the
+                                           surface, so this one frame may tear there */
+#define UMPIC_DONE_BAD     16u          /* the entry was refused and nothing of it was read; its surface is as it was
+                                           before the entry */
+
+struct umpic_frame {                    /* device: one complete frame, a surface read in place */
+	uint64_t seq;                       /* the entry's number, 1 for the first: frm_head once it is written */
+	uint64_t off;                       /* the surface's byte offset in the memory it is in (mem), a multiple of 4 */
+	uint32_t surface;                   /* the device's name for it, < UMPIC_NSURF, given back in its done entries */
+	uint32_t width, height;             /* 1..UMPIC_MAX_W, 1..UMPIC_MAX_H */
+	uint32_t stride;                    /* bytes a row, >= width * 4, a multiple of 4 */
+	uint32_t format;                    /* UMPIC_FMT_XRGB8888 */
+	uint32_t mem;                       /* UMPIC_MEM_BAR: in the memory BAR; UMPIC_MEM_PIC: in this picture memory,
+	                                       inside one of its buffers (UMPIC_BUF_OFF on; the device draws there) */
+	uint64_t done_ns;                   /* CLOCK_MONOTONIC: when the guest had it complete; 0: not known */
+};
+
+struct umpic_done {                     /* host: what became of a frame */
+	uint64_t seq;                       /* the frame's seq */
+	uint32_t surface;                   /* its surface, as the entry named it */
+	uint32_t flags;                     /* UMPIC_DONE_* */
+	uint64_t present_ns;                /* SHOWN: CLOCK_MONOTONIC when the viewer's present call returned (the window
+	                                       system's hand-over, not light on the glass); else 0 */
+	uint64_t sent_ns;                   /* when the host sent it to the viewer; 0: never sent */
+};
 
 struct umpic_buf {                      /* device, before it publishes the buffer */
 	uint32_t width, height;             /* 1..UMPIC_MAX_W, 1..UMPIC_MAX_H */
@@ -110,6 +165,15 @@ struct umpic_hdr {
 	uint32_t ref_on;                    /* 1: the guest takes vblanks now */
 	uint64_t ref_time_ns;               /* CLOCK_MONOTONIC of one of the guest's vblanks */
 	uint64_t ref_period_ns;             /* the time between two of them */
+	/* frames (UMPIC_SRC_SURF, above) */
+	uint32_t frames_on;                 /* host, before it reads the rings: 1 = it takes UMPIC_SRC_SURF */
+	uint32_t frm_head;                  /* device: frames written; frm[n % UMPIC_NFRM] first, then frm_head = n + 1 */
+	struct umpic_frame frm[UMPIC_NFRM];
+	uint32_t done_head;                 /* host: done entries written; done[n % UMPIC_NDONE] first, then n + 1 */
+	uint32_t _pad2;
+	uint64_t view_period_ns;            /* host: the viewer's screen's refresh period; 0: not known */
+	struct umpic_done done[UMPIC_NDONE];
 };
+_Static_assert(sizeof(struct umpic_hdr) <= UMPIC_ALIGN, "the header stays in its page");
 
 #endif

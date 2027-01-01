@@ -137,6 +137,22 @@ struct umdisp_dev {
 	int pic_efd;                          /* the device's wake eventfd, or -1 */
 	uint32_t pic_share_fd;                /* the picture memory's fd in the share: 1 next to the BAR's, else 0 */
 	uint64_t pic_src_bad, pic_wakes, pic_region_frames;
+	/* frames (cfg.frames, picture.h UMPIC_SRC_SURF), under d->lock. Each entry is copied once from the ring and only
+	   the checked copy is used. flight: the one sent, or to be sent, to the viewer (the picture); pend: the newest
+	   after it, not sent; front: with no flight, the last frame the viewer let go of, kept as the picture (a later
+	   viewer, VNC and PNG read it). front and flight are never held together: at most UMPIC_MAXOUT frames.
+	   sent: the last frames sent, for the viewer's SHOWN, which can come after the frame's FREE */
+	struct frm {
+		struct umpic_frame e;
+		int have, shown, late;
+		uint64_t share_seq, since, sent_ns;   /* its share FRAME (0: not sent); when it became flight; sent */
+	} frm_front, frm_flight, frm_pend, frm_sent[4];
+	uint64_t frm_n;                       /* ring entries taken: the next one has seq frm_n + 1 */
+	uint32_t frm_done_n;                  /* done entries written (our own count, not the shared done_head) */
+	uint32_t frm_nsent;                   /* frames noted in frm_sent */
+	uint32_t frm_logged;                  /* refused entries logged so far (at most FRM_LOG lines) */
+	int frm_hefd;                         /* the eventfd that wakes the device after done entries, or -1 */
+	int frm_wake;                         /* done entries written since the last wake */
 	/* lat=1 (cfg.lat): input -> shown, in steps. A changed share frame takes the first input since the last one:
 	   its viewer send time, our receive, its push into input0, the guest's take (lat thread: input0's tail seen
 	   every LAT_POLL_NS), the vblank that saw the change (and the scan before it), then the viewer's ACK. The
@@ -1122,9 +1138,18 @@ static void lat_set_input(struct umdisp_dev *d, struct umin_dev *in)
 }
 
 /* ---- share: ACK -> latency ---- */
+static void frm_shown(struct umdisp_dev *d, const struct umshare_shown *s);
+
 static void on_ack(void *ctx, const struct umshare_ack *a)
 {
 	struct umdisp_dev *d = ctx;
+	if (a->type == UMSHARE_SHOWN) {          /* the time only: the ACK before it let go of the pixels */
+		struct umshare_shown s;
+		memcpy(&s, a, sizeof(s));
+		if (d->cfg.frames && d->pic)
+			frm_shown(d, &s);
+		return;
+	}
 	if (a->seq > d->pic_share_acked && a->seq <= d->share_seq)
 		d->pic_share_acked = a->seq;   /* the viewer is done with every frame up to this one */
 	uint32_t i = (uint32_t)(a->seq % LAT_RING);
@@ -1208,7 +1233,8 @@ static void pic_src_take(struct umdisp_dev *d)
 	if (__atomic_load_n(&h->src_seq, __ATOMIC_RELAXED) != s1)
 		return;
 	d->pic_sseq = s1;
-	int ok = src == UMPIC_SRC_NONE || src == UMPIC_SRC_BUF;
+	int ok = src == UMPIC_SRC_NONE || src == UMPIC_SRC_BUF ||
+	         (src == UMPIC_SRC_SURF && d->cfg.frames);   /* frames: only when offered (frames_on) */
 	if (src == UMPIC_SRC_REGION)
 		ok = d->pic_bar && w >= 1 && w <= UMPIC_MAX_W && ht >= 1 && ht <= UMPIC_MAX_H && st >= w * 4u &&
 		     (st & 3u) == 0 && fmt == UMPIC_FMT_XRGB8888 && (off & 3u) == 0 && off <= d->pic_bar_len &&
@@ -1237,11 +1263,14 @@ static void pic_src_take(struct umdisp_dev *d)
 	}
 }
 
-/* there is a picture to show: the scanout, or a good buffer held */
+/* there is a picture to show: the scanout, a good buffer held, or a frame being sent or kept */
 static int pic_have(const struct umdisp_dev *d)
 {
-	return d->pic_src.src == UMPIC_SRC_REGION || (d->pic_src.src == UMPIC_SRC_BUF && d->pic_ok);
+	return d->pic_src.src == UMPIC_SRC_REGION || (d->pic_src.src == UMPIC_SRC_BUF && d->pic_ok) ||
+	       (d->pic_src.src == UMPIC_SRC_SURF && (d->frm_flight.have || d->frm_front.have));
 }
+
+static void frm_tick(struct umdisp_dev *d, uint64_t now);
 
 /*
  * Each tick: take the newest whole buffer (picture.h: hold = latest, then latest again), unless the share viewer may
@@ -1301,12 +1330,293 @@ static void pic_tick(struct umdisp_dev *d, uint64_t now)
 		}
 	}
 	pic_src_take(d);
+	if (d->cfg.frames)
+		frm_tick(d, now);
 	pic_cursor_take(d);
 }
 
-/* the source's pixels (the scanout in the memory BAR, or the held buffer), or NULL */
+/* ---- frames (cfg.frames, picture.h UMPIC_SRC_SURF): complete frames, read in place, answered in the done ring ---- */
+#define FRM_LOG 8u                        /* refused entries logged, one line each; later ones are only counted */
+#define FRM_WAKE_GAP_NS 250000ull         /* with frames: at most one wake of the vsync thread this often */
+#define FRM_PERIOD_MIN_NS 2000000ull      /* a viewer's refresh period taken: 500 Hz .. */
+#define FRM_PERIOD_MAX_NS 100000000ull    /* .. 10 Hz */
+
+/* the frame that is the picture now: the one being sent, else the one kept, else NULL */
+static struct frm *frm_cur(struct umdisp_dev *d)
+{
+	return d->frm_flight.have ? &d->frm_flight : d->frm_front.have ? &d->frm_front : NULL;
+}
+
+/* one done entry for the device (picture.h: the entry, then done_head, release) */
+static void frm_done(struct umdisp_dev *d, const struct frm *f, uint32_t flags, uint64_t present_ns)
+{
+	struct umpic_hdr *h = d->pic;
+	const uint32_t n = d->frm_done_n++;
+	struct umpic_done *o = &h->done[n % UMPIC_NDONE];
+	__atomic_store_n(&o->seq, f->e.seq, __ATOMIC_RELAXED);
+	__atomic_store_n(&o->surface, f->e.surface, __ATOMIC_RELAXED);
+	__atomic_store_n(&o->flags, flags, __ATOMIC_RELAXED);
+	__atomic_store_n(&o->present_ns, present_ns, __ATOMIC_RELAXED);
+	__atomic_store_n(&o->sent_ns, f->sent_ns, __ATOMIC_RELAXED);
+	__atomic_store_n(&h->done_head, n + 1, __ATOMIC_RELEASE);
+	d->frm_wake = 1;
+}
+
+/* the host and its viewers let go of f: FREE, and f is no longer held. LATE: the viewer never let go of it (its
+   500 ms ran out), so it may still read the surface the device now draws into: this one frame may tear there */
+static void frm_release(struct umdisp_dev *d, struct frm *f)
+{
+	if (!f->have)
+		return;
+	const uint32_t fl = UMPIC_DONE_FREE | (f->sent_ns ? 0u : UMPIC_DONE_DROPPED) | (f->late ? UMPIC_DONE_LATE : 0u);
+	d->perf.frm_dropped += !f->sent_ns;
+	frm_done(d, f, fl, 0);
+	memset(f, 0, sizeof(*f));
+}
+
+/* f is the picture now: its size is the picture's, and all of it is new to every sink (no damage from the device
+   yet, so a frame dropped before it loses nothing) */
+static void frm_is_picture(struct umdisp_dev *d, const struct frm *f)
+{
+	d->pic_w = f->e.width;
+	d->pic_h = f->e.height;
+	d->pic_dirty = 1;
+}
+
+/* f becomes the picture kept; the one kept before is let go */
+static void frm_keep(struct umdisp_dev *d, struct frm *f)
+{
+	frm_release(d, &d->frm_front);
+	d->frm_front = *f;
+	memset(f, 0, sizeof(*f));
+}
+
+/* f is sent next and is the picture; the one kept before is read by nothing now and is let go */
+static void frm_fly(struct umdisp_dev *d, const struct frm *f, uint64_t now)
+{
+	frm_release(d, &d->frm_front);
+	d->frm_flight = *f;
+	d->frm_flight.since = now;
+	frm_is_picture(d, &d->frm_flight);
+}
+
+/* the copy of one entry: a reason it is refused, or NULL. Every sum is of values bounded first, in 64 bits */
+static const char *frm_check(const struct umdisp_dev *d, const struct umpic_frame *e)
+{
+	if (e->seq != d->frm_n + 1)
+		return "seq out of order";
+	if (e->surface >= UMPIC_NSURF)
+		return "surface name out of range";
+	if (e->width < 1 || e->width > UMPIC_MAX_W || e->height < 1 || e->height > UMPIC_MAX_H)
+		return "size out of range";
+	if (e->stride < e->width * 4u || (e->stride & 3u) || e->format != UMPIC_FMT_XRGB8888)
+		return "stride or format";
+	const uint64_t bytes = (uint64_t)e->stride * e->height;   /* < 2^45: stride < 2^32, height <= UMPIC_MAX_H */
+	if (e->mem == UMPIC_MEM_BAR) {
+		if (!d->pic_bar || (e->off & 3u) || e->off > d->pic_bar_len || bytes > d->pic_bar_len - e->off)
+			return "not inside the memory BAR";
+	} else if (e->mem == UMPIC_MEM_PIC) {
+		if ((e->off & 3u) || e->off < UMPIC_BUF_OFF || e->off > UMPIC_SIZE || bytes > UMPIC_SIZE - e->off)
+			return "not inside the picture memory's buffers";
+	} else {
+		return "memory kind";
+	}
+	const struct frm *held[3] = { &d->frm_front, &d->frm_flight, &d->frm_pend };
+	for (int i = 0; i < 3; i++)
+		if (held[i]->have && held[i]->e.surface == e->surface)
+			return "its surface is still held";
+	return NULL;
+}
+
+/* a good frame: with no viewer it is kept at once (the one before is let go); else it is sent next (the one kept is
+   let go), or waits behind the one being sent (replacing an older one waiting, which is dropped) */
+static void frm_put(struct umdisp_dev *d, const struct umpic_frame *e, uint64_t now)
+{
+	struct frm f = { .e = *e, .have = 1, .since = now };
+	d->perf.frm_taken++;
+	if (!d->share_live) {
+		frm_keep(d, &f);
+		frm_is_picture(d, &d->frm_front);
+	} else if (!d->frm_flight.have) {
+		frm_fly(d, &f, now);
+	} else {
+		frm_release(d, &d->frm_pend);
+		d->frm_pend = f;
+	}
+}
+
+/* the ring's new entries, each copied once, then checked; a refused one gets a BAD entry and is never read */
+static void frm_take(struct umdisp_dev *d, uint64_t now)
+{
+	struct umpic_hdr *h = d->pic;
+	uint32_t head = __atomic_load_n(&h->frm_head, __ATOMIC_ACQUIRE);
+	uint32_t avail = head - (uint32_t)d->frm_n;
+	if (avail > 0x80000000u) {            /* frm_head went back: a device that started again */
+		fprintf(stderr, "umdisplay: frames: the device's frame ring went back (head %u, %llu taken): from 0\n",
+		        head, (unsigned long long)d->frm_n);
+		d->frm_n = 0;
+		/* the frames of the device before are dropped without done entries (their numbers are the new device's
+		   now), and the last picture with them */
+		memset(&d->frm_front, 0, sizeof(d->frm_front));
+		memset(&d->frm_flight, 0, sizeof(d->frm_flight));
+		memset(&d->frm_pend, 0, sizeof(d->frm_pend));
+		memset(d->frm_sent, 0, sizeof(d->frm_sent));
+		avail = head;
+	}
+	if (avail > UMPIC_NFRM) {             /* more than the ring holds: the oldest were written over */
+		if (d->frm_logged < FRM_LOG) {
+			d->frm_logged++;
+			fprintf(stderr, "umdisplay: frames: %u entries at once (the ring holds %u): the oldest are skipped\n",
+			        avail, UMPIC_NFRM);
+		}
+		d->perf.frm_bad += avail - UMPIC_NFRM;
+		d->frm_n += avail - UMPIC_NFRM;
+		avail = UMPIC_NFRM;
+	}
+	for (uint32_t k = 0; k < avail; k++) {
+		const struct umpic_frame *s = &h->frm[(uint32_t)d->frm_n % UMPIC_NFRM];
+		struct umpic_frame e;
+		e.seq = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
+		e.off = __atomic_load_n(&s->off, __ATOMIC_RELAXED);
+		e.surface = __atomic_load_n(&s->surface, __ATOMIC_RELAXED);
+		e.width = __atomic_load_n(&s->width, __ATOMIC_RELAXED);
+		e.height = __atomic_load_n(&s->height, __ATOMIC_RELAXED);
+		e.stride = __atomic_load_n(&s->stride, __ATOMIC_RELAXED);
+		e.format = __atomic_load_n(&s->format, __ATOMIC_RELAXED);
+		e.mem = __atomic_load_n(&s->mem, __ATOMIC_RELAXED);
+		e.done_ns = __atomic_load_n(&s->done_ns, __ATOMIC_RELAXED);
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+		/* the slot is written again only after NFRM more entries: if the head got that far meanwhile, the copy
+		   may be of a mix */
+		const uint32_t head2 = __atomic_load_n(&h->frm_head, __ATOMIC_ACQUIRE);
+		const char *why = head2 - (uint32_t)d->frm_n > UMPIC_NFRM ? "written over while read" : frm_check(d, &e);
+		if (why) {
+			d->perf.frm_bad++;
+			if (d->frm_logged < FRM_LOG) {
+				d->frm_logged++;
+				fprintf(stderr, "umdisplay: frames: entry %llu refused (%s), not read%s\n",
+				        (unsigned long long)(d->frm_n + 1), why,
+				        d->frm_logged == FRM_LOG ? "; later ones only counted" : "");
+			}
+			const struct frm bad = { .e = { .seq = d->frm_n + 1, .surface = e.surface } };
+			frm_done(d, &bad, UMPIC_DONE_BAD, 0);
+		} else {
+			frm_put(d, &e, now);
+		}
+		d->frm_n++;
+	}
+}
+
+/* the viewer's side: the frame being sent is let go of when the viewer ACKed it (or a later frame), when the viewer
+   left (it holds nothing), or after PIC_SHARE_WAIT_NS (late: see frm_release); it is then the picture kept, and
+   the one waiting is sent next. No viewer: all of them settle at once, the newest kept */
+static void frm_settle(struct umdisp_dev *d, uint64_t now)
+{
+	for (;;) {
+		if (!d->frm_flight.have && d->frm_pend.have) {
+			frm_fly(d, &d->frm_pend, now);
+			memset(&d->frm_pend, 0, sizeof(d->frm_pend));
+		}
+		struct frm *f = &d->frm_flight;
+		if (!f->have)
+			return;
+		const int acked = f->share_seq && d->pic_share_acked >= f->share_seq;
+		const int late = !acked && d->share_live && now - f->since >= PIC_SHARE_WAIT_NS;
+		if (!acked && !late && d->share_live)
+			return;
+		if (late && f->share_seq) {   /* sent and never let go of; a frame never sent cannot be read */
+			f->late = 1;
+			d->perf.frm_late++;
+		}
+		frm_keep(d, f);
+	}
+}
+
+/* every frame let go (the source is no longer frames, or the display closes) */
+static void frm_reset(struct umdisp_dev *d)
+{
+	if (d->frm_flight.have && d->frm_flight.share_seq && d->pic_share_acked < d->frm_flight.share_seq)
+		d->frm_flight.late = 1;           /* the viewer may still read it */
+	frm_release(d, &d->frm_pend);
+	frm_release(d, &d->frm_flight);
+	frm_release(d, &d->frm_front);
+}
+
+/* the device's wake after done entries (never blocks: the eventfd is non-blocking, a full count is a wake already) */
+static void frm_wake_dev(struct umdisp_dev *d)
+{
+	if (!d->frm_wake)
+		return;
+	d->frm_wake = 0;
+	if (d->frm_hefd >= 0) {
+		const uint64_t one = 1;
+		if (write(d->frm_hefd, &one, sizeof(one)) < 0 && errno != EAGAIN)
+			d->frm_hefd = -1;
+	}
+}
+
+/* each tick and wake, with d->lock: settle, take the ring, settle again (a frame may be kept at once), wake */
+static void frm_tick(struct umdisp_dev *d, uint64_t now)
+{
+	if (d->pic_src.src != UMPIC_SRC_SURF) {
+		frm_reset(d);
+	} else {
+		frm_settle(d, now);
+		frm_take(d, now);
+		frm_settle(d, now);
+	}
+	frm_wake_dev(d);
+}
+
+/* a frame's first share FRAME went out: noted for the viewer's SHOWN */
+static void frm_note_sent(struct umdisp_dev *d, const struct frm *f)
+{
+	const uint32_t n = sizeof(d->frm_sent) / sizeof(d->frm_sent[0]);
+	d->frm_sent[d->frm_nsent++ % n] = *f;
+}
+
+/* the viewer's SHOWN for its FRAME seq: the frame that was the picture in that FRAME (the last one sent at or before
+   it) was shown then, once; a FRAME the viewer passed over gets no SHOWN, its frame is shown with a later one. The
+   times are the viewer's: they are checked to lie after the send and not ahead of now */
+static void frm_shown(struct umdisp_dev *d, const struct umshare_shown *s)
+{
+	const uint64_t now = now_ns();
+	if (s->period_ns >= FRM_PERIOD_MIN_NS && s->period_ns <= FRM_PERIOD_MAX_NS)
+		__atomic_store_n(&d->pic->view_period_ns, s->period_ns, __ATOMIC_RELAXED);
+	struct frm *f = NULL;
+	for (size_t i = 0; i < sizeof(d->frm_sent) / sizeof(d->frm_sent[0]); i++) {
+		struct frm *c = &d->frm_sent[i];
+		if (c->have && c->share_seq <= s->seq && (!f || c->share_seq > f->share_seq))
+			f = c;
+	}
+	if (!f || f->shown || s->present_ns < f->sent_ns || s->present_ns > now)
+		return;
+	f->shown = 1;
+	d->perf.frm_shown++;
+	if (f->e.done_ns && f->e.done_ns <= s->present_ns) {
+		const uint64_t l = s->present_ns - f->e.done_ns;
+		d->perf.frm_present_n++;
+		d->perf.frm_present_sum_ns += l;
+		if (l > d->perf.frm_present_max_ns)
+			d->perf.frm_present_max_ns = l;
+	}
+	frm_done(d, f, UMPIC_DONE_SHOWN, s->present_ns);
+	frm_wake_dev(d);
+}
+
+/* the source's pixels (the scanout in the memory BAR, the held buffer, or the frame that is the picture), or NULL */
 static const uint8_t *pic_pixels(struct umdisp_dev *d, uint32_t *w, uint32_t *h, uint32_t *st, uint32_t *fmt)
 {
+	if (d->pic_src.src == UMPIC_SRC_SURF) {
+		const struct frm *f = frm_cur(d);
+		if (!f || (f->e.mem == UMPIC_MEM_BAR && !d->pic_bar))
+			return NULL;
+		*w = f->e.width;
+		*h = f->e.height;
+		*st = f->e.stride;
+		*fmt = UMDISP_FMT_XRGB8888;
+		return f->e.mem == UMPIC_MEM_BAR ? d->pic_bar + f->e.off : (const uint8_t *)d->pic + f->e.off;
+	}
 	if (d->pic_src.src == UMPIC_SRC_REGION) {
 		*w = d->pic_src.w;
 		*h = d->pic_src.h;
@@ -1444,6 +1754,13 @@ static void perf_log(struct umdisp_dev *d, const char *when)
 		fprintf(stderr, "umdisplay: vbphase %s: %u ms after the guest's vblank: %llu of %llu vblanks placed so "
 		        "(the guest's period %llu us)\n", when, d->cfg.vb_phase_ms, (unsigned long long)p->ref_ticks,
 		        (unsigned long long)p->vblanks, (unsigned long long)(p->ref_period_ns / 1000));
+	if (d->cfg.frames)
+		fprintf(stderr, "umdisplay: frames %s: %llu taken, %llu sent, %llu shown, %llu dropped, %llu refused, %llu "
+		        "late (may have torn); guest done -> present returned avg %llu us max %llu us (%llu)\n", when,
+		        (unsigned long long)p->frm_taken, (unsigned long long)p->frm_sent, (unsigned long long)p->frm_shown,
+		        (unsigned long long)p->frm_dropped, (unsigned long long)p->frm_bad, (unsigned long long)p->frm_late,
+		        (unsigned long long)(p->frm_present_n ? p->frm_present_sum_ns / p->frm_present_n / 1000 : 0),
+		        (unsigned long long)(p->frm_present_max_ns / 1000), (unsigned long long)p->frm_present_n);
 }
 
 /*
@@ -1480,7 +1797,14 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 		tiles_reset(d, px ? w : 1, px ? h : 1);
 		d->look_scanned = 0;
 	}
-	if (px && d->tile_dirty && region) {
+	const int surf = d->pic && d->pic_src.src == UMPIC_SRC_SURF;
+	if (px && d->tile_dirty && surf) {
+		/* frames: nothing is hashed. A new frame is new everywhere (the device gives no damage yet), so a frame
+		   dropped before it loses nothing: the whole of the next one goes out */
+		if (d->pic_dirty)
+			tiles_mark(d, 0, 0, (int32_t)w, (int32_t)h, DIRTY_ALL);
+		d->pic_dirty = 0;
+	} else if (px && d->tile_dirty && region) {
 		if (!d->look_scanned)             /* a look just hashed it (lookms) */
 			tiles_scan(d, px, w, h, st, 0, d->nty);
 		d->look_scanned = 0;
@@ -1556,9 +1880,10 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 			f.plane_x = x0; f.plane_y = y0;
 			f.px_off = UMSHARE_NO_PIXELS;
 			uint32_t nseg = 0;
-			if (px && region) {              /* the scanout: the memory BAR's fd, the first */
-				f.px_off = d->pic_bar_off + d->pic_src.off;
-			} else if (px && d->pic) {       /* a buffer of the picture memory's fd */
+			const struct frm *cf = surf ? frm_cur(d) : NULL;
+			if (px && (region || (cf && cf->e.mem == UMPIC_MEM_BAR))) {   /* the memory BAR's fd, the first */
+				f.px_off = d->pic_bar_off + (region ? d->pic_src.off : cf->e.off);
+			} else if (px && d->pic) {       /* a buffer of the picture memory's fd (a frame there too) */
 				f.px_off = (uint64_t)(px - (const uint8_t *)d->pic);
 				f.px_fd = d->pic_share_fd;
 			} else if (px && !tmp && d->ram_hva && px >= d->ram_hva &&
@@ -1580,9 +1905,16 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 			if (r == 0) {
 				if (f.nsegs)
 					d->share_seg_gen = f.seg_gen;
-				if (d->pic && px && !region) {   /* the viewer reads this buffer until it ACKs this frame */
+				if (d->pic && px && !region && !surf) {   /* the viewer reads this buffer until it ACKs this frame */
 					d->pic_share_seq = f.seq;
 					d->pic_share_ns = f.send_ns;
+				}
+				struct frm *sf = surf ? frm_cur(d) : NULL;   /* the flight, or the one kept to a new viewer */
+				if (sf && !sf->share_seq && f.ndamage) {
+					sf->share_seq = f.seq;   /* the viewer holds it until it ACKs this frame or a later one */
+					sf->sent_ns = f.send_ns;
+					d->perf.frm_sent++;
+					frm_note_sent(d, sf);
 				}
 				tiles_clear(d, DIRTY_SHARE);
 				d->cur_key_share = ck;
@@ -1739,7 +2071,8 @@ static void share_poll(struct umdisp_dev *d)
 		d->share_seg_gen = 0;                                        /* and the segment list again */
 	}
 	if (live != d->share_live)
-		d->pic_share_acked = d->pic_share_seq;   /* a viewer that left holds nothing; a new one nothing yet */
+		d->pic_share_acked = d->share_seq;   /* a viewer that left holds nothing (no FRAME sent so far), a new one
+		                                        nothing yet: a buffer and a frame sent before are free */
 	if (d->cfg.lat && d->share_live && !live && d->lat_n) {   /* lat=1: the viewer's samples are all in */
 		lat_report(d, "viewer gone");
 		perf_log(d, "lat");
@@ -2014,7 +2347,7 @@ static void *vsync_main(void *arg)
 					d->pic_wakes++;
 				}
 			wake_now(d);
-			wake_ok = now_ns() + gap;
+			wake_ok = now_ns() + (d->cfg.frames ? FRM_WAKE_GAP_NS : gap);   /* frames: a frame waits for no gap */
 		}
 		umdisp_tick(d);
 	}
@@ -2047,6 +2380,7 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 	s->version = UMDISP_VERSION;
 	s->header_size = sizeof(*s);
 	d->pic_efd = -1;
+	d->frm_hefd = -1;
 	if (c.pic_map && ((struct umpic_hdr *)c.pic_map)->magic == UMPIC_MAGIC &&
 	    ((struct umpic_hdr *)c.pic_map)->size == UMPIC_SIZE && c.pic_fd >= 0) {
 		d->pic = c.pic_map;
@@ -2054,6 +2388,10 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 		c.resize = 0;            /* the device's frames keep their size */
 		d->cfg.resize = 0;
 		d->pic_efd = c.pic_efd > 2 ? c.pic_efd : -1;
+		d->frm_hefd = c.pic_hefd > 2 ? c.pic_hefd : -1;
+		d->frm_done_n = __atomic_load_n(&d->pic->done_head, __ATOMIC_RELAXED);   /* only a count: goes on from it */
+		if (c.frames)                    /* the device may name frames from now on */
+			__atomic_store_n(&d->pic->frames_on, 1u, __ATOMIC_RELEASE);
 		if (c.pic_bar_fd > 2 && c.pic_bar_len) {   /* our own read-only mapping: it outlives the slot's */
 			void *b = mmap(NULL, c.pic_bar_len, PROT_READ, MAP_SHARED, c.pic_bar_fd, (off_t)c.pic_bar_off);
 			if (b != MAP_FAILED) {
@@ -2261,6 +2599,11 @@ void umdisp_destroy(struct umdisp_dev *d)
 		        (unsigned long long)d->clip_to_guest_bytes, (unsigned long long)d->clip_to_client,
 		        (unsigned long long)d->clip_to_client_bytes, (unsigned long long)d->clip_retries,
 		        (unsigned long long)d->clip_bad);
+	if (d->pic && d->cfg.frames) {   /* no more frames taken; the ones held are the device's again */
+		__atomic_store_n(&d->pic->frames_on, 0u, __ATOMIC_RELEASE);
+		frm_reset(d);
+		frm_wake_dev(d);
+	}
 	if (d->pic)
 		__atomic_store_n(&d->pic->looking, 0u, __ATOMIC_RELEASE);   /* nobody looks any more */
 	if (d->pic)

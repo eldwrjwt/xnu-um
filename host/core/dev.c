@@ -148,7 +148,7 @@ static int64_t op_dev_close(uint32_t id)
 }
 
 /* the picture memory (include/um/picture.h): set once by the PCI slot at install, read by display0 at its open */
-static struct um_picture g_pic = { -1, -1, NULL, 0, -1, 0, 0 };
+static struct um_picture g_pic = { .fd = -1, .efd = -1, .hefd = -1, .map = NULL, .size = 0, .bar_fd = -1 };
 static int g_pic_state;   /* 0 unset, 1 being set, 2 set */
 
 int um_picture_set(const struct um_picture *p)

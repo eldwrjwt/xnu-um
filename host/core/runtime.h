@@ -186,6 +186,7 @@ uint32_t um_dev_reserve_line(void);
    set: once (the PCI slot at install), 0 or -1; get: 0 once set, else -1 (display0 at its open, pic=1) */
 struct um_picture {
 	int fd, efd;
+	int hefd;                      /* the eventfd the display wakes the device with (picture.h frames), or -1 */
 	void *map;
 	uint64_t size;
 	int bar_fd;

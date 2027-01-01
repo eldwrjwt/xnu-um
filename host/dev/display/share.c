@@ -122,7 +122,7 @@ int umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, u
 		return err;
 	}
 	sh->hello = (struct umshare_hello){ .type = UMSHARE_HELLO, .magic = UMSHARE_MAGIC, .version = UMSHARE_VERSION,
-		.flags = (rw ? UMSHARE_HELLO_RW : 0) | UMSHARE_HELLO_INPUT | UMSHARE_HELLO_INTIME |
+		.flags = (rw ? UMSHARE_HELLO_RW : 0) | UMSHARE_HELLO_INPUT | UMSHARE_HELLO_INTIME | UMSHARE_HELLO_SHOWN |
 		         (sh->share_fd2 >= 0 ? UMSHARE_HELLO_FD2 : 0),
 		.fd_size = ram_size, .fd2_size = sh->share_fd2 >= 0 ? fd2_size : 0, .shm_off = shm_off,
 		.shm_size = shm_size, .fb_offset = s->fb_offset, .fb_size = s->fb_size, .fb_count = s->fb_count,
@@ -317,7 +317,8 @@ int umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const stru
 			drop(sh, "eof");
 			return 0;
 		}
-		if (n == (ssize_t)sizeof(m.a) && m.a.type == UMSHARE_ACK) {
+		/* an ACK, or a SHOWN (the same size; the callback tells them apart by type) */
+		if (n == (ssize_t)sizeof(m.a) && (m.a.type == UMSHARE_ACK || m.a.type == UMSHARE_SHOWN)) {
 			if (ack)
 				ack(ctx, &m.a);
 			continue;
