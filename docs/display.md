@@ -47,7 +47,9 @@ One viewer at a time. It gets changed parts only, at most 30 times a second. An 
 **Measuring input lag (`LAT=1`).** With `VIEW=window` and `LAT=1` the host splits the time from a window input to the
 first changed frame the window shows into steps: viewer -> host, host -> event ring, ring -> the guest takes it, the
 guest's answer -> a change seen at a vblank, -> shown. It logs them as `umdisplay: lat` lines (p50, p90, p99, max)
-every 10 s and at the end. It is off by default. `umview --events FILE` plays a timed script (`wait MS`,
+for all inputs and for each kind (key, button, move, drag, wheel), every 10 s and when the viewer leaves. The answer is
+a change of the picture; a move without a button held may also be answered by the pointer moving alone. It is off by
+default. `umview --events FILE` plays a timed script (`wait MS`,
 `drag X0 Y0 X1 Y1 N MS`, `keys USAGE N MS`) for repeatable runs.
 
 **Glass effects.** Blur is expensive without a GPU. The layer for automatic login therefore turns on "Reduce

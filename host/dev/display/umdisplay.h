@@ -88,6 +88,7 @@ struct umdisp_perf {
 	uint64_t stat_cursor;                        /* damage_stat: vblanks whose cursor plane changed */
 	uint64_t lat_samples, lat_unrelated;         /* lat=1: samples of input -> shown; changed frames before the
 	                                                guest took the input (not caused by it) */
+	uint64_t lat_by_pointer;                     /* lat=1: of the samples, moves answered by the pointer alone */
 };
 struct umdisp_dev;
 void umdisp_perf_get(struct umdisp_dev *d, struct umdisp_perf *p);
@@ -138,9 +139,11 @@ int  umdisp_share_send(struct umdisp_share *sh, const struct umshare_frame *f, c
 struct umin_dev;
 void umdisp_share_set_input(struct umdisp_share *sh, struct umin_dev *input);
 /* lat=1: keep the first input taken since the last call. 1 and its viewer send time (0: the viewer sent none), its
-   receive time and the input0 ring index of its first event; 0 when none came */
+   receive time, the input0 ring index of its first event and its kind (UMDISP_LAT_*); 0 when none came */
+enum { UMDISP_LAT_KEY, UMDISP_LAT_BUTTON, UMDISP_LAT_MOVE, UMDISP_LAT_DRAG, UMDISP_LAT_WHEEL, UMDISP_LAT_NKIND };
 void umdisp_share_set_lat(struct umdisp_share *sh, int on);
-int  umdisp_share_lat_take(struct umdisp_share *sh, uint64_t *send_ns, uint64_t *recv_ns, uint32_t *idx);
+int  umdisp_share_lat_take(struct umdisp_share *sh, uint64_t *send_ns, uint64_t *recv_ns, uint32_t *idx,
+                           uint32_t *kind);
 void umdisp_share_close(struct umdisp_share *sh);
 
 /* ---- RFB 3.8 viewer on a unix socket (vnc.c) ---- */

@@ -46,7 +46,8 @@
  *
  * lat=1 (measurement, default 0): the time from a share viewer's input to the first changed frame it shows, split
  * into steps (viewer -> host, host -> input0, input0 -> the guest takes it, the guest's answer -> a change seen at a
- * vblank, -> shown), logged as "umdisplay: lat" lines every 10 s and at the end. It polls input0's tail every 1 ms.
+ * vblank, -> shown), logged as "umdisplay: lat" lines (all inputs and per kind) every 10 s and when the viewer
+ * leaves. It polls input0's tail every 1 ms.
  *
  * Registers "display0" (include/um/dev_display.h) and "input0" (include/um/dev_input.h). The backends are
  * created when the kernel opens them (UMFramebuffer: ops->dev_open("display0")). Default sink: headless,

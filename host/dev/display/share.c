@@ -42,7 +42,7 @@ struct umdisp_share {
 	/* lat=1: the first input since the last umdisp_share_lat_take (vsync thread only, as the poll) */
 	int lat_on, lat_have;
 	uint64_t lat_send, lat_recv, cur_send;
-	uint32_t lat_idx;
+	uint32_t lat_idx, lat_kind;
 };
 
 /* the viewer's own fd for fd: O_RDWR dup with rw, else the same file reopened read-only (the viewer cannot map it
@@ -140,8 +140,13 @@ static void push(struct umdisp_share *sh, uint16_t type, uint32_t code, int32_t 
 	if (!in)
 		return;
 	struct umin_event e = { .type = type, .code = code, .value = value, .x = x, .y = y, .time_ns = mono_ns() };
-	if (sh->lat_on && !sh->lat_have) {
+	/* lat=1 kinds: a pointer move with a button held is a drag */
+	const uint32_t kind = type == UMIN_EV_KEY ? UMDISP_LAT_KEY : type == UMIN_EV_BUTTON ? UMDISP_LAT_BUTTON :
+	                      type == UMIN_EV_ABS ? (sh->buttons ? UMDISP_LAT_DRAG : UMDISP_LAT_MOVE) :
+	                      type == UMIN_EV_SCROLL ? UMDISP_LAT_WHEEL : UMDISP_LAT_NKIND;
+	if (sh->lat_on && !sh->lat_have && kind < UMDISP_LAT_NKIND) {
 		sh->lat_have = 1;
+		sh->lat_kind = kind;
 		sh->lat_send = sh->cur_send;
 		sh->lat_recv = e.time_ns;
 		sh->lat_idx = umin_head(in);
@@ -239,13 +244,15 @@ void umdisp_share_set_lat(struct umdisp_share *sh, int on)
 		sh->lat_on = on != 0;
 }
 
-int umdisp_share_lat_take(struct umdisp_share *sh, uint64_t *send_ns, uint64_t *recv_ns, uint32_t *idx)
+int umdisp_share_lat_take(struct umdisp_share *sh, uint64_t *send_ns, uint64_t *recv_ns, uint32_t *idx,
+                          uint32_t *kind)
 {
 	if (!sh || !sh->lat_have)
 		return 0;
 	*send_ns = sh->lat_send;
 	*recv_ns = sh->lat_recv;
 	*idx = sh->lat_idx;
+	*kind = sh->lat_kind;
 	sh->lat_have = 0;
 	return 1;
 }

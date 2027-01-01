@@ -138,12 +138,15 @@ struct umdisp_dev {
 	uint64_t pic_src_bad, pic_wakes, pic_region_frames;
 	/* lat=1 (cfg.lat): input -> shown, in steps. A changed share frame takes the first input since the last one:
 	   its viewer send time, our receive, its push into input0, the guest's take (lat thread: input0's tail seen
-	   every LAT_POLL_NS), the vblank that saw the change (and the scan before it), then the viewer's ACK */
-	struct lat_open { uint64_t seq, send, recv, push, take, change, prev; } lat_open[LAT_RING];
-	struct lat_done { uint64_t v[LAT_NSTEP]; } *lat_done;
-	struct lat_pend { int have; uint64_t send, recv; uint32_t idx; } lat_pend;   /* the input followed */
-	uint32_t lat_n, lat_cap;
+	   every LAT_POLL_NS), the vblank that saw the change (and the scan before it), then the viewer's ACK. The
+	   change is one of the picture; for a move without a button held, the pointer's moving is one too */
+	struct lat_open { uint64_t seq, send, recv, push, take, change, prev; uint32_t kind, pointer; } lat_open[LAT_RING];
+	struct lat_done { uint64_t v[LAT_NSTEP]; uint32_t kind, pointer; } *lat_done;
+	struct lat_pend { int have; uint64_t send, recv; uint32_t idx, kind; } lat_pend;   /* the input followed */
+	uint32_t lat_n, lat_cap, lat_logged;
 	uint64_t lat_prev_scan, lat_next_ns;
+	int lat_cur_on;                       /* the pointer's hot spot in the last share frame */
+	int32_t lat_cx, lat_cy;
 	pthread_mutex_t lat_lock;             /* lat_in and the lat thread's use of it */
 	struct umin_dev *lat_in;
 	pthread_t lat_thr;
@@ -969,14 +972,19 @@ static const char *const lat_names[LAT_NSTEP] = {
 	"input -> viewer shown (all)",
 };
 
-/* a changed share frame seq, its pixels scanned at t_latch: the input followed (one at a time) gets it as its answer
-   once the guest has taken that input; a change before that is not its answer */
-static void lat_frame(struct umdisp_dev *d, uint64_t seq, uint64_t t_latch)
+static const char *const lat_kinds[UMDISP_LAT_NKIND] = { "key", "button", "move", "drag", "wheel" };
+
+/* a changed share frame seq, scanned at t_latch (pointer: only the pointer moved): the input followed (one at a time)
+   gets it as its answer once the guest has taken that input; a change before that is not its answer. Only a move
+   without a button held takes the pointer's moving as its answer */
+static void lat_frame(struct umdisp_dev *d, uint64_t seq, uint64_t t_latch, int pointer)
 {
 	struct lat_pend *p = &d->lat_pend;
-	if (!p->have && !umdisp_share_lat_take(d->share, &p->send, &p->recv, &p->idx))
+	if (!p->have && !umdisp_share_lat_take(d->share, &p->send, &p->recv, &p->idx, &p->kind))
 		return;
 	p->have = 1;
+	if (pointer && p->kind != UMDISP_LAT_MOVE)
+		return;
 	uint64_t push = 0, take = 0;
 	if (!d->input || !umin_lat_get(d->input, p->idx, &push, &take)) {
 		p->have = 0;                         /* no longer in input0's record: lost */
@@ -986,7 +994,8 @@ static void lat_frame(struct umdisp_dev *d, uint64_t seq, uint64_t t_latch)
 		d->perf.lat_unrelated++;
 		return;
 	}
-	d->lat_open[seq % LAT_RING] = (struct lat_open){ seq, p->send, p->recv, push, take, t_latch, d->lat_prev_scan };
+	d->lat_open[seq % LAT_RING] = (struct lat_open){ seq, p->send, p->recv, push, take, t_latch, d->lat_prev_scan,
+	                                                 p->kind, (uint32_t)pointer };
 	p->have = 0;
 }
 
@@ -1012,6 +1021,8 @@ static void lat_shown(struct umdisp_dev *d, uint64_t seq, uint64_t done_ns, int 
 	s.v[4] = o->prev && o->change >= o->prev ? o->change - o->prev : LAT_NA;
 	s.v[5] = done_ns - o->change;
 	s.v[6] = done_ns >= (sent ? o->send : o->recv) ? done_ns - (sent ? o->send : o->recv) : LAT_NA;
+	s.kind = o->kind;
+	s.pointer = o->pointer;
 	o->seq = 0;
 	if (d->lat_n == d->lat_cap) {
 		const uint32_t nc = d->lat_cap ? d->lat_cap * 2 : 1024;
@@ -1023,6 +1034,7 @@ static void lat_shown(struct umdisp_dev *d, uint64_t seq, uint64_t done_ns, int 
 	}
 	d->lat_done[d->lat_n++] = s;
 	d->perf.lat_samples++;
+	d->perf.lat_by_pointer += s.pointer;
 }
 
 static int cmp_u64(const void *a, const void *b)
@@ -1031,15 +1043,24 @@ static int cmp_u64(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-static void lat_report(struct umdisp_dev *d, const char *when)
+/* the steps of the samples of one class (-1: all; else kind * 2 + answered by the pointer) */
+static void lat_block(struct umdisp_dev *d, int cls, uint64_t *v)
 {
-	fprintf(stderr, "umdisplay: lat (%s): %u samples of input -> shown; %llu changed frames came before the guest "
-	        "took the input (not its answer)\n", when, d->lat_n, (unsigned long long)d->perf.lat_unrelated);
-	uint64_t *v = d->lat_n ? malloc((size_t)d->lat_n * sizeof(*v)) : NULL;
-	for (uint32_t k = 0; v && k < LAT_NSTEP; k++) {
+	uint32_t ns = 0;
+	for (uint32_t i = 0; i < d->lat_n; i++)
+		ns += cls < 0 || (int)(d->lat_done[i].kind * 2 + d->lat_done[i].pointer) == cls;
+	if (!ns)
+		return;
+	if (cls < 0)
+		fprintf(stderr, "umdisplay: lat  all inputs: %u samples\n", ns);
+	else
+		fprintf(stderr, "umdisplay: lat  %s, answered by %s: %u samples\n", lat_kinds[cls / 2],
+		        cls % 2 ? "the pointer alone" : "the picture", ns);
+	for (uint32_t k = 0; k < LAT_NSTEP; k++) {
 		uint32_t n = 0;
 		for (uint32_t i = 0; i < d->lat_n; i++)
-			if (d->lat_done[i].v[k] != LAT_NA)
+			if ((cls < 0 || (int)(d->lat_done[i].kind * 2 + d->lat_done[i].pointer) == cls) &&
+			    d->lat_done[i].v[k] != LAT_NA)
 				v[n++] = d->lat_done[i].v[k];
 		if (!n) {
 			fprintf(stderr, "umdisplay: lat   %-66s none\n", lat_names[k]);
@@ -1051,7 +1072,18 @@ static void lat_report(struct umdisp_dev *d, const char *when)
 		        (double)v[m / 2] / 1e6, (double)v[(uint64_t)m * 90 / 100] / 1e6,
 		        (double)v[(uint64_t)m * 99 / 100] / 1e6, (double)v[m] / 1e6, n);
 	}
+}
+
+static void lat_report(struct umdisp_dev *d, const char *when)
+{
+	fprintf(stderr, "umdisplay: lat (%s): %u samples of input -> shown (%llu of them moves answered by the pointer "
+	        "alone); %llu changed frames came before the guest took the input (not its answer)\n", when, d->lat_n,
+	        (unsigned long long)d->perf.lat_by_pointer, (unsigned long long)d->perf.lat_unrelated);
+	uint64_t *v = d->lat_n ? malloc((size_t)d->lat_n * sizeof(*v)) : NULL;
+	for (int cls = -1; v && cls < 2 * UMDISP_LAT_NKIND; cls++)
+		lat_block(d, cls, v);
 	free(v);
+	d->lat_logged = d->lat_n;
 }
 
 /* lat=1: input0's tail, looked at every LAT_POLL_NS */
@@ -1539,8 +1571,15 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 				uint32_t i = (uint32_t)(f.seq % LAT_RING);
 				d->lat_seq[i] = f.seq;
 				d->lat_vb[i] = t_latch;
-				if (d->cfg.lat && f.ndamage)
-					lat_frame(d, f.seq, t_latch);
+				if (d->cfg.lat) {   /* the picture changed, or only the pointer's hot spot moved */
+					const int32_t hx = cv.x + (int32_t)cv.hot_x, hy = cv.y + (int32_t)cv.hot_y;
+					const int moved = cursor && (!d->lat_cur_on || hx != d->lat_cx || hy != d->lat_cy);
+					if (f.ndamage || moved)
+						lat_frame(d, f.seq, t_latch, !f.ndamage);
+					d->lat_cur_on = cursor;
+					d->lat_cx = hx;
+					d->lat_cy = hy;
+				}
 			} else if (r == -EAGAIN) {
 				d->perf.share_busy++;   /* damage stays set: it is coalesced into the next frame */
 			} else {
@@ -1673,6 +1712,10 @@ static void share_poll(struct umdisp_dev *d)
 	}
 	if (live != d->share_live)
 		d->pic_share_acked = d->pic_share_seq;   /* a viewer that left holds nothing; a new one nothing yet */
+	if (d->cfg.lat && d->share_live && !live && d->lat_n) {   /* lat=1: the viewer's samples are all in */
+		lat_report(d, "viewer gone");
+		perf_log(d, "lat");
+	}
 	d->share_live = live;
 }
 
@@ -1756,8 +1799,10 @@ void umdisp_tick(struct umdisp_dev *d)
 		d->next_perf_ns = t_latch + (uint64_t)d->cfg.perf_log_ms * 1000000ull;
 	}
 	if (d->cfg.lat && t_latch >= d->lat_next_ns) {
-		if (d->lat_next_ns && d->lat_n)
+		if (d->lat_next_ns && d->lat_n != d->lat_logged) {   /* with the display's own costs beside it */
 			lat_report(d, "so far");
+			perf_log(d, "lat");
+		}
 		d->lat_next_ns = t_latch + LAT_LOG_NS;
 	}
 
