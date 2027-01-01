@@ -4,8 +4,8 @@
  *   shared MB ROUNDS   MB of shared anonymous memory. A child writes every page; then, ROUNDS times, the parent and the
  *                      child each check all pages and rewrite every fourth one with the round's value. Nothing may be
  *                      wrong, and neither may end. After each of its rounds the parent asks a test kernel for contiguous
- *                      memory (machdep.um.test_contig: 16 pages anywhere, 16 below 4 GiB, ten times each); with the
- *                      compressor's pages in the heap file the search must pass them by, not move them.
+ *                      memory (machdep.um.test_contig: 16 pages anywhere, 16 in the lower half of RAM, ten times
+ *                      each); with the compressor's pages in the heap file the search must pass them by, not move them.
  *   cow MB ROUNDS      MB of private memory written before a fork: the child's copy-on-write pages are XNU's. The child
  *                      rewrites every other page, then both check their own view ROUNDS times.
  *   files MB ROUNDS    MB of shared memory as in shared (so that the compressor has it), then ROUNDS times: all threads
@@ -98,7 +98,7 @@ static uint64_t pass(const char *who, uint64_t rounds, size_t step, uint64_t tag
 /* the contiguous allocator with guest RAM full (test kernels); 0 = fine or not there */
 static uint64_t contig(void)
 {
-	uint64_t fail[2] = { 0, 0 };            /* anywhere, below 4 GiB */
+	uint64_t fail[2] = { 0, 0 };            /* anywhere, in the lower half of guest RAM */
 	for (int i = 0; i < 20; i++) {
 		int v = i % 2 ? -16 : 16, last = -1;
 		size_t l = sizeof(last);
@@ -110,8 +110,8 @@ static uint64_t contig(void)
 		if (sysctlbyname("machdep.um.test_contig", &last, &l, NULL, 0) == 0 && last != 0)
 			fail[i % 2]++;          /* KERN_RESOURCE_SHORTAGE and the like: memory may truly be short */
 	}
-	dprintf(1, "@@CF contig: 16 pages, refused: anywhere %llu of 10, below 4 GiB %llu of 10%s\n", (unsigned long long)fail[0],
-	        (unsigned long long)fail[1], fail[1] == 10 ? " (all low ones: look at it)" : "");
+	dprintf(1, "@@CF contig: 16 pages, refused: anywhere %llu of 10, lower half of RAM %llu of 10%s\n",
+	        (unsigned long long)fail[0], (unsigned long long)fail[1], fail[1] == 10 ? " (all low ones: look at it)" : "");
 	return 0;
 }
 

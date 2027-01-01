@@ -280,7 +280,7 @@ um_sysctl_timer_gap SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, timer_gap, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, um_sysctl_timer_gap, "A", "timer test: pauses, timers lost, the same for long-term timers");
-/* um_heapf.c: write N: one contiguous allocation of N pages (negative: of -N pages below 4 GiB); read: the last result */
+/* um_heapf.c: write N: a contiguous allocation of N pages (-N: lower half of guest RAM); read: the last result */
 int um_hf_test_contig(uint32_t pages, bool low);
 static int um_test_contig_last;
 static int
@@ -298,7 +298,8 @@ um_sysctl_test_contig SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_machdep_um, OID_AUTO, test_contig, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_MASKED,
-    0, 0, um_sysctl_test_contig, "I", "test: a contiguous allocation of N pages (-N: below 4 GiB); reads the last kern_return_t");
+    0, 0, um_sysctl_test_contig, "I",
+    "test: a contiguous allocation of N pages (-N: lower half of RAM); reads the last kern_return_t");
 #endif /* XNU_UM_TESTS */
 extern uint64_t um_reflazy_skipped;     /* um_pmap.c: NOFLUSH REF clears skipped while memory is plentiful */
 static int

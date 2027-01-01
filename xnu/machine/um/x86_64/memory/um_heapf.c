@@ -183,16 +183,19 @@ extern bool write_protect_c_segs;
 
 #if XNU_UM_TESTS
 /*
- * Test builds (sysctl machdep.um.test_contig): one physically contiguous allocation of pages pages, below 4 GiB when
- * low, written and freed again. vm_page_find_contiguous must leave the heap file's pages alone and go past them
- * (xnu/patches/um/vm-heapf-contig.patch); a guest full of compressed memory gives it many. 0 or a kern_return_t.
+ * Test builds (sysctl machdep.um.test_contig): one physically contiguous allocation of pages pages, in the lower half
+ * of guest RAM when low, written and freed again. vm_page_find_contiguous must leave the heap file's pages alone and go
+ * past them (xnu/patches/um/vm-heapf-contig.patch), also with a limit: a search that ended at the first such page would
+ * be refused. A guest full of compressed memory gives it many. Guest RAM starts high (the host's phys_base, 32 GiB by
+ * default), so a limit such as 4 GiB would refuse every request. 0 or a kern_return_t.
  */
+extern pmap_paddr_t avail_start, avail_end;
 int
 um_hf_test_contig(uint32_t pages, bool low)
 {
 	vm_offset_t a = 0;
-	kern_return_t kr = kmem_alloc_contig(kernel_map, &a, ptoa(pages), 0, low ? (ppnum_t)atop_64(4ull << 30) : 0, 0,
-	    KMA_KOBJECT, VM_KERN_MEMORY_DIAG);
+	const ppnum_t max = low ? (ppnum_t)atop_64(avail_start + (avail_end - avail_start) / 2) : 0;
+	kern_return_t kr = kmem_alloc_contig(kernel_map, &a, ptoa(pages), 0, max, 0, KMA_KOBJECT, VM_KERN_MEMORY_DIAG);
 	if (kr != KERN_SUCCESS) {
 		return kr;
 	}
