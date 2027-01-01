@@ -132,7 +132,8 @@ struct umhfs_tree {
 	uint64_t          t_mutgen;         /* atomic: bumped by every host mutation through these mounts (umhfs_mut_next).
 	                                       A cache fill whose host call started before a bump is not kept. */
 	uint64_t          t_lostgen;        /* highest n_lastmut of a node reclaimed so far: a listing filled before it
-	                                       may hold attributes that changed through a vnode that is gone now */
+	                                       may hold attributes that changed through a vnode that is gone now, and so
+	                                       may a lookup reply for a new node (umhfs_node_get) */
 };
 
 /*

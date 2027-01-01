@@ -171,6 +171,10 @@ umhfs_mode_vtype(uint32_t mode)
 /*
  * Return a vnode (with an iocount) for host handle h. Consumes h: if a vnode for this inode already
  * exists, h is closed and the existing vnode returned.
+ * a and gen are of the host call that gave h. A new node takes its size from a, so a must not be older than the last
+ * change made through a node of this file that is gone. If any node changed after gen was reclaimed (t_lostgen), the
+ * host is asked once more. Once is enough: the new node is in the hash by then, every other lookup of the file waits
+ * for it. The name-cache enter keeps gen: the name was not looked up again.
  */
 int
 umhfs_node_get(struct umhfs_mount *um, um_hfd_t h, const struct um_hfs_attr *a, uint64_t gen, vnode_t dvp,
@@ -182,7 +186,7 @@ umhfs_node_get(struct umhfs_mount *um, um_hfd_t h, const struct um_hfs_attr *a, 
 	struct vnode_fsparam vfsp;
 	vnode_t vp;
 	uint32_t vid;
-	int error;
+	int error, old;
 
 	*vpp = NULLVP;
 again:
@@ -239,8 +243,22 @@ again:
 	np->n_flags = UMHFS_N_CREATING;
 	np->n_rwlock = lck_rw_alloc_init(umhfs_lck_grp, LCK_ATTR_NULL);
 	LIST_INSERT_HEAD(bucket, np, n_hash);
+	old = um->um_tree->t_lostgen > gen;
 	lck_mtx_unlock(um->um_lock);
 
+	if (old) {
+		struct um_hfs_attr now;
+		uint64_t agen = umhfs_cache_gen(um);
+
+		error = umhfs_err(um_ops->hfs_getattr(h, &now));
+		if (error) {
+			goto fail;
+		}
+		lck_mtx_lock(&np->n_lock);
+		umhfs_attr_store_locked(np, &now, agen);
+		lck_mtx_unlock(&np->n_lock);
+		np->n_size = (off_t)now.size;
+	}
 	bzero(&vfsp, sizeof(vfsp));
 	vfsp.vnfs_mp = um->um_mp;
 	vfsp.vnfs_vtype = (enum vtype)np->n_vtype;
