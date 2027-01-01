@@ -65,11 +65,9 @@
 #include "iplk.h"
 #include "ipdrop.h"
 #include "ippages.h"
+#include "xstate.h"
 #include "um_falloc.h"
 
-#ifndef NT_X86_XSTATE
-#define NT_X86_XSTATE 0x202
-#endif
 #ifndef PTRACE_SYSEMU
 #define PTRACE_SYSEMU 31
 #endif
@@ -126,6 +124,7 @@ static struct {
 	uint32_t (*cpu_self)(void);
 	int (*e2d)(int);
 	_Atomic uint32_t xsave_size;
+	_Atomic uint32_t xsave_full;    /* what PTRACE_SETREGSET wants; more than xsave_size on a machine with AMX */
 	pid_t host_pid;
 	/* spawner */
 	pthread_t spawner, reaper;
@@ -4019,13 +4018,16 @@ static void u2g(const struct um_uregs *u, struct user_regs_struct *g)
 
 static int get_xstate(struct skas_ut *t)
 {
-	struct iovec iov = { t->xs, UM_XSAVE_MAX };
+	uint32_t full;
 	uint64_t t0 = PF_T();
-	if (ptrace(PTRACE_GETREGSET, t->tid, NT_X86_XSTATE, &iov) < 0)
-		return -errno;
+	const int n = um_xs_get(t->tid, t->xs, &full);
+	if (n < 0)
+		return n;
 	if (t0)
 		pf_add(PF_XGET, mono_ns() - t0);
-	atomic_store(&G.xsave_size, (uint32_t)iov.iov_len);
+	atomic_store(&G.xsave_full, full);
+	if (G.run_mode != UM_SKAS_RUN_RING)     /* there the signal frame has said it */
+		atomic_store(&G.xsave_size, (uint32_t)n);
 	t->xs_valid = 1;
 	return 0;
 }
@@ -4054,10 +4056,10 @@ static int set_xstate(struct skas_ut *t, const struct um_uregs *u)
 	if (t->xs_valid && memcmp(src, t->xs, hs) == 0)
 		return 0;
 push:;
-	struct iovec iov = { (void *)src, hs };
 	uint64_t t0 = PF_T();
-	if (ptrace(PTRACE_SETREGSET, t->tid, NT_X86_XSTATE, &iov) < 0)
-		return -errno;
+	const int rc = um_xs_set(t->tid, src, hs, atomic_load(&G.xsave_full));
+	if (rc < 0)
+		return rc;
 	if (t0)
 		pf_add(PF_XSET, mono_ns() - t0);
 	if (src != t->xs)
@@ -7965,7 +7967,7 @@ int um_skas_install(struct um_hostops *ops, int physmem_memfd, const struct um_s
 	}
 	unsigned a, b, c, d;
 	if (__get_cpuid_count(0xd, 0, &a, &b, &c, &d))
-		atomic_store(&G.xsave_size, b);  /* refined by the first NT_X86_XSTATE read / ring boot frame */
+		atomic_store(&G.xsave_size, um_xs_used(b));  /* refined by the first state read / ring boot frame */
 	const char *rmv = getenv("XNU_UM_SKAS_RUN");
 	if (rmv && !strcmp(rmv, "ring"))
 		G.run_mode = UM_SKAS_RUN_RING;

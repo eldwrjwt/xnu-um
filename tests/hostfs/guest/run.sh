@@ -13,6 +13,7 @@
 #      NODSL=1 (no host export 2: the default macOS boot's case for the dslocal mount),
 #      ROFS_XLIST=0 (skip step_xlist, a > 16 KiB listxattr; on by default),
 #      MOUNT_HOSTFS (absolute: a prebuilt mount_hostfs instead of the tree's),
+#      SKAS_RUN=ptrace (the other engine; default ring, as tools/run-macos.sh),
 #      TMO (seconds, default 120), W (scratch dir; default: a new mktemp -d under $K/scratch/hostfs, kept for inspection).
 # Builds rofs inside xnu-um-dev and runs the guest there too (docker -u). Writes nothing in the repo.
 set -euo pipefail
@@ -23,6 +24,8 @@ case "${R##*/}" in ''|.*|*[!A-Za-z0-9._+-]*) echo "run.sh: the tree's folder nam
 KERNEL=${KERNEL:-$R/xnu/out/xnu-um.kernel}
 HOSTBIN=${HOSTBIN:-$R/host/build/x86_64/xnu-um}
 TMO=${TMO:-120}
+SKAS_RUN=${SKAS_RUN:-ring}
+case $SKAS_RUN in ring|ptrace) ;; *) echo "run.sh: SKAS_RUN must be ring or ptrace"; exit 1 ;; esac
 LOG=
 if [ "${1:-}" = "--log" ]; then LOG=$2; shift 2; fi
 mkdir -p "$K/scratch/hostfs"
@@ -78,7 +81,7 @@ KM=(-v "$(dirname "$KERNEL")":/kimg:ro -v "$(dirname "$HOSTBIN")":/hbin:ro)
 BA="-v debug=0x14e serial=3 rd=hostfs allow_legacy_mach_msg=1 um_dax_log=1 $*"
 "$R/tools/drun.sh" --memory=3072m --memory-swap=3072m --name "xnu-um-hostfs-guest-$$" -u "$(id -u):$(id -g)" -e HOME=/tmp --cap-add SYS_PTRACE --security-opt seccomp=unconfined \
     -v "$W":/w "${KM[@]}" xnu-um-dev:latest sh -c "timeout $TMO /hbin/$(basename "$HOSTBIN") -v \
-    --kernel /kimg/$(basename "$KERNEL") --mem 2G --cpus 2 --hostfs root=/w/root $HDSL --boot-args \"$BA\"; echo EXIT=\$?" \
+    --kernel /kimg/$(basename "$KERNEL") --mem 2G --cpus 2 --skas run=$SKAS_RUN --hostfs root=/w/root $HDSL --boot-args \"$BA\"; echo EXIT=\$?" \
     > "$LOG" 2>&1 || true
 snap > "$W/after.txt"
 

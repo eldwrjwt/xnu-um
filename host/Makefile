@@ -81,7 +81,8 @@ all: $(B)/xnu-um $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test
      $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native \
      $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iplate $(B)/test-ippages $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax
 ifeq ($(ARCH),x86_64)
-all: fast
+all: fast $(B)/test-xstate
+test: $(B)/test-xstate
 endif
 
 $(B)/obj/%.c.o: %.c
@@ -156,6 +157,10 @@ $(B)/test-ipdrop: $(call obj,tests/test_ipdrop.c)
 $(B)/test-iplate: $(call obj,tests/test_iplate.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
+# the vector state of a traced thread, also with AMX (user/skas/x86_64/xstate.h)
+$(B)/test-xstate: $(call obj,tests/test_xstate.c)
+	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
+
 # a signal while a protection key is closed (arch/x86_64/inproc_pkey.h)
 $(B)/test-pkey: $(call obj,tests/test_pkey.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
@@ -220,6 +225,7 @@ ifeq ($(ARCH),$(HOST_ARCH))
 	$(abspath $(B))/test-slideshare
 	$(abspath $(B))/test-dax
 	$(abspath $(B))/test-ipdrop
+	$(if $(filter x86_64,$(ARCH)),$(abspath $(B))/test-xstate)
 	$(abspath $(B))/test-iplate
 	$(abspath $(B))/test-ippages
 	$(abspath $(B))/test-hostfit
