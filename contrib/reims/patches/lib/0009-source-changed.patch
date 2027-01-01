@@ -1,0 +1,822 @@
+Subject: source_changed: the host is told when what a display shows changed
+
+What: one callback, over 0001, 0002, 0006, 0007 and 0008.
+- RvgGraphicsCallbacks' `source_changed(ctx, display, count)` (GraphicsCallbacks::source_changed,
+  SourceChangedFn). The library calls it after each change that moves the display's source count
+  (rvg_graphics_device_display_source's `count`), once the change is made: a scanout set or
+  blanked, the panel going off or on, a present shown, a colour, a surface let go of, a reset, a
+  load, and a mode of another size. It is not called for the guest's writes of its scanout, nor
+  for a recovery of the GPU device. `count` is the source's count as of the call, which has moved
+  on since the display's last call.
+- It runs on the library's display thread (reims-vgpu.display), one at a time with the cursor's
+  callbacks, never inside a call of the host's, with no lock of the library's held. It may call
+  any function of the header, and the library never waits for it.
+- Each change queues at most one notice. A change made while a notice is queued queues no other;
+  the queued one asks the source after it. So close changes may make one call, of the last
+  count. A host that asked the source in between may be told a count it already has.
+- The notice holds the display's reads weakly, and its ask takes only the display's own locks
+  for a moment (display_source's ask). The release does not wait for the display thread, as for
+  the cursor's callbacks: a notice that begins after rvg_graphics_device_release returns calls
+  nothing, as the reads are gone, but one that began before may still make its call after it.
+  The table's `ctx` is kept usable to the process's exit for such calls, as it says already.
+- RvgGraphicsCallbacks grows from 104 to 112 bytes.
+  RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED (104) is the table of a host built before the
+  field, which the library still takes, with no callback.
+
+Compatibility: a host that does not give the callback sees no change. A host built before the
+field passes a 104-byte table, which the library takes. A new host on an old library gives
+RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED where the create refuses the full size.
+
+Tests: fake-platform tests in graphics/tests/frames.rs:
+- A host that takes source_changed is told after a scanout set, a blank, the panel going off and
+  on, a present and the device's reset. Each time the last count it was told is the count
+  display_source then answers, which has moved on. It is told on another thread than the test's,
+  and never the same count twice.
+- A device made for a load tells the host once the load has it show what the guest drives in
+  place of black.
+A C test: tables of the full size and of the size before the field make a device, one 4 bytes
+past that size is refused, and a device made with the callback tells the host at its reset. The
+C harness gives the new field its callback and checks it was called.
+
+Why: the headless device program asked the display's source every 8 ms while a viewer looked,
+as a scanout set or blanked, the panel, a colour, a mode or a reset change what the display shows
+without a present. With this callback it asks only when told.
+
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
+beside these patches).
+---
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -200,6 +200,12 @@
+ // RVG_ERR_INVALID_ARGUMENT.
+ #define RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED 96
+ 
++// `struct_size` of an RvgGraphicsCallbacks as a host built before its `source_changed` has it,
++// which the library takes too, with no source_changed: a host built with this header that may
++// meet such a library gives it where the create refuses sizeof(RvgGraphicsCallbacks) with
++// RVG_ERR_INVALID_ARGUMENT.
++#define RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED 104
++
+ // An x86-64 guest: the default.
+ #define RVG_GUEST_ARCH_X86_64 0
+ 
+@@ -631,6 +637,23 @@
+ // it nothing is told, and a display with no window answers each present at its show.
+ typedef void (*RvgGraphicsPresentedFn)(void *ctx, const RvgPresented *presented);
+ 
++// `source_changed(ctx, display, count)`: what display `display` shows changed, so the host asks
++// rvg_graphics_device_display_source again, or reads a frame, in place of asking at a timer.
++// `count` is the source's count as of the call (RvgDisplaySource's `count`), which moved on
++// since the display's last call. After each change that count counts, once it is made: a
++// scanout set or blanked, the panel's going off or on, a present shown, a colour, a surface let
++// go of, a reset, a load, a mode of another size; never at the guest's writes of its scanout,
++// nor at a recovery of the GPU device. Changes that come close together may make one call, of
++// the last one's count; a host that asked the source meanwhile may be told a count it has.
++//
++// Thread, and what it may call: as RvgCursorGlyphFn's, on the display thread, one at a time with
++// every display callback of the process, with no lock of the library's held. The library does
++// not wait for the display thread at rvg_graphics_device_release: a notice that begins after the
++// release returns calls nothing, as the device's reads are gone, but one that began before may
++// still make its call after it, which the table's `ctx` is kept usable for. Without it nothing
++// is told.
++typedef void (*RvgGraphicsSourceChangedFn)(void *ctx, uint32_t display, uint64_t count);
++
+ // The graphics device's callbacks.
+ //
+ // The cursor's three tell the host the guest's cursor on each of the device's displays, which
+@@ -679,6 +702,10 @@
+   // RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED bytes, a host's built before the field, has
+   // none.
+   RvgGraphicsPresentedFn presented;
++  // What a display shows changed (rvg_graphics_device_display_source). A table of
++  // RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED bytes, a host's built before the field,
++  // has none.
++  RvgGraphicsSourceChangedFn source_changed;
+ } RvgGraphicsCallbacks;
+ 
+ // `pointer(ctx, x, y, width, height, buttons)`: the pointer is at (`x`, `y`) in the guest's
+@@ -1723,7 +1750,9 @@
+ // colour, a scanout set or blanked, the panel's going off or on, a reset, a load, another mode;
+ // not at the guest's writes of its scanout. It is the call's own count, not a frame's. A host
+ // that finds it as it was shows what it showed, reading the scanout's bytes again for
+-// RVG_DISPLAY_SHOWS_SCANOUT; the range is the host's to check before it reads it.
++// RVG_DISPLAY_SHOWS_SCANOUT; the range is the host's to check before it reads it. A host given
++// RvgGraphicsCallbacks' `source_changed` is told when the count moves, and need not ask at a
++// timer.
+ //
+ // RVG_ERR_INVALID_ARGUMENT for a NULL `device` or `out`, an `out->struct_size` other than the
+ // library's, and a display at or past the device's count: nothing is written then. The library
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -14,7 +14,7 @@
+ use reims_vgpu::{
+     DisplayFrame, DisplaySource, GraphicsCallbacks, GraphicsConfig, GraphicsDevice,
+     GraphicsRaiseFn, GuestArch, GuestSetsClockFn, PoolAddFn, PoolConfig, PoolRemoveFn, PresentedFn,
+-    RawDoorbell, Refresh, RefreshFn, Refused, ScanoutWrittenFn, ShownPresent,
++    RawDoorbell, Refresh, RefreshFn, Refused, ScanoutWrittenFn, ShownPresent, SourceChangedFn,
+ };
+ #[cfg(not(windows))]
+ use reims_vgpu::{DoorbellAt, GraphicsRouteDoorbellFn};
+@@ -398,6 +398,24 @@
+ pub type RvgGraphicsPresentedFn =
+     Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, presented: *const RvgPresented)>;
+ 
++/// `source_changed(ctx, display, count)`: what display `display` shows changed, so the host asks
++/// rvg_graphics_device_display_source again, or reads a frame, in place of asking at a timer.
++/// `count` is the source's count as of the call (RvgDisplaySource's `count`), which moved on
++/// since the display's last call. After each change that count counts, once it is made: a
++/// scanout set or blanked, the panel's going off or on, a present shown, a colour, a surface let
++/// go of, a reset, a load, a mode of another size; never at the guest's writes of its scanout,
++/// nor at a recovery of the GPU device. Changes that come close together may make one call, of
++/// the last one's count; a host that asked the source meanwhile may be told a count it has.
++///
++/// Thread, and what it may call: as RvgCursorGlyphFn's, on the display thread, one at a time with
++/// every display callback of the process, with no lock of the library's held. The library does
++/// not wait for the display thread at rvg_graphics_device_release: a notice that begins after the
++/// release returns calls nothing, as the device's reads are gone, but one that began before may
++/// still make its call after it, which the table's `ctx` is kept usable for. Without it nothing
++/// is told.
++pub type RvgGraphicsSourceChangedFn =
++    Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, display: u32, count: u64)>;
++
+ /// The graphics device's callbacks.
+ ///
+ /// The cursor's three tell the host the guest's cursor on each of the device's displays, which
+@@ -452,6 +470,10 @@
+     /// RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED bytes, a host's built before the field, has
+     /// none.
+     pub presented: RvgGraphicsPresentedFn,
++    /// What a display shows changed (rvg_graphics_device_display_source). A table of
++    /// RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED bytes, a host's built before the field,
++    /// has none.
++    pub source_changed: RvgGraphicsSourceChangedFn,
+ }
+ 
+ /// `struct_size` of an RvgGraphicsCallbacks as a host built before its `refresh` has it, which the
+@@ -465,23 +487,39 @@
+ /// RVG_ERR_INVALID_ARGUMENT.
+ pub const RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED: u32 = 96;
+ 
+-// SAFETY: repr(C), a u32 first; a pointer and optional function pointers. A table of either
+-// earlier size holds every field before `refresh`, or before `presented`, whole.
++/// `struct_size` of an RvgGraphicsCallbacks as a host built before its `source_changed` has it,
++/// which the library takes too, with no source_changed: a host built with this header that may
++/// meet such a library gives it where the create refuses sizeof(RvgGraphicsCallbacks) with
++/// RVG_ERR_INVALID_ARGUMENT.
++pub const RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED: u32 = 104;
++
++// SAFETY: repr(C), a u32 first; a pointer and optional function pointers. A table of any
++// earlier size holds every field before `refresh`, before `presented`, or before
++// `source_changed`, whole.
+ unsafe impl HostStruct for RvgGraphicsCallbacks {
+     const EARLIER: &'static [(u32, usize)] = &[
+         sized::earlier::<Self>(offset_of!(RvgGraphicsCallbacks, refresh)),
+         sized::earlier::<Self>(offset_of!(RvgGraphicsCallbacks, presented)),
++        sized::earlier::<Self>(offset_of!(RvgGraphicsCallbacks, source_changed)),
+     ];
+ }
+ 
++/// The size of an RvgGraphicsCallbacks before its field at `offset`.
++#[cfg(target_pointer_width = "64")]
++const fn callbacks_before(offset: usize) -> u32 {
++    sized::earlier::<RvgGraphicsCallbacks>(offset).0
++}
++
+ // The header's numbers are the struct's on every host the library builds for (8-byte pointers).
+ #[cfg(target_pointer_width = "64")]
+ const _: () = assert!(
+-    sized::earlier::<RvgGraphicsCallbacks>(offset_of!(RvgGraphicsCallbacks, refresh)).0
++    callbacks_before(offset_of!(RvgGraphicsCallbacks, refresh))
+         == RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_REFRESH
+-        && sized::earlier::<RvgGraphicsCallbacks>(offset_of!(RvgGraphicsCallbacks, presented)).0
++        && callbacks_before(offset_of!(RvgGraphicsCallbacks, presented))
+             == RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_PRESENTED
+-        && size_of::<RvgGraphicsCallbacks>() == 104
++        && callbacks_before(offset_of!(RvgGraphicsCallbacks, source_changed))
++            == RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED
++        && size_of::<RvgGraphicsCallbacks>() == 112
+         && size_of::<RvgPresented>() == 40
+ );
+ 
+@@ -867,6 +905,7 @@
+             guest_sets_clock: guest_sets_clock(t, callbacks.guest_sets_clock),
+             refresh: refresh(t, callbacks.refresh),
+             presented: presented(t, callbacks.presented),
++            source_changed: source_changed(t, callbacks.source_changed),
+         },
+         window: window.is_some().then(|| window_configs.next()).flatten(),
+         display_count: c.display_count,
+@@ -993,6 +1032,16 @@
+     Some(presented)
+ }
+ 
++/// The host's source_changed, called with the table's ctx.
++fn source_changed(t: Ctx, f: RvgGraphicsSourceChangedFn) -> Option<SourceChangedFn> {
++    let f = f?;
++    let changed: SourceChangedFn = Arc::new(move |display, count| {
++        // SAFETY: the host's function over its ctx.
++        ffi::host_call("source_changed", || unsafe { f(t.get(), display, count) });
++    });
++    Some(changed)
++}
++
+ /// The BAR, the offset in it and the length scanout_written names a span at a region offset by,
+ /// as [`scanout_written`] says; `None`, a watch's end, as `(0, 0, 0)`.
+ fn scanout_bar(span: Option<(u64, u64)>) -> (u32, u64, u64) {
+@@ -1864,7 +1913,9 @@
+ /// colour, a scanout set or blanked, the panel's going off or on, a reset, a load, another mode;
+ /// not at the guest's writes of its scanout. It is the call's own count, not a frame's. A host
+ /// that finds it as it was shows what it showed, reading the scanout's bytes again for
+-/// RVG_DISPLAY_SHOWS_SCANOUT; the range is the host's to check before it reads it.
++/// RVG_DISPLAY_SHOWS_SCANOUT; the range is the host's to check before it reads it. A host given
++/// RvgGraphicsCallbacks' `source_changed` is told when the count moves, and need not ask at a
++/// timer.
+ ///
+ /// RVG_ERR_INVALID_ARGUMENT for a NULL `device` or `out`, an `out->struct_size` other than the
+ /// library's, and a display at or past the device's count: nothing is written then. The library
+--- a/crates/reims-vgpu-c/src/graphics/tests.rs
++++ b/crates/reims-vgpu-c/src/graphics/tests.rs
+@@ -19,6 +19,7 @@
+         guest_sets_clock: None,
+         refresh: None,
+         presented: None,
++        source_changed: None,
+     }
+ }
+ 
+@@ -942,7 +943,7 @@
+ #[test]
+ fn a_graphics_device_takes_a_presented_callback_and_a_host_s_word_of_a_show() {
+     assert_eq!(size_of::<RvgPresented>(), 40);
+-    assert_eq!(size_of::<RvgGraphicsCallbacks>(), 104);
++    assert_eq!(size_of::<RvgGraphicsCallbacks>(), 112);
+     let with = RvgGraphicsCallbacks {
+         presented: Some(presented),
+         ..callbacks()
+@@ -994,6 +995,73 @@
+     assert!(device.is_null());
+ }
+ 
++/// The calls of the host's source_changed, for
++/// [`a_graphics_device_tells_a_host_that_takes_it_each_change_of_what_a_display_shows`].
++static SOURCES: AtomicUsize = AtomicUsize::new(0);
++
++unsafe extern "C-unwind" fn source_changed(_ctx: *mut c_void, display: u32, count: u64) {
++    assert!(display == 0 && count >= 1, "{display} {count}");
++    SOURCES.fetch_add(1, Ordering::SeqCst);
++}
++
++/// A callback table of the library's size or of the size before `source_changed` makes a device,
++/// and one between them refuses the create; a device made with the callback tells the host that
++/// what its display shows changed at its reset, on the display thread
++#[test]
++fn a_graphics_device_tells_a_host_that_takes_it_each_change_of_what_a_display_shows() {
++    let with = RvgGraphicsCallbacks {
++        source_changed: Some(source_changed),
++        ..callbacks()
++    };
++    let sizes = [
++        size_of::<RvgGraphicsCallbacks>() as u32,
++        RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED,
++    ];
++    for struct_size in sizes {
++        let table = RvgGraphicsCallbacks {
++            struct_size,
++            ..with
++        };
++        let c = config(&table);
++        let mut device = std::ptr::null_mut();
++        // SAFETY: a live config and out-pointer; then a live device, released.
++        unsafe {
++            assert_eq!(
++                rvg_graphics_device_create(&c, &mut device),
++                RVG_OK,
++                "{struct_size}"
++            );
++            rvg_graphics_device_release(device);
++        }
++    }
++    let c = config(&with);
++    let mut device = std::ptr::null_mut();
++    let before = SOURCES.load(Ordering::SeqCst);
++    // SAFETY: a live config and out-pointer; then a live device, released.
++    unsafe {
++        assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
++        rvg_graphics_device_reset(device);
++        for _ in 0..5000 {
++            if SOURCES.load(Ordering::SeqCst) > before {
++                break;
++            }
++            std::thread::sleep(std::time::Duration::from_millis(1));
++        }
++        rvg_graphics_device_release(device);
++    }
++    assert!(SOURCES.load(Ordering::SeqCst) > before);
++    let table = RvgGraphicsCallbacks {
++        struct_size: RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED + 4,
++        ..with
++    };
++    let c = config(&table);
++    let mut device = std::ptr::null_mut();
++    // SAFETY: a live config and out-pointer.
++    let refused = unsafe { rvg_graphics_device_create(&c, &mut device) };
++    assert_eq!(refused, RVG_ERR_INVALID_ARGUMENT);
++    assert!(device.is_null());
++}
++
+ /// What the pool's host callbacks were asked, for [`a_pool_s_pieces_reach_the_host_and_back`].
+ static POOL_ASKS: parking_lot::Mutex<Vec<(bool, u64, u64)>> = parking_lot::Mutex::new(Vec::new());
+ 
+--- a/crates/reims-vgpu-c/tests/c/harness.c
++++ b/crates/reims-vgpu-c/tests/c/harness.c
+@@ -115,6 +115,14 @@
+     graphics_moved++;
+ }
+ 
++static _Atomic int graphics_sourced;
++
++static void on_graphics_source_changed(void *ctx, uint32_t display, uint64_t count) {
++    (void)ctx;
++    CHECK(display == 0 && count >= 1);
++    graphics_sourced = 1;
++}
++
+ /* A graphics device with no window, on every host: its registers, its region, its doorbell, a
+  * GET_DISPLAYS the guest writes into the control ring answered with DISPLAYS and an interrupt,
+  * a MOVE_CURSOR the host is told of and reads, a taking write, its doorbell pages (offered, and
+@@ -132,7 +140,8 @@
+                                NULL,
+                                NULL,
+                                NULL,
+-                               NULL};
++                               NULL,
++                               on_graphics_source_changed};
+     RvgGraphicsDeviceConfig c = {
+         sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0,
+         0, 0, 0};
+@@ -269,6 +278,9 @@
+     rvg_graphics_device_reset(d);
+     CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 0);
+     CHECK(wait_for(&graphics_moved, 2));
++    /* What the display shows changed, at the reset if not before: the host was told, on the
++     * display thread. */
++    CHECK(wait_for(&graphics_sourced, 1));
+     at = rvg_graphics_device_cursor_position(d, 0);
+     CHECK(at.x == 0 && at.y == 0);
+     rvg_graphics_device_release(d);
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -373,6 +373,21 @@
+ /// at least one period after their show where it says nothing; a window's keeps its own rule.
+ pub type PresentedFn = Arc<dyn Fn(ShownPresent) + Send + Sync>;
+ 
++/// `(display, count)`: what display `display` shows changed, so the host asks
++/// [`GraphicsDevice::display_source`] again, or reads a frame, in place of asking at a timer:
++/// `count` is the source's count as of the call ([`GraphicsDevice::display_source`]'s), which
++/// moved on since the display's last call. After each change the count counts, once it is made: a
++/// scanout set or blanked, the panel's going off or on, a present shown, a colour, a surface let
++/// go of, a reset, a load, a mode of another size; never at the guest's writes of its scanout,
++/// nor at a recovery of the GPU device. Changes that come close together may make one call, of
++/// the last one's count; a host that asked the source meanwhile may be told a count it has.
++/// Called on the process's display thread (`reims-vgpu.display`, the `platform` module's), one at
++/// a time with every display callback of the process, never inside a call of the host's, with no
++/// lock of the device's held; it may call any function of the device's, and the device never
++/// waits for it, at its drop neither: a notice that begins after the drop calls nothing, as the
++/// device's reads are gone, but one that began before may still call once after it.
++pub type SourceChangedFn = Arc<dyn Fn(u32, u64) + Send + Sync>;
++
+ /// Whether the device offers `DOORBELL_ASKS`, on which it routes its queues' plain doorbells to
+ /// the host ([`GraphicsCallbacks::route_doorbell`]): where the host gives the route function, on
+ /// Linux, whose eventfds the queues' threads sleep on and KVM's `ioeventfd` writes. A host on
+@@ -410,7 +425,8 @@
+ /// `platform` module's), one at a time with every display callback of the process, in the order
+ /// the device took the guest's cursor commands and resets (`HostCursor`): never inside a call of
+ /// the host's, and the device never waits for them. The guest sees nothing of whether the host
+-/// takes them. Each names the display.
++/// takes them. Each names the display. So does `source_changed`, on the same thread
++/// ([`SourceChangedFn`]).
+ #[derive(Clone, Default)]
+ pub struct GraphicsCallbacks {
+     /// Raises the device's interrupt. Without it the guest gets no interrupt.
+@@ -446,6 +462,8 @@
+     /// Hands the host each present a display shows ([`PresentedFn`]); with it the host answers
+     /// the presents of a display with no window ([`GraphicsDevice::display_shown`]).
+     pub presented: Option<PresentedFn>,
++    /// Tells the host that what a display shows changed ([`SourceChangedFn`]).
++    pub source_changed: Option<SourceChangedFn>,
+ }
+ 
+ /// A graphics device's config.
+@@ -809,8 +827,9 @@
+     #[cfg(test)]
+     shown: Option<Arc<Shown>>,
+     /// The host's reads of what each display shows ([`GraphicsDevice::display_frame_at`]),
+-    /// display `i`'s at index `i`.
+-    reads: Vec<DisplayRead<P>>,
++    /// display `i`'s at index `i`; the host's notices of a change of what it shows
++    /// ([`SourceTold`]) hold it weakly.
++    reads: Vec<Arc<DisplayRead<P>>>,
+     /// The Metal decoder's state while it lives: once the device ended, what holds the GPU
+     /// device until its threads, its objects and their GPU work let go ([`ENDING`]).
+     ending: Weak<GraphicsControl<P>>,
+@@ -827,8 +846,9 @@
+ struct Awaits<P: ApiPlatform> {
+     /// Whether the device was made to load one.
+     made_to: bool,
+-    /// Whether the load is still to take the blocks.
+-    blocks: AtomicBool,
++    /// Whether the load is still to take the blocks: the host's notices of a change of what a
++    /// display shows read it too ([`SourceTold`]).
++    blocks: Arc<AtomicBool>,
+     /// The host's video whose way with the device caches of two planes is still to be chosen
+     /// ([`choose_video_caches`]), which asks the GPU for a cache's memory.
+     video: Mutex<Option<Arc<dyn crate::GraphicsVideo<P>>>>,
+@@ -1530,6 +1550,14 @@
+             let cursors: Vec<Arc<HostCursor>> = (0..count)
+                 .map(|display| Arc::new(HostCursor::new(&platform, &config.callbacks, display)))
+                 .collect();
++            // Each display's notices to the host of a change of what it shows, where it takes
++            // them, given on the display thread once the display's reads are made.
++            let source_changed = config.callbacks.source_changed.clone();
++            let takes = source_changed.is_some();
++            let told: Vec<Option<Arc<SourceTold>>> = (0..count)
++                .map(|_| takes.then(|| SourceTold::new(platform.display_thread())))
++                .collect();
++            let awaits_blocks = Arc::new(AtomicBool::new(config.loads_snapshot));
+             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
+                 | RGFX_FEATURE_EXT_DISPLAY_RATE
+                 | RGFX_FEATURE_EXT_STOP_REQUEST
+@@ -1607,8 +1635,12 @@
+                 // windows draws nothing then.
+                 let shown = Arc::new(Shown {
+                     black_undriven: display > 0 && window_config.is_some(),
++                    told: told[display].clone(),
+                     ..Shown::default()
+                 });
++                if let Some(told) = &told[display] {
++                    let _ = control.presented[display].told.set(Arc::clone(told));
++                }
+                 let window_config = window_config.map(|mut window_config| {
+                     crate::window::give_motion(&mut window_config, &pointer);
+                     crate::window::tell_tablet(&mut window_config, id, &pointer);
+@@ -1663,7 +1695,7 @@
+                     Some(_) => ScanoutRoom::connected(id),
+                     None => ScanoutRoom::split(id, displays),
+                 };
+-                reads.push(DisplayRead::new(
++                let read = Arc::new(DisplayRead::new(
+                     &platform,
+                     &region,
+                     &shown,
+@@ -1671,6 +1703,10 @@
+                     Arc::clone(&slot) as Arc<dyn Screen>,
+                     room,
+                 ));
++                if let (Some(told), Some(f)) = (&told[display], &source_changed) {
++                    told.tell(id, &read, &awaits_blocks, f);
++                }
++                reads.push(read);
+                 if window_config.is_some() {
+                     first_shown.get_or_insert(Arc::clone(&shown));
+                 }
+@@ -1723,7 +1759,7 @@
+                 platform: PhantomData,
+                 awaits: Awaits {
+                     made_to: config.loads_snapshot,
+-                    blocks: AtomicBool::new(config.loads_snapshot),
++                    blocks: awaits_blocks,
+                     video: Mutex::new(awaited_video),
+                 },
+             })
+@@ -1990,9 +2026,10 @@
+     /// it set it, for a host that shows the region's bytes itself, or black, or what only a frame
+     /// shows ([`Self::display_frame_at`]); and its count, from 1, which moves on where what the
+     /// display shows changed since the last call, as a frame's does, but not at the guest's writes
+-    /// of its scanout. [`Error::InvalidArgument`] for a display at or past the device's count.
+-    /// Uses no GPU, waits for nothing and calls back nothing: it takes the display's own locks, one
+-    /// at a time, each for a moment, and none a read holds through its draw.
++    /// of its scanout; a host given [`GraphicsCallbacks::source_changed`] is told when it moves.
++    /// [`Error::InvalidArgument`] for a display at or past the device's count. Uses no GPU, waits
++    /// for nothing and calls back nothing: it takes the display's own locks, one at a time, each
++    /// for a moment, and none a read holds through its draw.
+     pub fn display_source(&self, display: u32) -> Result<(DisplaySource, u64), Error> {
+         entry::run(|| {
+             let read = (self.reads.get(display as usize)).ok_or(Error::InvalidArgument)?;
+@@ -2961,6 +2998,10 @@
+             self.device.import_region_blocks(&dev_snap);
+             on_driver_stack(|| control.replay_imports(&snap))??;
+             self.awaits.blocks.store(false, Ordering::SeqCst);
++            // The displays show what the guest drives from now, not black.
++            for read in &self.reads {
++                read.changed();
++            }
+             // Before anything of the host's takes a number the guest's objects had.
+             let samplers: Vec<u32> = (snap.live_records.iter())
+                 .filter_map(|record| match record.number() {
+@@ -3728,6 +3769,9 @@
+     /// the host answers the presents while the display has no window
+     /// ([`PresentAnswers::shown_for_host`]).
+     notify: Option<PresentedFn>,
++    /// The host's notices of a change of what the display shows, where it takes them
++    /// ([`SourceTold`]), set as the device is made: each change ([`Self::changed`]) gives one.
++    told: OnceLock<Arc<SourceTold>>,
+ }
+ 
+ /// For the tests: the timing lines' clock stays at 0.
+@@ -3777,14 +3821,19 @@
+             copy_view: Mutex::new(Weak::new()),
+             display: u32::try_from(display).unwrap_or(u32::MAX),
+             notify,
++            told: OnceLock::new(),
+         }
+     }
+ 
+     /// What the display shows changed: a present was shown, the colour was set, or a surface's
+     /// texture was let go of with no copy to show in its place. Told once the change is made, so a
+-    /// read of the display (`read`'s module doc, "Which frame") that counted before it looks again.
++    /// read of the display (`read`'s module doc, "Which frame") that counted before it looks again;
++    /// the host is told too, where it takes it ([`SourceTold`]).
+     fn changed(&self) {
+         self.changes.fetch_add(1, Ordering::Release);
++        if let Some(told) = self.told.get() {
++            told.changed();
++        }
+     }
+ 
+     /// The count of the changes ([`Self::changed`]).
+@@ -8412,6 +8461,9 @@
+     /// ([`WindowScreen`]'s `watch`): a draw into a drawable of another size or scale changes the
+     /// display's mode ([`Self::drawn`]).
+     pub(crate) wake: OnceLock<ScreenWake>,
++    /// The host's notices of a change of what the display shows, where it takes them
++    /// ([`SourceTold`]), which the presented surface's changes give too.
++    told: Option<Arc<SourceTold>>,
+ }
+ 
+ impl Shown {
+@@ -8419,12 +8471,22 @@
+     fn set_scanout(&self, scanout: Option<Scanout>) {
+         *self.scanout.lock() = scanout;
+         self.changes.fetch_add(1, Ordering::Release);
++        self.tell();
+     }
+ 
+     /// The display's panel went off (`asleep`) or on.
+     fn set_asleep(&self, asleep: bool) {
+         self.asleep.store(asleep, Ordering::Release);
+         self.changes.fetch_add(1, Ordering::Release);
++        self.tell();
++    }
++
++    /// What the display shows changed, and the change is made: the host is told
++    /// ([`SourceTold`]), where it takes it.
++    fn tell(&self) {
++        if let Some(told) = &self.told {
++            told.changed();
++        }
+     }
+ 
+     /// The count of the changes ([`Self::set_scanout`], [`Self::set_asleep`]), each counted once
+@@ -8440,14 +8502,16 @@
+ 
+     /// The window's render thread draws into `drawable`: where its size or scale is not the
+     /// last's, the display's mode changes ([`WindowScreen`]'s `mode`), so its refresh thread
+-    /// looks again ([`ScreenWake`]).
++    /// looks again ([`ScreenWake`]), and the host is told ([`Self::tell`]).
+     pub(crate) fn drawn(&self, drawable: Drawable) {
+         let before = self.drawable.lock().replace(drawable);
+-        if before != Some(drawable)
+-            && let Some(wake) = self.wake.get()
+-        {
++        if before == Some(drawable) {
++            return;
++        }
++        if let Some(wake) = self.wake.get() {
+             wake.wake();
+         }
++        self.tell();
+     }
+ }
+ 
+@@ -8530,6 +8594,83 @@
+     }
+ }
+ 
++/// The host's notices that what a display shows changed ([`SourceChangedFn`]): each change, once
++/// made, queues one onto the display thread, where the display's source is asked again
++/// ([`DisplayRead::source`]) and the host is told its count where it moved since the last notice.
++/// A change while one is queued queues no other: the one queued asks after it. It holds the
++/// display's reads weakly, so it keeps them alive no longer than a notice's ask.
++pub(crate) struct SourceTold {
++    /// The display thread.
++    queue: SerialQueue,
++    /// A notice is queued and has not yet begun its ask.
++    queued: AtomicBool,
++    /// The notice, set once the display's reads are made ([`Self::tell`]): until then a change
++    /// queues nothing.
++    notice: OnceLock<Box<dyn Fn() + Send + Sync>>,
++}
++
++impl std::fmt::Debug for SourceTold {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("SourceTold")
++            .field("queued", &self.queued)
++            .finish_non_exhaustive()
++    }
++}
++
++impl SourceTold {
++    /// Notices of a display's changes, given on `queue`, the display thread, once told
++    /// ([`Self::tell`]).
++    fn new(queue: SerialQueue) -> Arc<SourceTold> {
++        Arc::new(SourceTold {
++            queue,
++            queued: AtomicBool::new(false),
++            notice: OnceLock::new(),
++        })
++    }
++
++    /// From now each notice asks `read`, the reads of display `display`, for its source, black
++    /// while `awaits` ([`GraphicsDevice::display_source`]), and calls `f` with its count where it
++    /// moved since the last call.
++    fn tell<P: ApiPlatform>(
++        &self,
++        display: u32,
++        read: &Arc<DisplayRead<P>>,
++        awaits: &Arc<AtomicBool>,
++        f: &SourceChangedFn,
++    ) {
++        let (read, awaits, f) = (Arc::downgrade(read), Arc::clone(awaits), Arc::clone(f));
++        let told = AtomicU64::new(0);
++        let notice = move || {
++            let Some(read) = read.upgrade() else {
++                return;
++            };
++            let (_, count) = read.source(awaits.load(Ordering::SeqCst));
++            drop(read);
++            if told.swap(count, Ordering::AcqRel) != count {
++                f(display, count);
++            }
++        };
++        let _ = self.notice.set(Box::new(notice));
++    }
++
++    /// What the display shows changed, and the change is made: a notice is queued where none
++    /// is. Any thread, under any lock: it waits for nothing.
++    pub(crate) fn changed(self: &Arc<Self>) {
++        if self.notice.get().is_none() || self.queued.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        let told = Arc::clone(self);
++        self.queue.exec_async(move || {
++            // Cleared before the ask: a change that queued nothing while this was queued is
++            // seen by the ask, and one made after the clear queues the next notice.
++            told.queued.swap(false, Ordering::AcqRel);
++            if let Some(notice) = told.notice.get() {
++                notice();
++            }
++        });
++    }
++}
++
+ /// The guest's cursor as the host is told it ([`GraphicsCallbacks`]' `cursor_*`), beside what
+ /// the screen shows of it. Each change is queued onto the display thread under the state's lock,
+ /// so the host's callbacks run in the order the device took the guest's commands, and never
+--- a/crates/reims-vgpu/src/graphics/read.rs
++++ b/crates/reims-vgpu/src/graphics/read.rs
+@@ -448,6 +448,12 @@
+         (source, sources.1)
+     }
+ 
++    /// What the display shows changed where nothing it keeps counts it, as at a load, once made:
++    /// the host is told, where it takes it ([`super::SourceTold`]).
++    pub(crate) fn changed(&self) {
++        self.shown.tell();
++    }
++
+     /// Whether the display goes on showing a frame just made, `drawn` or black for want of
+     /// anything to draw, until an event changes it. Not the guest's scanout, which the guest
+     /// writes with no command, nor the black in place of a surface whose view the platform
+--- a/crates/reims-vgpu/src/graphics/tests/frames.rs
++++ b/crates/reims-vgpu/src/graphics/tests/frames.rs
+@@ -263,6 +263,109 @@
+     assert_eq!(frame.expect("the load's").count(), black.count() + 1);
+ }
+ 
++/// What the host's `source_changed` was told, in order: the display, the count, and the thread.
++type Sources = Arc<Mutex<Vec<(u32, u64, std::thread::ThreadId)>>>;
++
++/// A headless device and its platform whose host takes `source_changed`, each call kept in `told`,
++/// made to load a snapshot where `loads`.
++fn telling_sources(
++    told: &Sources,
++    loads: bool,
++) -> (GraphicsDevice<FakePlatform>, Arc<FakePlatform>) {
++    let told = Arc::clone(told);
++    let config = GraphicsConfig {
++        callbacks: GraphicsCallbacks {
++            raise_interrupt: Some(Arc::new(|_| {})),
++            source_changed: Some(Arc::new(move |display, count| {
++                let on = std::thread::current().id();
++                told.lock().push((display, count, on));
++            })),
++            ..GraphicsCallbacks::default()
++        },
++        window: None,
++        memory_map: None,
++        guest_arch: GuestArch::X86_64,
++        loads_snapshot: loads,
++        ..GraphicsConfig::default()
++    };
++    let platform = Arc::new(FakePlatform::new());
++    let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
++    (device, platform)
++}
++
++/// Whether the host was told, at last, the count `device`'s display 0 answers now, past `last`.
++fn told_now(device: &GraphicsDevice<FakePlatform>, told: &Sources, last: u64) -> bool {
++    let (_, count) = device.display_source(0).unwrap();
++    count > last && (told.lock().last()).is_some_and(|&(_, at, _)| at == count)
++}
++
++/// A host that takes `source_changed` is told, off the threads that made the change, after each
++/// change of what the display shows: a scanout set, a blank, the panel's going off and on, a
++/// present and the device's reset, each time with the count [`GraphicsDevice::display_source`]
++/// then answers, which moved on; and never the same count twice
++#[test]
++fn a_host_is_told_each_change_of_what_a_display_shows() {
++    let told: Sources = Arc::default();
++    let (device, platform) = telling_sources(&told, false);
++    platform.world().set_auto_complete(Some(CompleteOn::Thread));
++    let (mut guest, _ring) = surface_and_queue(&device);
++    let mut last = 0;
++    let mut told_of = |event: &str| {
++        assert!(
++            eventually(|| told_now(&device, &told, last)),
++            "{event}: {:?}",
++            told.lock()
++        );
++        last = device.display_source(0).unwrap().1;
++    };
++    let set = set_scanout(1280, 800, 1280 * 4);
++    assert_eq!(answered(&device, &mut guest, set), RGFX_STATUS_OK);
++    told_of("the scanout");
++    let blank = set_scanout(0, 0, 0);
++    assert_eq!(answered(&device, &mut guest, blank), RGFX_STATUS_OK);
++    told_of("a blank");
++    assert_eq!(
++        answered(&device, &mut guest, display_power(0)),
++        RGFX_STATUS_OK
++    );
++    told_of("the panel off");
++    assert_eq!(
++        answered(&device, &mut guest, display_power(1)),
++        RGFX_STATUS_OK
++    );
++    told_of("the panel on");
++    let present = present_surface(0x77);
++    assert_eq!(answered(&device, &mut guest, present), RGFX_STATUS_OK);
++    told_of("a present");
++    device.reset();
++    told_of("the reset");
++    let told = told.lock();
++    let here = std::thread::current().id();
++    assert!(told.iter().all(|t| t.0 == 0 && t.2 != here), "{told:?}");
++    assert!(told.windows(2).all(|w| w[0].1 < w[1].1), "{told:?}");
++}
++
++/// A device made for a load tells a host that takes `source_changed` once the load has it show
++/// what the guest drives in place of black
++#[test]
++fn a_load_tells_the_host_that_what_a_display_shows_changed() {
++    let raised = Arc::new(AtomicU32::new(0));
++    let (device, platform) = headless_on(&raised);
++    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
++    let bytes = saved(&device).unwrap();
++    drop(platform);
++    let told: Sources = Arc::default();
++    let (loader, platform) = telling_sources(&told, true);
++    platform.world().set_auto_complete(Some(CompleteOn::Thread));
++    let (_, before) = loader.display_source(0).unwrap();
++    assert_eq!(kind(loaded(&loader, &bytes)), Ok(()));
++    assert!(
++        eventually(|| told_now(&loader, &told, before)),
++        "{:?}",
++        told.lock()
++    );
++}
++
+ /// A frame is one command buffer, of the draw and the copy into the frame's buffer, and one wait.
+ /// The GPU writes no frame the host holds: the next is made in another buffer, and the one after
+ /// in the first's, once the host let go of it
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -53,7 +53,7 @@
+     DisplayFrame, DisplaySource, GraphicsCallbacks, GraphicsConfig, GraphicsDevice,
+     GraphicsRaiseFn, GraphicsRouteDoorbellFn, GraphicsVideo, GraphicsVideoSession, GuestArch,
+     GuestSetsClockFn, LET_GO_BOUND, PlanePages, PresentedFn, RefreshFn, ScanoutWrittenFn,
+-    ShownPresent, VideoDecode, VideoPlane,
++    ShownPresent, SourceChangedFn, VideoDecode, VideoPlane,
+ };
+ #[cfg(target_os = "linux")]
+ pub use graphics::{FrameInto, FrameTarget};

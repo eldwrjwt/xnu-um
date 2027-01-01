@@ -21,6 +21,9 @@ full draw and copy on the GPU, as every frame of a scanout is new, and on a driv
 region's import also a CPU compare and a copy of the whole scanout. With this call the host draws
 only what needs a draw.
 
+Harness: the C harness (tests/c/harness.c) calls rvg_graphics_device_display_source, and
+tests/c_harness.rs counts 57 functions in the header.
+
 License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
 beside these patches).
 ---
@@ -299,6 +302,34 @@ beside these patches).
  /// What the pool's host callbacks were asked, for [`a_pool_s_pieces_reach_the_host_and_back`].
  static POOL_ASKS: parking_lot::Mutex<Vec<(bool, u64, u64)>> = parking_lot::Mutex::new(Vec::new());
  
+--- a/crates/reims-vgpu-c/tests/c/harness.c
++++ b/crates/reims-vgpu-c/tests/c/harness.c
+@@ -238,6 +238,14 @@
+         CHECK(pixels[(size_t)width * height * 4 - 1] == 0xff);
+     }
+     rvg_display_frame_release(frame);
++    /* What it shows, with no draw: nothing, with no scanout; a display past the count is
++     * refused. */
++    RvgDisplaySource source;
++    memset(&source, 0, sizeof source);
++    source.struct_size = sizeof source;
++    CHECK_STATUS(rvg_graphics_device_display_source(d, 0, &source), RVG_OK);
++    CHECK(source.shown == RVG_DISPLAY_SHOWS_NOTHING && source.count >= 1);
++    CHECK_STATUS(rvg_graphics_device_display_source(d, 1, &source), RVG_ERR_INVALID_ARGUMENT);
+ 
+     rvg_graphics_device_reset(d);
+     CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 0);
+--- a/crates/reims-vgpu-c/tests/c_harness.rs
++++ b/crates/reims-vgpu-c/tests/c_harness.rs
+@@ -311,7 +311,7 @@
+     // A function with a form of each OS's (Windows's under `#if defined(_WIN32)`, the others'
+     // under `#if !defined(_WIN32)`) is declared once per form, one after the other.
+     declared.dedup();
+-    assert_eq!(declared.len(), 56, "{declared:?}");
++    assert_eq!(declared.len(), 57, "{declared:?}");
+     let missing: Vec<&str> = declared
+         .iter()
+         .copied()
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
 @@ -183,7 +183,7 @@

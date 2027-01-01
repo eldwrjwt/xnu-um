@@ -52,6 +52,10 @@ cargo fmt --check asks for are laid out here too (the order of two uses in reims
 os.rs and in reims-vgpu's graphics.rs, and three asserts of 0002's C test), so that the check
 passes with 0001, 0002, 0006 and 0007 applied.
 
+Harness: the C harness's callback table gives `presented`; it calls
+rvg_graphics_device_display_shown (refused: the display showed no present), and
+tests/c_harness.rs counts 59 functions.
+
 License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
 beside these patches).
 ---
@@ -482,6 +486,36 @@ beside these patches).
  /// What the pool's host callbacks were asked, for [`a_pool_s_pieces_reach_the_host_and_back`].
  static POOL_ASKS: parking_lot::Mutex<Vec<(bool, u64, u64)>> = parking_lot::Mutex::new(Vec::new());
  
+--- a/crates/reims-vgpu-c/tests/c/harness.c
++++ b/crates/reims-vgpu-c/tests/c/harness.c
+@@ -131,6 +131,7 @@
+                                NULL,
+                                NULL,
+                                NULL,
++                               NULL,
+                                NULL};
+     RvgGraphicsDeviceConfig c = {
+         sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0,
+@@ -256,6 +257,8 @@
+     CHECK_STATUS(rvg_graphics_device_display_refresh(d, 0, &refresh), RVG_OK);
+     CHECK(refresh.period_ns > 0);
+     CHECK_STATUS(rvg_graphics_device_display_refresh(d, 1, &refresh), RVG_ERR_INVALID_ARGUMENT);
++    /* The host's word of a present's show: refused, as the display showed none. */
++    CHECK_STATUS(rvg_graphics_device_display_shown(d, 0, 1, 0), RVG_ERR_INVALID_ARGUMENT);
+ 
+     rvg_graphics_device_reset(d);
+     CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 0);
+--- a/crates/reims-vgpu-c/tests/c_harness.rs
++++ b/crates/reims-vgpu-c/tests/c_harness.rs
+@@ -311,7 +311,7 @@
+     // A function with a form of each OS's (Windows's under `#if defined(_WIN32)`, the others'
+     // under `#if !defined(_WIN32)`) is declared once per form, one after the other.
+     declared.dedup();
+-    assert_eq!(declared.len(), 58, "{declared:?}");
++    assert_eq!(declared.len(), 59, "{declared:?}");
+     let missing: Vec<&str> = declared
+         .iter()
+         .copied()
 --- a/crates/reims-vgpu-vulkan/src/os.rs
 +++ b/crates/reims-vgpu-vulkan/src/os.rs
 @@ -140,13 +140,13 @@

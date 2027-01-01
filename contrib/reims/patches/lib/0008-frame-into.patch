@@ -1,0 +1,1358 @@
+Subject: rvg_graphics_device_display_frame_into, a display's frame drawn straight into the host's memory (Linux)
+
+What: one call, over 0001, 0002, 0006 and 0007, on Linux only.
+- rvg_graphics_device_display_frame_into(device, display, count, fd, offset, stride, size, width,
+  height) (GraphicsDevice::display_frame_into, FrameTarget, FrameInto). It reads the display as
+  rvg_graphics_device_display_frame_at does, but the GPU copies the frame straight into `size`
+  bytes of the host's file `fd` from `offset`, with rows `stride` bytes apart. The bytes after each
+  row's pixels are left as they were. The host copies nothing.
+- The library maps the range shared, read and write, from the page it starts in
+  (reims-vgpu-vulkan's HostFileMapping, registered in the backing table as a device's region is).
+  It then makes a no-copy buffer over the range. The Vulkan platform imports that buffer as any
+  other: a dma-buf of the file's pages where /dev/udmabuf takes the file (a memfd sealed against
+  shrinking), the pointer where the device takes it, else its own copy at the refusal point,
+  written back before the wait returns. Each display keeps 4 ranges mapped and imported, the
+  oldest let go first. So a host that draws into a ring of 3 buffers has each one imported once.
+  A recovery of the GPU device imports them again. The buffer's deallocator holds the mapping.
+- A black frame (nothing shown, or the device waiting for its load) is written by the CPU, with no
+  GPU work. Where the platform makes no buffer over the range, the frame is drawn into the
+  library's own buffer and the CPU copies its rows in. This is said once at info for the display.
+- The count is the frame count of display_frame_at, shared with it. Where the display still shows
+  the host's frame, the call returns RVG_OK with the count unchanged, width and height 0, nothing
+  written and no GPU work.
+- RVG_ERR_INVALID_ARGUMENT, with nothing written and the count unchanged, for: a NULL device or
+  count, a display at or past the count, a negative fd, an offset or stride that is not a multiple
+  of 4, a file the library cannot map shared for reading and writing, and a file shorter than
+  offset + size. A frame that does not fit (stride below width * 4, or size below
+  stride * height) is also RVG_ERR_INVALID_ARGUMENT, with width and height set to the frame's.
+- The read's copy out (copy_out) now takes the row stride; the library's own frames still use
+  packed rows (width * 4).
+- cbindgen.toml maps cfg(target_os = "linux") to __linux__, so the header declares the call under
+  #if defined(__linux__).
+
+Compatibility: nothing changes for a host that does not call it. The call is new and exists on
+Linux only. A new host on an old library finds it missing (a weak symbol).
+
+Tests: fake-platform tests in graphics/tests/frames_into.rs:
+- A display that shows nothing gets black rows written by the CPU at a stride of 8192, with the
+  bytes after each row untouched, no commit, and one no-copy buffer of the range. The same count
+  again is Same, with nothing asked of the platform. With a scanout, each read draws once (one
+  commit, one wait) and copies with destinationBytesPerRow 8192 into the same buffer, which is not
+  made again.
+- A ring of 3 ranges read 3 times makes 3 buffers. A 4th range and a 5th that starts 64 bytes into
+  a page make 2 more; the 5th is written from its first byte, with the 64 bytes before it
+  untouched. The oldest range is let go and made again when read again. After a recovery, each
+  range is made again, once.
+- Rows closer than the frame's and a range too short are TooSmall, with nothing written and the
+  count unchanged. An offset or stride that is not a multiple of 4, a short file, a read-only
+  descriptor of the memfd, and a display past the count are InvalidArgument, with nothing
+  written.
+- Where the platform refuses the no-copy buffer, the frame is copied by the CPU, the info line is
+  written once, and the platform is not asked again for that range; an earlier range keeps its
+  buffer.
+- On the Vulkan platform, a scanout pattern reads back pixel for pixel at a stride of 8192, with
+  the bytes after each row untouched, twice into the same range.
+A C test reads a black frame into a memfd (count 1, 1920 x 1080, black rows, the bytes after each
+row untouched), then the same frame (RVG_OK, width and height 0), and checks each refusal and a
+range too small (the frame's width and height written, the count unchanged).
+
+Why: the headless device program showed each frame by reading it into the library's memory and
+copying every row into its own picture buffer, one full-frame CPU copy per frame. It can now
+name its picture buffers (3 page-aligned buffers in a memfd) and have the GPU write each frame
+into them directly. Sealing that memfd with F_SEAL_SHRINK lets the platform import it as a
+dma-buf.
+
+Harness: the C harness calls rvg_graphics_device_display_frame_into on Linux (refused: fd -1),
+and tests/c_harness.rs counts 60 functions.
+
+Doc, from the review: the file's checks (its map and its length) run only where a frame is to
+be written, so an unchanged frame is RVG_OK even for a file they would refuse; and the host
+has an unchanged frame where it was written, which may be another range of its ring.
+
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
+beside these patches).
+---
+--- a/crates/reims-vgpu-c/cbindgen.toml
++++ b/crates/reims-vgpu-c/cbindgen.toml
+@@ -42,9 +42,11 @@
+ 
+ # The items whose form is Windows's own (`cfg(windows)`: RvgMemoryRangeFile's section handle,
+ # rvg_graphics_device_set_doorbell's event) and those of Linux and macOS (`cfg(not(windows))`),
+-# each under the C compilers' own test of the target.
++# each under the C compilers' own test of the target; and those of Linux alone
++# (`cfg(target_os = "linux")`: rvg_graphics_device_display_frame_into).
+ [defines]
+ "windows" = "_WIN32"
++"target_os = linux" = "__linux__"
+ 
+ [export]
+ prefix = ""
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -1663,6 +1663,53 @@
+ // `frame` is NULL or a frame of rvg_graphics_device_display_frame_at not yet released.
+ void rvg_display_frame_release(RvgDisplayFrame *frame);
+ 
++#if defined(__linux__)
++// What display `display` of the device shows now, as rvg_graphics_device_display_frame_at draws
++// it, with the GPU's copy straight into memory of the host's, on Linux: `size` bytes of the file
++// `fd` from byte `offset`, where the frame lands as `*height` rows of `*width * 4` bytes, B, G, R
++// and A in memory, `stride` bytes apart; the bytes between rows are left as they were. The host
++// copies nothing. The library maps the range shared, read and write, and imports it into the
++// GPU: a dma-buf of the file's pages where /dev/udmabuf takes the file (a memfd sealed against
++// shrinking), their pointer where the GPU takes it, else the platform's own copy, written back
++// before the call returns. It keeps up to 4 ranges of each display mapped and imported, the
++// oldest let go first, so a host that draws into a ring of a few buffers has each imported once,
++// and holds a copy of `fd` while it keeps a range: the host may close its own after the call,
++// and must not shrink the file below a range the library keeps. A black frame, a display that
++// shows nothing, is written by the CPU. Where the platform makes no buffer over the range, the
++// frame is drawn into the library's own memory and the CPU copies its rows in, said once in the
++// log for the display.
++//
++// `count` is as for rvg_graphics_device_display_frame_at, shared with it: on the call the count
++// of the frame the host has, or 0, and after RVG_OK the count of what the display shows now.
++// Where that is the host's frame still, `*count` is as it was, `*width` and `*height` are 0,
++// nothing is written and the GPU did nothing: the host has that frame where it was written,
++// which may be another range of the host's than this one.
++//
++// RVG_ERR_INVALID_ARGUMENT, nothing written and `*count` as it was: for a NULL `device` or
++// `count`, a display at or past the device's count, a negative `fd`, an `offset` or `stride` of
++// no multiple of 4, and, only where a frame is to be written, a file the library cannot map
++// shared, read and write, or one shorter than `offset + size`; and where the frame does not fit:
++// `stride` below its `width * 4`, or `size` below `stride * height`, `*width` and `*height` then
++// the frame's. RVG_ERR_METAL and
++// RVG_ERR_GPU as for rvg_graphics_device_display_frame_at. The host neither reads nor writes
++// the range through the call. Waits on the calling thread for the draw on the GPU, as
++// rvg_graphics_device_display_frame_at does, and for no lock the device's callbacks may wait on.
++// On any thread. Calls back: never.
++//
++// # Safety
++// `device` is NULL or a live graphics device handle; `count` is NULL or readable and writable;
++// `fd` is open through the call; `width` and `height` are each NULL or writable.
++RvgStatus rvg_graphics_device_display_frame_into(RvgGraphicsDevice *device,
++                                                 uint32_t display,
++                                                 uint64_t *count,
++                                                 int32_t fd,
++                                                 uint64_t offset,
++                                                 uint32_t stride,
++                                                 uint64_t size,
++                                                 uint32_t *width,
++                                                 uint32_t *height);
++#endif
++
+ // What display `display` of the device shows now, with no draw, written to `*out`: the guest's
+ // scanout as SET_SCANOUT set it, for a host that shows those bytes itself, where the display
+ // shows them as they are (RVG_DISPLAY_SHOWS_SCANOUT): `height` rows of `width` pixels, B, G, R
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -18,6 +18,8 @@
+ };
+ #[cfg(not(windows))]
+ use reims_vgpu::{DoorbellAt, GraphicsRouteDoorbellFn};
++#[cfg(target_os = "linux")]
++use reims_vgpu::{FrameInto, FrameTarget};
+ 
+ use crate::cursor::{
+     RvgCursorGlyphFn, RvgCursorMoveFn, RvgCursorShowFn, RvgDisplayCoord, cursor_glyph, cursor_move,
+@@ -1716,6 +1718,101 @@
+     })
+ }
+ 
++/// What display `display` of the device shows now, as rvg_graphics_device_display_frame_at draws
++/// it, with the GPU's copy straight into memory of the host's, on Linux: `size` bytes of the file
++/// `fd` from byte `offset`, where the frame lands as `*height` rows of `*width * 4` bytes, B, G, R
++/// and A in memory, `stride` bytes apart; the bytes between rows are left as they were. The host
++/// copies nothing. The library maps the range shared, read and write, and imports it into the
++/// GPU: a dma-buf of the file's pages where /dev/udmabuf takes the file (a memfd sealed against
++/// shrinking), their pointer where the GPU takes it, else the platform's own copy, written back
++/// before the call returns. It keeps up to 4 ranges of each display mapped and imported, the
++/// oldest let go first, so a host that draws into a ring of a few buffers has each imported once,
++/// and holds a copy of `fd` while it keeps a range: the host may close its own after the call,
++/// and must not shrink the file below a range the library keeps. A black frame, a display that
++/// shows nothing, is written by the CPU. Where the platform makes no buffer over the range, the
++/// frame is drawn into the library's own memory and the CPU copies its rows in, said once in the
++/// log for the display.
++///
++/// `count` is as for rvg_graphics_device_display_frame_at, shared with it: on the call the count
++/// of the frame the host has, or 0, and after RVG_OK the count of what the display shows now.
++/// Where that is the host's frame still, `*count` is as it was, `*width` and `*height` are 0,
++/// nothing is written and the GPU did nothing: the host has that frame where it was written,
++/// which may be another range of the host's than this one.
++///
++/// RVG_ERR_INVALID_ARGUMENT, nothing written and `*count` as it was: for a NULL `device` or
++/// `count`, a display at or past the device's count, a negative `fd`, an `offset` or `stride` of
++/// no multiple of 4, and, only where a frame is to be written, a file the library cannot map
++/// shared, read and write, or one shorter than `offset + size`; and where the frame does not fit:
++/// `stride` below its `width * 4`, or `size` below `stride * height`, `*width` and `*height` then
++/// the frame's. RVG_ERR_METAL and
++/// RVG_ERR_GPU as for rvg_graphics_device_display_frame_at. The host neither reads nor writes
++/// the range through the call. Waits on the calling thread for the draw on the GPU, as
++/// rvg_graphics_device_display_frame_at does, and for no lock the device's callbacks may wait on.
++/// On any thread. Calls back: never.
++///
++/// # Safety
++/// `device` is NULL or a live graphics device handle; `count` is NULL or readable and writable;
++/// `fd` is open through the call; `width` and `height` are each NULL or writable.
++#[cfg(target_os = "linux")]
++#[unsafe(no_mangle)]
++#[allow(clippy::too_many_arguments)] // the C form: each of the range's values, and the answer's
++pub unsafe extern "C" fn rvg_graphics_device_display_frame_into(
++    device: *mut RvgGraphicsDevice,
++    display: u32,
++    count: *mut u64,
++    fd: i32,
++    offset: u64,
++    stride: u32,
++    size: u64,
++    width: *mut u32,
++    height: *mut u32,
++) -> RvgStatus {
++    ffi::export(|| {
++        // SAFETY: the caller's contract.
++        unsafe {
++            handle::write_out(width, 0);
++            handle::write_out(height, 0);
++        }
++        // SAFETY: the caller's contract.
++        let (Some(d), Some(has)) = (unsafe { (handle::get(device), handle::get(count)) }) else {
++            return RVG_ERR_INVALID_ARGUMENT;
++        };
++        if fd < 0 {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        // SAFETY: the caller's contract: `fd` is open through the call, which the borrow lasts.
++        let file = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
++        let target = FrameTarget {
++            file,
++            offset,
++            stride,
++            size,
++        };
++        let (answer, now, shape) = match d.device.display_frame_into(display, *has, target) {
++            Ok(FrameInto::Same) => return RVG_OK,
++            Ok(FrameInto::Written {
++                count: now,
++                width: w,
++                height: h,
++            }) => (RVG_OK, Some(now), (w, h)),
++            Ok(FrameInto::TooSmall {
++                width: w,
++                height: h,
++            }) => (RVG_ERR_INVALID_ARGUMENT, None, (w, h)),
++            Err(e) => return status(e),
++        };
++        // SAFETY: the caller's contract.
++        unsafe {
++            handle::write_out(width, shape.0);
++            handle::write_out(height, shape.1);
++            if let Some(now) = now {
++                handle::write_out(count, now);
++            }
++        }
++        answer
++    })
++}
++
+ /// RvgDisplaySource's `shown`: nothing, black (no scanout and no presented surface, the panel
+ /// off, or the device waits for its load).
+ pub const RVG_DISPLAY_SHOWS_NOTHING: u32 = 0;
+--- a/crates/reims-vgpu-c/src/graphics/tests.rs
++++ b/crates/reims-vgpu-c/src/graphics/tests.rs
+@@ -693,6 +693,91 @@
+     }
+ }
+ 
++/// A frame of the display read into the host's memory, on Linux: with no scanout, black rows of
++/// the mode at the host's stride in a memfd's range, the bytes between them as they were, count 1
++/// and the mode's width and height; the same frame again is RVG_OK with the count as it was, width
++/// and height 0, and nothing written. A NULL device or count, a negative descriptor, an offset of
++/// no multiple of 4 and a display past the count are RVG_ERR_INVALID_ARGUMENT with the count as
++/// it was and width and height 0; a range too small is too, with the frame's width and height
++#[cfg(target_os = "linux")]
++#[test]
++fn a_graphics_device_s_display_reads_into_the_host_s_memory() {
++    use std::os::fd::{AsRawFd as _, FromRawFd as _};
++    use std::os::unix::fs::FileExt as _;
++    let (stride, rows): (u32, u64) = (8192, 1080);
++    let size = u64::from(stride) * rows;
++    // SAFETY: a new memfd, named by a literal; nothing else holds the descriptor.
++    let fd = unsafe { libc::memfd_create(c"frame-into".as_ptr(), libc::MFD_CLOEXEC) };
++    assert!(fd >= 0, "memfd_create");
++    // SAFETY: the descriptor just made, owned by nothing else.
++    let file = unsafe { std::fs::File::from_raw_fd(fd) };
++    file.set_len(size).unwrap();
++    file.write_all_at(&vec![0xab; size as usize], 0).unwrap();
++    let bytes = || {
++        let mut bytes = vec![0; size as usize];
++        file.read_exact_at(&mut bytes, 0).unwrap();
++        bytes
++    };
++    let cb = callbacks();
++    let c = config(&cb);
++    let mut device = std::ptr::null_mut();
++    // SAFETY: a live config and out-pointer; then a live device or NULL, the count readable and
++    // writable or NULL, the descriptor open or negative, the sizes writable; the device is
++    // released.
++    unsafe {
++        assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
++        let read = |device, display, count: *mut u64, fd, offset, stride, size| {
++            let (mut width, mut height) = (7, 7);
++            let status = rvg_graphics_device_display_frame_into(
++                device,
++                display,
++                count,
++                fd,
++                offset,
++                stride,
++                size,
++                &mut width,
++                &mut height,
++            );
++            (status, width, height)
++        };
++        let mut count = 0;
++        assert_eq!(
++            read(device, 0, &mut count, fd, 0, stride, size),
++            (RVG_OK, 1920, 1080)
++        );
++        assert_eq!(count, 1);
++        let shown = bytes();
++        for row in shown.chunks(stride as usize) {
++            let (pixels, rest) = row.split_at(1920 * 4);
++            assert!(pixels.chunks(4).all(|p| p == [0, 0, 0, 0xff]));
++            assert!(rest.iter().all(|&b| b == 0xab), "between the rows");
++        }
++        let again = read(device, 0, &mut count, fd, 0, stride, size);
++        assert_eq!(again, (RVG_OK, 0, 0));
++        assert_eq!(count, 1);
++
++        let refused = (RVG_ERR_INVALID_ARGUMENT, 0, 0);
++        let none = std::ptr::null_mut();
++        for (what, device, display, count, fd, offset) in [
++            ("a NULL device", none, 0, &raw mut count, fd, 0),
++            ("a NULL count", device, 0, std::ptr::null_mut(), fd, 0),
++            ("a negative descriptor", device, 0, &raw mut count, -1, 0),
++            ("an odd offset", device, 0, &raw mut count, fd, 2),
++            ("a display past the count", device, 7, &raw mut count, fd, 0),
++        ] {
++            let got = read(device, display, count, fd, offset, stride, size);
++            assert_eq!(got, refused, "{what}");
++        }
++        count = 0;
++        let small = read(device, 0, &mut count, fd, 0, 1920 * 4 - 4, size);
++        assert_eq!(small, (RVG_ERR_INVALID_ARGUMENT, 1920, 1080));
++        assert_eq!(count, 0, "the count of a range too small");
++        assert!(bytes() == shown, "written after the first read");
++        rvg_graphics_device_release(device);
++    }
++}
++
+ /// What a display shows, with no draw: nothing, count 1, on a device whose guest set no scanout,
+ /// and the same count at the next call; a NULL device or struct, a size other than the library's
+ /// and a display past the count are RVG_ERR_INVALID_ARGUMENT, with nothing written
+--- a/crates/reims-vgpu-c/tests/c/harness.c
++++ b/crates/reims-vgpu-c/tests/c/harness.c
+@@ -259,6 +259,12 @@
+     CHECK_STATUS(rvg_graphics_device_display_refresh(d, 1, &refresh), RVG_ERR_INVALID_ARGUMENT);
+     /* The host's word of a present's show: refused, as the display showed none. */
+     CHECK_STATUS(rvg_graphics_device_display_shown(d, 0, 1, 0), RVG_ERR_INVALID_ARGUMENT);
++#if defined(__linux__)
++    /* A read straight into the host's memory needs a file of the host's. */
++    CHECK_STATUS(rvg_graphics_device_display_frame_into(d, 0, &count, -1, 0, 1920 * 4,
++                                                        1920ull * 1080 * 4, &width, &height),
++                 RVG_ERR_INVALID_ARGUMENT);
++#endif
+ 
+     rvg_graphics_device_reset(d);
+     CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 0);
+--- a/crates/reims-vgpu-c/tests/c_harness.rs
++++ b/crates/reims-vgpu-c/tests/c_harness.rs
+@@ -311,7 +311,7 @@
+     // A function with a form of each OS's (Windows's under `#if defined(_WIN32)`, the others'
+     // under `#if !defined(_WIN32)`) is declared once per form, one after the other.
+     declared.dedup();
+-    assert_eq!(declared.len(), 59, "{declared:?}");
++    assert_eq!(declared.len(), 60, "{declared:?}");
+     let missing: Vec<&str> = declared
+         .iter()
+         .copied()
+--- a/crates/reims-vgpu-vulkan/src/os.rs
++++ b/crates/reims-vgpu-vulkan/src/os.rs
+@@ -98,6 +98,10 @@
+ /// The guest's RAM named to the room the compile helpers run side by side in
+ /// (`os/compile_helper.rs`), while a device made over it lives.
+ pub use compile_helper::{GuestRamHeld, hold_guest_ram};
++/// A file of the host's in a shared mapping of the library's, registered in the backing table as
++/// a region is, which the reads of a display draw into, on Linux (`os/linux/vm.rs`).
++#[cfg(target_os = "linux")]
++pub use host_os::HostFileMapping;
+ /// A graphics device's region in a shared mapping of a memfd of the library's, registered in the
+ /// backing table, so a device that takes no pointer to it imports dma-bufs of its pages, on Linux
+ /// (`os/linux/vm.rs`).
+--- a/crates/reims-vgpu-vulkan/src/os/linux.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux.rs
+@@ -42,7 +42,7 @@
+ pub use lease::{GuestMemoryLease, lease_guest_memory};
+ pub(crate) use thread_times::{keep_thread_name, thread_times};
+ pub use threads::LinuxThreads;
+-pub use vm::{LinuxVm, RegionMemory};
++pub use vm::{HostFileMapping, LinuxVm, RegionMemory};
+ 
+ #[cfg(test)]
+ pub(crate) use vm::allocate_aliasable;
+--- a/crates/reims-vgpu-vulkan/src/os/linux/vm.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux/vm.rs
+@@ -642,6 +642,66 @@
+     }
+ }
+ 
++/// Bytes of a file of the host's, which the host writes or reads as it shows them, in a shared
++/// mapping, read and write, of the library's: `reims-vgpu`'s reads of a display straight into the
++/// host's picture memory (`graphics::read`'s "Into the host's memory"). Registered in the backing
++/// table as a region is ([`RegionMemory`]), so an import of its pages finds their file: a dma-buf
++/// of them where `/dev/udmabuf` takes the file (a memfd sealed against shrinking), their pointer
++/// where the device takes it, else the platform's copy at the refusal point. Unmapped only as it
++/// drops, which a no-copy buffer's deallocator holds it to.
++#[derive(Debug)]
++pub struct HostFileMapping {
++    first: u64,
++    length: u64,
++    registration: Option<files::Registration>,
++}
++
++impl HostFileMapping {
++    /// `length` bytes of `host`'s file from `offset`, a multiple of the host's page size, rounded
++    /// up to whole pages; `None` for none, for an offset of no page's start, and where the kernel
++    /// maps none (the file not readable and writable). The library holds `host` while the mapping
++    /// lives. A byte past the file's end is the host's to keep from the mapping: a touch of it is
++    /// `SIGBUS`, as for any shared mapping.
++    pub fn new(host: Arc<OwnedFd>, offset: u64, length: u64) -> Option<HostFileMapping> {
++        let (_, length) = pages(HostAddr::NULL, length)?;
++        if length == 0 || offset & (page_size() - 1) != 0 {
++            return None;
++        }
++        offset.checked_add(length)?;
++        let backing = Backing { file: host, offset };
++        let first = file(None, length, &backing, VmProt::READ | VmProt::WRITE).ok()?;
++        Some(HostFileMapping {
++            first,
++            length,
++            registration: Some(files::Registration::new(first, length, backing)),
++        })
++    }
++
++    /// Its first byte.
++    pub fn base(&self) -> *mut u8 {
++        ptr(self.first).cast()
++    }
++
++    /// Its length, whole pages.
++    pub fn len(&self) -> u64 {
++        self.length
++    }
++
++    /// Never: a mapping has a page at least.
++    pub fn is_empty(&self) -> bool {
++        self.length == 0
++    }
++}
++
++impl Drop for HostFileMapping {
++    /// Drops the registration, then the mapping.
++    fn drop(&mut self) {
++        drop(self.registration.take());
++        // SAFETY: the mapping `new` made, which nothing reaches after this.
++        unsafe { libc::munmap(ptr(self.first), self.length.to_usize()) };
++    }
++}
++
+ /// A new file of `length` bytes of zeros in memory (`memfd_create`), sealed against growing and
+ /// shrinking, as `/dev/udmabuf` takes only a memfd sealed against shrinking
+ /// ([`super::dma_buf`]). Where the kernel gives none, the kernel's error, the host's memory
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -185,6 +185,8 @@
+ use crate::graphics::present::{Drawing, LetGo, PresentAnswers, PresentQueue};
+ use crate::graphics::read::DisplayRead;
+ pub use crate::graphics::read::{DisplayFrame, DisplaySource};
++#[cfg(target_os = "linux")]
++pub use crate::graphics::read::{FrameInto, FrameTarget};
+ use crate::graphics::slow_answers::{
+     CloseFrees, CloseMarks, Freed, ReleaseMarks, Split, answering, writing_back,
+ };
+@@ -1956,6 +1958,34 @@
+         })
+     }
+ 
++    /// What display `display` shows now, as [`Self::display_frame_at`] draws it, with the GPU's
++    /// copy into `target`, a range of a file of the host's, at the host's row stride, in place of
++    /// memory of the library's that the host would copy out of (`read`'s `into` module doc, on
++    /// Linux): the frame's count, width and height; [`FrameInto::Same`], with no use of the GPU,
++    /// where the display still shows the frame of count `has` (0 for none), of either kind of
++    /// read, which the host has where it was written, maybe in another of its ranges; and
++    /// [`FrameInto::TooSmall`], nothing written, where the frame does not fit the range. A display
++    /// keeps a few such ranges mapped and imported, so a host that draws into a ring of buffers
++    /// has each imported once. [`Error::InvalidArgument`] for a display at or past the device's
++    /// count, an offset or stride of no multiple of 4, and, only where a frame is to be written, a
++    /// file the library cannot map shared, read and write, or one shorter than the range;
++    /// [`Error::Metal`] and [`Error::Gpu`]
++    /// as for [`Self::display_frame_at`]. Waits for the draw on the GPU, as that does; the host
++    /// neither reads nor writes the range through the call.
++    #[cfg(target_os = "linux")]
++    pub fn display_frame_into(
++        &self,
++        display: u32,
++        has: u64,
++        target: FrameTarget<'_>,
++    ) -> Result<FrameInto, Error> {
++        entry::run(|| {
++            let read = (self.reads.get(display as usize)).ok_or(Error::InvalidArgument)?;
++            let awaits = self.awaits.blocks.load(Ordering::SeqCst);
++            read.frame_into(display, has, awaits, target)
++        })
++    }
++
+     /// What display `display` shows now, with no draw ([`DisplaySource`]): the guest's scanout as
+     /// it set it, for a host that shows the region's bytes itself, or black, or what only a frame
+     /// shows ([`Self::display_frame_at`]); and its count, from 1, which moves on where what the
+--- a/crates/reims-vgpu/src/graphics/read.rs
++++ b/crates/reims-vgpu/src/graphics/read.rs
+@@ -41,6 +41,9 @@
+ //!   the texture is refused, and the host shows the frame it has.
+ //! - *Black.* A frame of a display that shows nothing is in the host's memory, with no use of the
+ //!   GPU.
++//! - *Into the host's memory* (Linux): a read may instead copy the frame straight into a range of
++//!   a file of the host's, at the host's row stride (`into`'s module doc), with no copy by the
++//!   host.
+ //!
+ //! **Which frame.** Each frame has a count, from 1, and a host names the one it has: where the
+ //! display still shows that one, the answer is none, with no use of the GPU. What moves the count
+@@ -80,6 +83,11 @@
+ use crate::error::Error;
+ use crate::platform::ApiPlatform;
+ 
++#[cfg(target_os = "linux")]
++mod into;
++#[cfg(target_os = "linux")]
++pub use into::{FrameInto, FrameTarget};
++
+ /// The largest width or height of a read's texture.
+ const MAX_READ_SIZE: u32 = 16384;
+ 
+@@ -280,6 +288,10 @@
+     /// What the last [`Self::source`] found the display showed, `None` before the first, and its
+     /// count, 0 before the first: held for no more than the two's compare, apart from the reads.
+     sources: Mutex<(Option<Seen>, u64)>,
++    /// The ranges of the host's memory the reads draw into, mapped and imported (`into`'s module
++    /// doc): taken inside a read's hold of `kept`, and by nothing else.
++    #[cfg(target_os = "linux")]
++    intos: into::Intos<P>,
+ }
+ 
+ impl<P: ApiPlatform> DisplayRead<P> {
+@@ -309,6 +321,8 @@
+             }),
+             spare: Arc::default(),
+             sources: Mutex::new((None, 0)),
++            #[cfg(target_os = "linux")]
++            intos: into::Intos::default(),
+         }
+     }
+ 
+@@ -336,14 +350,7 @@
+         let mode = offered_in(self.screen.mode(), self.room);
+         let size = (mode.width, mode.height);
+         let mut kept = self.kept.lock();
+-        let drawn_before = self.draw.get().and_then(Option::as_ref);
+-        let seen = Seen {
+-            presented: self.presented.changes(),
+-            shown: self.shown.changes(),
+-            size,
+-            recoveries: drawn_before.map_or(0, |draw| draw.device.recoveries()),
+-            awaits,
+-        };
++        let seen = self.seen(size, awaits);
+         if has != 0 && has == kept.count && kept.seen == Some(seen) {
+             return Ok(None);
+         }
+@@ -352,16 +359,37 @@
+         } else {
+             self.frame_memory(&mut kept, size)?
+         };
++        let count = self.counted(&mut kept, seen, awaits, drawn);
++        Ok(Some(DisplayFrame {
++            memory,
++            size,
++            count,
++        }))
++    }
++
++    /// What the display shows now, for a read of `size`, black while the device `awaits` its
++    /// load ([`Seen`]): taken before the read's draw looks at the display.
++    fn seen(&self, size: (u32, u32), awaits: bool) -> Seen {
++        let drawn_before = self.draw.get().and_then(Option::as_ref);
++        Seen {
++            presented: self.presented.changes(),
++            shown: self.shown.changes(),
++            size,
++            recoveries: drawn_before.map_or(0, |draw| draw.device.recoveries()),
++            awaits,
++        }
++    }
++
++    /// The count of the frame a read of `seen` made, `drawn` or black: one past the last one's
++    /// where the display changed since, or at the first; kept for the next read where what it
++    /// shows stays as it was drawn (the module doc, "Which frame").
++    fn counted(&self, kept: &mut Kept<P>, seen: Seen, awaits: bool, drawn: bool) -> u64 {
+         let new = kept.seen != Some(seen);
+         if new || kept.count == 0 {
+             kept.count = kept.count.saturating_add(1);
+         }
+         kept.seen = (awaits || self.stays(drawn)).then_some(seen);
+-        Ok(Some(DisplayFrame {
+-            memory,
+-            size,
+-            count: kept.count,
+-        }))
++        kept.count
+     }
+ 
+     /// The host showed the display's present `present` (from 1, `ShownPresent::present`), and
+@@ -448,7 +476,7 @@
+         );
+         let buffer = self.buffer_of(draw, made_for).ok_or(Error::Metal)?;
+         let texture = self.kept_texture(kept, draw, size)?;
+-        let copied = self.drawn(draw, texture, size, &buffer);
++        let copied = self.drawn(draw, texture, size, &buffer, u64::from(size.0) * 4);
+         if copied == Ok(true) {
+             let memory = FrameMemory::Shared {
+                 buffer: Some(buffer),
+@@ -518,15 +546,17 @@
+         }
+     }
+ 
+-    /// Draws what the display shows into `texture`, of `size`, copies it into `into` in the same
+-    /// command buffer, and waits for both on the GPU; false, with nothing drawn, where the display
+-    /// shows nothing (no scanout, no surface, or one the display's view of was refused).
++    /// Draws what the display shows into `texture`, of `size`, copies it into `into`, its rows
++    /// `row` bytes apart, in the same command buffer, and waits for both on the GPU; false, with
++    /// nothing drawn, where the display shows nothing (no scanout, no surface, or one the display's
++    /// view of was refused).
+     fn drawn(
+         &self,
+         draw: &ScanoutDraw<P>,
+         texture: &P::Texture,
+         (width, height): (u32, u32),
+         into: &P::Buffer,
++        row: u64,
+     ) -> Result<bool, Error> {
+         let whole = PixelRect {
+             x: 0,
+@@ -547,7 +577,7 @@
+                 let Some((command_buffer, hold)) = shown else {
+                     return Some(None);
+                 };
+-                if !copy_out::<P>(&command_buffer, texture, whole, into) {
++                if !copy_out::<P>(&command_buffer, texture, whole, into, row) {
+                     return None;
+                 }
+                 no_catch(command_buffer.commit());
+@@ -607,19 +637,19 @@
+     Ok(BLACK.repeat(bytes_of(size)? / BLACK.len()))
+ }
+ 
+-/// Copies `whole`, all of `texture`, into `into`, its rows packed, in `command_buffer`, after its
+-/// passes: whether the platform recorded it.
++/// Copies `whole`, all of `texture`, into `into`, its rows `row` bytes apart (`whole.width * 4`
++/// for packed rows), in `command_buffer`, after its passes: whether the platform recorded it.
+ fn copy_out<P: ApiPlatform>(
+     command_buffer: &P::CommandBuffer,
+     texture: &P::Texture,
+     whole: PixelRect,
+     into: &P::Buffer,
++    row: u64,
+ ) -> bool {
+     let Some(blit) = command_buffer.blit_encoder() else {
+         return false;
+     };
+     let blit = Open::new(blit, end_blit::<P>);
+-    let row = whole.width * 4;
+     let copied = blit.get().encode(BlitCmd::CopyTextureToBuffer {
+         source_texture: Some(texture),
+         source_slice: 0,
+--- /dev/null
++++ b/crates/reims-vgpu/src/graphics/read/into.rs
+@@ -0,0 +1,315 @@
++//! **Into the host's memory** (Linux): a read whose frame the GPU copies straight into memory of
++//! the host's ([`super::super::GraphicsDevice::display_frame_into`]), a range of a file the host
++//! names ([`FrameTarget`]) at the host's row stride, in place of the library's Shared buffer
++//! that the host copies out of (the parent module's "A frame"). The draw, its frame's count and
++//! its "same frame" answer are a frame's (the parent module's "Which frame"), and the reads of
++//! both kinds run one at a time and share the count.
++//!
++//! - **The import.** The library maps the range shared, from the page the range starts in
++//!   ([`HostFileMapping`], registered in the backing table as a device's region is), and makes
++//!   a no-copy buffer over the range's bytes (`newBufferWithBytesNoCopy`), which the platform
++//!   imports as any: a dma-buf of the file's pages where `/dev/udmabuf` takes the file (a memfd
++//!   sealed against shrinking) and the device a dma-buf, their pointer where the device takes
++//!   it, else the platform's copy at the refusal point, which it writes back into the pages before
++//!   the read's wait returns. The platform's own lines and counts say which (the Vulkan platform's
++//!   `buffer` module, "Imports"). A display keeps [`KEPT`] ranges, mapped and imported, the
++//!   oldest let go first, so a host that draws into a ring of a few buffers has each imported
++//!   once; a recovery of the GPU device imports them again. The buffer's deallocator holds the
++//!   mapping, which goes after the platform's import of it.
++//! - **Black.** A frame of a display that shows nothing, and every frame while the device waits
++//!   for its load, is written by the CPU into the range, with no use of the GPU.
++//! - **Where the platform makes no buffer** over the range, the frame is drawn into the library's
++//!   own buffer, as a frame is, and the CPU copies its rows into the range, said once a display.
++//! - **What the host keeps to.** The range stays in the file, and the host neither reads nor
++//!   writes it through the call. Its rows are `width * 4` bytes of B, G, R and A each, `stride`
++//!   bytes apart; the bytes between rows, and after the last, are left as they were.
++
++use std::fs::File;
++use std::os::fd::{BorrowedFd, OwnedFd};
++use std::os::unix::fs::MetadataExt as _;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++use reims_vgpu_graphics::display::offered_in;
++use reims_vgpu_vulkan::core::host::HostPtr;
++use reims_vgpu_vulkan::core::platform::HostRange;
++use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, NoCopyDeallocator};
++use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
++use reims_vgpu_vulkan::core::sync::Mutex;
++use reims_vgpu_vulkan::os::{HostFileMapping, OsVm};
++
++use super::{BLACK, DisplayFrame, DisplayRead, Kept, READ_RESOURCE_OPTIONS};
++use crate::error::Error;
++use crate::graphics::sink::ScanoutDraw;
++use crate::platform::ApiPlatform;
++
++/// The most ranges of the host's a display keeps mapped and imported.
++const KEPT: usize = 4;
++
++/// Where a read of a display draws its frame
++/// ([`super::super::GraphicsDevice::display_frame_into`]): `size` bytes of the host's file `file`
++/// from byte `offset`, rows `stride` bytes apart.
++#[derive(Clone, Copy, Debug)]
++pub struct FrameTarget<'a> {
++    /// The file: a memfd, or any file the library can map shared, read and write, at least
++    /// `offset + size` bytes long. The library keeps a copy of the descriptor while it keeps the
++    /// range; the host may close its own after the call.
++    pub file: BorrowedFd<'a>,
++    /// The file offset of the first row's first byte, a multiple of 4.
++    pub offset: u64,
++    /// The bytes from one row's start to the next's, a multiple of 4, at least the frame's
++    /// `width * 4`.
++    pub stride: u32,
++    /// The range's bytes: `stride * height` at least, the frame's `height`.
++    pub size: u64,
++}
++
++/// What a read into the host's memory did ([`super::super::GraphicsDevice::display_frame_into`]).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FrameInto {
++    /// The display shows the host's frame still, which the host has where it was written, maybe in
++    /// another of its ranges: nothing was written, and the GPU did nothing.
++    Same,
++    /// The frame of `count` is in the range: `height` rows of `width * 4` bytes.
++    Written {
++        /// Its count, which names it to the next read, of either kind.
++        count: u64,
++        /// Its pixels a row: the display's mode's.
++        width: u32,
++        /// Its rows.
++        height: u32,
++    },
++    /// The frame, of the display's mode, does not fit the range at its stride: nothing was
++    /// written, and the count is as it was.
++    TooSmall {
++        /// The frame's pixels a row.
++        width: u32,
++        /// Its rows.
++        height: u32,
++    },
++}
++
++/// A file by its device and inode: the one a mapped range shows while the mapping holds it.
++type FileId = (u64, u64);
++
++/// A range of the host's a display keeps: mapped, and the buffer over it, once made.
++struct Range<P: ApiPlatform> {
++    /// Its file.
++    file: FileId,
++    /// Its offset and length, as the host gave them.
++    offset: u64,
++    size: u64,
++    /// The mapping, from the page the range starts in.
++    mapping: Arc<HostFileMapping>,
++    /// Where the range starts in the mapping.
++    pad: u64,
++    /// The buffer over it and the GPU device's recoveries when it was made; `None` inside where
++    /// the platform made none, so that no read asks again until a recovery.
++    buffer: Option<(u64, Option<P::Buffer>)>,
++}
++
++/// The ranges a display keeps, oldest first.
++pub(crate) struct Intos<P: ApiPlatform> {
++    ranges: Mutex<Vec<Range<P>>>,
++    /// The display's line that its frames are copied into the host's memory was written.
++    said: AtomicBool,
++}
++
++impl<P: ApiPlatform> Default for Intos<P> {
++    fn default() -> Intos<P> {
++        Intos {
++            ranges: Mutex::new(Vec::new()),
++            said: AtomicBool::new(false),
++        }
++    }
++}
++
++impl<P: ApiPlatform> DisplayRead<P> {
++    /// Display `display`'s frame, drawn straight into `target` (the module doc), black while the
++    /// device `awaits` its load; [`FrameInto::Same`], with no use of the GPU, where that is the
++    /// frame of count `has` (0 for none), and [`FrameInto::TooSmall`] where the frame does not
++    /// fit. [`Error::InvalidArgument`] for an offset or a stride of no multiple of 4, and, only
++    /// where a frame is to be written, a file the library cannot map shared, read and write, and
++    /// one shorter than the range;
++    /// [`Error::Metal`] and [`Error::Gpu`] as for a frame, nothing written then and the count as
++    /// it was. Waits for the draw on the GPU.
++    pub(crate) fn frame_into(
++        &self,
++        display: u32,
++        has: u64,
++        awaits: bool,
++        target: FrameTarget<'_>,
++    ) -> Result<FrameInto, Error> {
++        let mode = offered_in(self.screen.mode(), self.room);
++        let (width, height) = (mode.width, mode.height);
++        if !target.offset.is_multiple_of(4) || !target.stride.is_multiple_of(4) {
++            return Err(Error::InvalidArgument);
++        }
++        let row = u64::from(width) * 4;
++        let stride = u64::from(target.stride);
++        // Whole rows, the last's bytes past `row` among them: the copy's image is `stride * height`
++        // bytes (`copy_out`).
++        let needs = stride.checked_mul(u64::from(height));
++        if stride < row || needs.is_none_or(|needs| needs > target.size) {
++            return Ok(FrameInto::TooSmall { width, height });
++        }
++        let mut kept = self.kept.lock();
++        let seen = self.seen((width, height), awaits);
++        if has != 0 && has == kept.count && kept.seen == Some(seen) {
++            return Ok(FrameInto::Same);
++        }
++        let (file, owned) = file_of(target)?;
++        let mut ranges = self.intos.ranges.lock();
++        let range = range_of(&mut ranges, file, owned, target)?;
++        let drawn = if awaits {
++            write_rows(range, stride, (width, height), None);
++            false
++        } else {
++            self.drawn_into(display, &mut kept, range, stride, (width, height))?
++        };
++        drop(ranges);
++        let count = self.counted(&mut kept, seen, awaits, drawn);
++        Ok(FrameInto::Written {
++            count,
++            width,
++            height,
++        })
++    }
++
++    /// Draws what the display shows into `range`, its rows `stride` bytes apart, through the
++    /// buffer over it, or, where the platform makes none, into the library's buffer, whose rows
++    /// the CPU copies in; black, by the CPU, where the display shows nothing, and false.
++    fn drawn_into(
++        &self,
++        display: u32,
++        kept: &mut Kept<P>,
++        range: &mut Range<P>,
++        stride: u64,
++        size: (u32, u32),
++    ) -> Result<bool, Error> {
++        let draw = self.draw_for(size)?;
++        let recoveries = draw.device.recoveries();
++        if (range.buffer.as_ref()).is_none_or(|(at, _)| *at != recoveries) {
++            range.buffer = None;
++            range.buffer = Some((recoveries, import(draw, range)));
++        }
++        if let Some((_, Some(buffer))) = &range.buffer {
++            let texture = self.kept_texture(kept, draw, size)?;
++            let drawn = self.drawn(draw, texture, size, buffer, stride)?;
++            if !drawn {
++                write_rows(range, stride, size, None);
++            }
++            return Ok(drawn);
++        }
++        if !self.intos.said.swap(true, Ordering::Relaxed) {
++            log::info!(
++                "display {display}: the platform made no buffer over the host's memory: its \
++                 frames are drawn into the library's and copied into the host's"
++            );
++        }
++        let (memory, drawn) = self.frame_memory(kept, size)?;
++        let frame = DisplayFrame {
++            memory,
++            size,
++            count: 0,
++        };
++        write_rows(range, stride, size, Some(frame.pixels()));
++        Ok(drawn)
++    }
++}
++
++/// `target`'s file by its device and inode, with a copy of its descriptor; checked to hold the
++/// range. [`Error::InvalidArgument`] where the descriptor is not open, or the file is shorter.
++fn file_of(target: FrameTarget<'_>) -> Result<(FileId, OwnedFd), Error> {
++    let owned = target.file.try_clone_to_owned();
++    let file = File::from(owned.map_err(|_| Error::InvalidArgument)?);
++    let meta = file.metadata().map_err(|_| Error::InvalidArgument)?;
++    let end = target.offset.checked_add(target.size);
++    if end.is_none_or(|end| end > meta.len()) {
++        return Err(Error::InvalidArgument);
++    }
++    Ok(((meta.dev(), meta.ino()), OwnedFd::from(file)))
++}
++
++/// The kept range of `target` in `file`, or a new one, mapped from the page it starts in over
++/// `owned` (the oldest let go past [`KEPT`]); [`Error::InvalidArgument`] where the kernel maps
++/// none.
++fn range_of<'r, P: ApiPlatform>(
++    ranges: &'r mut Vec<Range<P>>,
++    file: FileId,
++    owned: OwnedFd,
++    target: FrameTarget<'_>,
++) -> Result<&'r mut Range<P>, Error> {
++    let at = ranges
++        .iter()
++        .position(|r| r.file == file && r.offset == target.offset && r.size == target.size);
++    let at = match at {
++        Some(at) => at,
++        None => {
++            let page = OsVm::new().page_size().max(1);
++            let pad = target.offset % page;
++            let length = pad.checked_add(target.size).ok_or(Error::InvalidArgument)?;
++            let mapping = HostFileMapping::new(Arc::new(owned), target.offset - pad, length)
++                .ok_or(Error::InvalidArgument)?;
++            if ranges.len() >= KEPT {
++                drop(ranges.remove(0));
++            }
++            ranges.push(Range {
++                file,
++                offset: target.offset,
++                size: target.size,
++                mapping: Arc::new(mapping),
++                pad,
++                buffer: None,
++            });
++            ranges.len() - 1
++        }
++    };
++    ranges.get_mut(at).ok_or(Error::InvalidArgument)
++}
++
++/// A Shared no-copy buffer over `range`'s bytes, on the draw's device, whose deallocator holds
++/// the mapping; `None` where the platform makes none.
++fn import<P: ApiPlatform>(draw: &ScanoutDraw<P>, range: &Range<P>) -> Option<P::Buffer> {
++    let pad = usize::try_from(range.pad).ok()?;
++    let first = range.mapping.base().wrapping_add(pad);
++    // SAFETY: `range.size` bytes from `first` lie in the mapping (`range_of`), which stays mapped
++    // until the deallocator, which holds it, runs.
++    let bytes = unsafe { HostRange::new(HostPtr::from_ptr(first), range.size) };
++    let held = Arc::clone(&range.mapping);
++    let deallocator: NoCopyDeallocator = Box::new(move || drop(held));
++    (draw.device).new_buffer_over_host_memory(bytes, READ_RESOURCE_OPTIONS, Some(deallocator))
++}
++
++/// Writes `size`'s rows into `range`, `stride` bytes apart: those of `pixels`, packed, or black.
++fn write_rows<P: ApiPlatform>(
++    range: &Range<P>,
++    stride: u64,
++    (width, height): (u32, u32),
++    pixels: Option<&[u8]>,
++) {
++    let (Ok(row), Ok(stride), Ok(pad)) = (
++        usize::try_from(u64::from(width) * 4),
++        usize::try_from(stride),
++        usize::try_from(range.pad),
++    ) else {
++        return;
++    };
++    let black = BLACK.repeat(width as usize);
++    let first = range.mapping.base().wrapping_add(pad);
++    for y in 0..height as usize {
++        let source = match pixels {
++            Some(pixels) => pixels.get(y * row..(y + 1) * row),
++            None => Some(black.as_slice()),
++        };
++        let Some(source) = source else {
++            return;
++        };
++        // SAFETY: row `y` lies in the range, which `frame_into` checked holds `height` rows of
++        // `row` bytes `stride` apart, in the mapping, which `range` holds; no GPU work writes it
++        // now (the reads run one at a time and wait for their draws), and the host keeps off it
++        // through the call (the module doc).
++        let into = unsafe { std::slice::from_raw_parts_mut(first.wrapping_add(y * stride), row) };
++        into.copy_from_slice(source);
++    }
++}
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -23,6 +23,8 @@
+ mod displays;
+ mod equal_creates;
+ mod frames;
++#[cfg(target_os = "linux")]
++mod frames_into;
+ mod full_ring;
+ mod paravirtual_saves;
+ mod prepass;
+--- /dev/null
++++ b/crates/reims-vgpu/src/graphics/tests/frames_into.rs
+@@ -0,0 +1,333 @@
++//! The host's frames of a display drawn straight into its memory
++//! ([`GraphicsDevice::display_frame_into`], `read`'s `into` module doc), on Linux: where the frame
++//! goes, at the host's stride, which ranges a display keeps imported, what is refused, and the
++//! copy by the CPU where the platform makes no buffer over the host's memory.
++
++use std::fs::File;
++use std::os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _};
++use std::os::unix::fs::FileExt as _;
++
++use reims_vgpu_vulkan::core::testkit::{CallLog, Step};
++
++use super::*;
++
++/// A no-copy buffer over host memory, as the fake logs it: the host's range's, and the scanout's.
++const NO_COPY: &str = "newBufferWithBytesNoCopy:length:options:deallocator:";
++
++/// The copy of the read's texture into a buffer, as the fake logs it.
++const COPY_OUT: &str = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:\
++                        destinationOffset:destinationBytesPerRow:destinationBytesPerImage:";
++
++/// A headless display's mode.
++const MODE: (u32, u32) = (1920, 1080);
++
++/// The bytes of one of the mode's rows.
++const ROW: usize = 1920 * 4;
++
++/// A new memfd of the host's, `length` bytes of `fill`.
++fn host_file(length: u64, fill: u8) -> File {
++    // SAFETY: a new memfd, named by a literal; nothing else holds the descriptor.
++    let fd = unsafe { libc::memfd_create(c"frame-into".as_ptr(), libc::MFD_CLOEXEC) };
++    assert!(fd >= 0, "memfd_create");
++    // SAFETY: the descriptor just made, owned by nothing else.
++    let file = unsafe { File::from_raw_fd(fd) };
++    file.set_len(length).unwrap();
++    let bytes = vec![fill; usize::try_from(length).unwrap()];
++    file.write_all_at(&bytes, 0).unwrap();
++    file
++}
++
++/// `length` bytes of `file` from `offset`, as the host reads them.
++fn host_bytes(file: &File, offset: u64, length: u64) -> Vec<u8> {
++    let mut bytes = vec![0; usize::try_from(length).unwrap()];
++    file.read_exact_at(&mut bytes, offset).unwrap();
++    bytes
++}
++
++/// Whether the bytes after each row's pixels in `bytes`, rows `stride` bytes apart, are all
++/// `fill`, as they were.
++fn rests_kept(bytes: &[u8], stride: usize, fill: u8) -> bool {
++    (bytes.chunks(stride)).all(|row| row[ROW..].iter().all(|&b| b == fill))
++}
++
++/// Whether `bytes` are the mode's rows, `stride` bytes apart, black, with the bytes after each
++/// row's pixels all `fill`, as they were.
++fn black_rows(bytes: &[u8], stride: usize, fill: u8) -> bool {
++    let black = |row: &[u8]| row[..ROW].chunks(4).all(|p| p == [0, 0, 0, 0xff]);
++    let whole = bytes.len() == stride * MODE.1 as usize;
++    whole && rests_kept(bytes, stride, fill) && bytes.chunks(stride).all(black)
++}
++
++/// A range of `file` for a display's frame.
++fn target(file: &File, offset: u64, stride: u32, size: u64) -> FrameTarget<'_> {
++    FrameTarget {
++        file: file.as_fd(),
++        offset,
++        stride,
++        size,
++    }
++}
++
++/// The no-copy buffers made since `mark` of `length` bytes: a range of the host's of that size.
++fn imports(log: &CallLog, mark: u64, length: u64) -> usize {
++    (log.since(mark).iter())
++        .filter(|c| c.sel == NO_COPY && c.args.get(1) == Some(&Arg::U64(length)))
++        .count()
++}
++
++/// A written frame of the mode, of count `count`.
++fn written(count: u64) -> FrameInto {
++    FrameInto::Written {
++        count,
++        width: MODE.0,
++        height: MODE.1,
++    }
++}
++
++/// A read of a display that shows nothing writes its black rows into the host's range by the CPU,
++/// at the host's stride, the bytes after each row's pixels left as they were, with no draw on the
++/// GPU, over a no-copy buffer of the range made once; the host that has that frame has it still,
++/// with nothing asked of the platform. With a scanout the read draws the frame and copies it into
++/// that buffer at the host's stride, in one command buffer, the buffer made no second time: a new
++/// frame each read, as the guest writes the scanout with no command. The guest is told nothing of
++/// any read
++#[test]
++fn a_read_into_the_host_s_memory_writes_its_frame_at_the_host_s_stride() {
++    let raised = Arc::new(AtomicU32::new(0));
++    let (device, platform) = headless_on(&raised);
++    platform.world().set_auto_complete(Some(CompleteOn::Thread));
++    let log = platform.call_log();
++    let stride: u32 = 8192;
++    let size = u64::from(stride) * u64::from(MODE.1);
++    let rows = Arg::U64(u64::from(stride));
++    let file = host_file(size, 0xab);
++
++    let mark = log.mark();
++    let into = device.display_frame_into(0, 0, target(&file, 0, stride, size));
++    assert_eq!(into, Ok(written(1)));
++    let sels = log.sels_since(mark);
++    assert!(!sels.contains(&"commit"), "a read of nothing drew");
++    assert_eq!(imports(&log, mark, size), 1, "{sels:?}");
++    let bytes = host_bytes(&file, 0, size);
++    assert!(black_rows(&bytes, stride as usize, 0xab), "not black");
++
++    let mark = log.mark();
++    let into = device.display_frame_into(0, 1, target(&file, 0, stride, size));
++    assert_eq!(into, Ok(FrameInto::Same));
++    let sels = log.sels_since(mark);
++    assert!(!sels.contains(&NO_COPY), "{sels:?}");
++    assert!(!sels.contains(&"commit"), "{sels:?}");
++
++    let (mut guest, _ring) = surface_and_queue(&device);
++    let scanout = set_scanout(MODE.0, MODE.1, MODE.0 * 4);
++    assert_eq!(answered(&device, &mut guest, scanout), RGFX_STATUS_OK);
++    for count in 2..=3 {
++        let mark = log.mark();
++        let into = device.display_frame_into(0, count - 1, target(&file, 0, stride, size));
++        assert_eq!(into, Ok(written(count)));
++        let calls = log.since(mark);
++        let sels: Vec<&str> = calls.iter().map(|c| c.sel).collect();
++        let sel_count = |sel: &str| sels.iter().filter(|s| **s == sel).count();
++        assert_eq!(imports(&log, mark, size), 0, "made again: {sels:?}");
++        assert_eq!(sel_count("commit"), 1, "{sels:?}");
++        assert_eq!(sel_count("waitUntilCompleted"), 1, "{sels:?}");
++        let copies: Vec<_> = calls.iter().filter(|c| c.sel == COPY_OUT).collect();
++        assert_eq!(copies.len(), 1, "{sels:?}");
++        assert_eq!(copies[0].args[7], rows, "its rows' stride");
++    }
++    assert!(quiet(&guest), "a read told the guest something");
++}
++
++/// A display keeps the ranges of a host's ring of buffers imported, each made once however often
++/// it is read, one that starts inside a page among them, written from its first byte; past four
++/// the oldest is let go, and made again when read again; after a recovery of the GPU device each
++/// is made again, once
++#[test]
++fn a_display_keeps_its_host_s_ranges_imported() {
++    let raised = Arc::new(AtomicU32::new(0));
++    let (device, platform) = headless_on(&raised);
++    platform.world().set_auto_complete(Some(CompleteOn::Thread));
++    let log = platform.call_log();
++    let stride = MODE.0 * 4;
++    let size = u64::from(stride) * u64::from(MODE.1);
++    // Five ranges, whole pages apart; the fifth starts 64 bytes into its page.
++    let apart = size.next_multiple_of(1 << 16);
++    let offsets = [0, apart, 2 * apart, 3 * apart, 4 * apart + 64];
++    let file = host_file(5 * apart + size, 0x5a);
++    let read = |offset: u64| {
++        let into = device.display_frame_into(0, 0, target(&file, offset, stride, size));
++        assert!(matches!(into, Ok(FrameInto::Written { .. })), "{into:?}");
++    };
++
++    let mark = log.mark();
++    for _ in 0..3 {
++        for &offset in &offsets[..3] {
++            read(offset);
++        }
++    }
++    assert_eq!(imports(&log, mark, size), 3, "a ring of three");
++
++    let mark = log.mark();
++    read(offsets[3]);
++    read(offsets[4]);
++    assert_eq!(imports(&log, mark, size), 2, "two more");
++    let bytes = host_bytes(&file, offsets[4] - 64, size + 64);
++    assert!(bytes[..64].iter().all(|&b| b == 0x5a), "before the range");
++    let inside = black_rows(&bytes[64..], stride as usize, 0x5a);
++    assert!(inside, "the range inside a page");
++
++    let mark = log.mark();
++    for &offset in &offsets[1..] {
++        read(offset);
++    }
++    assert_eq!(imports(&log, mark, size), 0, "the four kept");
++    read(offsets[0]);
++    assert_eq!(imports(&log, mark, size), 1, "the one let go, made again");
++
++    platform.world().recover();
++    let mark = log.mark();
++    for _ in 0..2 {
++        read(offsets[0]);
++    }
++    assert_eq!(imports(&log, mark, size), 1, "after a recovery");
++}
++
++/// A frame that does not fit the host's range at its stride (rows closer than the frame's, or a
++/// range shorter than its rows) is too small, with nothing written and the count as it was. An
++/// offset or a stride of no multiple of 4, a file shorter than the range, one the library cannot
++/// map for writing, and a display past the count are refused, with nothing written
++#[test]
++fn a_read_into_a_range_that_cannot_hold_the_frame_is_refused() {
++    let raised = Arc::new(AtomicU32::new(0));
++    let (device, platform) = headless_on(&raised);
++    platform.world().set_auto_complete(Some(CompleteOn::Thread));
++    let stride = MODE.0 * 4;
++    let size = u64::from(stride) * u64::from(MODE.1);
++    let file = host_file(size, 0x33);
++    let into = device.display_frame_into(0, 0, target(&file, 0, stride, size));
++    assert_eq!(into, Ok(written(1)));
++
++    let small = FrameInto::TooSmall {
++        width: MODE.0,
++        height: MODE.1,
++    };
++    let other = host_file(size, 0x77);
++    for (what, stride, size) in [
++        ("rows closer than the frame's", stride - 4, size),
++        ("a range shorter than its rows", stride, size - 1),
++    ] {
++        let into = device.display_frame_into(0, 0, target(&other, 0, stride, size));
++        assert_eq!(into, Ok(small), "{what}");
++    }
++    let into = device.display_frame_into(0, 1, target(&file, 0, stride, size));
++    assert_eq!(into, Ok(FrameInto::Same), "the count moved");
++
++    // A descriptor of the same memfd opened for reading alone: no shared mapping for writing.
++    let path = format!("/proc/self/fd/{}", other.as_raw_fd());
++    let read_only = File::open(path).unwrap();
++    for (what, display, file, offset, stride) in [
++        ("an offset of no multiple of 4", 0, &other, 2, stride),
++        ("a stride of no multiple of 4", 0, &other, 0, stride + 2),
++        ("a file shorter than the range", 0, &other, 4096, stride),
++        ("a file not mapped for writing", 0, &read_only, 0, stride),
++        ("a display past the count", 7, &other, 0, stride),
++    ] {
++        let into = device.display_frame_into(display, 0, target(file, offset, stride, size));
++        assert_eq!(into, Err(Error::InvalidArgument), "{what}");
++    }
++    let untouched = host_bytes(&other, 0, size);
++    let kept = untouched.iter().all(|&b| b == 0x77);
++    assert!(kept, "a refused range was written");
++}
++
++/// Where the platform makes no buffer over the host's memory, the read's frame is drawn into the
++/// library's own and its rows copied into the host's range by the CPU, at the host's stride,
++/// said once at info; the platform is not asked again for that range. A range read before, whose
++/// buffer the platform made, is drawn into through it still
++#[test]
++fn where_the_platform_makes_no_buffer_the_frame_is_copied_into_the_host_s_memory() {
++    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Info);
++    let raised = Arc::new(AtomicU32::new(0));
++    let (device, platform) = headless_on(&raised);
++    platform.world().set_auto_complete(Some(CompleteOn::Thread));
++    let log = platform.call_log();
++    // A first range, whose read makes the display's draw and the range's buffer.
++    let first_stride = MODE.0 * 4;
++    let first_size = u64::from(first_stride) * u64::from(MODE.1);
++    let first = host_file(first_size, 0);
++    let first_target = target(&first, 0, first_stride, first_size);
++    let into = device.display_frame_into(0, 0, first_target);
++    assert_eq!(into, Ok(written(1)));
++    let stride: u32 = 8192;
++    let size = u64::from(stride) * u64::from(MODE.1);
++    let file = host_file(size, 0xc3);
++    platform.script().push(NO_COPY, Step::Nil);
++
++    let mark = log.mark();
++    for count in 1..=2 {
++        let into = device.display_frame_into(0, 0, target(&file, 0, stride, size));
++        assert_eq!(into, Ok(written(1)), "read {count}");
++    }
++    assert_eq!(imports(&log, mark, size), 1, "asked again");
++    let into = device.display_frame_into(0, 0, first_target);
++    assert_eq!(into, Ok(written(1)));
++    assert_eq!(imports(&log, mark, first_size), 0, "made again");
++    let bytes = host_bytes(&file, 0, size);
++    assert!(black_rows(&bytes, stride as usize, 0xc3), "not black");
++    let lines = lines.end();
++    let said = (lines.iter())
++        .filter(|line| line.contains("the platform made no buffer over the host's memory"))
++        .count();
++    assert_eq!(said, 1, "{lines:?}");
++}
++
++/// On the Vulkan platform, a read into the host's memory gives the guest's scanout pixel for
++/// pixel at the host's stride, the bytes after each row's pixels as they were, through whichever
++/// import the platform makes of the range; a second read into the same range, which the host
++/// filled again between the reads, writes it again
++#[test]
++fn on_vulkan_a_read_into_the_host_s_memory_gives_the_scanout_s_pixels() {
++    let platform = crate::singleton::platform();
++    let config = GraphicsConfig {
++        callbacks: GraphicsCallbacks {
++            raise_interrupt: None,
++            ..GraphicsCallbacks::default()
++        },
++        window: None,
++        memory_map: None,
++        guest_arch: GuestArch::X86_64,
++        ..GraphicsConfig::default()
++    };
++    let device = GraphicsDevice::with_platform(platform, config).unwrap();
++    let pixel = |x: usize, y: usize| [x as u8, y as u8, (x ^ y) as u8, 0xff - x as u8];
++    // SAFETY: the scanout lies in the device's region, mapped while the device lives.
++    unsafe {
++        let base = device.region_base().add(RGFX_ALLOCATIONS_OFFSET as usize);
++        for y in 0..MODE.1 as usize {
++            for x in 0..MODE.0 as usize {
++                std::ptr::copy_nonoverlapping(pixel(x, y).as_ptr(), base.add(y * ROW + x * 4), 4);
++            }
++        }
++    }
++    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
++    let mut guest = Guest::new(&device);
++    let scanout = set_scanout(MODE.0, MODE.1, MODE.0 * 4);
++    assert_eq!(answered(&device, &mut guest, scanout), RGFX_STATUS_OK);
++    let stride: u32 = 8192;
++    let size = u64::from(stride) * u64::from(MODE.1);
++    let file = host_file(size, 0xab);
++    let refill = vec![0xab; usize::try_from(size).unwrap()];
++    for read in 1..=2 {
++        file.write_all_at(&refill, 0).unwrap();
++        let into = device.display_frame_into(0, 0, target(&file, 0, stride, size));
++        assert!(matches!(into, Ok(FrameInto::Written { .. })), "{into:?}");
++        let bytes = host_bytes(&file, 0, size);
++        let at = |x: usize, y: usize| &bytes[y * stride as usize + x * 4..][..4];
++        let unlike = (0..MODE.1 as usize)
++            .flat_map(|y| (0..MODE.0 as usize).map(move |x| (x, y)))
++            .find(|&(x, y)| at(x, y) != pixel(x, y));
++        assert_eq!(unlike, None, "read {read}: a pixel unlike the guest's");
++        let kept = rests_kept(&bytes, stride as usize, 0xab);
++        assert!(kept, "read {read}: past a row's pixels");
++    }
++}
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -55,6 +55,8 @@
+     GuestSetsClockFn, LET_GO_BOUND, PlanePages, PresentedFn, RefreshFn, ScanoutWrittenFn,
+     ShownPresent, VideoDecode, VideoPlane,
+ };
++#[cfg(target_os = "linux")]
++pub use graphics::{FrameInto, FrameTarget};
+ #[cfg(any(target_os = "linux", windows))]
+ pub use graphics::{VideoLanding, video_landing_check};
+ #[doc(hidden)]
