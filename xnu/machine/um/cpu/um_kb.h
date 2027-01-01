@@ -113,6 +113,18 @@ bool     um_kb_user_all(void);                 /* um_kb_user=*: every program, w
 bool     um_kb_ip_leave(int idx);              /* its half belongs to another address space (exec): move to a vCPU */
 uint32_t um_kb_places(void);                   /* places taken now */
 
+/*
+ * A call to the host that can sleep, made in thread context: begin gives the slot of a native thread back
+ * (um_kb_host_gives) and end takes one again. In between only the host call: no XNU code, as in a user run. frame:
+ * the caller's frame, for the stall record. begin gives NULL, and end does nothing then, on a vCPU and where the
+ * thread may not sleep.
+ */
+struct um_kb_pair;
+extern bool um_kb_host_gives;
+struct um_kb_pair *um_kb_host_begin(void *frame);
+void     um_kb_host_end(struct um_kb_pair *p);
+void     um_kb_host_enable(void);              /* x86_64/um_kb_host.c: boot-arg um_kb_host=1, the file calls */
+
 __END_DECLS
 
 /*

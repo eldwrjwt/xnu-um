@@ -160,6 +160,7 @@ struct um_kb_pair {
 	uint32_t          idle_lim;     /* um_kb_idle: backstops without work before T leaves (0 = never) */
 	uint64_t          t_create;     /* mach_absolute_time at try_pair (pair start latency) */
 	uint64_t          ip_as;        /* in-process mode: the guest process the host thread runs in, 0 = the first process */
+	void *volatile    off_fp;       /* a frame of T while it is parked or in a host call, else NULL */
 	/* um_kb_keep: mean of the user runs (weight 1/8, ns); the row of kept slots (runs, start, end of the last run) */
 	uint64_t          run_avg_ns, kstreak_t0, last_end_ns;
 	uint32_t          kstreak;
@@ -215,7 +216,7 @@ decl_simple_lock_data(static, um_kb_lock);       /* pair table writers; leaf (ta
 enum { KB_PAIRS, KB_RUNS, KB_PARKS, KB_WAKES, KB_FWAKES, KB_YIELDS, KB_UNPAIRS, KB_TERMS, KB_CFAIL, KB_NOSTACK,
        KB_FULL, KB_INTR, KB_HANDOFF, KB_STAY, KB_EXPIRED, KB_LATE, KB_SMRSTALL, KB_P_TC, KB_P_IOWL, KB_P_MPSC,
        KB_EXPWORK, KB_P_USER, KB_URUNS, KB_UABORT, KB_UKICKS, KB_UERR, KB_ADOPT_TRY, KB_ADOPTED, KB_ADOPT_MISS,
-       KB_ADOPT_NOTC, KB_IDLE, KB_IDLE_KEEP, KB_IDLE_RACE, KB_REPAIR, KB_ADOPT_LATE, KB_NST };
+       KB_ADOPT_NOTC, KB_IDLE, KB_IDLE_KEEP, KB_IDLE_RACE, KB_REPAIR, KB_ADOPT_LATE, KB_HOSTC, KB_NST };
 /* a parked host thread re-checks every UM_KB_BACKSTOP_NS (KB_EXPIRED: word unchanged, waits again). LATE: a wake
    (word bumped) that took more than UM_KB_LATE_NS to resume T: only a lost futex wake rescued by the backstop can
    take that long. Must stay 0. Wake-to-run latency histogram: um_kb_wlat (log2 ns). */
@@ -418,6 +419,7 @@ um_kb_pair_new(thread_t th, uint32_t user)
 	p->slot = UM_SLOT_NONE;
 	p->user = user;
 	p->in_user = 0;
+	p->off_fp = NULL;
 	p->ut = 0;
 	p->ip_as = 0;
 	p->run_avg_ns = 0;
@@ -802,7 +804,9 @@ um_kb_block(struct um_kb_pair *p, thread_continue_t continuation, void *paramete
 		um_kb_go_home(p);
 	}
 
+	p->off_fp = __builtin_frame_address(0);
 	um_kb_park(p, gen);
+	p->off_fp = NULL;
 
 	self->continuation = NULL;
 	self->parameter = NULL;
@@ -814,6 +818,53 @@ um_kb_block(struct um_kb_pair *p, thread_continue_t continuation, void *paramete
 	}
 	splx(s);
 	return self->wait_result;
+}
+
+bool um_kb_host_gives;
+
+struct um_kb_pair *
+um_kb_host_begin(void *frame)
+{
+	struct um_kb_pair *p;
+
+	if (!um_kb_on || get_preemption_level() != 0) {
+		return NULL;
+	}
+	if (!ml_set_interrupts_enabled(FALSE)) {
+		return NULL;
+	}
+	if ((p = um_kb_self()) == NULL) {
+		(void)ml_set_interrupts_enabled(TRUE);
+		return NULL;
+	}
+	p->off_fp = frame;
+	if (!um_kb_host_gives) {
+		(void)ml_set_interrupts_enabled(TRUE);
+		return p;
+	}
+	KB_INC(KB_HOSTC);
+	/* as in um_kb_block: T can come back on another slot */
+	if (__improbable(p->th->rwlock_count != 0)) {
+		KB_INC(KB_SMRSTALL);
+		smr_mark_active_trackers_stalled(p->th);
+	}
+	um_kb_unbind(p);            /* interrupts stay masked until the bind: a slot is given and taken that way */
+	return p;
+}
+
+void
+um_kb_host_end(struct um_kb_pair *p)
+{
+	if (p == NULL) {
+		return;
+	}
+	if (p->slot == UM_SLOT_NONE) {
+		um_kb_bind(p);          /* also takes the ASTs that came meanwhile (ast_context) */
+		p->off_fp = NULL;
+		(void)ml_set_interrupts_enabled(TRUE);
+	} else {
+		p->off_fp = NULL;
+	}
 }
 
 static void __attribute__((noreturn))
@@ -1507,6 +1558,7 @@ um_kb_enable(uint32_t mask, const struct um_slot_ops_b1 *ops)
 		    um_kb_light_on ? "on" : light != 0 ? "off, it needs um_kb_keep=1" : "off");
 	}
 	um_ip_enable(&mask, ops);
+	um_kb_host_enable();
 	um_kb_mask = mask;
 	(void)um_kb_grow();             /* 64 pairs to begin with */
 	(void)um_kb_grow();
@@ -1542,7 +1594,8 @@ um_kb_snapshot(char *buf, int len)
 	int n = snprintf(buf, len, "parked %u bad %u kb mask 0x%x live %u pairs %llu runs %llu parks %llu wakes %llu fwakes %llu stay %llu "
 	    "yields %llu unpairs %llu terms %llu cfail %llu nostack %llu full %llu intr %llu handoff %llu expired %llu "
 	    "expwork %llu LATE %llu smrstall %llu kinds %llu/%llu/%llu user %llu uruns %llu uabort %llu ukicks %llu "
-	    "uerr %llu adopt %llu/%llu/%llu/%llu idle %llu/%llu/%llu repair %llu alate %llu cap %u growfail %llu clat_us %llu/%llu wlat",
+	    "uerr %llu adopt %llu/%llu/%llu/%llu idle %llu/%llu/%llu repair %llu alate %llu cap %u growfail %llu "
+	    "hostcalls %llu clat_us %llu/%llu wlat",
 	    pn, pb, um_kb_mask, um_kb_live, um_kb_st[KB_PAIRS], um_kb_st[KB_RUNS], um_kb_st[KB_PARKS], um_kb_st[KB_WAKES],
 	    um_kb_st[KB_FWAKES], um_kb_st[KB_STAY], um_kb_st[KB_YIELDS], um_kb_st[KB_UNPAIRS], um_kb_st[KB_TERMS],
 	    um_kb_st[KB_CFAIL], um_kb_st[KB_NOSTACK], um_kb_st[KB_FULL], um_kb_st[KB_INTR], um_kb_st[KB_HANDOFF],
@@ -1550,7 +1603,8 @@ um_kb_snapshot(char *buf, int len)
 	    um_kb_st[KB_P_IOWL], um_kb_st[KB_P_MPSC], um_kb_st[KB_P_USER], um_kb_st[KB_URUNS], um_kb_st[KB_UABORT],
 	    um_kb_st[KB_UKICKS], um_kb_st[KB_UERR], um_kb_st[KB_ADOPT_TRY], um_kb_st[KB_ADOPTED], um_kb_st[KB_ADOPT_MISS],
 	    um_kb_st[KB_ADOPT_NOTC], um_kb_st[KB_IDLE], um_kb_st[KB_IDLE_KEEP], um_kb_st[KB_IDLE_RACE],
-	    um_kb_st[KB_REPAIR], um_kb_st[KB_ADOPT_LATE], um_kb_cap, um_kb_grow_fail, um_kb_clat_n ? um_kb_clat_sum / um_kb_clat_n / 1000 : 0, um_kb_clat_max / 1000);
+	    um_kb_st[KB_REPAIR], um_kb_st[KB_ADOPT_LATE], um_kb_cap, um_kb_grow_fail, um_kb_st[KB_HOSTC],
+	    um_kb_clat_n ? um_kb_clat_sum / um_kb_clat_n / 1000 : 0, um_kb_clat_max / 1000);
 	if (n > 0 && n < len) {
 		n += um_kb_hist(buf, len);
 	}
