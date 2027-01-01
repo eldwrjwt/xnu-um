@@ -20,7 +20,8 @@
  *               footprint, which must fall within two seconds. At the end it must be what it was at the start.
  *   files N    N pages of a file that um_fs leaves to XNU (its first word is that of a fat Mach-O file), each mapped
  *               alone. Beside it a plain file, which belongs to Linux with um_fs=1, is mapped shared and changed: both
- *               must be right all the time, and the plain file when it is read, too.
+ *               must be right all the time, and the plain file when it is read, too. Needs a test kernel and um_fs=1:
+ *               FAIL when the kernel does not say that only the plain file had a range of Linux.
  * Lines: "@@ML ..."; the last one of a case has PASS or FAIL.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -32,6 +33,7 @@ int setrlimit(int, const uint64_t *);
 #define MAP_FIXED 0x10
 #define RLIMIT_AS 5
 int unlink(const char *);
+int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 ssize_t pread(int, void *, size_t, off_t);
 ssize_t pwrite(int, const void *, size_t, off_t);
 #define PG 512ul                        /* words of a page */
@@ -451,11 +453,19 @@ static int rights(void)
 	return bad != 0;
 }
 
+/* how many ranges of this file have belonged to Linux; -1: the kernel does not say */
+static long ranges(int fd)
+{
+	uint64_t v = 0;
+	size_t z = sizeof(v);
+
+	return sysctlbyname("machdep.um.fs_file", &v, &z, &fd, sizeof(fd)) == 0 ? (long)(v >> 32) : -1;
+}
+
 static int newfile(const char *name, size_t pages, uint64_t first)
 {
-	const int fd = open(name, O_CREAT | O_RDWR | O_EXCL, 0600);
-
 	(void)unlink(name);
+	const int fd = open(name, O_CREAT | O_RDWR | O_EXCL, 0600);
 	for (size_t i = 0; fd >= 0 && i < pages; i++) {
 		const uint64_t v[2] = { i == 0 ? first : 0, ~i };
 		if (pwrite(fd, v, 16, (off_t)(i * PG * 8)) != 16)
@@ -492,11 +502,14 @@ static int files(void)
 		}
 	for (size_t i = 0; i < pp; i++)
 		bad += pread(b, &v, 8, (off_t)((i * PG + 2) * 8)) != 8 || v != q[i * PG + 2] || v + pp < n;
-	dprintf(1, "@@ML files: mapped in %lu ms, read twice in %lu ms, wrong %lu\n", (t1 - t0) / 1000,
-	    (now_us() - t1) / 1000, bad);
+	const long ra = ranges(a), rb = ranges(b);
+	dprintf(1, "@@ML files: mapped in %lu ms, read twice in %lu ms, wrong %lu, ranges of Linux: %ld, plain file %ld\n",
+	    (t1 - t0) / 1000, (now_us() - t1) / 1000, bad, ra, rb);
 	for (size_t i = 0; i < n; i++)
 		(void)munmap(at[i], PG * 8);
-	return bad != 0;
+	(void)unlink("/private/var/tmp/manymaps.a");
+	(void)unlink("/private/var/tmp/manymaps.b");
+	return bad != 0 || ra != 0 || rb < 1;
 }
 
 static int pieces(void)
