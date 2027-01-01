@@ -53,6 +53,9 @@ mv -f "$O/darwin/memlimit.tmp" "$O/darwin/memlimit"
 $CC -c "$D/manymaps.c" -o "$O/darwin/manymaps.o"   # macOS only (more mappings than Linux allows a process)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/manymaps.tmp" "$O/darwin/manymaps.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/manymaps.tmp" "$O/darwin/manymaps"
+$CC -c "$D/manyprogs.c" -o "$O/darwin/manyprogs.o"   # macOS only (programs that share nothing do not wait for each other)
+$LD -execute -e _main -adhoc_codesign -o "$O/darwin/manyprogs.tmp" "$O/darwin/manyprogs.o" "$O/darwin/libSystem.B.dylib"
+mv -f "$O/darwin/manyprogs.tmp" "$O/darwin/manyprogs"
 $CC -c "$D/holdlock.c" -o "$O/darwin/holdlock.o"   # macOS only (long waits for the record of um_stall=MS)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/holdlock.tmp" "$O/darwin/holdlock.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/holdlock.tmp" "$O/darwin/holdlock"
