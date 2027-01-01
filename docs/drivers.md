@@ -53,7 +53,7 @@ Besides Apple's kernel interfaces, a driver uses these symbols of the machine la
 | `um_irq_unregister(line)` | removes it. A handler that is running on another CPU may still finish, so keep its data. |
 | `um_phystokv(pa)` | kernel address of a guest-physical address, for example of the device's shared memory |
 | `um_bootfb_device(&info)` | the screen that the boot console already opened |
-| `um_framedone_attach(id, vblank)`, `um_framedone_viewer(on)`, `um_framedone_detach()` | the display driver alone: it tells the kernel whether somebody looks at the display, so that the kernel can say when a frame is drawn (`um_framedone`) |
+| `um_framedone_attach(id, shm)`, `um_framedone_viewer(on)`, `um_framedone_detach()` | the display driver alone: it tells the kernel whether somebody looks at the display, so that the kernel can say when a frame is drawn (`um_framedone`) |
 
 A device is a name, one block of shared memory, one interrupt line and a few doorbells. Its layout is in
 `include/um/dev_NAME.h`, which the kernel and the host side both include. The host side is in `host/dev/NAME` and

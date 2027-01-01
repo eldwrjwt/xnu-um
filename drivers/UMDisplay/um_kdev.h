@@ -26,7 +26,8 @@ void *um_phystokv(uint64_t pa);
    drivers also load on a kernel without it; then they open display0 themselves. */
 bool  um_bootfb_device(struct um_dev_info *out) __attribute__((weak_import));
 /* frame done (um_private.h). Weak for the same reason; all three exist or none */
-bool  um_framedone_attach(uint32_t dev_id, const volatile uint64_t *vblank) __attribute__((weak_import));
+struct umdisp_shm;
+bool  um_framedone_attach(uint32_t dev_id, const volatile struct umdisp_shm *shm) __attribute__((weak_import));
 void  um_framedone_viewer(bool on) __attribute__((weak_import));
 void  um_framedone_detach(void) __attribute__((weak_import));
 

@@ -658,9 +658,9 @@ UMFramebuffer::enableController(void)
 	fEnabled = true;
 	fHotplugSig = hotplugSig();
 	programPrimary(fMode);
-	/* vblank_ns follows vblank_count. The host says with UMDISP_IRQ_FLAGS when a viewer comes or goes, also while
+	/* the host says with UMDISP_IRQ_FLAGS when a viewer comes or goes, also while
 	   VSYNC is masked; the bit is in the mask before the first look at host_flags, so no change is missed */
-	if (um_framedone_attach != NULL && um_framedone_attach(fInfo.dev_id, &fShm->vblank_count)) {
+	if (um_framedone_attach != NULL && um_framedone_attach(fInfo.dev_id, fShm)) {
 		fFrameDone = true;
 		__atomic_fetch_or(&fShm->irq_mask, UMDISP_IRQ_FLAGS, __ATOMIC_SEQ_CST);
 		notifyHost();
