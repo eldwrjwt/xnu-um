@@ -89,13 +89,16 @@ static inline void um_drop_own_set(struct um_drop_own *o, uint64_t a, uint64_t z
 	}
 	if (o->n - (j - i) + k > o->cap) {
 		const uint32_t cap = o->cap ? o->cap * 2 : 16;
-		void *const p = realloc(o->r, cap * sizeof(*o->r));
+		void *const p = malloc(cap * sizeof(*o->r)), *const was = o->r;
 		if (!p) {
 			o->all = 1;
 			return;
 		}
-		o->r = p;
+		if (o->n)
+			memcpy(p, was, o->n * sizeof(*o->r));
+		o->r = p;               /* before free: a fault in there can come to read the list */
 		o->cap = cap;
+		free(was);
 	}
 	memmove(o->r + i + k, o->r + j, (o->n - j) * sizeof(*o->r));
 	memcpy(o->r + i, v, k * sizeof(*o->r));
