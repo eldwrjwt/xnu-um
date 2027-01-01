@@ -20,6 +20,7 @@
 #                  BootKernelExtensions.kc and SystemKernelExtensions.kc) and the xnu-um kernel image
 #   FAKEROOT=DIR   [xnu/out/x86_64/fakeroot of this repository] for kext: the folder of XNU's exported headers that
 #                  a kernel build made (QUICKSTART.md, section 3)
+#   AGDC=1         [0] for kext: with the device control (RgfxDeviceControl), for a display pipe (README.md)
 #   ICD=FILE DRV=DIR RENDER=NODE  [none] for test: the driver's loader file; a folder of the host with that driver,
 #                  mounted read-only at the same path; a GPU's render node (/dev/dri/renderD<N>) given to the container
 #   WSL=1          [0] for test, on WSL2: the container gets /dev/dxg and /usr/lib/wsl, read-only
@@ -30,7 +31,7 @@ R=$(cd "$C/../.." && pwd)
 . "$C/pin.sh"
 IMAGE=xnu-um-reims-build
 JOBS=${JOBS:-4} MB=${MB:-6144}
-[ $# -gt 0 ] || { sed -n '3,25p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '3,27p' "$0"; exit 2; }
 abs() { case "$1" in /*) printf '%s\n' "$1" ;; *) echo "build.sh: $2 must be an absolute path" >&2; exit 2 ;; esac; }
 need_build() { [ -n "${BUILD:-}" ] || { echo "build.sh: BUILD= a folder of yours for the build"; exit 2; }; BUILD=$(abs "$BUILD" BUILD); mkdir -p "$BUILD"; }
 need_out() { [ -n "${OUT:-}" ] || { echo "build.sh: OUT= the output folder"; exit 2; }; OUT=$(abs "$OUT" OUT); mkdir -p "$OUT"; }
@@ -78,6 +79,7 @@ for step in "$@"; do
 		H=${HEADERS:+$(abs "$HEADERS" HEADERS)}
 		m=(-v "$BUILD/src:/w/src:ro" -v "${H:-$BUILD/hdr}:/h:ro" -v "$OUT:/o")
 		[ -z "${FAKEROOT:-}" ] || m+=(-v "$(abs "$FAKEROOT" FAKEROOT):/fake:ro")
+		m+=(-e AGDC="${AGDC:-0}")
 		if [ -n "${KC:-}" ]; then
 			[ -n "${KERNEL:-}" ] || { echo "build.sh: KC= needs KERNEL= too"; exit 2; }
 			m+=(-v "$(abs "$KC" KC):/kc:ro" -v "$(abs "$KERNEL" KERNEL):/kern/xnu-um.kernel:ro")

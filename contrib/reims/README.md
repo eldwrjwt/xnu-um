@@ -83,6 +83,15 @@ DOORBELL_PAGES=0`: an ordinary kext without upstream's Graft and RgfxGate, no re
 doorbell pages. The build refuses a kext that imports AppleGraphicsDeviceControl, IOAcceleratorFamily2, RgfxGate or
 Graft, or that holds a privileged instruction.
 
+`AGDC=1` (off by default) builds the kext with upstream's device control, `RgfxDeviceControl`: an
+AppleGraphicsDeviceControl, the class WindowServer's IOPresentment needs on the GPU before it builds a display pipe. It
+is still a plain link: the loader binds the class's base in the System collection's
+`com.apple.AppleGraphicsDeviceControl`, as it binds IOGraphicsFamily's, and the build then allows those imports and
+checks that they are there. A display pipe
+serves only WindowServer's Metal compositor, so `AGDC=1` brings nothing where WindowServer does not load the bundle;
+there, with the accelerator registered, WindowServer may instead end itself over and over as it brings the display up.
+Boot it only once a boot with `AGDC=0` shows the bundle loaded into WindowServer.
+
 ## The Metal bundle
 
 Upstream commits its prebuilt x86_64 RgfxGate kext (`guest/prebuilt/RgfxGate.kext`); on a Mac, RgfxGate installs the

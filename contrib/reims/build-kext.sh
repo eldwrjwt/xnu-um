@@ -12,7 +12,13 @@
 # read-only, with host/build/x86_64/umld-kextlink built.
 # Output: /o/kext/ReimsGraphics.kext. The checks: a KEXTBUNDLE with _kmod_info, no ___cxa_atexit import, no import of
 # AppleGraphicsDeviceControl, IOAcceleratorFamily2, RgfxGate or Graft, no privileged instruction.
+# AGDC=1 [0]: as the Makefile's AGDC=1, the device control (RgfxDeviceControl) goes in, an AppleGraphicsDeviceControl,
+# whose base class the loader binds in the System collection's com.apple.AppleGraphicsDeviceControl, as it binds
+# IOGraphicsFamily's: its personality and that library stay in the Info.plist, and its imports are allowed. Still a
+# plain link, without Graft and RgfxGate. It gives WindowServer a display pipe only where WindowServer loads the bundle.
 set -u
+AGDC=${AGDC:-0}
+case $AGDC in 0 | 1) ;; *) echo "build-kext.sh: AGDC is 0 or 1"; exit 2 ;; esac
 P=/w/src/guest/kext
 O=/o/kext
 R=/r
@@ -42,9 +48,12 @@ CXXFLAGS="$FLAGS --driver-mode=g++ -std=c++17 -fapple-kext -fno-rtti -fno-except
  -fno-register-global-dtors-with-atexit -fno-use-cxa-atexit -mllvm -disable-atexit-based-global-dtor-lowering"
 CFLAGS="$FLAGS -std=c11"
 echo "== compile"
-# The Makefile's objects for x86_64 with AGDC=0 (no RgfxDeviceControl)
+# The Makefile's objects for x86_64, in its order: RgfxDeviceControl with AGDC=1 only
+agdc_obj=
+[ "$AGDC" = 0 ] || agdc_obj=RgfxDeviceControl
 objs=() cfail=0
-for s in ReimsGraphics RgfxVtService RgfxAccelerator ReimsGraphicsPointer RgfxPat RgfxPointerDevice \
+# shellcheck disable=SC2086
+for s in ReimsGraphics RgfxVtService RgfxAccelerator $agdc_obj ReimsGraphicsPointer RgfxPat RgfxPointerDevice \
 	RgfxPointerReporting RgfxPointerScroll RgfxTrackpadDevice RgfxAcceleratorUserClient RgfxDisplayPipeUserClient \
 	kmod_info RgfxAcceleratorContexts RgfxAcceleratorUserClientContexts RgfxAcceleratorUserClientWindow \
 	RgfxAcceleratorLocks RgfxSharedTextures RgfxGLUserClients; do
@@ -66,7 +75,7 @@ for s in ReimsGraphics RgfxVtService RgfxAccelerator ReimsGraphicsPointer RgfxPa
 done
 [ "$cfail" = 0 ] || exit 10
 echo "== link"
-python3 -I "$P/tools/plain-plist.py" "$P/src/Info.plist" "$KEXT/Contents/Info.plist" 1.0.0 0 || exit 11
+python3 -I "$P/tools/plain-plist.py" "$P/src/Info.plist" "$KEXT/Contents/Info.plist" 1.0.0 "$AGDC" || exit 11
 "$CLT/ld" -kext -arch x86_64 -platform_version macos 11.0 26.0 -o "$BIN" "${objs[@]}" > "$O/obj/ld.log" 2>&1 ||
 	{ echo "FAIL link"; grep -v 'directory not found' "$O/obj/ld.log" | head -n 20; exit 12; }
 rc=0
@@ -75,9 +84,18 @@ ft=$("$CLT/otool" -hv "$BIN" | awk 'NR==4 {print $5}')
 "$CLT/nm" "$BIN" | grep -q ' _kmod_info$' || { echo "FAIL no _kmod_info"; exit 14; }
 "$CLT/nm" -u "$BIN" | sort -u > "$O/obj/undefined.txt"
 grep -q '^___cxa_atexit$' "$O/obj/undefined.txt" && { echo "FAIL imports ___cxa_atexit"; rc=15; }
-grep -E 'AppleGraphicsDeviceControl|IOAccelerator2|IOGraphicsAccelerator2|IOAccelShared2|RgfxGate|Graft' \
-	"$O/obj/undefined.txt" > "$O/obj/forbidden.txt"
-[ -s "$O/obj/forbidden.txt" ] && { echo "FAIL imports of AGDC, IOAcceleratorFamily2 or Graft:"; head "$O/obj/forbidden.txt"; rc=16; }
+forbidden='IOAccelerator2|IOGraphicsAccelerator2|IOAccelShared2|RgfxGate|Graft'
+[ "$AGDC" = 1 ] || forbidden="AppleGraphicsDeviceControl|$forbidden"
+grep -E "$forbidden" "$O/obj/undefined.txt" > "$O/obj/forbidden.txt"
+[ -s "$O/obj/forbidden.txt" ] && { echo "FAIL imports of $forbidden:"; head "$O/obj/forbidden.txt"; rc=16; }
+if [ "$AGDC" = 1 ]; then
+	# The device control's base class, bound in the System collection: its metaclass is imported.
+	grep -qE '^__ZN26AppleGraphicsDeviceControl10gMetaClassE$' "$O/obj/undefined.txt" ||
+		{ echo "FAIL AGDC=1: no import of AppleGraphicsDeviceControl's metaclass"; rc=19; }
+	grep -q '<key>RgfxDeviceControl</key>' "$KEXT/Contents/Info.plist" ||
+		{ echo "FAIL AGDC=1: no RgfxDeviceControl personality"; rc=19; }
+fi
+echo "AGDC=$AGDC"
 llvm-objdump -d --no-show-raw-insn "$BIN" > "$O/obj/dis.txt" 2>&1 || { echo "FAIL disassembly"; rc=17; }
 grep -E "[[:space:]](rdmsr|wrmsr|wbinvd|invd)([[:space:]]|$)|[[:space:]]mov[lq]?[[:space:]].*%cr[0-9]" "$O/obj/dis.txt" \
 	> "$O/obj/priv.txt"
