@@ -10,7 +10,7 @@
  *   kill PROGRAMS ALL      ALL programs, PROGRAMS of them at a time. Each has two threads that fork without a pause,
  *                          with memory of which a part was never touched. They are killed in the middle of it, or exit
  *                          in the middle of it, while another thread has the kernel read their arguments out of their
- *                          memory. What they had must come back.
+ *                          memory. What they had must come back; it starts when the rest of the system is quiet.
  * Lines: "@@MP ..."; the last one has PASS or FAIL: wrong contents, or a program that ended in another way. Times are
  * only reported. A test kernel also gives its waits for the locks of these records, before and after
  * (machdep.um.hosted, @@LW).
@@ -232,9 +232,28 @@ static void *reader(void *arg)
 	return arg;
 }
 
+/*
+ * The figure is that of the whole system, and programs that still start make it grow. So wait until it has changed by
+ * less than 1 MiB in 5 s, at most a minute. Returns it, and says so if it never was quiet.
+ */
+static long quiet(void)
+{
+	long used = figure("@@US used:");
+
+	for (int i = 0; i < 12; i++) {
+		usleep(5000000);
+		const long now = figure("@@US used:"), d = now - used;
+		used = now;
+		if (d < 1l << 20 && d > -(1l << 20))
+			return used;
+	}
+	dprintf(1, "@@MP the system was not quiet before the test\n");
+	return used;
+}
+
 static int kill_them(size_t n, size_t all)
 {
-	const long used0 = figure("@@US used:"), none0 = figure(" noslot:");
+	const long used0 = quiet(), none0 = figure(" noslot:");
 	uint64_t odd = 0, killed = 0;
 	long used = 0, owed = 0;
 	pthread_t th;
