@@ -1,0 +1,26 @@
+Subject: kext: use 11-word display pipe completions under RGFX_PLAIN_LINK
+
+What: under RGFX_PLAIN_LINK, set ReimsGraphics::assignedLength to true instead of false so
+RgfxDisplayPipeUserClient sends 11-word transaction completion notifications for 0x118-byte
+transactions (macOS 13 through 26).
+
+Why: without IOAcceleratorFamily2 linked in, the weak symbol probe for
+IOAccelMemoryMap::getAssignedGPUVirtualAddressLength() is omitted and assignedLength defaulted to
+false (9 words, macOS 12 layout). With AGDC=1 and WindowServer loading reims-graphics.bundle on
+macOS 26, IOAccelerator asserts numArgs == 11 in _ioAccelDisplayPipeTransactionNotifyCallback
+(IOAccelDisplayPipeRef.c:332) and aborts WindowServer on the first display pipe transaction.
+
+License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
+beside these patches).
+---
+--- a/guest/kext/src/ReimsGraphics.cpp
++++ b/guest/kext/src/ReimsGraphics.cpp
+@@ -2539,6 +2539,8 @@
+ #if defined(__x86_64__) && !defined(RGFX_PLAIN_LINK)
+ 	assignedLength = &rgfxAssignedGPUVirtualAddressLength != nullptr &&
+ 	                 OSKextSymbolIsResolved(rgfxAssignedGPUVirtualAddressLength);
++#elif defined(RGFX_PLAIN_LINK)
++	assignedLength = true;
+ #else
+ 	assignedLength = false;
+ #endif

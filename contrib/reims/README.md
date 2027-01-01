@@ -106,21 +106,11 @@ again:
     mkdir -p "$WORK/macos26/ovl/reims1/upper/Library/GPUBundles"
     cp -a "$WORK/scratch/reims-out/guest/reims-graphics.bundle" "$WORK/macos26/ovl/reims1/upper/Library/GPUBundles/"
 
-Its files belong to root in the guest ([docs/hostfs.md](../../docs/hostfs.md)). RgfxGate on a Mac also marks the
-bundle as protected by System Integrity Protection; here it is not marked. The kext finds it and registers its
-accelerator, but by default WindowServer does not draw through it: macOS refuses to load the bundle's executable
-into WindowServer (the log reads "mapping process is a platform binary, but mapped file is not"), which is macOS's
-own library validation, and this build does nothing about it. WindowServer then composites in software on the
-framebuffer, and without the device control (`AGDC=0`) CoreDisplay finds no display pipe for the framebuffer
-("Unable to find display pipe for IOFB service"). The guest's writes to the scanout reach the host through the
-region, as any framebuffer's.
-
-macOS's own boot argument `amfi_get_out_of_my_way=1`, given as an extra boot argument to `tools/run-macos.sh`, lets
-WindowServer load the bundle. It weakens the guest's code-signing checks for every program: use it only in a VM you
-use for testing; it is off unless you give it. With it, WindowServer has a Metal device but, with the `AGDC=0` kext,
-still no display pipe, and it aborts as it composites ("Assertion failed: (found != slist->end ()), function
-push_surface, file ogl-context.cpp"), again at each start. So a boot with the argument takes the kext built with
-`AGDC=1`, whose device control gives WindowServer its display pipe.
+Its files belong to root in the guest ([docs/hostfs.md](../../docs/hostfs.md)). When `PCI_SLOT` is active,
+`run-macos.sh` automatically extracts the bundle's CDHash and passes it to the kernel's static trust cache via
+`um_trust_cdhash=` (override or add entries with `TRUST_BUNDLES=` or `TRUST_CDHASH=`; `TRUST_BUNDLES=none` disables it).
+A boot where WindowServer loads the bundle takes the kext built with `AGDC=1`, whose device control gives WindowServer
+its display pipe.
 
 ## The boot
 
