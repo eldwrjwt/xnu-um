@@ -156,17 +156,13 @@ umhfs_cache_init(void)
 uint64_t
 umhfs_cache_gen(struct umhfs_mount *um)
 {
-	uint64_t g;
-	lck_mtx_lock(um->um_lock);
-	g = um->um_tree->t_mutgen;
-	lck_mtx_unlock(um->um_lock);
-	return g;
+	return __atomic_load_n(&um->um_tree->t_mutgen, __ATOMIC_SEQ_CST);
 }
 
 /*
  * Name-cache enter (positive, or negative with vp == NULLVP) for a host lookup or create whose host call began at
- * gen = umhfs_cache_gen(). Every host name mutation (create, remove, rmdir, rename, link) bumps t_mutgen under
- * um_lock (umhfs_inval of the directory) before it takes the name-cache lock to purge, and this enter compares
+ * gen = umhfs_cache_gen(). Every host name mutation (create, remove, rmdir, rename, link) bumps t_mutgen
+ * (umhfs_inval of the directory) before it takes the name-cache lock to purge, and this enter compares
  * t_mutgen with gen while holding the name-cache lock (cache_enter_if_gen): either it sees the bump and skips, or
  * it lands before the purge, which then removes it. No window shows a stale entry (enter-then-check would).
  * Unguarded, a lookup that got its host reply before a concurrent unlink re-enters the old name after the unlink's
@@ -174,7 +170,7 @@ umhfs_cache_gen(struct umhfs_mount *um)
  * negative enter racing a create gives a false ENOENT. A skipped enter also clears
  * MAKEENTRY, so lookup_consider_update_cache (vfs_lookup.c) does not enter the name either: its v_nc_generation
  * guard misses purges of a vnode without v_parent, and cache_purge_negatives bumps no generation.
- * Called without um_lock: entering under um_lock would put every um_lock user behind the global name-cache lock.
+ * Called without um_lock and n_lock: their users would wait behind the global name-cache lock.
  * Mutators purge vnodes through umhfs_nc_purge (below).
  * The generation is tree-wide: a mutation anywhere in the export during the host call skips the enter (one later
  * miss). debug.umhfs_nc counts host lookups (misses), enters and skips by kind.
@@ -240,12 +236,8 @@ umhfs_err_stale(int error)
 static void
 umhfs_purge_stale(struct umhfs_mount *um, vnode_t vp, uint64_t gen0)
 {
-	int raced;
+	const int raced = umhfs_mut_next(um->um_tree) != gen0 + 1;
 
-	lck_mtx_lock(um->um_lock);
-	raced = um->um_tree->t_mutgen != gen0;
-	um->um_tree->t_mutgen++;
-	lck_mtx_unlock(um->um_lock);
 	umhfs_nc_purge(vp);
 	__c11_atomic_fetch_add((_Atomic uint64_t *)&umhfs_nc_st[raced ? 6 : 5], 1, __ATOMIC_RELAXED);
 }
@@ -269,7 +261,8 @@ umhfs_nc_testdelay(const char *name)
  * (umhfs_cache_gen() from before the host call). A reply from before a mutation of this node through this VM
  * (n_lastmut > gen; the mutation's host call ran before its umhfs_inval_node) is not kept at all: n_attr keeps what
  * that mutation set (umhfs_setattr_note, umhfs_sugid_clear), so a stale reply cannot bring back an old mode, e.g.
- * hide setuid from the write path's clear.
+ * hide setuid from the write path's clear. n_lock is held. A change through another node may bump the generation right
+ * after the look here; if it is a change of this node too, its umhfs_inval of this node comes later and takes n_lock.
  */
 void
 umhfs_attr_store_locked(struct umhfs_node *np, const struct um_hfs_attr *a, uint64_t gen)
@@ -279,7 +272,7 @@ umhfs_attr_store_locked(struct umhfs_node *np, const struct um_hfs_attr *a, uint
 		return;
 	}
 	np->n_attr = *a;
-	if (umhfs_attr_ms > 0 && gen == np->n_um->um_tree->t_mutgen) {
+	if (umhfs_attr_ms > 0 && gen == umhfs_cache_gen(np->n_um)) {
 		np->n_cflags |= UMHFS_C_ATTR;
 		np->n_attr_at = mach_absolute_time();
 	} else {
@@ -290,23 +283,23 @@ umhfs_attr_store_locked(struct umhfs_node *np, const struct um_hfs_attr *a, uint
 static void
 umhfs_attr_store(struct umhfs_node *np, const struct um_hfs_attr *a, uint64_t gen)
 {
-	lck_mtx_lock(np->n_um->um_lock);
+	lck_mtx_lock(&np->n_lock);
 	umhfs_attr_store_locked(np, a, gen);
-	lck_mtx_unlock(np->n_um->um_lock);
+	lck_mtx_unlock(&np->n_lock);
 }
 
 static int
 umhfs_attr_cached(struct umhfs_node *np, struct um_hfs_attr *a)
 {
 	int hit = 0;
-	lck_mtx_lock(np->n_um->um_lock);
+	lck_mtx_lock(&np->n_lock);
 	/* stores through a mapping that belongs to Linux change the times on the host without a word to us */
 	if ((np->n_cflags & UMHFS_C_ATTR) && mach_absolute_time() - np->n_attr_at < umhfs_attr_ttl &&
 	    !(__c11_atomic_load(&np->n_fsfl, __ATOMIC_RELAXED) & UMHFS_FS_ON)) {
 		*a = np->n_attr;
 		hit = 1;
 	}
-	lck_mtx_unlock(np->n_um->um_lock);
+	lck_mtx_unlock(&np->n_lock);
 	return hit;
 }
 
@@ -323,8 +316,8 @@ umhfs_inval_node(struct umhfs_node *np, int xattrs)
 	if (np == NULL) {
 		return;
 	}
-	lck_mtx_lock(np->n_um->um_lock);
-	np->n_lastmut = ++np->n_um->um_tree->t_mutgen;
+	lck_mtx_lock(&np->n_lock);
+	__atomic_store_n(&np->n_lastmut, umhfs_mut_next(np->n_um->um_tree), __ATOMIC_RELEASE);
 	np->n_cflags = (np->n_cflags & ~UMHFS_C_ATTR) | UMHFS_C_DIRTY | UMHFS_C_UNSTABLE;
 	if (xattrs) {
 		np->n_cflags &= ~UMHFS_C_XATTR;
@@ -333,7 +326,7 @@ umhfs_inval_node(struct umhfs_node *np, int xattrs)
 		np->n_xnames = NULL;
 		np->n_xnlen = 0;
 	}
-	lck_mtx_unlock(np->n_um->um_lock);
+	lck_mtx_unlock(&np->n_lock);
 	if (xn != NULL) {
 		kfree_data(xn, xl);
 	}
@@ -406,9 +399,9 @@ umhfs_mutated_attr(vnode_t vp, const struct um_hfs_attr *a, uint64_t gen)
 	if (np == NULL || a->ino == 0) {
 		return;
 	}
-	lck_mtx_lock(np->n_um->um_lock);
+	lck_mtx_lock(&np->n_lock);
 	umhfs_attr_store_locked(np, a, gen + 1);
-	lck_mtx_unlock(np->n_um->um_lock);
+	lck_mtx_unlock(&np->n_lock);
 }
 #endif
 int(**umhfs_vnodeop_p)(void *);
@@ -486,7 +479,7 @@ umhfs_refresh(struct umhfs_node *np, struct um_hfs_attr *a)
 static void
 umhfs_setattr_note(struct umhfs_node *np, const struct um_hfs_attr *a, uint32_t mask)
 {
-	lck_mtx_lock(np->n_um->um_lock);
+	lck_mtx_lock(&np->n_lock);
 	if (mask & UM_HFS_SET_MODE) {
 		np->n_attr.mode = (np->n_attr.mode & ~(uint32_t)ALLPERMS) | (a->mode & ALLPERMS);
 	}
@@ -508,7 +501,7 @@ umhfs_setattr_note(struct umhfs_node *np, const struct um_hfs_attr *a, uint32_t 
 	if (mask & UM_HFS_SET_BTIME) {
 		np->n_attr.btime_ns = a->btime_ns;
 	}
-	lck_mtx_unlock(np->n_um->um_lock);
+	lck_mtx_unlock(&np->n_lock);
 }
 
 /*
@@ -700,9 +693,11 @@ umhfs_create_common(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, struct
 	}
 	error = umhfs_node_get(um, h, &a, gen, dvp, cnp, UMHFS_NG_CREATE, vpp);
 	if (error == 0) {
-		lck_mtx_lock(um->um_lock);
-		VTOUMN(*vpp)->n_cflags |= UMHFS_C_DIRTY | UMHFS_C_UNSTABLE;   /* fsync of a new file reaches the host */
-		lck_mtx_unlock(um->um_lock);
+		struct umhfs_node *np = VTOUMN(*vpp);
+
+		lck_mtx_lock(&np->n_lock);
+		np->n_cflags |= UMHFS_C_DIRTY | UMHFS_C_UNSTABLE;   /* fsync of a new file reaches the host */
+		lck_mtx_unlock(&np->n_lock);
 	}
 	return error;
 }
@@ -762,9 +757,7 @@ umhfs_vnop_remove(struct vnop_remove_args *ap)
 	umhfs_nc_purge(vp);
 	struct um_hfs_attr ra;
 	if (umhfs_refresh(np, &ra) == 0 && ra.nlink == 0) {
-		lck_mtx_lock(np->n_um->um_lock);
-		np->n_flags |= UMHFS_N_DELETED;
-		lck_mtx_unlock(np->n_um->um_lock);
+		__atomic_store_n(&np->n_deleted, 1, __ATOMIC_RELEASE);
 	}
 	return 0;
 }
@@ -794,9 +787,7 @@ umhfs_vnop_rmdir(struct vnop_rmdir_args *ap)
 		return error;
 	}
 	umhfs_nc_purge(vp);
-	lck_mtx_lock(np->n_um->um_lock);
-	np->n_flags |= UMHFS_N_DELETED;
-	lck_mtx_unlock(np->n_um->um_lock);
+	__atomic_store_n(&np->n_deleted, 1, __ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -839,9 +830,7 @@ umhfs_rename_common(vnode_t fdvp, vnode_t fvp, struct componentname *fcnp, vnode
 		umhfs_nc_purge(tvp);
 		struct um_hfs_attr ra;
 		if (!(flags & VFS_RENAME_SWAP) && (umhfs_refresh(tnp, &ra) == 0 && ra.nlink == 0)) {
-			lck_mtx_lock(tnp->n_um->um_lock);
-			tnp->n_flags |= UMHFS_N_DELETED;
-			lck_mtx_unlock(tnp->n_um->um_lock);
+			__atomic_store_n(&tnp->n_deleted, 1, __ATOMIC_RELEASE);
 		}
 	}
 	return 0;
@@ -1248,8 +1237,8 @@ umhfs_rdc_detach_locked(struct umhfs_node *np)
 struct umhfs_rdc *
 umhfs_rdc_lost(struct umhfs_node *np)
 {
-	if (np->n_lastmut > np->n_um->um_tree->t_lostgen) {
-		np->n_um->um_tree->t_lostgen = np->n_lastmut;
+	if (umhfs_lastmut(np) > np->n_um->um_tree->t_lostgen) {
+		np->n_um->um_tree->t_lostgen = umhfs_lastmut(np);
 	}
 	return umhfs_rdc_detach_locked(np);
 }
@@ -1283,7 +1272,8 @@ umhfs_rdc_get(struct umhfs_node *dnp, uint64_t cookie, int need_x, char *buf, ui
 		if (c->cin != cookie || (need_x && !c->xr)) {
 			continue;
 		}
-		if (dnp->n_lastmut > c->gen || um->um_tree->t_lostgen > c->gen || mach_absolute_time() - c->at >= umhfs_attr_ttl) {
+		if (umhfs_lastmut(dnp) > c->gen || um->um_tree->t_lostgen > c->gen ||
+		    mach_absolute_time() - c->at >= umhfs_attr_ttl) {
 			break;          /* stale: the host call refills it */
 		}
 		bcopy(c->buf, buf, c->len);
@@ -1322,7 +1312,7 @@ umhfs_rdc_put(struct umhfs_node *dnp, uint64_t cin, uint64_t cout, const char *b
 		fresh = kalloc_type(struct umhfs_rdc, Z_WAITOK | Z_ZERO);
 	}
 	lck_mtx_lock(um->um_lock);
-	if (gen != um->um_tree->t_mutgen && dnp->n_lastmut > gen) {
+	if (umhfs_lastmut(dnp) > gen) {
 		lck_mtx_unlock(um->um_lock);    /* the directory changed during the host call */
 		kfree_data(copy, (vm_size_t)len);
 		umhfs_rdc_free(fresh);
@@ -1500,13 +1490,13 @@ umhfs_vnop_getattrlistbulk(struct vnop_getattrlistbulk_args *ap)
 			vp = umhfs_node_find(um, a.ino);
 			if (vp != NULLVP) {
 				struct umhfs_node *np = VTOUMN(vp);
-				lck_mtx_lock(um->um_lock);
+				lck_mtx_lock(&np->n_lock);
 				if (cached && np->n_lastmut > gen) {
 					refetch = 1;    /* changed through this vnode since the chunk was read */
 				} else if (!cached) {
 					umhfs_attr_store_locked(np, &a, gen);
 				}
-				lck_mtx_unlock(um->um_lock);
+				lck_mtx_unlock(&np->n_lock);
 				if (refetch) {
 					vnode_put(vp);
 					break;
@@ -1791,7 +1781,7 @@ umhfs_vnop_close(struct vnop_close_args *ap)
  *    from the pages, like stock HFS/APFS; a range without one is read from the host. Nothing is pushed, so no
  *    push result can be lost or wrong.
  *  - write(): each chunk is copied from the caller first, then [trunc_page(off), round_page(off + n)) is
- *    published as n_dio_beg/end (um_lock) and checked for UBC pages. None: the host write runs while every
+ *    published as n_dio_beg/end (n_lock) and checked for UBC pages. None: the host write runs while every
  *    VNOP_STRATEGY read of that range waits (umhfs_dio_wait), so no page can be filled from the host until the
  *    write is complete. Some: this chunk and the rest of the call go through cluster_write into the pages, always
  *    from a kernel buffer (umhfs_ubc_write_rest).
@@ -1968,7 +1958,7 @@ umhfs_write_thru(vnode_t vp, off_t off, off_t end, off_t oldeof, off_t eof)
 static void
 umhfs_dio_wait(struct umhfs_node *np, off_t off, off_t len)
 {
-	lck_mtx_t *mtx = np->n_um->um_lock;
+	lck_mtx_t *mtx = &np->n_lock;
 	int waited = 0;
 
 	lck_mtx_lock(mtx);
@@ -1987,7 +1977,7 @@ umhfs_dio_wait(struct umhfs_node *np, off_t off, off_t len)
 static void
 umhfs_dio_guard(struct umhfs_node *np, off_t beg, off_t end)
 {
-	lck_mtx_t *mtx = np->n_um->um_lock;
+	lck_mtx_t *mtx = &np->n_lock;
 	int wake;
 
 	lck_mtx_lock(mtx);
@@ -2259,9 +2249,9 @@ umhfs_sugid_clear(vnode_t vp, struct umhfs_node *np)
 		umhfs_inval(vp);                /* the next getattr re-reads the mode (and ctime) */
 	}
 	if (!error) {
-		lck_mtx_lock(np->n_um->um_lock);
+		lck_mtx_lock(&np->n_lock);
 		np->n_attr.mode &= ~(uint32_t)(S_ISUID | S_ISGID);   /* the next write does not clear them again */
-		lck_mtx_unlock(np->n_um->um_lock);
+		lck_mtx_unlock(&np->n_lock);
 	}
 	return error;
 }
@@ -2359,18 +2349,18 @@ umhfs_host_fsync(struct umhfs_node *np, uint32_t how)
 	fs2 = UMHFS_HOSTOP_SZ(hfs_fsync2);
 #endif
 	clr = fs2 != NULL ? need : UMHFS_C_DIRTY | UMHFS_C_UNSTABLE;
-	lck_mtx_lock(np->n_um->um_lock);
+	lck_mtx_lock(&np->n_lock);
 	had = np->n_cflags & clr;
 	np->n_cflags &= ~clr;
-	lck_mtx_unlock(np->n_um->um_lock);
+	lck_mtx_unlock(&np->n_lock);
 	if ((had & need) == 0 && !umhfs_fsync_all && !(__c11_atomic_load(&np->n_fsfl, __ATOMIC_RELAXED) & UMHFS_FS_ON)) {
 		return 0;
 	}
 	error = umhfs_err(fs2 != NULL ? fs2(np->n_hfd, how) : um_ops->hfs_fsync(np->n_hfd));
 	if (error) {
-		lck_mtx_lock(np->n_um->um_lock);
+		lck_mtx_lock(&np->n_lock);
 		np->n_cflags |= had;
-		lck_mtx_unlock(np->n_um->um_lock);
+		lck_mtx_unlock(&np->n_lock);
 	}
 	return error;
 }
@@ -2711,13 +2701,12 @@ umhfs_vnop_ioctl(struct vnop_ioctl_args *ap)
 
 /*
  * the node's xattr name list, from one host listxattr per node, kept until a setxattr/removexattr through
- * the node; the host lists exactly the names its getxattr finds (hostfs.c). 1 if the list is cached (um_lock not
+ * the node; the host lists exactly the names its getxattr finds (hostfs.c). 1 if the list is cached (n_lock not
  * held on return), 0 if not (cache off, too long, or a mutation raced with the fill: ask the host).
  */
 static int
 umhfs_xattr_fill(struct umhfs_node *np)
 {
-	struct umhfs_mount *um = np->n_um;
 	uint64_t gen;
 	int64_t r;
 	char *buf = NULL;
@@ -2726,13 +2715,13 @@ umhfs_xattr_fill(struct umhfs_node *np)
 		return 0;
 	}
 	for (int pass = 0; pass < 2; pass++) {
-		lck_mtx_lock(um->um_lock);
+		lck_mtx_lock(&np->n_lock);
 		if (np->n_cflags & UMHFS_C_XATTR) {
-			lck_mtx_unlock(um->um_lock);
+			lck_mtx_unlock(&np->n_lock);
 			return 1;
 		}
-		gen = um->um_tree->t_mutgen;
-		lck_mtx_unlock(um->um_lock);
+		gen = umhfs_cache_gen(np->n_um);
+		lck_mtx_unlock(&np->n_lock);
 		if (pass) {
 			return 0;
 		}
@@ -2758,14 +2747,14 @@ umhfs_xattr_fill(struct umhfs_node *np)
 			}
 			kfree_data(tmp, UMHFS_XNAMES_MAX);
 		}
-		lck_mtx_lock(um->um_lock);
-		if (gen == um->um_tree->t_mutgen && !(np->n_cflags & UMHFS_C_XATTR)) {
+		lck_mtx_lock(&np->n_lock);
+		if (gen == umhfs_cache_gen(np->n_um) && !(np->n_cflags & UMHFS_C_XATTR)) {
 			np->n_xnames = buf;
 			np->n_xnlen = (uint32_t)r;
 			np->n_cflags |= UMHFS_C_XATTR;
 			buf = NULL;
 		}
-		lck_mtx_unlock(um->um_lock);
+		lck_mtx_unlock(&np->n_lock);
 		if (buf != NULL) {
 			kfree_data(buf, (vm_size_t)r);
 			buf = NULL;
@@ -2779,13 +2768,12 @@ umhfs_xattr_fill(struct umhfs_node *np)
 static int
 umhfs_xattr_absent(struct umhfs_node *np, const char *name)
 {
-	struct umhfs_mount *um = np->n_um;
 	int absent = 0;
 
 	if (!umhfs_xattr_fill(np)) {
 		return 0;
 	}
-	lck_mtx_lock(um->um_lock);
+	lck_mtx_lock(&np->n_lock);
 	if (np->n_cflags & UMHFS_C_XATTR) {
 		const char *p = np->n_xnames, *end = np->n_xnames + np->n_xnlen;
 		absent = 1;
@@ -2798,7 +2786,7 @@ umhfs_xattr_absent(struct umhfs_node *np, const char *name)
 			p += l + 1;
 		}
 	}
-	lck_mtx_unlock(um->um_lock);
+	lck_mtx_unlock(&np->n_lock);
 	return absent;
 }
 
@@ -2903,26 +2891,25 @@ umhfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 static int
 umhfs_listxattr_cached(struct umhfs_node *np, uio_t uio, size_t *sizep, int *errorp)
 {
-	struct umhfs_mount *um = np->n_um;
 	uint32_t len;
 	char *buf;
 
 	if (!umhfs_xattr_fill(np)) {
 		return 0;
 	}
-	lck_mtx_lock(um->um_lock);
+	lck_mtx_lock(&np->n_lock);
 	if (!(np->n_cflags & UMHFS_C_XATTR)) {
-		lck_mtx_unlock(um->um_lock);
+		lck_mtx_unlock(&np->n_lock);
 		return 0;
 	}
 	len = np->n_xnlen;
 	if (uio == NULL || len == 0) {
-		lck_mtx_unlock(um->um_lock);
+		lck_mtx_unlock(&np->n_lock);
 		*sizep = len;
 		*errorp = 0;
 		return 1;
 	}
-	lck_mtx_unlock(um->um_lock);
+	lck_mtx_unlock(&np->n_lock);
 	if (uio_resid(uio) < (user_ssize_t)len) {
 		*errorp = ERANGE;
 		return 1;
@@ -2931,14 +2918,14 @@ umhfs_listxattr_cached(struct umhfs_node *np, uio_t uio, size_t *sizep, int *err
 	if (buf == NULL) {
 		return 0;
 	}
-	lck_mtx_lock(um->um_lock);
+	lck_mtx_lock(&np->n_lock);
 	if (!(np->n_cflags & UMHFS_C_XATTR) || np->n_xnlen != len) {
-		lck_mtx_unlock(um->um_lock);
+		lck_mtx_unlock(&np->n_lock);
 		kfree_data(buf, len);
 		return 0;               /* changed meanwhile: ask the host */
 	}
 	bcopy(np->n_xnames, buf, len);
-	lck_mtx_unlock(um->um_lock);
+	lck_mtx_unlock(&np->n_lock);
 	*errorp = uiomove(buf, (int)len, uio);
 	kfree_data(buf, len);
 	return 1;
@@ -3043,7 +3030,7 @@ static int
 umhfs_vnop_inactive(struct vnop_inactive_args *ap)
 {
 	struct umhfs_node *np = VTOUMN(ap->a_vp);
-	if (np && (np->n_flags & UMHFS_N_DELETED)) {
+	if (np && __atomic_load_n(&np->n_deleted, __ATOMIC_ACQUIRE) != 0) {
 		vnode_recycle(ap->a_vp);
 	}
 	return 0;
@@ -3070,6 +3057,7 @@ umhfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 	vnode_removefsref(vp);
 	vnode_clearfsnode(vp);
 	lck_rw_free(np->n_rwlock, umhfs_lck_grp);
+	lck_mtx_destroy(&np->n_lock, umhfs_node_grp);
 	kfree_type(struct umhfs_node, np);
 	return 0;
 }

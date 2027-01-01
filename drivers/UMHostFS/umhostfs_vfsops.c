@@ -28,7 +28,7 @@
 
 #include "umhostfs.h"
 
-lck_grp_t *umhfs_lck_grp;
+lck_grp_t *umhfs_lck_grp, *umhfs_node_grp;  /* of um_lock and the rest; of every n_lock */
 static lck_mtx_t *umhfs_tree_mtx;      /* umhfs_trees */
 static LIST_HEAD(, umhfs_tree) umhfs_trees = LIST_HEAD_INITIALIZER(umhfs_trees);
 
@@ -218,9 +218,9 @@ again:
 			goto again;
 		}
 		(void)um_ops->hfs_close(h);
-		lck_mtx_lock(um->um_lock);
+		lck_mtx_lock(&np->n_lock);
 		umhfs_attr_store_locked(np, a, gen);     /* the lookup reply is the newest view of the node */
-		lck_mtx_unlock(um->um_lock);
+		lck_mtx_unlock(&np->n_lock);
 		if (cnp && dvp && (cnp->cn_flags & MAKEENTRY)) {
 			umhfs_cache_enter_gen(um, dvp, vp, cnp, gen, nckind);   /* skipped if a mutation raced the reply */
 		}
@@ -232,7 +232,8 @@ again:
 	np->n_um = um;
 	np->n_hfd = h;
 	np->n_ino = a->ino;
-	umhfs_attr_store_locked(np, a, gen);
+	lck_mtx_init(&np->n_lock, umhfs_node_grp, LCK_ATTR_NULL);
+	umhfs_attr_store_locked(np, a, gen);     /* nobody else has the node yet: n_lock is not needed */
 	np->n_size = (off_t)a->size;
 	np->n_vtype = (uint32_t)umhfs_mode_vtype(a->mode);
 	np->n_flags = UMHFS_N_CREATING;
@@ -295,6 +296,7 @@ fail:
 	lck_mtx_unlock(um->um_lock);
 	(void)um_ops->hfs_close(h);
 	lck_rw_free(np->n_rwlock, umhfs_lck_grp);
+	lck_mtx_destroy(&np->n_lock, umhfs_node_grp);
 	kfree_type(struct umhfs_node, np);
 	return error;
 }
@@ -547,7 +549,7 @@ umhfs_mount(mount_t mp, __unused vnode_t devvp, user_addr_t data, vfs_context_t 
 		strlcpy(sfs->f_fstypename, "apfs", sizeof(sfs->f_fstypename));
 	}
 
-	error = umhfs_node_get(um, root, &attr, um->um_tree->t_mutgen, NULLVP, NULL, 1, &rvp);
+	error = umhfs_node_get(um, root, &attr, umhfs_cache_gen(um), NULLVP, NULL, 1, &rvp);
 	if (error) {
 		if (um->um_has_fsev) {
 			(void)um_ops->hfs_close(um->um_fsev_dir);
@@ -922,6 +924,7 @@ umhostfs_boot_init(void)
 	}
 	if (umhfs_lck_grp == NULL) {
 		umhfs_lck_grp = lck_grp_alloc_init("hostfs", LCK_GRP_ATTR_NULL);
+		umhfs_node_grp = lck_grp_alloc_init("hostfs-node", LCK_GRP_ATTR_NULL);
 		umhfs_tree_mtx = lck_mtx_alloc_init(umhfs_lck_grp, LCK_ATTR_NULL);
 	}
 	(void)PE_parse_boot_argn("hostfs_trace", &umhfs_trace, sizeof(umhfs_trace));

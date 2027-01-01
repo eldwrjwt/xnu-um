@@ -129,7 +129,7 @@ struct umhfs_tree {
 	uint32_t          t_refs;           /* mounts using it */
 	lck_mtx_t        *t_lock;           /* every sharing mount's um_lock */
 	struct umhfs_hashhead *t_hash;      /* every sharing mount's um_hash (UMHOSTFS_HASHSIZE buckets) */
-	uint64_t          t_mutgen;         /* bumped (under t_lock) by every host mutation through these mounts.
+	uint64_t          t_mutgen;         /* atomic: bumped by every host mutation through these mounts (umhfs_mut_next).
 	                                       A cache fill whose host call started before a bump is not kept. */
 	uint64_t          t_lostgen;        /* highest n_lastmut of a node reclaimed so far: a listing filled before it
 	                                       may hold attributes that changed through a vnode that is gone now */
@@ -153,7 +153,7 @@ struct umhfs_mount {
 	uint64_t          um_root_ino;
 	uint64_t          um_vol_key;       /* FNV-1a 64 of the mount's subdir ("" = export root): volume UUID input */
 	struct umhfs_tree *um_tree;       /* shared with the other mounts of this export */
-	lck_mtx_t        *um_lock;          /* um_tree->t_lock: protects um_hash, node flags and the node caches below */
+	lck_mtx_t        *um_lock;          /* um_tree->t_lock: um_hash, n_flags, the listing caches and t_lostgen */
 	struct umhfs_hashhead *um_hash;
 	uint32_t          um_mount_time;    /* wall-clock seconds at mount (SPOTLIGHT_IOC_GET_MOUNT_TIME) */
 	uint32_t          um_has_fsev;      /* args version 3: um_fsev_dir holds the root's ".fseventsd" */
@@ -183,7 +183,6 @@ umhfs_fileid_in(const struct umhfs_mount *um, uint64_t fid)
 
 #define UMHFS_N_CREATING  0x01    /* vnode_create in progress */
 #define UMHFS_N_WANT      0x02    /* someone sleeps on the node */
-#define UMHFS_N_DELETED   0x04    /* last link removed: recycle on inactive */
 
 struct umhfs_node {
 	LIST_ENTRY(umhfs_node) n_hash;
@@ -192,7 +191,11 @@ struct umhfs_node {
 	um_hfd_t           n_hfd;       /* host handle (closed on reclaim) */
 	uint64_t           n_ino;
 	uint32_t           n_flags;     /* UMHFS_N_*, under um_lock */
+	uint32_t           n_deleted;   /* atomic, set once: last link removed, recycle on inactive */
 	uint32_t           n_vtype;
+	lck_mtx_t          n_lock;      /* n_attr, the caches and n_dio_*. Held for a few instructions, never over a host
+	                                   call. Files that share nothing do not wait for each other here. Never together
+	                                   with um_lock */
 	lck_rw_t          *n_rwlock;    /* exclusive: size changes (write/truncate); shared: read */
 	off_t              n_size;      /* authoritative EOF for regular files (UBC may be ahead of the host) */
 	struct um_hfs_attr n_attr;      /* last attributes seen from the host */
@@ -201,17 +204,18 @@ struct umhfs_node {
 	uint32_t           n_zapped;    /* the DAX zap that n_mutated calls for has finished (umhfs_dax_settle) */
 	thread_t           n_writer;    /* the thread in write(2) on this file: it zaps after its whole push */
 	uint32_t           n_mutated;   /* the host file was changed through this node (umhfs_mutated: DAX zap) */
-	/* caches, under um_lock. Every host mutation made through this VM invalidates them (umhfs_inval);
+	/* caches, under n_lock. Every host mutation made through this VM invalidates them (umhfs_inval);
 	   exports are per-VM overlay uppers over read-only shared lowers, so nothing else changes them. A TTL
 	   (boot-arg hostfs_attr_ms) still bounds the attribute cache for hosts that edit a run root by hand. */
 	uint32_t           n_cflags;    /* UMHFS_C_* */
 	uint32_t           n_xnlen;     /* bytes of n_xnames (NUL-separated Darwin xattr names) */
 	uint64_t           n_attr_at;   /* mach_absolute_time() of the n_attr fill that set UMHFS_C_ATTR */
 	char              *n_xnames;    /* cached listxattr result when UMHFS_C_XATTR (NULL: no xattrs) */
-	uint64_t           n_lastmut;   /* t_mutgen of the last host mutation through this node (umhfs_inval_node) */
-	struct umhfs_rdc  *n_rdc;       /* directories: cached hfs_readdirplus(x) chunks, or NULL */
+	uint64_t           n_lastmut;   /* t_mutgen of the last host mutation through this node (umhfs_inval_node): written
+	                                   under n_lock, the listing cache reads it without (umhfs_lastmut) */
+	struct umhfs_rdc  *n_rdc;       /* under um_lock. Directories: cached hfs_readdirplus(x) chunks, or NULL */
 	TAILQ_ENTRY(umhfs_node) n_rdcq; /* on um_rdcq while n_rdc != NULL */
-	/* see umhostfs_vnops.c "Coherence with UBC pages"; under um_lock: the page range [n_dio_beg, n_dio_end) a
+	/* see umhostfs_vnops.c "Coherence with UBC pages"; under n_lock: the page range [n_dio_beg, n_dio_end) a
 	   direct host write is writing right now (empty: none; writes hold n_rwlock exclusive, so one at a time).
 	   VNOP_STRATEGY reads of that range wait on &n_dio_wait until it is over. */
 	off_t              n_dio_beg, n_dio_end;
@@ -293,11 +297,28 @@ int  umhfs_fs_info(vnode_t vp, struct umhfs_fs_ref *r);     /* 0, or ENOTSUP: no
 void umhfs_fs_began(vnode_t vp);    /* the host opened the file for writing: as after the first write (copy-up, DAX zap) */
 void umhfs_fs_ended(vnode_t vp);    /* no program can write to it any more: attributes from the host again, dirty for fsync */
 
+/*
+ * A host mutation happened: the new generation. A mutator calls this after its host call, and before it purges names.
+ * Sequentially consistent, as the read in umhfs_cache_gen: who reads the new value makes its host call after the
+ * change.
+ */
+static inline uint64_t
+umhfs_mut_next(struct umhfs_tree *t)
+{
+	return __atomic_add_fetch(&t->t_mutgen, 1, __ATOMIC_SEQ_CST);
+}
+
+static inline uint64_t
+umhfs_lastmut(const struct umhfs_node *np)
+{
+	return __atomic_load_n(&np->n_lastmut, __ATOMIC_ACQUIRE);
+}
+
 #define VTOUMN(vp) ((struct umhfs_node *)vnode_fsnode(vp))
 #define VFSTOUM(mp) ((struct umhfs_mount *)vfs_fsprivate(mp))
 
 /* umhostfs_vfsops.c */
-extern lck_grp_t *umhfs_lck_grp;
+extern lck_grp_t *umhfs_lck_grp, *umhfs_node_grp;
 /* umhfs_node_get flags (the old isroot argument: callers passing 0 / 1 keep their meaning) */
 #define UMHFS_NG_ROOT    0x1     /* the mount's root vnode */
 #define UMHFS_NG_CREATE  0x2     /* called by a create vnop: counts a skipped name-cache enter as "create" */
@@ -318,7 +339,7 @@ void name_cache_lock(void);
 void name_cache_unlock(void);
 /* node caches (umhostfs_vnops.c) */
 uint64_t umhfs_cache_gen(struct umhfs_mount *um);          /* take before a host call whose reply fills a cache */
-void umhfs_attr_store_locked(struct umhfs_node *np, const struct um_hfs_attr *a, uint64_t gen);   /* um_lock held */
+void umhfs_attr_store_locked(struct umhfs_node *np, const struct um_hfs_attr *a, uint64_t gen);   /* n_lock held */
 void umhfs_cache_init(void);                               /* after the boot-args are parsed, once */
 void umhfs_node_cache_free(struct umhfs_node *np);         /* reclaim */
 int  umhfs_host_fsync(struct umhfs_node *np, uint32_t how);  /* host sync of a dirty node; how:
