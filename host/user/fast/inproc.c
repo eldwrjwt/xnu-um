@@ -15,6 +15,8 @@
 #include "runtime_int.h"
 #include "inproc_arch.h"
 #include "iplk.h"
+#define UM_IPHF_LK(kind, call) UM_IP_LK(kind, 0, call)
+#include "iphf.h"
 #include "um/hostops.h"
 #include "um/hostops_b.h"
 #include "iptrim.h"
@@ -1117,21 +1119,19 @@ static uint64_t g_hf_off[IP_HFN], g_hf_len;            /* each range's offset in
 static uint64_t g_hf_ro, g_hf_rosz;                    /* the read-only zones, in the first range */
 #define HF_ALIAS IP_HFN                           /* in a mask of ranges (bit i: range i): the read-only zones' writable alias */
 static int hf_nr(void) { return __atomic_load_n(&g_hf_n, __ATOMIC_ACQUIRE); }   /* stored after the range */
-static int hf_mapped(int i)                            /* this process has the range (whole, or not at all), or the alias */
-{
-	unsigned char mc;
-	return syscall(SYS_mincore, i == HF_ALIAS ? IP_HFA : um_ip_hf_base[i], IP_PG, &mc) == 0;
-}
 static unsigned hf_all(void) { return ((1u << hf_nr()) - 1) | (g_hf_rosz ? 1u << HF_ALIAS : 0); }
-static unsigned hf_have(void)
+static void hf_rng(struct um_hf_rng r[IP_HFN + 1])    /* the ranges and the alias, for iphf.h */
 {
-	unsigned m = 0;
-	for (int i = 0; i < HF_ALIAS; i++)
-		if ((hf_all() >> i & 1) && hf_mapped(i))
-			m |= 1u << i;
-	if (g_hf_rosz && hf_mapped(HF_ALIAS))
-		m |= 1u << HF_ALIAS;
-	return m;
+	for (int i = 0; i < IP_HFN; i++)
+		r[i] = (struct um_hf_rng){ um_ip_hf_base[i], um_ip_hf_size[i], g_hf_off[i] };
+	r[HF_ALIAS] = (struct um_hf_rng){ IP_HFA, g_hf_rosz, g_hf_ro - um_ip_hf_base[0] };
+}
+static unsigned hf_have(void)                          /* what this process has mapped (each whole, or not at all) */
+{
+	struct um_hf_rng r[IP_HFN + 1];
+	const unsigned all = hf_all();
+	hf_rng(r);
+	return all & ~um_hf_lacks(r, all);
 }
 static int g_hf_sfd = -1;                              /* the server's userfaultfd */
 static _Atomic uint64_t st_hf_map, st_hf_map_ns, st_hf_had, st_hf_noguard[2], st_hf_fill, st_hf_intr, st_hf_fillp, st_hf_fill_ns, st_hf_pun, st_hf_punp, st_hf_pun_ns,
@@ -1176,39 +1176,38 @@ static int hf_guard(int *ufd, unsigned mask)
 /* klk held: the ranges this process does not have, and only those: a range in use stays as it is (another thread may be in a
    Linux call with a buffer there, and its page tables stay). The guard comes before the rights: no thread can touch a hole in
    between */
-static _Atomic uint64_t st_hf_part;                    /* hf_map found a range there and another missing */
-static int hf_map1(int *ufd, unsigned out, int *guard);
-static int hf_map(int *ufd)
+static _Atomic uint64_t st_hf_part;                    /* a fault found a range there and another missing (hf_fault) */
+static int hf_map1(int *ufd, const struct um_hf_rng *r, unsigned out, int *guard);
+/* part: counts a call that finds a range there and another missing, or NULL */
+static int hf_map(int *ufd, _Atomic uint64_t *part)
 {
-	const unsigned all = hf_all(), out = all & ~hf_have();
+	struct um_hf_rng r[IP_HFN + 1];
+	const unsigned all = hf_all();
+	hf_rng(r);
+	const unsigned out = um_hf_lacks(r, all);
 	if (!out)
 		return 0;
-	if (out != all)
-		atomic_fetch_add_explicit(&st_hf_part, 1, memory_order_relaxed);
+	if (part && out != all)
+		atomic_fetch_add_explicit(part, 1, memory_order_relaxed);
 	int g = 0;
-	const int e = hf_map1(ufd, out, &g);
-	if (e) {                              /* a range stays whole or absent: hf_have must not count a part-made one */
-		for (int i = 0; i < HF_ALIAS; i++)
-			if (out >> i & 1)
-				(void)UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, um_ip_hf_base[i], um_ip_hf_size[i]));
-		if (out >> HF_ALIAS & 1)
-			(void)UM_IP_LK(LK_KUNMAP, 0, syscall(SYS_munmap, IP_HFA, g_hf_rosz));
+	const int e = hf_map1(ufd, r, out, &g);
+	if (e) {
+		/* a range stays whole or absent: hf_have must not count a part-made one. The limit: when a later step fails after
+		   an earlier range got its rights, another thread may already use that one, and it goes away under that thread (a
+		   Linux call fails, a touch faults it in again). Rare, and logged here */
+		um_hf_munmap(r, out);
 		um_log("inproc: heap file: mapping ranges %#x failed: %s", out, strerror(e));
 	}
 	return e ? e : g;                     /* a guard that failed (counted) fails the caller too, as before */
 }
 /* the work of hf_map: 0 or the errno of a mapping or of its rights; *guard: the guard's */
-static int hf_map1(int *ufd, unsigned out, int *guard)
+static int hf_map1(int *ufd, const struct um_hf_rng *r, unsigned out, int *guard)
 {
 	const uint64_t t0 = um_now_ns();
 	const int k = um_ip_self ? um_ip_pk : -1;
-	for (int i = 0; i < HF_ALIAS; i++)
-		if ((out >> i & 1) && UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, um_ip_hf_base[i], um_ip_hf_size[i], PROT_NONE,
-		                                                    MAP_SHARED | MAP_FIXED | MAP_NORESERVE, g_hf_fd, g_hf_off[i])) != (long)um_ip_hf_base[i])
-			return errno;
-	if ((out >> HF_ALIAS & 1) && UM_IP_LK(LK_KMMAP, 0, syscall(SYS_mmap, IP_HFA, g_hf_rosz, PROT_NONE, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, g_hf_fd,
-	                                                           g_hf_ro - um_ip_hf_base[0])) != (long)IP_HFA)
-		return errno;
+	const int me = um_hf_mmap(r, out, g_hf_fd);
+	if (me)
+		return me;
 	*guard = hf_guard(ufd, out);
 	if (*guard)
 		hf_noguard(0, *guard);
@@ -1267,7 +1266,7 @@ int64_t um_ip_heap_region(struct um_heap_region *hr)
 	__atomic_store_n(&g_hf_len, off + size, __ATOMIC_RELEASE);
 	__atomic_store_n(&um_ip_hf_size[n], size, __ATOMIC_RELEASE);
 	__atomic_store_n(&g_hf_n, n + 1, __ATOMIC_RELEASE);             /* last: other processes now fault the range in (hf_fault) */
-	const int e = hf_map(&g_hf_sfd);        /* the server: only the new range (and the alias with the first) */
+	const int e = hf_map(&g_hf_sfd, NULL);      /* the server: only the new range (and the alias with the first) */
 	if (e) {
 		__atomic_store_n(&g_hf_n, n, __ATOMIC_RELEASE);
 		__atomic_store_n(&um_ip_hf_size[n], 0, __ATOMIC_RELEASE);
@@ -1384,7 +1383,7 @@ static int hf_fault(struct ipp *p, uint64_t addr, uint64_t err)
 	if (syscall(SYS_mincore, addr & ~(IP_PG - 1), IP_PG, &mc) == 0)
 		atomic_fetch_add(&st_hf_had, 1);       /* another thread was first */
 	else
-		rc = hf_map(um_ip_self ? &p->ufd : &g_hf_sfd) == 0;
+		rc = hf_map(um_ip_self ? &p->ufd : &g_hf_sfd, &st_hf_part) == 0;
 	if (lk)
 		klk_unlock(p);
 	return rc;
@@ -2694,7 +2693,7 @@ static void hot_fill(struct ipp *z)
 	static uint32_t turn;
 	if (hf_all() & ~hf_have()) {                             /* clones inherit the heap file's mappings */
 		klk_lock(z);
-		(void)hf_map(&z->ufd);
+		(void)hf_map(&z->ufd, NULL);
 		klk_unlock(z);
 	}
 	if (!g_hot_on)

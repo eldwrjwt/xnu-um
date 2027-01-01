@@ -79,7 +79,7 @@ obj = $(patsubst %,$(B)/obj/%.o,$(1))
 
 all: $(B)/xnu-um $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper \
      $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native \
-     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-where $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iplate $(B)/test-ippages $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax $(B)/test-vfudma
+     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-where $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iphf $(B)/test-iplate $(B)/test-ippages $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax $(B)/test-vfudma
 ifeq ($(ARCH),x86_64)
 all: fast $(B)/test-xstate
 test: $(B)/test-xstate
@@ -166,6 +166,10 @@ $(B)/test-iplate: $(call obj,tests/test_iplate.c)
 $(B)/test-xstate: $(call obj,tests/test_xstate.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
+# the heap file's ranges mapped again while one is in use (user/fast/iphf.h)
+$(B)/test-iphf: $(call obj,tests/test_iphf.c)
+	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
+
 # a signal while a protection key is closed (arch/x86_64/inproc_pkey.h)
 $(B)/test-pkey: $(call obj,tests/test_pkey.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
@@ -215,7 +219,7 @@ $(B)/test-slidegen: $(call obj,tests/test_slidegen.c $(SLIDEGEN_SRCS))
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 XNU_UM_TEST_REQUIRE_NS ?= 0
-test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-where $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iplate $(B)/test-ippages $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax $(B)/test-vfudma
+test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-where $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iphf $(B)/test-iplate $(B)/test-ippages $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax $(B)/test-vfudma
 	$(RUN) $(abspath $(B))/test-loader
 	$(RUN) $(abspath $(B))/test-slidegen
 	$(RUN) $(abspath $(B))/test-abort
@@ -238,6 +242,7 @@ ifeq ($(ARCH),$(HOST_ARCH))
 	$(abspath $(B))/test-ipdrop
 	$(if $(filter x86_64,$(ARCH)),$(abspath $(B))/test-xstate)
 	$(abspath $(B))/test-iplate
+	$(abspath $(B))/test-iphf
 	$(abspath $(B))/test-ippages
 	$(abspath $(B))/test-hostfit
 	$(abspath $(B))/test-native
