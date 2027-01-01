@@ -1805,8 +1805,19 @@ umhfs_vnop_setattr(struct vnop_setattr_args *ap)
 /* ------------------------------------------------------------------ data */
 
 static int
-umhfs_vnop_open(__unused struct vnop_open_args *ap)
+umhfs_vnop_open(struct vnop_open_args *ap)
 {
+	vnode_t vp = ap->a_vp;
+	struct umhfs_node *np = VTOUMN(vp);
+	char none = 0;
+
+	/* um_fs_priv: a write of no bytes, so the host opens the file for writing (a copy-up); an error waits for the first real write */
+	if (umhfs_fs != NULL && umhfs_fs->copy_at_open && (ap->a_mode & FWRITE) && vnode_isreg(vp) && !vnode_vfsisrdonly(vp) &&
+	    !__atomic_load_n(&np->n_zapped, __ATOMIC_SEQ_CST) && um_ops->hfs_write(np->n_hfd, 0, &none, 0) == 0) {
+		__atomic_store_n(&np->n_mutated, 1, __ATOMIC_SEQ_CST);
+		umhfs_dax_settle(vp);
+		umhfs_fs->after(vp);
+	}
 	return 0;
 }
 

@@ -83,8 +83,8 @@ The full list is in [hostfs.md](hostfs.md#limits). The most important:
   back. If another program has locked the same page meanwhile, a later `munlock` can take away its lock.
 - With `um_fs_priv` (off by default): a truncate that would cut changed pages of a private mapping fails with `EIO`
   when these pages cannot be saved in 100 tries: the guest stays short of memory, or programs keep mapping the file
-  private. After the first change to a file of the overlay's lower layer by a mapped write (not by `write(2)` or a
-  truncate), a private mapping made before it can show the old bytes for a moment.
+  private. A file of the overlay's lower layer is copied up already when it is opened for writing, also when it is then
+  never written.
 
 ## Hosts without memory limits
 

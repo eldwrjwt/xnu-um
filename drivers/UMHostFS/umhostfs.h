@@ -274,6 +274,8 @@ uint32_t umhfs_dax_wmaps(vnode_t vp);
  *   shrink(vp, look)          before the file gets shorter. look: n_rwlock held exclusive, only says whether Linux would throw away changed
  *                             pages of a private mapping now (not 0). Otherwise no lock held: takes these pages back; not 0: not all yet.
  *   after(vp)                 the end of a write(2) or of a change of size, no lock held: what moved() left comes back now.
+ *   copy_at_open              not 0: an open for writing opens the host file for writing at once, which copies an overlay file up there
+ *                             and not later in a page-out of a mapped write; after() follows.
  * read() and write() go straight to the host file while the object has no pages; they need nothing.
  */
 struct umhfs_fs_hooks {
@@ -283,6 +285,7 @@ struct umhfs_fs_hooks {
 	void (*moved)(vnode_t vp);
 	int (*shrink)(vnode_t vp, int look);
 	void (*after)(vnode_t vp);
+	uint32_t copy_at_open;
 };
 #define UMHFS_FS_ON     0x1u        /* mapped, or may be, by programs directly: the host changes the file's times on its own */
 #define UMHFS_FS_NEVER  0x2u        /* has or gets a signature, or is executed */

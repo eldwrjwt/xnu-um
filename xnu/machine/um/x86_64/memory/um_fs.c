@@ -61,6 +61,7 @@ struct umhfs_fs_hooks {
 	void (*moved)(struct vnode *vp);
 	int (*shrink)(struct vnode *vp, int look);
 	void (*after)(struct vnode *vp);
+	uint32_t copy_at_open;
 };
 #define UMHFS_FS_ON     0x1u
 #define UMHFS_FS_NEVER  0x2u
@@ -263,8 +264,9 @@ um_fs_privs_off(struct vnode *vp)
 	while (f->taking) {
 		(void)lck_mtx_sleep(&f->lock, LCK_SLEEP_DEFAULT, (event_t)&f->taking, THREAD_UNINT);
 	}
-	f->due = false;                 /* a take-back that was at work took all there were */
-	if (f->privs != 0) {
+	if (f->privs == 0) {
+		f->due = false;         /* a take-back that was at work took all there were */
+	} else {
 		f->taking = true;
 		f->privs = 0;
 		lck_mtx_unlock(&f->lock);
@@ -274,8 +276,8 @@ um_fs_privs_off(struct vnode *vp)
 		if (left != 0) {
 			ST(15, left);
 			f->privs++;             /* asked again next time */
-			f->due = true;
 		}
+		f->due = f->privs != 0;         /* set until here: after() waits for a take-back at work; a range made meanwhile keeps it */
 		f->taking = false;
 		thread_wakeup((event_t)&f->taking);
 	}
@@ -516,7 +518,7 @@ um_fs_shrink(struct vnode *vp, int look)
 	delay(20000);
 	return 1;
 }
-static const struct umhfs_fs_hooks um_fs_hooks = { .gate = um_fs_gate, .unmapped = um_fs_unmapped, .reclaim = um_fs_reclaim, .moved = um_fs_moved,
+static struct umhfs_fs_hooks um_fs_hooks = { .gate = um_fs_gate, .unmapped = um_fs_unmapped, .reclaim = um_fs_reclaim, .moved = um_fs_moved,
 	                                           .shrink = um_fs_shrink, .after = um_fs_after };
 
 void
@@ -1144,6 +1146,7 @@ um_fs_enable(const struct um_slot_ops_b1 *ops)
 	um_fs_wr = um_fs_arg != 0;
 	um_fs_rd = um_fs_ro_arg != 0;
 	um_fs_pr = um_fs_priv_arg != 0 && um_hosted_on;
+	um_fs_hooks.copy_at_open = um_fs_pr;    /* so no page-out of a mapped write copies a file up: private ranges come back at the open */
 	umhfs_fs = &um_fs_hooks;
 	os_atomic_store(&um_fs_on, true, release);
 	printf("xnu-um: um_fs on: mappings of unsigned files belong to Linux: shared %d, read-only %d, private %d\n", um_fs_wr,
