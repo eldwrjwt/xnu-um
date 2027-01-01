@@ -451,8 +451,8 @@ um_ho_again(uint32_t *fails)
 }
 
 /*
- * um_nreg_lock held, may sleep: ask the host how much of l's private memory it holds. Goes by pieces and lets the lock go between
- * them; when the ranges changed meanwhile it starts again, twice. The third count stands as it is and errs upwards only: what was
+ * um_nreg_lock held, may sleep, and lets the lock go while the host answers: ask it how much of l's private memory it holds. By one
+ * quick figure, or by pieces; when the ranges changed meanwhile it starts again, twice. The third count stands as it is and errs upwards only: what was
  * granted since its start counts whole, what moved into objects or went away counts as it was seen. NULL: no such account any more.
  */
 static struct um_ho_acct *
@@ -463,6 +463,8 @@ um_ho_count(ledger_t l, int who)
 	uint64_t hb0 = 0, hg0 = 0;              /* um_hand: handed-over bytes charged at the start, pages uncharged until then (all) */
 	const struct um_ho_acct *from = NULL;
 	uint64_t th = t0, moved = 0, ns = 0, late = 0, added0 = 0, at, sum;
+	uint64_t asked = 0, moves = 0;          /* quick figure: when the host was asked, without the lock; um_ho_moves then */
+	int tries = 0;
 	struct um_ho_acct *a = um_ho_acct(l, false);
 	int r;
 
@@ -474,24 +476,50 @@ um_ho_count(ledger_t l, int who)
 		return a;
 	}
 	/* not at a limit: the quick figure has a few pages of the host's own, and a kill must not come for them */
+quick:
 	if (um_hosted_quick != 0 && who != UM_HO_C_LIMIT) {
+		const pmap_t pmap = a->pmap;
 		int64_t z = -1;
 
+		moves = os_atomic_load(&um_ho_moves, acquire);
 		gone0 = os_atomic_load(&a->gone, relaxed);
+		added0 = a->added;
 		if (__improbable(um_hand_on)) {
-			hb0 = um_hand_bytes_locked(a->pmap);
+			hb0 = um_hand_bytes_locked(pmap);
 			hg0 = um_hd_ungone;
 		}
+		/*
+		 * Pages moved during two answers: the third stands. What is on its way before the question is added to what is after it: a
+		 * range that comes to the process in between is in the first sum, or in added when it was made later. So the figure, and a
+		 * peak from it, can be too high by what is counted twice, and never too low.
+		 */
+		for (const struct um_nobj *h = tries == 2 ? um_nreg_of_pmap(pmap) : NULL; h != NULL; h = h->pnext) {
+			moved += h->kind == &um_kind_hosted && h->pmap == pmap ? os_atomic_load(&h->fly, acquire) : 0;
+		}
 		from = a;
-		if (um_pmap_pin(a->pmap)) {     /* a few us, waits for nothing: the lock stays held, so there is no second try */
-			z = um_pmap_hosted_anon(a->pmap);
-			um_pmap_unpin(a->pmap);
+		if (um_pmap_pin(pmap)) {
+			asked = mach_absolute_time();
+			um_ho_held(th);
+			um_nreg_drop();
+			z = um_pmap_hosted_anon(pmap);
+			um_nreg_take();
+			th = mach_absolute_time();
+			um_pmap_unpin(pmap);
+			a = um_ho_acct(l, false);
+			if (a == NULL) {
+				return NULL;
+			}
 		}
 		um_ho_qk[z < 0]++;
 		if (z >= 0) {
+			if (a == from && a->t_count != 0 && a->t_asked > asked) {
+				return a;       /* another thread has a later answer, and nothing was opened since */
+			}
 			sum = (uint64_t)z;
+			late = a == from ? a->added - added0 : a->bound;        /* opened since the question: maybe touched, maybe not */
 			goto figure;
 		}
+		asked = moved = 0;
 	}
 	for (int try = 0;; try++) {
 		const uint64_t gen = a->gen + os_atomic_load(&um_ho_moves, relaxed);
@@ -560,14 +588,27 @@ figure:
 	for (struct um_nobj *h = um_ho_owed; h != NULL; h = h->next) {
 		moved += h->pmap == a->pmap ? h->moved : 0;
 	}
-	a->untouched = a->bound - MIN(a->bound, sum + moved + late);
-	a->t_asked = a->t_count = mach_absolute_time();
+	/* after the sum: a page that came to the process since the question is in no figure once its fly is 0, and then this has changed */
+	if (asked != 0 && tries < 2 && os_atomic_load(&um_ho_moves, relaxed) != moves) {
+		tries++;
+		moved = 0;
+		um_ho_cs[8]++;
+		goto quick;
+	}
+	const uint64_t now = mach_absolute_time();
+	/* the time of a quick answer is that of its question. What came later is no part of that peak, but the figure that stays has it */
+	a->untouched = a->bound - MIN(a->bound, sum + moved + (asked != 0 ? 0 : late));
+	a->t_asked = MAX(a->t_asked, asked != 0 ? asked : now);
+	a->t_count = asked != 0 ? asked : now;
 	if (a == from) {                        /* closed and opened again in another slot: that one has its own sum */
 		a->gone_seen = MAX(a->gone_seen, gone0);        /* two counts can run at once */
 	}
 	um_ho_peaks(a);
+	if (asked != 0) {
+		a->untouched -= MIN(a->untouched, late);
+	}
 	um_ho_held(th);
-	absolutetime_to_nanoseconds(a->t_count - t0, &ns);
+	absolutetime_to_nanoseconds(now - t0, &ns);
 	um_ho_cs[0]++;
 	um_ho_cs[1] = MAX(um_ho_cs[1], ns);
 	um_ho_cw[who][0]++;
