@@ -62,6 +62,9 @@ mv -f "$O/darwin/manyvec.tmp" "$O/darwin/manyvec"
 $CC -c "$D/manyfiles.c" -o "$O/darwin/manyfiles.o"   # macOS only (file calls, and a program beside them that must not wait)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/manyfiles.tmp" "$O/darwin/manyfiles.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/manyfiles.tmp" "$O/darwin/manyfiles"
+$CC -c "$D/mapwrite.c" -o "$O/darwin/mapwrite.o"   # macOS only (writes and mappings of one file agree)
+$LD -execute -e _main -adhoc_codesign -o "$O/darwin/mapwrite.tmp" "$O/darwin/mapwrite.o" "$O/darwin/libSystem.B.dylib"
+mv -f "$O/darwin/mapwrite.tmp" "$O/darwin/mapwrite"
 $CC -c "$D/holdlock.c" -o "$O/darwin/holdlock.o"   # macOS only (long waits for the record of um_stall=MS)
 $LD -execute -e _main -adhoc_codesign -o "$O/darwin/holdlock.tmp" "$O/darwin/holdlock.o" "$O/darwin/libSystem.B.dylib"
 mv -f "$O/darwin/holdlock.tmp" "$O/darwin/holdlock"
