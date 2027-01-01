@@ -660,8 +660,9 @@ static void tiles_scan_backoff(struct umdisp_dev *d, const uint8_t *px, uint32_t
  * The written byte runs name rows (and, within one row, columns); only the STRIP-row strips of the tiles they touch
  * are hashed again, not whole 64-row tile rows, which keeps the
  * per-tile damage exact (a blinking caret is one tile, not a band of the screen) and the hashes current. The tracker
- * sees the writes of user tasks only (WindowServer); the kernel's own writes (video console) are caught by a slow
- * safety pass, one band of 1/SAFETY_DIV of the tile rows every SAFETY_MS.
+ * sees the writes of user tasks only (WindowServer). The guest kernel's own writes are reported in the damage ring
+ * where the driver does so (UMIOMFB's conversions); the rest (video console) are caught by a slow safety pass, one
+ * band of 1/SAFETY_DIV of the tile rows every SAFETY_MS.
  */
 #define SAFETY_DIV 16u
 #define SAFETY_MS 500u
@@ -770,6 +771,42 @@ static void ring_drain(struct umdisp_dev *d, uint32_t w, uint32_t h)
 		all = 1;   /* overwritten while we read */
 	if (all)
 		tiles_mark(d, 0, 0, (int32_t)w, (int32_t)h, DIRTY_ALL);
+	__atomic_store_n(&dm->tail, head, __ATOMIC_RELEASE);
+}
+
+/*
+ * guest damage ring beside scanning or tracking (guest_reports = 0): the rows a report names are hashed again, so
+ * a tile is dirty only where its pixels changed; an overrun means every row. The rects are guest data: only their
+ * rows are used, clipped to the plane.
+ */
+static void ring_rescan(struct umdisp_dev *d, const uint8_t *px, uint32_t w, uint32_t h, uint32_t stride)
+{
+	struct umdisp_damage *dm = &d->shm->damage;
+	uint32_t tail = dm->tail, head = __atomic_load_n(&dm->head, __ATOMIC_ACQUIRE);
+	int all = head - tail > UMDISP_DAMAGE_RING;
+	int64_t y0 = (int64_t)h, y1 = 0;
+	for (uint32_t i = tail; !all && i != head; i++) {
+		struct umdisp_rect r = dm->ring[i % UMDISP_DAMAGE_RING];
+		if (r.y0 < y0)
+			y0 = r.y0;
+		if (r.y1 > y1)
+			y1 = r.y1;
+		d->perf.guest_damage_rects++;
+	}
+	if (!all && __atomic_load_n(&dm->head, __ATOMIC_ACQUIRE) - tail > UMDISP_DAMAGE_RING)
+		all = 1;   /* overwritten while we read */
+	if (all) {
+		y0 = 0;
+		y1 = (int64_t)h;
+	}
+	if (y0 < 0)
+		y0 = 0;
+	if (y1 > (int64_t)h)
+		y1 = (int64_t)h;
+	if (y0 < y1) {
+		const uint32_t ty0 = (uint32_t)y0 / TILE, ty1 = ((uint32_t)y1 + TILE - 1) / TILE;
+		tiles_scan(d, px, w, h, stride, ty0, ty1 < d->nty ? ty1 : d->nty);
+	}
 	__atomic_store_n(&dm->tail, head, __ATOMIC_RELEASE);
 }
 
@@ -1859,6 +1896,9 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 			tiles_scan_backoff(d, px, w, h, st);   /* first frame of a source, or no write tracking: hash in place */
 		else
 			d->perf.tracked_frames++;
+		/* reports beside the tracking: the guest kernel's own writes, which the tracker does not see */
+		if (!s->damage.guest_reports && __atomic_load_n(&s->damage.head, __ATOMIC_ACQUIRE) != s->damage.tail)
+			ring_rescan(d, px, w, h, st);
 	}
 	uint64_t ck = cursor_key(&cv);
 

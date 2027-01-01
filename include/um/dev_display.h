@@ -29,6 +29,9 @@
  * Damage (1.1): the guest may report the rectangles it wrote in the primary plane's buffer (struct
  *           umdisp_damage); with guest_reports = 1 the host touches only those pixels and stops scanning
  *           the buffer for changes. No doorbell is needed: the host drains the ring at every vsync.
+ *           With guest_reports = 0 the host scans or tracks writes as before and also takes what the ring
+ *           holds: a guest reports there what its kernel wrote, which the host's write tracking does not see.
+ *           A host that drains the ring only with guest_reports = 1 ignores such reports; nothing else changes.
  * Clipboard (1.2): UTF-8 text between the guest pasteboard and the host viewer (struct umdisp_clip). Present only
  *           when the host runs a viewer (clip.size != 0); clip.enabled is 1 while a viewer client is connected.
  *           Two buffers of clip.size bytes at clip.offset: [0] host -> guest, [1] guest -> host. Each direction is

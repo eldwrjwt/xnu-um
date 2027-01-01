@@ -9,6 +9,10 @@
  *                          kIOReturnBusy
  *   "UMDisplayGetMode"     p1 = struct umfb_mode * (out): the current mode and the panel's physical size; read only.
  *                          kIOReturnNotReady before display0 is attached
+ *   "UMDisplayDamage"      p1 = const struct umfb_rect * (pixels of the primary plane the caller wrote from the
+ *                          kernel). Kernel writes are not seen by the host's write tracking; this puts the rectangle
+ *                          in display0's damage ring (dev_display.h), which the host reads at every vsync. One caller
+ *                          at a time (the caller's own lock). kIOReturnNotReady before display0 is attached
  *
  * The caller keeps the pages wired until a later flip is latched. Mode changes return the plane to VRAM.
  *
@@ -20,6 +24,9 @@
 #define UMFB_FN_SET_SCANOUT   "UMDisplaySetScanout"
 #define UMFB_FN_SCANOUT_DONE  "UMDisplayScanoutDone"
 #define UMFB_FN_GET_MODE      "UMDisplayGetMode"
+#define UMFB_FN_DAMAGE        "UMDisplayDamage"
+
+struct umfb_rect { int32_t x0, y0, x1, y1; };   /* [x0, x1) x [y0, y1), as umdisp_rect */
 
 struct umfb_scanout_seg { uint64_t pa, len; };
 

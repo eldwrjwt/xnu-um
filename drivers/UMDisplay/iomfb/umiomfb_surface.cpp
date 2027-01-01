@@ -408,6 +408,12 @@ halfConvert()
 		refuse(10, "an RGhA surface whose memory the kext could neither read nor map");
 		return kIOReturnIOError;
 	}
+	/* The buffer on screen was written by the kernel, which the host's write tracking does not see: every row is
+	 * reported in display0's damage ring, so the host shows the new picture at its next vsync. */
+	if (gFramebuffer != nullptr) {
+		const struct umfb_rect all = { 0, 0, (int32_t)gHalf.bw, (int32_t)gHalf.bh };
+		(void)gFramebuffer->callPlatformFunction(UMFB_FN_DAMAGE, false, (void *)&all, nullptr, nullptr, nullptr);
+	}
 	if (gHalfConversions++ == 0) {
 		uint64_t ns = 0;
 		clock_get_uptime(&t1);

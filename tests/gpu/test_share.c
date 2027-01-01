@@ -208,6 +208,27 @@ int main(int argc, char **argv)
 	      (unsigned long long)(umdisp_frames_written(d) - png1));
 	printf("tracking: idle + 1 change: %llu tracked frames, %llu scanned bytes (written tile rows + safety bands), 1 png\n",
 	       (unsigned long long)p.tracked_frames, (unsigned long long)(p.scan_bytes - scan1));
+
+	/* a write the tracker does not see (the guest kernel's, as UMIOMFB's conversions), reported in the ring with
+	   guest_reports = 0: its rows are hashed again at the next PNG check, long before the safety band comes round;
+	   a report of rows that did not change makes no PNG */
+	uint64_t g1 = p.guest_damage_rects, pngk = umdisp_frames_written(d);
+	fill(fb, spx, 20, H - 20, 40, 10, 0x00ff00ffu);
+	hd = s->damage.head;
+	s->damage.ring[hd % UMDISP_DAMAGE_RING] = (struct umdisp_rect){ 0, 0, W, H };
+	__atomic_store_n(&s->damage.head, hd + 1, __ATOMIC_RELEASE);
+	msleep(250);
+	umdisp_perf_get(d, &p);
+	CHECK(p.guest_damage_rects == g1 + 1, "untracked write's report consumed (%llu)",
+	      (unsigned long long)(p.guest_damage_rects - g1));
+	CHECK(umdisp_frames_written(d) == pngk + 1, "png for the reported untracked write (%llu)",
+	      (unsigned long long)(umdisp_frames_written(d) - pngk));
+	hd = s->damage.head;
+	s->damage.ring[hd % UMDISP_DAMAGE_RING] = (struct umdisp_rect){ 0, 0, W, H };
+	__atomic_store_n(&s->damage.head, hd + 1, __ATOMIC_RELEASE);
+	msleep(250);
+	CHECK(umdisp_frames_written(d) == pngk + 1, "no png for a report of unchanged rows (%llu)",
+	      (unsigned long long)(umdisp_frames_written(d) - pngk));
 	umdisp_destroy(d);
 
 	/* idle backoff: a PNG change check every vblank (60 Hz) is the only consumer, no write tracking. After 1 s idle

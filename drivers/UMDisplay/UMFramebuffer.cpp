@@ -740,6 +740,25 @@ UMFramebuffer::callPlatformFunction(const OSSymbol *fn, bool wait, void *p1, voi
 		out->max_height = fShm->max_height;
 		return kIOReturnSuccess;
 	}
+	if (fn && fn->isEqualTo(UMFB_FN_DAMAGE)) {
+		/* the ring's one producer is the caller (umfb_scanout.h): the entry first, then head (release) */
+		const struct umfb_rect *r = (const struct umfb_rect *)p1;
+		if (!r) {
+			return kIOReturnBadArgument;
+		}
+		if (!fShm) {
+			return kIOReturnNotReady;
+		}
+		volatile struct umdisp_damage *dm = &fShm->damage;
+		const uint32_t head = dm->head;
+		volatile struct umdisp_rect *e = &dm->ring[head % UMDISP_DAMAGE_RING];
+		e->x0 = r->x0;
+		e->y0 = r->y0;
+		e->x1 = r->x1;
+		e->y1 = r->y1;
+		__atomic_store_n(&dm->head, head + 1, __ATOMIC_RELEASE);
+		return kIOReturnSuccess;
+	}
 	if (!fn || !fn->isEqualTo(UMFB_FN_SET_SCANOUT)) {
 		return super::callPlatformFunction(fn, wait, p1, p2, p3, p4);
 	}
