@@ -2159,10 +2159,8 @@ void umdisp_tick(struct umdisp_dev *d)
 		                (d->cfg.png_dir && d->frames_written < d->cfg.png_max);
 		if (__atomic_load_n(&d->pic->looking, __ATOMIC_RELAXED) != look) {
 			__atomic_store_n(&d->pic->looking, look, __ATOMIC_RELEASE);
-			if (d->cfg.frames) {      /* frames: the device waits on fd 7, not on a timer */
-				d->frm_wake = 1;
-				frm_wake_dev(d);
-			}
+			d->frm_wake = 1;          /* the device waits on fd 7, not on a timer */
+			frm_wake_dev(d);
 		}
 	}
 	if (d->rs_on)
@@ -2413,8 +2411,11 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 		d->frm_hefd = c.pic_hefd > 2 ? c.pic_hefd : -1;
 		d->frm_done_n = __atomic_load_n(&d->pic->done_head, __ATOMIC_RELAXED);   /* only a count: goes on from it */
 		d->frm_n = __atomic_load_n(&d->pic->frm_head, __ATOMIC_ACQUIRE);          /* entries before us: not ours */
-		if (c.frames)                    /* the device may name frames from now on */
+		if (c.frames) {                  /* the device may name frames from now on; one that waits learns it by fd 7 */
 			__atomic_store_n(&d->pic->frames_on, 1u, __ATOMIC_RELEASE);
+			d->frm_wake = 1;
+			frm_wake_dev(d);
+		}
 		if (c.pic_bar_fd > 2 && c.pic_bar_len) {   /* our own read-only mapping: it outlives the slot's */
 			void *b = mmap(NULL, c.pic_bar_len, PROT_READ, MAP_SHARED, c.pic_bar_fd, (off_t)c.pic_bar_off);
 			if (b != MAP_FAILED) {
@@ -2622,13 +2623,15 @@ void umdisp_destroy(struct umdisp_dev *d)
 		        (unsigned long long)d->clip_to_guest_bytes, (unsigned long long)d->clip_to_client,
 		        (unsigned long long)d->clip_to_client_bytes, (unsigned long long)d->clip_retries,
 		        (unsigned long long)d->clip_bad);
-	if (d->pic && d->cfg.frames) {   /* no more frames taken; the ones held are the device's again */
-		__atomic_store_n(&d->pic->frames_on, 0u, __ATOMIC_RELEASE);
-		frm_reset(d);
+	if (d->pic) {   /* nobody looks any more; no more frames taken, the ones held are the device's again */
+		__atomic_store_n(&d->pic->looking, 0u, __ATOMIC_RELEASE);
+		if (d->cfg.frames) {
+			__atomic_store_n(&d->pic->frames_on, 0u, __ATOMIC_RELEASE);
+			frm_reset(d);
+		}
+		d->frm_wake = 1;             /* the device learns both through fd 7 */
 		frm_wake_dev(d);
 	}
-	if (d->pic)
-		__atomic_store_n(&d->pic->looking, 0u, __ATOMIC_RELEASE);   /* nobody looks any more */
 	if (d->pic)
 		fprintf(stderr, "umdisplay: pic: %llu frames taken, %llu refused (bad description), %llu retries, %llu bad "
 		        "cursors, %llu bad sources, %llu scanout frames read in place, %llu wakes\n",

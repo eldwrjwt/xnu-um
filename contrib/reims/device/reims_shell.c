@@ -23,19 +23,26 @@
  * (headless, mode WxH).
  *
  * The screen for the host (the slot's pic=1, include/um/picture.h): fd 5 is then the slot's picture memory, fd 6 the
- * eventfd that wakes the host. A thread asks what display 0 shows (rvg_graphics_device_display_source, no GPU work):
- * for the guest's scanout it names its place in BAR2, and the host reads the pixels there in place (no draw, no
- * copy); for a presented surface, while the host has a viewer (its looking flag), it draws each new one
- * (rvg_graphics_device_display_frame_at) at most every 16 ms, copies it into a buffer of three the host does not
- * read, publishes it and wakes the host. The cursor is its own plane, from the library's cursor callbacks
- * (cursor_glyph, cursor_show, cursor_move): the image premultiplied into one of two slots (its top-left 64x64 at
- * most), the position, the hot spot and whether it shows. Without fd 5: one line, no copies.
+ * eventfd that wakes the host, fd 7 the one the host wakes us with (its answers and its looking flag's changes). A
+ * thread asks what display 0 shows (rvg_graphics_device_display_source, no GPU work) each time the library says it
+ * changed (its source_changed callback, lib patch 0009): for the guest's scanout it names its place in BAR2, and the
+ * host reads the pixels there in place (no draw, no copy); for a presented surface, while the host has a viewer (its
+ * looking flag), it has each new one drawn at most every 16 ms into a buffer of three the host does not read,
+ * publishes it and wakes the host. The library draws it there itself (rvg_graphics_device_display_frame_into, lib
+ * patch 0008: the GPU's copy lands in the picture memory, fd 5 kept open for it); where the library refuses that
+ * memory, one line says so and each frame is drawn into the library's memory (rvg_graphics_device_display_frame_at)
+ * and copied. The cursor is its own plane, from the library's cursor callbacks (cursor_glyph, cursor_show,
+ * cursor_move): the image premultiplied into one of two slots (its top-left 64x64 at most), the position, the hot
+ * spot and whether it shows. The guest's vblanks (the library's refresh callback, lib patch 0006) wake the thread to
+ * publish the refresh grid when it changes and once a second. Without fd 5: one line, no frames.
  * With the host's --display frames=1 (picture.h frames_on) presented surfaces go another way (frames_run): the
- * library's presented callback (lib patch 0007) wakes the thread, which draws the present into a buffer the host does
- * not hold, names it in the frame ring and wakes the host; the host's SHOWN answers the present to the library
- * (rvg_graphics_device_display_shown). No 16 ms distance on that way and no timer for frames; fd 7 wakes it for the
- * host's answers. What the display shows is still asked every 8 ms while a viewer looks (no GPU work): scanout
- * changes, blanking and mode changes come with no present.
+ * library's presented callback (lib patch 0007) wakes the thread, which has the present drawn into a buffer the host
+ * does not hold, names it in the frame ring and wakes the host; the host's SHOWN answers the present to the library
+ * (rvg_graphics_device_display_shown). No 16 ms distance on that way.
+ * No timer either way: the thread sleeps until a callback, fd 7 or the end wakes it. Only a library built before lib
+ * patch 0009 (its create refuses the callbacks' whole table) tells no source changes: the source is then asked every
+ * 2 to 50 ms, as the lines at the start say. A slot that gives no fd 7 has the looking flag read every 50 ms, and,
+ * with frames, the host's answers every 2 ms while a frame is out.
  *
  * Lines on stderr: one for the host devices in the root (render node, udmabuf, /dev/dxg), one for each Vulkan driver
  * the process loaded, and every 30 s and at the end "reims-shell: counts: frames N reads N writes N doorbells N
@@ -204,8 +211,11 @@ static int find_region_fd(void *base, uint64_t size)
 static uint64_t now_ns(void);
 static struct umpic_hdr *g_pic;
 static int g_pic_efd = -1;                /* fd 6: the eventfd that wakes the host */
-static int g_pic_hefd = -1;               /* fd 7: the host wakes us after its done entries (frames) */
-static int g_pres_efd = -1;               /* the presented callback wakes the picture thread (frames) */
+static int g_pic_hefd = -1;               /* fd 7: the host wakes us after its done entries and looking changes */
+static int g_pic_fd = -1;                 /* fd 5, kept open: the library draws frames into it (lib patch 0008) */
+static int g_wake_efd = -1;               /* wakes the picture thread: presents, source changes, the refresh grid, the
+                                             end; never closed (a callback may still write it after the release) */
+static int g_told;                        /* the library tells source changes (lib patch 0009): no timer */
 static uint64_t g_region_size;            /* BAR2's size: a scanout must lie inside it */
 static uint64_t g_pic_poke_ns;            /* the guest moved its cursor (atomic): frames are likely */
 static uint64_t g_pic_frames, g_pic_glyphs, g_pic_glyphs_bad, g_pic_sources;
@@ -214,7 +224,8 @@ static struct {
 	int32_t hot_x, hot_y, x, y;           /* hot spot in the image; its position on the screen */
 } g_cur;                                  /* the display thread's alone (its callbacks run one at a time) */
 
-/* fd 5, when the slot gave one: mapped if it is the slot's picture memory as picture.h lays it out, then closed */
+/* fd 5, when the slot gave one: mapped if it is the slot's picture memory as picture.h lays it out, and kept open for
+   the library's draws into it; closed if it is not */
 static void pic_open(void)
 {
 	struct stat st;
@@ -234,24 +245,26 @@ static void pic_open(void)
 		munmap(m, UMPIC_SIZE);
 		m = MAP_FAILED;
 	}
-	close(UMPIC_FD);
 	if (m == MAP_FAILED) {
+		close(UMPIC_FD);
 		fprintf(stderr, "reims-shell: fd %d is not the picture memory of picture.h version %u: not used\n", UMPIC_FD,
 		    UMPIC_VERSION);
 		return;
 	}
 	g_pic = m;
+	if (fcntl(UMPIC_FD, F_SETFD, FD_CLOEXEC) == 0)
+		g_pic_fd = UMPIC_FD;
 	if (fcntl(UMPIC_EVFD, F_GETFD) >= 0)
 		g_pic_efd = UMPIC_EVFD;
 	if (fcntl(UMPIC_HEVFD, F_GETFD) >= 0)
 		g_pic_hefd = UMPIC_HEVFD;
-	g_pres_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-	fprintf(stderr, "reims-shell: picture memory: the scanout read by the host in BAR2, presented frames copied into "
+	g_wake_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+	fprintf(stderr, "reims-shell: picture memory: the scanout read by the host in BAR2, presented frames drawn into "
 	    "%u buffers of at most %ux%u (at most every 16 ms, only while the host has a viewer), the cursor; the host "
 	    "%s; with the host's frames=1 each present is drawn when it is shown and named in the frame ring (%s)\n",
 	    UMPIC_NBUF, UMPIC_MAX_W, UMPIC_MAX_H,
 	    g_pic_efd >= 0 ? "is woken through fd 6" : "looks at its vblank (no fd 6)",
-	    g_pres_efd < 0 ? "not here: no eventfd" : g_pic_hefd >= 0 ? "the host's answers wake us through fd 7" :
+	    g_wake_efd < 0 ? "not here: no eventfd" : g_pic_hefd >= 0 ? "the host's answers wake us through fd 7" :
 	    "no fd 7: its answers are looked for every 2 ms while one is awaited");
 }
 
@@ -283,7 +296,10 @@ static void src_publish(uint32_t src, uint64_t off, uint32_t w, uint32_t h, uint
 
 /* the guest's vblanks (rvg_graphics_device_display_refresh, lib patch 0006) for the host, under ref_seq. The
    library's times are CLOCK_MONOTONIC_RAW, the host's CLOCK_MONOTONIC: the time is moved across by reading both
-   clocks here. Published when the grid changes, and once a second so the two clocks' drift stays small. */
+   clocks here. Published when the grid changes, and once a second so the two clocks' drift stays small: the refresh
+   callback (cb_refresh) wakes the picture thread for both, and its wake a second on always finds half a second
+   passed here. A grid that stops (vblanks off) makes no callback: it is published as stopped at the thread's next
+   wake for anything else. */
 #define REF_REPUBLISH_NS 1000000000ull
 static void ref_publish(uint64_t t)
 {
@@ -293,7 +309,7 @@ static void ref_publish(uint64_t t)
 	if (rvg_graphics_device_display_refresh(g_dev, 0, &r) != RVG_OK)
 		return;
 	const uint32_t on = r.vblank_on != 0 && r.host_time_ns != 0;
-	if (on == last_on && r.period_ns == last_period && t - last_ns < REF_REPUBLISH_NS)
+	if (on == last_on && r.period_ns == last_period && t - last_ns < REF_REPUBLISH_NS / 2)
 		return;
 	struct timespec a, b;
 	clock_gettime(CLOCK_MONOTONIC_RAW, &a);
@@ -394,33 +410,112 @@ static void cb_cursor_move(void *ctx, uint32_t display)
 	__atomic_store_n(&g_pic_poke_ns, now_ns(), __ATOMIC_RELAXED);
 }
 
-/* a presented frame: display 0's newest (count 0: the current one) into a buffer neither the newest nor the host's
-   (picture.h), then published. 1 copied, 0 nothing new, -1 no frame */
-static int pic_copy(uint64_t *count, uint64_t *seq)
+/* ---- frames into the picture memory: display 0 as it is now into a buffer, its rows PIC_STRIDE_ALIGN-aligned ----
+ * The library draws it there (rvg_graphics_device_display_frame_into, lib patch 0008): the GPU's copy lands in fd 5's
+ * pages, nothing is copied here. The stride is the last frame's width's (the first: the mode's); a wider frame is
+ * refused with its size and drawn again once with its own. Where the library refuses the memory itself, one line
+ * says so and every frame from then on is drawn into the library's memory (rvg_graphics_device_display_frame_at)
+ * and copied. *count as for both (0: the current frame). Each returns 1 drawn (*w, *h, *st), 0 the frame of *count
+ * still or none the buffers take, -1 not read; pic_into -2: refused, copy. */
+#define PIC_STRIDE_ALIGN 256u            /* rows: as the GPU's import of the buffers wants them */
+static uint32_t g_into_w;                 /* the last frame's width (the picture thread's) */
+static int g_into_off;                    /* the library refused the picture memory: frames are copied */
+static uint64_t g_pic_into, g_pic_cpu;    /* frames drawn into the picture memory; frames copied by the CPU */
+
+static uint32_t pic_stride(uint32_t w)
+{
+	return (w * 4u + PIC_STRIDE_ALIGN - 1u) / PIC_STRIDE_ALIGN * PIC_STRIDE_ALIGN;
+}
+
+static int pic_into(uint64_t off, uint64_t *count, uint32_t *w, uint32_t *h, uint32_t *st)
+{
+	if (g_into_off || g_pic_fd < 0)
+		return -2;
+	for (int again = 0; again < 2; again++) {
+		const uint32_t s = pic_stride(g_into_w);
+		uint64_t c = *count;
+		uint32_t fw = 0, fh = 0;
+		const RvgStatus r = rvg_graphics_device_display_frame_into(g_dev, 0, &c, g_pic_fd, off, s, UMPIC_BUF_SIZE,
+		    &fw, &fh);
+		if (r == RVG_OK) {
+			*count = c;
+			if (fw < 1 || fw > UMPIC_MAX_W || fh < 1 || fh > UMPIC_MAX_H)
+				return 0;                     /* 0x0: the frame of *count still, where the host has it */
+			g_into_w = fw;
+			*w = fw;
+			*h = fh;
+			*st = s;
+			g_pic_into++;
+			return 1;
+		}
+		if (r != RVG_ERR_INVALID_ARGUMENT)
+			return -1;                        /* the GPU's error, as frame_at's */
+		if (fw == 0 && fh == 0) {
+			g_into_off = 1;
+			fprintf(stderr, "reims-shell: rvg_graphics_device_display_frame_into refused the picture memory (%s): "
+			    "each frame is drawn into the library's memory and copied from now on\n", rvg_status_message(r));
+			return -2;
+		}
+		if (fw > UMPIC_MAX_W || fh > UMPIC_MAX_H || pic_stride(fw) <= s)
+			return 0;                         /* larger than the buffers take */
+		g_into_w = fw;                        /* wider than the last one: once more with its stride */
+	}
+	return -1;
+}
+
+static int pic_cpu(uint64_t off, uint64_t *count, uint32_t *w, uint32_t *h, uint32_t *st)
 {
 	RvgDisplayFrame *f = NULL;
 	uint8_t *px = NULL;
-	uint32_t w = 0, h = 0;
+	uint32_t fw = 0, fh = 0;
 	uint64_t c = *count;
 	int rc = -1;
-	if (rvg_graphics_device_display_frame_at(g_dev, 0, &c, &f, &px, &w, &h) == RVG_OK) {
+	if (rvg_graphics_device_display_frame_at(g_dev, 0, &c, &f, &px, &fw, &fh) == RVG_OK) {
 		rc = 0;
-		if (f && px && w >= 1 && w <= UMPIC_MAX_W && h >= 1 && h <= UMPIC_MAX_H) {
-			const uint32_t L = __atomic_load_n(&g_pic->latest, __ATOMIC_SEQ_CST);
-			const uint32_t H = __atomic_load_n(&g_pic->hold, __ATOMIC_SEQ_CST);
-			uint32_t t = 0;
-			while (t == L || t == H)
-				t++;                    /* t < UMPIC_NBUF: at most two of the three are taken */
-			memcpy((uint8_t *)g_pic + UMPIC_BUF_OFF + (size_t)t * UMPIC_BUF_SIZE, px, (size_t)w * h * 4);
-			g_pic->buf[t] = (struct umpic_buf){ .width = w, .height = h, .stride = w * 4,
-				.format = UMPIC_FMT_XRGB8888, .seq = ++*seq };
-			__atomic_store_n(&g_pic->latest, t, __ATOMIC_SEQ_CST);
-			g_pic_frames++;
+		*count = c;
+		if (f && px && fw >= 1 && fw <= UMPIC_MAX_W && fh >= 1 && fh <= UMPIC_MAX_H) {
+			const uint32_t s = pic_stride(fw);
+			uint8_t *o = (uint8_t *)g_pic + off;   /* s * fh fits a buffer */
+			if (s == fw * 4u) {
+				memcpy(o, px, (size_t)s * fh);
+			} else {
+				for (uint32_t y = 0; y < fh; y++)
+					memcpy(o + (size_t)y * s, px + (size_t)y * fw * 4u, (size_t)fw * 4u);
+			}
+			*w = fw;
+			*h = fh;
+			*st = s;
+			g_pic_cpu++;
 			rc = 1;
 		}
-		*count = c;
 	}
 	rvg_display_frame_release(f);
+	return rc;
+}
+
+static int pic_draw(uint64_t off, uint64_t *count, uint32_t *w, uint32_t *h, uint32_t *st)
+{
+	const int r = pic_into(off, count, w, h, st);
+	return r != -2 ? r : pic_cpu(off, count, w, h, st);
+}
+
+/* a presented frame: display 0's newest (count 0: the current one) into a buffer neither the newest nor the host's
+   (picture.h), then published. 1 drawn, 0 nothing new, -1 no frame */
+static int pic_copy(uint64_t *count, uint64_t *seq)
+{
+	/* the host holds only what latest named: neither changes to another buffer during the draw */
+	const uint32_t L = __atomic_load_n(&g_pic->latest, __ATOMIC_SEQ_CST);
+	const uint32_t H = __atomic_load_n(&g_pic->hold, __ATOMIC_SEQ_CST);
+	uint32_t t = 0, w = 0, h = 0, st = 0;
+	while (t == L || t == H)
+		t++;                                  /* t < UMPIC_NBUF: at most two of the three are taken */
+	const int rc = pic_draw(UMPIC_BUF_OFF + (uint64_t)t * UMPIC_BUF_SIZE, count, &w, &h, &st);
+	if (rc == 1) {
+		g_pic->buf[t] = (struct umpic_buf){ .width = w, .height = h, .stride = st, .format = UMPIC_FMT_XRGB8888,
+			.seq = ++*seq };
+		__atomic_store_n(&g_pic->latest, t, __ATOMIC_SEQ_CST);
+		g_pic_frames++;
+	}
 	return rc;
 }
 
@@ -431,20 +526,20 @@ static int pic_copy(uint64_t *count, uint64_t *seq)
 #define PIC_AWAY_NS    50000000ull      /* no viewer: only the source is kept current */
 
 /* ---- frames: the host's frames_on (picture.h UMPIC_SRC_SURF) with lib patch 0007's presented callback ----
- * Each present the library shows (cb_presented) wakes the picture thread, which draws display 0 as it is then
- * (display_frame_at: that present or a later one) into a buffer of the picture memory the host does not hold, names
- * it in the frame ring and wakes the host. The host's SHOWN for it (the viewer's present returned) goes back to the
- * library as that present's answer (display_shown), so the guest's next frame follows the real show. No frame waits
- * for a timer: the thread wakes for a present and for the host's fd 7 (its answers and looking changes). The source
- * alone is asked on a timer, every PIC_IDLE_NS while a viewer looks and every PIC_AWAY_NS without one: the library
- * moves it with no callback (a scanout set or blanked, the panel, a colour, a mode, a reset), and a scanout flip is
- * shown by the host in place without a present. Presents the host does not show one by one are answered in the
+ * Each present the library shows (cb_presented) wakes the picture thread, which has display 0 as it is then (that
+ * present or a later one) drawn into a buffer of the picture memory the host does not hold (pic_draw), names it in
+ * the frame ring and wakes the host. The host's SHOWN for it (the viewer's present returned) goes back to the
+ * library as that present's answer (display_shown), so the guest's next frame follows the real show. The thread
+ * wakes for a present, for the host's fd 7 (its answers and looking changes) and for a source change
+ * (cb_source_changed: a scanout set or blanked, the panel, a colour, a mode, a reset, which come with no present; a
+ * scanout flip is shown by the host in place). Presents the host does not show one by one are answered in the
  * callback at once: the scanout (the host reads it in place), no viewer, or no frames_on (copies, as before). A
- * present the host never answers is answered by the library one period after its show. */
+ * present the host never answers is answered by the library one period after its show. A library that tells no
+ * source changes has the source asked every PIC_IDLE_NS while a viewer looks and every PIC_AWAY_NS without one. */
 #define FRM_NSURF        UMPIC_NBUF      /* surfaces: the picture memory's buffers, one each (page-aligned) */
-#define FRM_STRIDE_ALIGN 256u            /* rows: as a later import of the buffers as GPU memory wants them */
-#define FRM_POLL_MS      2               /* no fd 7 from the slot: the host's answers are looked for this often
+#define FRM_POLL_NS      2000000ull      /* no fd 7 from the slot: the host's answers are looked for this often
                                             while a frame is out */
+#define PIC_NEVER        UINT64_MAX      /* a wait with no timer: until woken */
 _Static_assert(FRM_NSURF <= UMPIC_NSURF, "the surfaces have names the host takes");
 static uint64_t g_pres_newest;            /* display 0's newest present left to the thread (atomic) */
 static uint64_t g_pres_raw;               /* its show time, CLOCK_MONOTONIC_RAW (atomic) */
@@ -452,7 +547,7 @@ static uint64_t g_frm_drawn, g_frm_answered, g_frm_at_once, g_frm_refused, g_frm
 
 static int frames_mode(void)
 {
-	return g_pic && g_pres_efd >= 0 && __atomic_load_n(&g_pic->frames_on, __ATOMIC_ACQUIRE) == 1;
+	return g_pic && g_wake_efd >= 0 && __atomic_load_n(&g_pic->frames_on, __ATOMIC_ACQUIRE) == 1;
 }
 
 static void efd_add(int fd)
@@ -467,6 +562,41 @@ static void efd_drain(int fd)
 	uint64_t v;
 	if (fd >= 0 && read(fd, &v, sizeof(v)) < 0 && errno != EAGAIN)
 		perror("reims-shell: eventfd");
+}
+
+/* the picture thread's wait: until the wake eventfd or fd 7, or ns (PIC_NEVER: no timer) */
+static void pic_sleep(uint64_t ns)
+{
+	struct pollfd pf[2] = { { .fd = g_wake_efd, .events = POLLIN }, { .fd = g_pic_hefd, .events = POLLIN } };
+	const struct timespec ts = { (time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull) };
+	ppoll(pf, 2, ns == PIC_NEVER ? NULL : &ts, NULL);   /* a negative fd is passed over */
+}
+
+/* what display 0 shows changed (lib patch 0009; the display thread, no library lock held): the thread asks again */
+static void cb_source_changed(void *ctx, uint32_t display, uint64_t count)
+{
+	(void)ctx;
+	(void)count;
+	if (display == 0)
+		efd_add(g_wake_efd);
+}
+
+/* display 0's refresh (lib patch 0006; its refresh thread, which must not block and may call nothing of the
+   library's): the thread is woken to publish the grid when it changed, and once a second (ref_publish) */
+static void cb_refresh(void *ctx, uint32_t display, uint64_t count, uint64_t host_time_ns, uint64_t period_ns,
+    bool vblank)
+{
+	static uint64_t last_ns, last_period;   /* display 0's refresh thread's alone */
+	static int last_on = -1;
+	(void)ctx;
+	(void)count;
+	if (display != 0 || ((int)vblank == last_on && period_ns == last_period &&
+	    host_time_ns - last_ns < REF_REPUBLISH_NS))
+		return;
+	last_on = vblank;
+	last_period = period_ns;
+	last_ns = host_time_ns;
+	efd_add(g_wake_efd);
 }
 
 /* CLOCK_MONOTONIC (the host's) and CLOCK_MONOTONIC_RAW (the library's) times moved across by reading both now */
@@ -505,36 +635,14 @@ static void cb_presented(void *ctx, const RvgPresented *p)
 		rvg_graphics_device_display_shown(dev, p->display, p->present, p->shown_ns);
 		__atomic_add_fetch(&g_frm_at_once, 1, __ATOMIC_RELAXED);
 	}
-	efd_add(g_pres_efd);                  /* what the display shows may have changed too */
+	efd_add(g_wake_efd);                  /* what the display shows may have changed too */
 }
 
-/* display 0 as it is now into surface k, its rows FRM_STRIDE_ALIGN apart: 1 drawn, 0 no frame, -1 not read */
+/* display 0 as it is now into surface k: 1 drawn, 0 no frame, -1 not read */
 static int frm_draw(uint32_t k, uint32_t *w, uint32_t *h, uint32_t *st)
 {
-	RvgDisplayFrame *f = NULL;
-	uint8_t *px = NULL;
-	uint32_t fw = 0, fh = 0;
 	uint64_t c = 0;
-	int rc = -1;
-	if (rvg_graphics_device_display_frame_at(g_dev, 0, &c, &f, &px, &fw, &fh) == RVG_OK) {
-		rc = 0;
-		if (f && px && fw >= 1 && fw <= UMPIC_MAX_W && fh >= 1 && fh <= UMPIC_MAX_H) {
-			const uint32_t s = (fw * 4u + FRM_STRIDE_ALIGN - 1u) / FRM_STRIDE_ALIGN * FRM_STRIDE_ALIGN;
-			uint8_t *o = (uint8_t *)g_pic + UMPIC_BUF_OFF + (size_t)k * UMPIC_BUF_SIZE;   /* s * fh fits */
-			if (s == fw * 4u) {
-				memcpy(o, px, (size_t)s * fh);
-			} else {
-				for (uint32_t y = 0; y < fh; y++)
-					memcpy(o + (size_t)y * s, px + (size_t)y * fw * 4u, (size_t)fw * 4u);
-			}
-			*w = fw;
-			*h = fh;
-			*st = s;
-			rc = 1;
-		}
-	}
-	rvg_display_frame_release(f);
-	return rc;
+	return pic_draw(UMPIC_BUF_OFF + (uint64_t)k * UMPIC_BUF_SIZE, &c, w, h, st);
 }
 
 /* what display 0 shows: UMPIC_SRC_REGION (its place in BAR2), UMPIC_SRC_SURF (a presented surface) or NONE */
@@ -571,9 +679,11 @@ static void frames_run(void)
 	struct { uint32_t src, w, h, st; uint64_t off; } cur = { UMPIC_SRC_NONE, 0, 0, 0, 0 };
 	fprintf(stderr, "reims-shell: frames: the host takes complete frames: each present drawn when shown, answered "
 	    "when the host's viewer showed it\n");
-	while (!__atomic_load_n(&g_done, __ATOMIC_ACQUIRE) && frames_mode()) {
-		efd_drain(g_pres_efd);
+	for (;;) {
+		efd_drain(g_wake_efd);                /* first: the end and frames_on, read after it, keep their wakes */
 		efd_drain(g_pic_hefd);
+		if (__atomic_load_n(&g_done, __ATOMIC_ACQUIRE) || !frames_mode())
+			break;
 		ref_publish(now_ns());
 		const int looking = __atomic_load_n(&p->looking, __ATOMIC_ACQUIRE) != 0;
 		/* the host's answers: surfaces back, and SHOWN as the present's answer */
@@ -621,7 +731,7 @@ static void frames_run(void)
 			answered = newest;
 		}
 		/* a new present (or a viewer's first frame) into a surface the host does not hold */
-		int awaiting = 0;
+		int awaiting = 0, unread = 0;
 		if (looking && src == UMPIC_SRC_SURF && (!have || newest > drawn)) {
 			uint32_t k = 0;
 			while (k < FRM_NSURF && owner[k])
@@ -654,17 +764,20 @@ static void frames_run(void)
 				if (r >= 0) {
 					have = 1;
 					drawn = newest;
+				} else {
+					unread = 1;
 				}
 			}
 		}
-		/* wait for a present, for the host's answers and looking changes, or for the next republish */
+		/* wait for a present, a source change, the refresh grid, the host's answers and looking changes, the end */
 		int out = awaiting;
 		for (uint32_t k = 0; k < FRM_NSURF; k++)
 			out |= owner[k] != 0;
-		struct pollfd pf[2] = { { .fd = g_pres_efd, .events = POLLIN }, { .fd = g_pic_hefd, .events = POLLIN } };
-		const int ms = g_pic_hefd < 0 && out ? FRM_POLL_MS :
-		               (int)((looking ? PIC_IDLE_NS : PIC_AWAY_NS) / 1000000ull);   /* the source (above) */
-		poll(pf, g_pic_hefd >= 0 ? 2 : 1, ms);
+		/* a timer only for a library that tells no source changes (the source, asked above) and a draw to try again */
+		uint64_t wait = g_told && !unread ? PIC_NEVER : looking ? PIC_IDLE_NS : PIC_AWAY_NS;
+		if (g_pic_hefd < 0)   /* no fd 7: the host's answers read while a frame is out, else the looking flag */
+			wait = out ? FRM_POLL_NS : wait < PIC_AWAY_NS ? wait : PIC_AWAY_NS;
+		pic_sleep(wait);
 	}
 }
 
@@ -672,13 +785,16 @@ static void frames_run(void)
  * What display 0 shows, asked without GPU work (rvg_graphics_device_display_source):
  *   the guest's scanout: its place in BAR2 goes into the picture memory's source; the host reads the pixels there
  *     itself, in place. Nothing is drawn or copied here.
- *   a presented surface: while the host has a viewer, each new one (the display's count moved) is drawn and copied
- *     into a buffer, at most every PIC_MIN_GAP_NS; the host is woken. A scanout through a colour the guest set is
+ *   a presented surface: while the host has a viewer, each new one (the display's count moved) is drawn into a
+ *     buffer (pic_draw), at most every PIC_MIN_GAP_NS; the host is woken. A scanout through a colour the guest set is
  *     reported the same way (the library's draw applies the colour); it updates when the count moves, as a presented
  *     surface does, not at the guest's writes.
  *   nothing (blank, panel off): the source says so.
- * Looked at every PIC_FAST_NS while frames came or the guest's cursor moved in the last PIC_ACTIVE_NS, else every
- * PIC_IDLE_NS; with no viewer every PIC_AWAY_NS.
+ * Asked when woken: a source change (cb_source_changed; presents move the count too), the host's fd 7 (looking
+ * changes), the refresh grid, the end; a frame that waits for the distance, or one the GPU did not read (tried again
+ * after PIC_IDLE_NS), sets the one timer. A library that tells
+ * no source changes has it asked every PIC_FAST_NS while frames came or the guest's cursor moved in the last
+ * PIC_ACTIVE_NS, else every PIC_IDLE_NS; with no viewer every PIC_AWAY_NS.
  */
 static void *pic_thread(void *a)
 {
@@ -686,7 +802,12 @@ static void *pic_thread(void *a)
 	uint64_t count = 0, seq = 0, ds_count = 0, last_copy = 0, active = 0;
 	int have = 0, published = 0;
 	struct { uint32_t src, w, h, stride; uint64_t off; } cur = { UMPIC_SRC_NONE, 0, 0, 0, 0 };
-	while (!__atomic_load_n(&g_done, __ATOMIC_ACQUIRE)) {
+	for (;;) {
+		efd_drain(g_wake_efd);                  /* first: the end, frames_on and every change read after it keep
+		                                           their wakes for the next wait */
+		efd_drain(g_pic_hefd);
+		if (__atomic_load_n(&g_done, __ATOMIC_ACQUIRE))
+			break;
 		if (frames_mode()) {
 			frames_run();                       /* until the host's frames_on is 0 */
 			have = published = 0;               /* then from the display as it is, source first */
@@ -718,8 +839,8 @@ static void *pic_thread(void *a)
 			have = 0;                   /* a presented surface again starts from the display as it is then */
 		if (!looking)
 			have = 0;                   /* the next viewer starts from the display as it is then */
-		uint64_t wait = PIC_AWAY_NS;
-		if (looking) {
+		uint64_t wait = g_told && g_pic_hefd >= 0 ? PIC_NEVER : PIC_AWAY_NS;   /* no fd 7: the looking flag, read */
+		if (looking && !g_told) {
 			const uint64_t poke = __atomic_load_n(&g_pic_poke_ns, __ATOMIC_RELAXED);
 			wait = t - active < PIC_ACTIVE_NS || t - poke < PIC_ACTIVE_NS ? PIC_FAST_NS : PIC_IDLE_NS;
 		}
@@ -740,6 +861,8 @@ static void *pic_thread(void *a)
 					active = t;
 					copied = 1;
 				}
+				if (r < 0 && wait > PIC_IDLE_NS)
+					wait = PIC_IDLE_NS;               /* not read (the GPU's error): tried again */
 			} else if (last_copy + PIC_MIN_GAP_NS - t < wait) {
 				wait = last_copy + PIC_MIN_GAP_NS - t;   /* the frame waits only for the distance */
 			}
@@ -756,8 +879,7 @@ static void *pic_thread(void *a)
 		} else if (copied) {
 			pic_wake();
 		}
-		const struct timespec ts = { 0, (long)wait };
-		nanosleep(&ts, NULL);
+		pic_sleep(wait);
 	}
 	return NULL;
 }
@@ -1055,6 +1177,24 @@ static int opts_apply(void)
 	return 0;
 }
 
+/* the device with the callbacks' whole table. A library built before lib patch 0009 refuses that size and is given
+   the table it knows, with no source_changed: it tells no source changes, so the picture thread asks on a timer */
+static RvgStatus dev_create(const RvgGraphicsDeviceConfig *cfg, RvgGraphicsCallbacks *cb)
+{
+	RvgStatus st = rvg_graphics_device_create(cfg, &g_dev);
+	if (st == RVG_ERR_INVALID_ARGUMENT) {
+		cb->struct_size = RVG_GRAPHICS_CALLBACKS_SIZE_BEFORE_SOURCE_CHANGED;
+		st = rvg_graphics_device_create(cfg, &g_dev);
+	}
+	g_told = st == RVG_OK && cb->struct_size == sizeof(*cb) && cb->source_changed != NULL;
+	if (st == RVG_OK && g_pic)
+		fprintf(stderr, "reims-shell: %s\n", g_told ?
+		    "the library tells source changes: what display 0 shows is asked only then, with no timer" :
+		    "the library tells no source changes (built before lib patch 0009): what display 0 shows is asked every "
+		    "2 to 50 ms");
+	return st;
+}
+
 /* the device's end: release it, then leave as rvg_quiesce_for_exit says (exit when the library's threads are done
    within 5 s, else _exit, which runs no atexit handler or destructor under a library thread still running) */
 static _Noreturn void finish(int code)
@@ -1102,16 +1242,19 @@ int main(int argc, char **argv)
 	for (uint32_t i = 0; i < VFU_SRV_MAX_VEC; i++)
 		g_vd.irqfd[i] = -1;     /* a raise before vfu_init (during create) is dropped */
 	pic_open();                 /* before the create: the cursor callbacks may come from then on */
-	const RvgGraphicsCallbacks cb = { .struct_size = sizeof(cb), .ctx = NULL, .raise_interrupt = cb_raise,
+	g_into_w = mw;              /* the first frame's stride: the mode's */
+	RvgGraphicsCallbacks cb = { .struct_size = sizeof(cb), .ctx = NULL, .raise_interrupt = cb_raise,
 		.cursor_glyph = g_pic ? cb_cursor_glyph : NULL, .cursor_show = g_pic ? cb_cursor_show : NULL,
-		.cursor_move = g_pic ? cb_cursor_move : NULL, .presented = g_pic ? cb_presented : NULL };
+		.cursor_move = g_pic ? cb_cursor_move : NULL, .refresh = g_pic && g_wake_efd >= 0 ? cb_refresh : NULL,
+		.presented = g_pic ? cb_presented : NULL,
+		.source_changed = g_pic && g_wake_efd >= 0 ? cb_source_changed : NULL };
 	const RvgGraphicsDeviceConfig cfg = {
 		.struct_size = sizeof(cfg), .callbacks = &cb, .window = NULL, .memory_map = NULL, .memory_files = NULL,
 		.guest_arch = g_arch == RVG_GUEST_ARCH_ARM64 ? RVG_GUEST_ARCH_ARM64 : RVG_GUEST_ARCH_X86_64,
 		.display_count = 1, .headless_mode_width = (uint16_t)mw, .headless_mode_height = (uint16_t)mh,
 		.headless_refresh_mhz = g_hz > 0 ? (uint32_t)g_hz * 1000u : 0,   /* 0: 60 Hz */
 	};
-	RvgStatus st = rvg_graphics_device_create(&cfg, &g_dev);
+	RvgStatus st = dev_create(&cfg, &cb);
 	if (st != RVG_OK) {
 		fprintf(stderr, "reims-shell: rvg_graphics_device_create: %s (%u): not starting\n", rvg_status_message(st), st);
 		return 1;
@@ -1159,14 +1302,16 @@ int main(int argc, char **argv)
 	const int have_pt = g_pic && pthread_create(&pt, NULL, pic_thread, NULL) == 0;
 	const int rc = vfu_run(d);              /* until the slot closes its end (0) or the stream breaks */
 	__atomic_store_n(&g_done, 1, __ATOMIC_RELEASE);
+	efd_add(g_wake_efd);                    /* the picture thread sleeps with no timer */
 	if (have_ct)
 		pthread_join(ct, NULL);
 	if (have_pt)
 		pthread_join(pt, NULL);
 	if (g_pic)
-		fprintf(stderr, "reims-shell: end: picture memory: %llu presented frames copied, %llu source changes, %llu "
-		    "cursor images (%llu refused)\n", (unsigned long long)g_pic_frames, (unsigned long long)g_pic_sources,
-		    (unsigned long long)g_pic_glyphs, (unsigned long long)g_pic_glyphs_bad);
+		fprintf(stderr, "reims-shell: end: picture memory: %llu presented frames published, %llu source changes, "
+		    "%llu cursor images (%llu refused); frames drawn into the picture memory %llu, copied by the CPU %llu\n",
+		    (unsigned long long)g_pic_frames, (unsigned long long)g_pic_sources, (unsigned long long)g_pic_glyphs,
+		    (unsigned long long)g_pic_glyphs_bad, (unsigned long long)g_pic_into, (unsigned long long)g_pic_cpu);
 	if (g_pic)
 		fprintf(stderr, "reims-shell: end: frames: %llu presents drawn into the ring, %llu answered by the host's "
 		    "SHOWN, %llu answered at once (scanout, no viewer or no frames_on), %llu answered when let go of without "

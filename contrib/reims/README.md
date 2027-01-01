@@ -126,8 +126,10 @@ macOS 26, fast mode, desktop, lavapipe (Mesa's software Vulkan driver of the gue
 - `pic=1` shows the device's screen live in the viewer of `VIEW=1` or `VIEW=window`, with the mouse and keyboard
   ([docs/display.md](../../docs/display.md#a-gpu-devices-screen)). While the display shows the guest's scanout, the
   host reads it in place in the device's memory BAR; the device draws and copies nothing. A surface the guest
-  presents is copied into the slot's picture memory, only when it changed, at most about 60 times a second and only
-  while a viewer is connected. The device wakes the host at once for each. The cursor is its own plane. Without
+  presents is drawn straight into the slot's picture memory by the library (lib patch 0008; where it cannot use that
+  memory, drawn into its own and copied, said once in the log), only when it changed, at most about 60 times a
+  second and only while a viewer is connected. The device wakes the host at once for each. It asks what the display
+  shows only when the library says it changed (lib patch 0009), with no timer. The cursor is its own plane. Without
   `pic=1` the viewers show nothing of the device.
 - `FRAMES=1` (off by default; not yet tried in a desktop boot) sends each surface the guest presents to the viewer
   as soon as it is complete, and tells the library when the viewer showed it (lib patch 0007). A scanout the guest

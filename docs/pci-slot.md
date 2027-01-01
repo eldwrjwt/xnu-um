@@ -99,11 +99,12 @@ fd 6 (the device wakes the host) and another as its fd 7 (the host wakes the dev
 
 - The source says what the display shows: the guest's scanout at an offset in the memory BAR (the host reads it
   there in place), a presented frame in the buffers, or nothing.
-- The device copies a new frame into a buffer the host is not reading, then names it as the newest. The host takes
+- The device writes a new frame into a buffer the host is not reading, then names it as the newest. The host takes
   the newest and reads only that one, so no viewer sees a half-written frame.
 - After each frame and each change of the source the device adds 1 to the eventfd. The host then takes it at once,
   at most every 2 ms, instead of at its next vertical blank.
-- The host sets a flag while a viewer is connected. Without one the device copies nothing.
+- The host sets a flag while a viewer is connected. Without one the device writes no frames. When the flag changes,
+  the host adds 1 to fd 7, so a device need not look at it on a timer.
 - The cursor is its own plane: an image of at most 64x64, its position, its hot spot and whether it shows.
 - The host checks every value the device writes: the source (a scanout must lie wholly inside the memory BAR), buffer
   index, size, stride, format and the cursor's fields. A wrong value shows nothing; the next good one shows again.

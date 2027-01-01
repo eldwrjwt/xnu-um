@@ -3,7 +3,7 @@
  * (docs/display.md). --pci-slot ...,pic=1 makes the slot create one memfd of UMPIC_SIZE bytes, sealed against
  * growing and shrinking, map it, write the host part of the header and hand it to the device as its fd 5 (fd 4 is
  * the vfio-user socket), with an eventfd as its fd 6 (the device wakes the host) and one as its fd 7 (the host wakes
- * the device: frames' done entries). --display ...,pic=1 makes display0 take its picture (frames
+ * the device: done entries, looking changes, frames_on). --display ...,pic=1 makes display0 take its picture (frames
  * and cursor) from the device, for vnc=, share= and png=, in place of the guest framebuffer. No socket and no
  * library of the device is involved on the host: the host reads memory, and the eventfd only wakes it.
  *
@@ -11,7 +11,7 @@
  *   UMPIC_SRC_REGION  the guest's scanout, in the device's memory BAR: the host reads it there in place (no copy by
  *                     anyone), as it reads UMFramebuffer's frame buffer, and finds the changed rows itself. A frame
  *                     can be torn by the guest's own writes, as with UMFramebuffer.
- *   UMPIC_SRC_BUF     a frame the device copied into one of the buffers below (a presented surface).
+ *   UMPIC_SRC_BUF     a frame the device wrote into one of the buffers below (a presented surface).
  *   UMPIC_SRC_SURF    complete frames the device names in the frame ring, each a surface in the memory BAR or in
  *                     the buffers here, read in place (below; only while the host's frames_on is 1, --display
  *                     frames=1).
@@ -49,9 +49,10 @@
  * then adds 1 to the device's fd 7. A device that fell more than UMPIC_NDONE entries behind has lost entries. No
  * viewer: each frame replaces the one kept, which becomes FREE at once. A device that starts again writes from
  * seq 1: the host drops the frames of the one before without done entries. A host that starts goes on from the
- * frm_head and done_head it finds. With frames_on the host also adds 1 to fd 7 when looking changes, so a device
- * can wait on fd 7 alone. A device that writes more than UMPIC_NFRM entries ahead of the host loses the oldest
- * (no done entries for them); one that names a surface only after its FREE never does.
+ * frm_head and done_head it finds. The host also adds 1 to fd 7 when looking changes, with or without frames, and
+ * when it sets frames_on, so a device can wait for the host on fd 7 alone. A device that writes more than
+ * UMPIC_NFRM entries ahead of the host loses the oldest (no done entries for them); one that names a surface only
+ * after its FREE never does.
  * The version stays 2: these fields come after the older ones, which a device built before them reads alone.
  *
  * Limits: a share viewer holds the buffer of its frame until it ACKs, for at most 500 ms; a viewer slower than that
