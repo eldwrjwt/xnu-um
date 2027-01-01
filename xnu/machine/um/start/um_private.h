@@ -28,6 +28,11 @@ __BEGIN_DECLS
  *                        thread_call_enter, and must not block.
  *   um_irq_unregister()  remove it; a handler already running on another vCPU may still complete
  *   um_phystokv()        kernel VA (physmap) of a guest-physical address, e.g. a dev_open shared region
+ *   um_framedone_attach(), um_framedone_viewer(), um_framedone_detach()
+ *                        the display driver alone (devices/um_framedone.c). attach: dev_id is display0, vblank points
+ *                        at the number and the time of its last vblank; false = switched off, do not call the others.
+ *                        viewer: does somebody look (UMDISP_HOST_VIEWER)? From the work loop, as often as you like.
+ *                        detach: may sleep; afterwards vblank is not read any more.
  * Everything else in this header is machine-layer private.
  */
 
@@ -91,6 +96,11 @@ void um_preempt_trampoline(void);
 typedef void (*um_irq_handler_t)(void *refcon, uint32_t line);
 int  um_irq_register(uint32_t line, um_irq_handler_t handler, void *refcon);
 void um_irq_unregister(uint32_t line);
+
+/* ---------- frame done (devices/um_framedone.c; driver KPI, above) ---------- */
+bool um_framedone_attach(uint32_t dev_id, const volatile uint64_t *vblank);
+void um_framedone_viewer(bool on);
+void um_framedone_detach(void);
 
 /* ---------- time (um_rtclock.c) ---------- */
 uint64_t um_host_now_ns(void);

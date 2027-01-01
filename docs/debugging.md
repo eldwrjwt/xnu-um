@@ -70,7 +70,9 @@ The launcher passes on the first four. For the others write a small script that 
 
 `sysctl machdep.um` shows about 100 counters. Useful ones: `stats` (faults and mapping calls), `pmlock` (waits for
 the page table lock), `freerep` (memory given back), `dax_pagers` and `dax_freed` (files in the file window),
-`taskdump_pid` and `taskdump` (threads of one process).
+`taskdump_pid` and `taskdump` (threads of one process). With `um_framedone` set, root can read `framedone` (events per
+second) and, named in full, `framedone_log` (the last 4096 events); `tools/bench/framedone.py FILE` turns the latter into
+a table of frames.
 
 ## Tools without a boot
 
