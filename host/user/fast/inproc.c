@@ -18,6 +18,7 @@
 #include "um/hostops.h"
 #include "um/hostops_b.h"
 #include "iptrim.h"
+#include "iplate.h"
 #include "um_falloc.h"
 #include <dirent.h>
 #include <elf.h>
@@ -3401,6 +3402,38 @@ static void *srv_helper(void *a)
    the watcher ends the VM with the kernel's status (stored + 256; this data is shared with the guest processes). */
 _Atomic int um_ip_exit_status;
 
+/* waits for a helper (iplate.h): the watcher prints them, it holds no lock */
+static struct um_late g_late;
+void um_ip_far_wait(struct ipp *p, const uint64_t (*ops)[7], uint32_t n, _Atomic uint32_t *done, uint32_t s)
+{
+	um_late_wait(&g_late, p, p->pid, ops, n, done, s);
+}
+/* one record per call: the watcher also looks for processes that died, and that must not wait for 32 of these */
+static void late_say(void)
+{
+	const struct um_late_rec *r = um_late_next(&g_late);
+	if (!r)
+		return;
+	const struct ipp *p = r->ip;
+	char m[400], h[256], k[300] = "free";
+	um_late_head(r, m, sizeof(m));
+	if (atomic_load(&r->ns)) {                    /* answered since: the helper's state says nothing now */
+		um_log("%s", m);
+		return;
+	}
+	/* read before the helper is looked at, which takes a while */
+	const uint32_t own = atomic_load(&p->klk.w) & ~KLK_W;
+	const uint64_t todo = atomic_load(&g_lzseq) - atomic_load(&p->lzdone);
+	um_late_look(r->to, (uint32_t)r->to, r, h, sizeof(h));
+	if (own == (uint32_t)r->to) {
+		snprintf(k, sizeof(k), "the helper has it");
+	} else if (own) {
+		const int l = snprintf(k, sizeof(k), "thread %u has it and ", own);
+		um_late_look(r->to, own, NULL, k + l, sizeof(k) - (size_t)l);
+	}
+	um_log("%s. The helper %s; kernel unmaps not done yet: %llu. Map lock: %s", m, h, (unsigned long long)todo, k);
+}
+
 #define WATCH_MIN 0
 static void *srv_watch(void *a)
 {
@@ -3411,6 +3444,7 @@ static void *srv_watch(void *a)
 		int ix[NIPP], n = 0;
 		static int pn[NIPP];
 		static uint32_t gn[NIPP];
+		late_say();
 		for (int i = 1; i < atomic_load_explicit(&g_np, memory_order_acquire); i++) {
 			const uint32_t g = atomic_load(&g_p[i].gen);
 			/* > 0: a slot that is used for the first time has pidfd 0 (static data) until it is set up. Polled, that is our stdin,
@@ -3560,6 +3594,8 @@ void um_ip_stats(void)
 	       "events: page faults %llu, system calls %llu, by trampoline %llu, other %llu", (unsigned long long)o[0],
 	       (unsigned long long)(o[0] ? o[1] / o[0] : 0), (unsigned long long)o[2], (unsigned long long)(o[2] ? o[3] / o[2] : 0),
 	       (unsigned long long)o[4], (unsigned long long)o[5], (unsigned long long)o[6], (unsigned long long)o[8], (unsigned long long)o[7]);
+	um_log("inproc: waits for the helper of another process: longest %llu us, over 1 s: %u",
+	       (unsigned long long)atomic_load(&g_late.max) / 1000, atomic_load(&g_late.over));
 	um_log("inproc: %llu of the processes were made ahead; hot set: %llu mappings made in the parent, all dropped %llu times, %llu were still mapped",
 	       (unsigned long long)atomic_load(&st_spare), (unsigned long long)atomic_load(&st_hot), (unsigned long long)atomic_load(&st_hot_drop), (unsigned long long)atomic_load(&st_hot_had));
 	extern void um_skas_ip_tstat(void);

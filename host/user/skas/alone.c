@@ -38,6 +38,11 @@ int um_ip_asked(const struct ipp *p) { (void)p; none(__func__); }
 void um_ip_bell(struct ipp *p) { (void)p; none(__func__); }
 uint32_t um_ip_bell_seq(struct ipp *p) { (void)p; none(__func__); }
 int um_ip_enter(struct ipthr *h, const struct um_uregs *u, const void *x, uint64_t m) { (void)h, (void)u, (void)x, (void)m; none(__func__); }
+void um_ip_far_wait(struct ipp *p, const uint64_t (*ops)[7], uint32_t n, _Atomic uint32_t *done, uint32_t s)
+{
+	(void)p, (void)ops, (void)n, (void)done, (void)s;
+	none(__func__);
+}
 void um_ip_finish(struct ipp *p) { (void)p; none(__func__); }
 int um_ip_fork(struct ipp *p, void (*run)(void *), void *a, const uint64_t (*r)[2], uint32_t n, int *pid)
 {

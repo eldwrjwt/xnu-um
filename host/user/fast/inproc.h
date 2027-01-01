@@ -79,6 +79,8 @@ long um_ip_spawn(struct ipp *p, void (*run)(void *), void *arg);   /* on the spa
 int  um_ip_pid(const struct ipp *p);
 int  um_ip_pidfd(const struct ipp *p);
 void um_ip_bell(struct ipp *p);                /* the helper has work */
+/* wait until p's helper has set *done to s; ops: what it was asked for. A wait of over a second gets into the log (iplate.h) */
+void um_ip_far_wait(struct ipp *p, const uint64_t (*ops)[7], uint32_t n, _Atomic uint32_t *done, uint32_t s);
 void um_ip_wait_bell(struct ipp *p, uint32_t seen);
 uint32_t um_ip_bell_seq(struct ipp *p);
 int  um_ip_wait_idle(struct ipp *p, uint32_t seen);   /* the same, 1 = idle long enough to trim */

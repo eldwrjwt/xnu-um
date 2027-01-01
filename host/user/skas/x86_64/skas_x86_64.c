@@ -7082,9 +7082,8 @@ static int ip_call(struct skas_as *as, const uint64_t (*ops)[7], uint32_t n, int
 		atomic_store((_Atomic uint32_t *)(void *)(req + MB_SEQ), s);
 		um_ip_bell(as->ip);
 		_Atomic uint32_t *done = (_Atomic uint32_t *)(void *)(rep + MR_DONE);
-		uint32_t d;
-		while ((d = atomic_load(done)) != s)
-			sys_futex(done, FUTEX_WAIT, d, NULL);
+		if (atomic_load(done) != s)
+			um_ip_far_wait(as->ip, ops, n, done, s);
 		rc = *(volatile int32_t *)(rep + MR_NEXEC);
 		if (res)
 			memcpy(res, rep + MR_RES, (size_t)n * 8);

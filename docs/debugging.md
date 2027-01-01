@@ -26,7 +26,10 @@ A panic or crash prints the registers and the call chain through host program, k
    `xnu-um stall:` name the waiter, the lock, its owner and both kernel call chains.
 3. `python3 -I host/tests/vcpuexit.py LOG` tells whether a virtual CPU never worked (see
    [known-issues.md](known-issues.md)).
-4. The kernel itself reports a hold of its page table lock over 20 seconds.
+4. In fast mode a line `waits N ms for the helper of process P` means that P was to change its mappings for another
+   process and did not answer within a second. It says what P's helper thread does and who has P's map lock. Without
+   the line no such wait was over a second. At most 32 are printed; the count is in the statistics at the end.
+5. The kernel itself reports a hold of its page table lock over 20 seconds.
 
 ## A program fails
 
