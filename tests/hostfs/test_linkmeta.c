@@ -52,15 +52,30 @@ mkl(const char *name, uint32_t uid)
 	hostfs_close(h);
 }
 
+/* each field of two answers for one name; a field that differs is printed with a third answer, which says if it stays */
+static void
+same_attr(const char *name, um_hfd_t h, const struct um_hfs_attr *a, const struct um_hfs_attr *b)
+{
+	struct um_hfs_attr c;
+	memset(&c, 0, sizeof(c));
+	CHECKEQ(hostfs_getattr(h, &c), 0);
+#define SAME(f) do { checks++; if (a->f != b->f) { fails++; fprintf(stderr, "FAIL %s: " #f ": lookup %lld, getattr %lld, " \
+	"again %lld\n", name, (long long)a->f, (long long)b->f, (long long)c.f); } } while (0)
+	SAME(ino); SAME(size); SAME(blocks); SAME(nlink); SAME(mode); SAME(uid); SAME(gid); SAME(flags);
+	SAME(atime_ns); SAME(mtime_ns); SAME(ctime_ns); SAME(btime_ns); SAME(rdev); SAME(gen);
+#undef SAME
+}
+
 static struct um_hfs_attr
 look(um_hfd_t d, const char *name)
 {
 	struct um_hfs_attr a, b;
 	um_hfd_t h = -1;
 	memset(&a, 0, sizeof(a));
+	memset(&b, 0, sizeof(b));
 	CHECKEQ(hostfs_lookup(d, name, 0, &h, &a), 0);
 	CHECKEQ(hostfs_getattr(h, &b), 0);
-	CHECK(memcmp(&a, &b, sizeof(a)) == 0);
+	same_attr(name, h, &a, &b);
 	hostfs_close(h);
 	return a;
 }
