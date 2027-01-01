@@ -16,6 +16,11 @@
  * UM_HR_WAIT_MS, one that was ended may be chosen once more: a program in the middle of an exec gets a SIGKILL, and
  * XNU drops even that when no thread can take it at that moment.
  *
+ * With um_room=1 XNU acts earlier too, in steps that only depend on the room (um/roomstep.h): first its page-out thread
+ * drops unused pages of files, in passes of at most UM_RS_PASS, and um_freerep gives the free pages to Linux after each
+ * pass. With less room macOS sees a memory warning, then a critical one (vm_pressure_response), and does what it does
+ * on a Mac. With room enough a look costs one comparison more.
+ *
  * The margin is what all CPUs can write between two looks and until the program's threads have stopped. A look comes
  * the sooner the less is left: UM_HR_RATE is more than the CPUs of a host can touch for the first time in a second. The
  * threads are stopped all at once from outside (um_hosted_end_proc): one that runs, also in a page fault of Linux, gets the
@@ -27,10 +32,14 @@
 #include <kern/clock.h>
 #include <kern/locks.h>
 #include <kern/thread_call.h>
+#include <kern/startup.h>
 #include <kern/misc_protos.h>
 #include <vm/vm_map_xnu.h>
 #include <vm/pmap.h>
+#include <vm/vm_page.h>
+#include <vm/vm_pageout_xnu.h>
 #include <um/hostops_b.h>
+#include <um/roomstep.h>
 #include "um_hosted.h"
 #include "um_shm.h"
 
@@ -42,8 +51,27 @@
 #define UM_HR_MAX_MS    500u
 #define UM_HR_WAIT_MS   1000u
 
+#define UM_RS_PASS      (256ull << 20)
+#define UM_RS_PASS_MS   250u                    /* from one pass to the next: um_freerep needs about that for one */
+#define UM_RS_DRY_MS    5000u                   /* after one that um_room_dry counts */
+#define UM_RS_LEVEL_MS  1000u                   /* in a warning: how often XNU looks at its level again */
+#define UM_RS_LINES     64u
+
 extern void *get_bsdtask_info(task_t);
 extern int proc_pid(struct proc *);
+
+extern void vm_pressure_response(void);
+extern uint32_t um_room_step_now, um_room_goal, um_room_dry, um_room_used;      /* patches/um/vm-room-steps.patch */
+extern uint32_t um_freerep_active;                              /* um_freerep.c */
+extern void um_freerep_now(void);
+
+static TUNABLE(uint32_t, um_room_arg, "um_room", 0);
+static struct {
+	uint64_t t_pass, t_level;
+	uint32_t dry, lines;
+	bool pass;                              /* the page-out thread is at it */
+	uint64_t passes, room;                  /* for the report */
+} um_rs;
 
 static int64_t (*um_hr_op)(void);
 static char um_hr_ev;
@@ -65,6 +93,60 @@ um_hr_sleep(uint32_t ms)
 {
 	assert_wait_timeout((event_t)&um_hr_ev, THREAD_UNINT, ms, NSEC_PER_MSEC);
 	(void)thread_block(THREAD_CONTINUE_NULL);
+}
+
+static bool
+um_rs_over(uint64_t t, uint32_t ms)
+{
+	return t == 0 || um_hr_ns(t) >= (uint64_t)ms * NSEC_PER_MSEC;
+}
+
+/* before the last resort: what has to happen with this much room? Only um_hr_thread */
+static void
+um_rs_look(uint64_t room)
+{
+	static const char *const what[UM_ROOM_STEPS] = { "enough again", "unused pages of files are dropped",
+	    "macOS gets a memory warning", "macOS gets the critical memory warning" };
+	const uint32_t was = um_room_step_now, s = um_room_step(was, room);
+
+	um_rs.room = room;
+	if (__probable(s == UM_ROOM_PLENTY && was == UM_ROOM_PLENTY && !um_rs.pass)) {
+		return;
+	}
+	if (s != was) {
+		os_atomic_store(&um_room_step_now, s, relaxed);
+		if (um_rs.lines < UM_RS_LINES) {
+			um_rs.lines++;
+			printf("xnu-um hosted: %llu MiB left at the host: %s\n", room >> 20, what[s]);
+		}
+	}
+	if (s == UM_ROOM_PLENTY) {
+		os_atomic_store(&um_room_goal, 0, relaxed);
+		um_room_used = 0;               /* the next shortage starts with a fast round again */
+	}
+	if (um_rs.pass && os_atomic_load(&um_room_goal, relaxed) == 0) {
+		um_rs.pass = false;
+		um_freerep_now();
+	}
+	if (s != UM_ROOM_PLENTY && !um_rs.pass && um_freerep_active != 0 &&
+	    um_rs_over(um_rs.t_pass, um_rs.dry != um_room_dry ? UM_RS_DRY_MS : UM_RS_PASS_MS)) {
+		const uint64_t want = um_room_mark[UM_ROOM_FILES][1] - MIN(room, um_room_mark[UM_ROOM_FILES][1] - PAGE_SIZE);
+
+		um_rs.dry = um_room_dry;
+		um_rs.t_pass = mach_absolute_time();
+		um_rs.pass = true;
+		um_rs.passes++;
+		os_atomic_store(&um_room_goal, MAX(vm_page_free_count, vm_page_free_target) +
+		    (uint32_t)atop_64(MIN(want, UM_RS_PASS)), relaxed);
+	}
+	if (um_rs.pass) {                       /* again at each look: a wake-up just before it goes to sleep is lost */
+		thread_wakeup((event_t)&vm_page_free_wanted);
+	}
+	/* stock looks at the level only when its own count of pages changes */
+	if (MAX(s, was) >= UM_ROOM_WARNING && (s != was || um_rs_over(um_rs.t_level, UM_RS_LEVEL_MS))) {
+		um_rs.t_level = mach_absolute_time();
+		vm_pressure_response();
+	}
 }
 
 #define UM_HR_ENDED     UINT64_MAX      /* um_pmap_hosted_seen: it has been ended, its memory comes back */
@@ -184,6 +266,9 @@ um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 		}
 		const uint64_t room = (uint64_t)v;
 		um_hr_st[2] = MIN(um_hr_st[2], room);
+		if (um_room_arg != 0) {
+			um_rs_look(room);
+		}
 		if (t_kill != 0 && (room >= at + size / 2 ||
 		    um_hr_ns(t_kill) >= (uint64_t)UM_HR_WAIT_MS * NSEC_PER_MSEC)) {
 			t_kill = 0;
@@ -249,6 +334,11 @@ um_hosted_room_start(const struct um_slot_ops_b1 *ops)
 		thread_deallocate(th);
 		printf("xnu-um hosted: with less than %llu MiB left at the host the largest program is ended\n",
 		    UM_HR_MARGIN >> 20);
+		if (um_room_arg != 0) {
+			printf("xnu-um hosted: unused file pages go below %llu MiB, memory warnings below %llu and %llu\n",
+			    um_room_mark[UM_ROOM_FILES][0] >> 20, um_room_mark[UM_ROOM_WARNING][0] >> 20,
+			    um_room_mark[UM_ROOM_CRITICAL][0] >> 20);
+		}
 	}
 }
 
@@ -257,7 +347,12 @@ int
 um_hosted_room_report(char *buf, size_t len)
 {
 	return scnprintf(buf, len, "looks:%llu lookmax_ns:%llu roomlow_mb:%llu ended:%llu nobody:%llu shortmax_ms:%llu "
-	    "searchmax_ns:%llu shortlow_mb:%llu", um_hr_st[0], um_hr_st[1], um_hr_st[2] >> 20, um_hr_st[3], um_hr_st[4],
-	    um_hr_st[5], um_hr_st[6], um_hr_st[7] != UINT64_MAX ? um_hr_st[7] >> 20 : 0);
+	    "searchmax_ns:%llu shortlow_mb:%llu now_mb:%llu step:%u passes:%llu dry:%u dropped:%llu",
+	    um_hr_st[0], um_hr_st[1], um_hr_st[2] >> 20, um_hr_st[3], um_hr_st[4],
+	    um_hr_st[5], um_hr_st[6], um_hr_st[7] != UINT64_MAX ? um_hr_st[7] >> 20 : 0,
+	    um_rs.room >> 20, um_room_step_now, um_rs.passes, um_room_dry,
+	    /* every file page the page-out thread freed since the start, whatever the reason */
+	    (uint64_t)vm_pageout_vminfo.vm_pageout_freed_external + vm_pageout_vminfo.vm_pageout_freed_speculative +
+	    vm_pageout_vminfo.vm_pageout_freed_cleaned);
 }
 #endif

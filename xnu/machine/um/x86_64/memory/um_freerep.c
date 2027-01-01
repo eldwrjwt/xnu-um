@@ -18,6 +18,8 @@
  * Walking the array (instead of vm_page_grab) matters on x86_64: vm_page_queue_enter_clump puts a released page back
  * next to its free neighbours and promotes full clumps to the head of the queue, so grab/release would hand the
  * same, already reported pages back every time.
+ * um_freerep_now (um_hosted_room.c: the host is short of memory, and pages were freed for it) makes the next sweep come
+ * at once.
  * A page freed later goes through pmap_recycle_page, which clears the mark, so a later sweep reports it again.
  * Free pages carry no data XNU relies on (grabbers zero-fill when they need zeroes), so dropping their host copy is
  * always safe. The host re-creates a zero page at the first touch.
@@ -75,6 +77,16 @@ fr_sort(ppnum_t *a, uint32_t n)
 			a[j] = v;
 		}
 	}
+}
+
+static uint32_t fr_want;       /* a sweep at once */
+void um_freerep_now(void);
+
+void
+um_freerep_now(void)
+{
+	os_atomic_store(&fr_want, 1, release);
+	thread_wakeup((event_t)&fr_secs);
 }
 
 static uint32_t fr_cursor;     /* next vm_pages[] index to look at */
@@ -183,7 +195,11 @@ fr_thread(__unused void *param, __unused wait_result_t wr)
 	}
 	for (;;) {
 		assert_wait_timeout((event_t)&fr_secs, THREAD_UNINT, fr_secs, NSEC_PER_SEC);
+		if (os_atomic_load(&fr_want, acquire) != 0) {   /* asked for during the last sweep */
+			clear_wait(current_thread(), THREAD_AWAKENED);
+		}
 		thread_block(THREAD_CONTINUE_NULL);
+		os_atomic_store(&fr_want, 0, relaxed);          /* this sweep does it */
 		if (vm_page_free_count > vm_page_free_target + fr_chunk) {
 			fr_sweep();
 		} else {

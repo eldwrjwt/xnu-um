@@ -1,0 +1,137 @@
+xnu-um: two more reasons, both from how much memory the host can still give (um_hosted_room.c, um_room=1).
+vm_pageout_scan: with um_room_goal set it goes on although vm_page_free_target is met, until so many pages are free or no
+more unused pages of files are there. Anonymous pages are left alone then. A real shortage in XNU goes first, as before.
+The four comparisons of vm_pressure_response: a warning from um_room_step_now 2 on, critical from 3 on. The worse of XNU's
+own answer and this one counts.
+SPDX-License-Identifier: BSD-2-Clause-Patent (this change); file remains under APSL.
+
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -159,6 +159,22 @@
+ 
+ #define MEMORYSTATUS_SUSPENDED_THRESHOLD  4
+ 
++#if XNU_UM
++/*
++ * xnu-um: how much memory the host can still give, in steps (include/um/roomstep.h); 0: plenty. The thread of
++ * um_hosted_room.c writes them, and only with um_room=1; else they stay 0.
++ * um_room_goal: so many free pages are wanted although vm_page_free_target is met; 0: nothing. um_room_dry: how often a
++ * scan for that had no more file pages to look at, or found all of them in use.
++ */
++uint32_t um_room_step_now;
++uint32_t um_room_goal;
++uint32_t um_room_dry;
++uint32_t um_room_used;                  /* scans in a row that only found pages in use */
++#define UM_ROOM_ROUND   20              /* so many of them have seen every page once */
++static bool um_room_only;               /* vm_pageout_scan runs only because of um_room_goal */
++#define UM_ROOM_FILES_KEEP      ((256u << 20) / PAGE_SIZE)      /* these file pages stay: code in use */
++#endif /* XNU_UM */
++
+ SECURITY_READ_ONLY_LATE(thread_t) vm_pageout_scan_thread;
+ SECURITY_READ_ONLY_LATE(thread_t) vm_pageout_gc_thread;
+ sched_cond_atomic_t vm_pageout_gc_cond;
+@@ -3048,6 +3064,36 @@
+ 		}
+ 	}
+ 
++#if XNU_UM
++	if (__improbable(um_room_only)) {
++		/*
++		 * xnu-um: XNU has free pages enough, the host is short. Only pages of files help it: compressed ones would
++		 * stay in guest memory. The scan ends before stock's limit of pages found in use (VM_PAGE_REACTIVATE_LIMIT):
++		 * beyond it pages in use go too. It also ends when the queue for dirty pages is full (force_anonymous):
++		 * it would go round and round them until the disk has caught up.
++		 */
++		*grab_anonymous = FALSE;
++		if (force_anonymous == TRUE || vm_page_pageable_external_count <= UM_ROOM_FILES_KEEP ||
++		    vm_page_queue_empty(&vm_page_queue_inactive)) {
++			os_atomic_store(&um_room_goal, 0, relaxed);
++			um_room_dry++;
++			retval = VM_PAGEOUT_SCAN_NEXT_ITERATION;
++		} else if (*reactivated_this_call < (vm_page_active_count + vm_page_inactive_count) / UM_ROOM_ROUND) {
++			m = (vm_page_t) vm_page_queue_first(&vm_page_queue_inactive);
++			assert(m->vmp_q_state == VM_PAGE_ON_INACTIVE_EXTERNAL_Q);
++		} else {                        /* the next scan goes on with the pages behind these; after a round it waits */
++			os_atomic_store(&um_room_goal, 0, relaxed);
++			if (um_room_used >= UM_ROOM_ROUND) {
++				um_room_dry++;
++			} else {
++				um_room_used++;
++			}
++			retval = VM_PAGEOUT_SCAN_NEXT_ITERATION;
++		}
++		goto found_page;
++	}
++#endif /* XNU_UM */
++
+ #if !CONFIG_JETSAM
+ 	if (vm_page_donate_mode != VM_PAGE_DONATE_DISABLED) {
+ 		if (vm_page_donate_queue_ripe && !vm_page_queue_empty(&vm_page_queue_donate)) {
+@@ -3633,7 +3679,19 @@
+ 		* and the inactive queue
+ 		**********************************************************************/
+ 
++#if XNU_UM
++		const uint32_t um_goal = os_atomic_load(&um_room_goal, relaxed);
++
++		um_room_only = um_goal != 0 && vm_page_free_count + local_freed >= vm_page_free_target;
++		if (__improbable(um_room_only) && vm_page_free_count + local_freed >= um_goal) {
++			os_atomic_store(&um_room_goal, 0, relaxed);
++			um_room_used = 0;
++			um_room_only = false;
++		}
++		if (vm_page_free_count + local_freed >= vm_page_free_target && __probable(!um_room_only)) {
++#else
+ 		if (vm_page_free_count + local_freed >= vm_page_free_target) {
++#endif /* XNU_UM */
+ 			vm_pageout_scan_wants_object = VM_OBJECT_NULL;
+ 
+ 			vm_pageout_prepare_to_block(&object, &delayed_unlock, &local_freeq, &local_freed,
+@@ -10801,6 +10859,11 @@
+ boolean_t
+ VM_PRESSURE_NORMAL_TO_WARNING(void)
+ {
++#if XNU_UM
++	if (__improbable(os_atomic_load(&um_room_step_now, relaxed) >= 2)) {
++		return TRUE;            /* xnu-um: the host is short of memory: the worse of both counts */
++	}
++#endif /* XNU_UM */
+ 	if (!VM_CONFIG_COMPRESSOR_IS_ACTIVE) {
+ 		/* Available pages below our threshold */
+ 		uint32_t available_pages = memorystatus_get_available_page_count();
+@@ -10826,6 +10889,11 @@
+ boolean_t
+ VM_PRESSURE_WARNING_TO_CRITICAL(void)
+ {
++#if XNU_UM
++	if (__improbable(os_atomic_load(&um_room_step_now, relaxed) >= 3)) {
++		return TRUE;            /* xnu-um: the host is short of memory: the worse of both counts */
++	}
++#endif /* XNU_UM */
+ 	if (!VM_CONFIG_COMPRESSOR_IS_ACTIVE) {
+ 		/* Available pages below our threshold */
+ 		uint32_t available_pages = memorystatus_get_available_page_count();
+@@ -10841,6 +10909,11 @@
+ boolean_t
+ VM_PRESSURE_WARNING_TO_NORMAL(void)
+ {
++#if XNU_UM
++	if (__improbable(os_atomic_load(&um_room_step_now, relaxed) >= 2)) {
++		return FALSE;            /* xnu-um: the host is short of memory: the worse of both counts */
++	}
++#endif /* XNU_UM */
+ 	if (!VM_CONFIG_COMPRESSOR_IS_ACTIVE) {
+ 		/* Available pages above our threshold */
+ 		uint32_t available_pages = memorystatus_get_available_page_count();
+@@ -10854,6 +10927,11 @@
+ boolean_t
+ VM_PRESSURE_CRITICAL_TO_WARNING(void)
+ {
++#if XNU_UM
++	if (__improbable(os_atomic_load(&um_room_step_now, relaxed) >= 3)) {
++		return FALSE;            /* xnu-um: the host is short of memory: the worse of both counts */
++	}
++#endif /* XNU_UM */
+ 	if (!VM_CONFIG_COMPRESSOR_IS_ACTIVE) {
+ 		uint32_t available_pages = memorystatus_get_available_page_count();
+ 		uint32_t target_threshold = (((115 * memorystatus_get_critical_page_shortage_threshold()) / 100));

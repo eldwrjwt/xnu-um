@@ -6880,6 +6880,7 @@ um_refclr_note(void)
  */
 static TUNABLE(bool, um_reflazy, "um_reflazy", true);
 uint64_t um_reflazy_skipped;
+extern uint32_t um_room_step_now;       /* not 0: the host is short, and file pages have to age (um_hosted_room.c) */
 
 /*
  * PMAP_OPTIONS_SET_REUSABLE / CLEAR_REUSABLE (madvise MADV_FREE_REUSABLE / REUSE: vm_object_deactivate_pages,
@@ -6929,7 +6930,7 @@ pmap_clear_refmod_options(ppnum_t pn, unsigned int mask, unsigned int options, v
 	(void)arg;
 	if (um_reflazy && (options & PMAP_OPTIONS_UM_AGE) &&
 	    (mask & (VM_MEM_REFERENCED | VM_MEM_MODIFIED)) == VM_MEM_REFERENCED &&
-	    vm_page_free_count > 2 * vm_page_free_target) {
+	    vm_page_free_count > 2 * vm_page_free_target && os_atomic_load(&um_room_step_now, relaxed) == 0) {
 		um_reflazy_skipped++;   /* statistics only: racy increments are fine */
 		return;
 	}

@@ -75,3 +75,4 @@ um/vm-um-native-upl.patch
 um/vm-um-shm.patch
 um/vm-region-short-shared.patch
 um/vm-enter-late-object.patch
+um/vm-room-steps.patch
