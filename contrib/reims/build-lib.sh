@@ -93,7 +93,37 @@ test)
 	[ -f "$VK_DRIVER_FILES" ] || { echo "build-lib.sh: no Vulkan loader file $VK_DRIVER_FILES"; exit 2; }
 	echo "test: the device tests (nextest profile ci, its filter turned over) on $VK_DRIVER_FILES"
 	cd /w/src
-	cargo nextest run --workspace --profile ci --ignore-default-filter -E 'not default()' --no-fail-fast ;;
+	run() { cargo nextest run --workspace --profile ci --ignore-default-filter --no-tests=fail "$@"; }
+	if [ -n "${ICD:-}" ]; then
+		run -E 'not default()' --no-fail-fast
+		exit
+	fi
+	# lavapipe: as upstream's lavapipe job (.github/lavapipe-tests.sh) with its list of the tests that fail on
+	# lavapipe (.github/lavapipe-expected-failures): every other device test must pass, each listed one alone must fail
+	expected=()
+	while read -r binary name rest; do
+		case $binary in '' | '#'*) continue ;; esac
+		[ -n "${name:-}" ] && [ -z "${rest:-}" ] || { echo "build-lib.sh: a bad line in the expected failures"; exit 2; }
+		expected+=("binary_id(=$binary) & test(=$name)")
+	done < .github/lavapipe-expected-failures
+	others='not default()'
+	if [ ${#expected[@]} -gt 0 ]; then
+		any=$(printf ' | (%s)' "${expected[@]}")
+		others="not default() & not (${any# | })"
+	fi
+	status=0
+	run --no-fail-fast -E "$others" || status=1
+	for e in "${expected[@]}"; do
+		rc=0
+		run -E "not default() & ($e)" || rc=$?
+		case $rc in
+		100) echo "test: failed, as upstream's list expects: $e" ;;
+		0) echo "test: PASSED, upstream's list expects a failure: $e"; status=1 ;;
+		*) echo "test: did not run to a failure ($rc): $e"; status=1 ;;
+		esac
+	done
+	echo "test: $([ $status = 0 ] && echo "lavapipe: all as upstream's lavapipe job expects" || echo FAILED)"
+	exit $status ;;
 *)
 	echo "build-lib.sh: steps: fetch, lib, device, test"; exit 2 ;;
 esac

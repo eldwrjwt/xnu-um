@@ -213,6 +213,12 @@ with the driver (mounted read-only at the same path), and for a GPU `RENDER=/dev
 container alone, with its group). On WSL2, `WSL=1` gives it `/dev/dxg` and `/usr/lib/wsl` instead, with
 `LD_LIBRARY_PATH=/usr/lib/wsl/lib`. Run after `fetch`; the step has no network.
 
+On lavapipe the step does what upstream's lavapipe job does: every device test but those in upstream's
+`.github/lavapipe-expected-failures` must pass, and each of those, run alone, must fail. With `ICD=` it runs every
+device test and reports what fails. Some tests need a recent host kernel: those of a thread's scheduling slice
+(`sched_setattr`'s `sched_runtime` for an ordinary thread) need Linux 6.12 or later and read back 0 before it, and
+the one of `PR_SET_MDWE` needs Linux 6.3 or later.
+
 ## Known limits
 
 - x86_64 hosts and macOS 26 guests only (the slot is x86_64 only). Run by us in the fast mode only.
