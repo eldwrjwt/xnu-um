@@ -566,7 +566,7 @@ quick:
 			}
 			late = MIN(a->bound, a->added - added0);
 		}
-		um_ho_av[z < 0 ? 6 : 5]++;
+		os_atomic_inc(&um_ho_av[z < 0 ? 6 : 5], relaxed);
 		sum -= MIN(sum, (uint64_t)MAX(z, 0));
 	}
 figure:
@@ -3816,7 +3816,8 @@ um_hosted_report(char *buf, size_t len)
 	static const char *const fn[UM_HOFK_ST] = { "clone", "away", "limits", "stuck", "converted", "entries", "nohost", "ranges", "setup", "n", "bytes",
 		                            "ns", "maxns", "noslot", "stock", "toomany", "room", "nearlimit", "fatal", "nospare", "oddpages", "oddentry", "oddrefs", "written",
 		                            "held", "heldn", "held_ns", "heldmax_ns", "nomem" };
-	n += scnprintf(buf + n, len - (size_t)n, " @@LB taken:%llu waited:%llu", um_nreg_bwait[0], um_nreg_bwait[1]);
+	n += scnprintf(buf + n, len - (size_t)n, " @@LB bucket:%llu @@LW n:%llu sum_ns:%llu max_ns:%llu over1ms:%llu over20ms:%llu", um_nreg_bwait,
+	    um_nreg_wait[0], um_nreg_wait[1], um_nreg_wait[2], um_nreg_wait[3], um_nreg_wait[4]);
 	n += scnprintf(buf + n, len - (size_t)n, " @@LH n:%llu sum_ns:%llu off1ms:%llu offmax_ns:%llu on1ms:%llu onmax_ns:%llu onat:%llu offat:%llu",
 	    um_nreg_st[0], um_nreg_st[1], um_nreg_st[2], um_nreg_st[3], um_nreg_st[4], um_nreg_st[5], um_nreg_st[6], um_nreg_st[7]);
 	for (int i = 0; i < 8 && um_nreg_at[i][0] != 0; i++) {

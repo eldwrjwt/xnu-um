@@ -70,7 +70,9 @@ extern uint64_t um_nreg_at[8][3];
 /* [0] holds, [1] their sum (ns), [2] over 1 ms, switched off meanwhile, [3] longest of these, [4] over 1 ms, not switched off,
    [5] longest without a switch, [6] its line, [7] longest with a switch: its line */
 extern uint64_t um_nreg_st[8];
-extern uint64_t um_nreg_bwait[2];
+extern uint64_t um_nreg_bwait;
+/* test builds: [0] waits for the lock, [1] their sum (ns), [2] the longest, [3] over 1 ms, [4] over 20 ms */
+extern uint64_t um_nreg_wait[5];
 extern const struct um_nkind um_kind_window, um_kind_hosted;      /* and um_kind_shm: um_shm.c, a window slot that many page maps share */
 /* um_nreg_lock held */
 void um_nreg_add_locked(struct um_nobj *e, int alias);

@@ -245,11 +245,12 @@ static struct um_nreg_b {
 	lck_spin_t      lock;
 	struct um_nobj *first;
 } um_nreg[UM_NREG_BUCKETS];
-uint64_t um_nreg_bwait[2];              /* test builds: times a bucket was taken, and was not free */
+uint64_t um_nreg_bwait;                 /* test builds: times a bucket was not free. Nothing is counted when it is: one line for all CPUs */
 static LCK_GRP_DECLARE(um_native_lck_grp, "um_native");
 LCK_MTX_DECLARE(um_nreg_lock, &um_native_lck_grp);
 uint64_t um_nreg_st[8];
 uint64_t um_nreg_at[8][3];
+uint64_t um_nreg_wait[5];
 #if XNU_UM_TESTS
 static uint64_t um_nreg_t0;             /* both by the holder */
 static uint32_t um_nreg_sw;
@@ -267,7 +268,22 @@ um_nreg_held(void)
 void
 um_nreg_take(void)
 {
+#if XNU_UM_TESTS
+	if (!lck_mtx_try_lock(&um_nreg_lock)) {
+		const uint64_t t0 = mach_absolute_time();
+		uint64_t ns = 0;
+
+		lck_mtx_lock(&um_nreg_lock);
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		um_nreg_wait[0]++;
+		um_nreg_wait[1] += ns;
+		um_nreg_wait[2] = MAX(um_nreg_wait[2], ns);
+		um_nreg_wait[3] += ns > NSEC_PER_MSEC;
+		um_nreg_wait[4] += ns > 20 * NSEC_PER_MSEC;
+	}
+#else
 	lck_mtx_lock(&um_nreg_lock);
+#endif
 	um_nreg_held();
 }
 
@@ -315,7 +331,7 @@ um_nreg_init(void)
 		lck_spin_init(&um_nreg[i].lock, &um_native_lck_grp, LCK_ATTR_NULL);
 	}
 }
-STARTUP(LOCKS, STARTUP_RANK_SECOND, um_nreg_init);
+STARTUP(LOCKS, STARTUP_RANK_FOURTH, um_nreg_init);      /* after the group, as LCK_SPIN_DECLARE */
 
 static inline struct um_nreg_b *
 um_nreg_lock_bucket(const void *object)
@@ -323,11 +339,10 @@ um_nreg_lock_bucket(const void *object)
 	struct um_nreg_b *const b = &um_nreg[((uint32_t)(((uintptr_t)object >> 6) * 0x9E3779B1u) >> 16) % UM_NREG_BUCKETS];
 
 #if XNU_UM_TESTS
-	os_atomic_inc(&um_nreg_bwait[0], relaxed);
 	if (lck_spin_try_lock(&b->lock)) {
 		return b;
 	}
-	os_atomic_inc(&um_nreg_bwait[1], relaxed);
+	os_atomic_inc(&um_nreg_bwait, relaxed);
 #endif
 	lck_spin_lock(&b->lock);
 	return b;
