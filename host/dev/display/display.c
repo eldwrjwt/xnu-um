@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include <time.h>
 
@@ -1028,7 +1029,7 @@ static void pic_src_take(struct umdisp_dev *d)
 	int ok = src == UMPIC_SRC_NONE || src == UMPIC_SRC_BUF;
 	if (src == UMPIC_SRC_REGION)
 		ok = d->pic_bar && w >= 1 && w <= UMPIC_MAX_W && ht >= 1 && ht <= UMPIC_MAX_H && st >= w * 4u &&
-		     (st & 3u) == 0 && fmt == UMPIC_FMT_XRGB8888 && off <= d->pic_bar_len &&
+		     (st & 3u) == 0 && fmt == UMPIC_FMT_XRGB8888 && (off & 3u) == 0 && off <= d->pic_bar_len &&
 		     (uint64_t)st * ht <= d->pic_bar_len - off;
 	if (!ok) {
 		d->pic_src_bad++;
@@ -1689,8 +1690,11 @@ static void *vsync_main(void *arg)
 				continue;
 			for (nfds_t i = 0; i < n; i++)
 				if (pf[i].fd == d->pic_efd && pf[i].revents) {
+					/* never a blocking read: O_NONBLOCK belongs to the open file, which the device shares and can
+					   change, and the device can read the count itself between the ppoll and here */
 					uint64_t v;
-					if (read(d->pic_efd, &v, sizeof(v)) < 0 && errno != EAGAIN)
+					struct iovec iv = { &v, sizeof(v) };
+					if (preadv2(d->pic_efd, &iv, 1, -1, RWF_NOWAIT) < 0 && errno != EAGAIN)
 						d->pic_efd = -1;    /* not a working eventfd: the vblank alone from now on */
 					d->pic_wakes++;
 				}

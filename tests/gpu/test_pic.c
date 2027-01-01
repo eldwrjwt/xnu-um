@@ -9,7 +9,8 @@
  *     frame's size is the picture's, not the guest mode's, and so is the pointer's range; a size change follows.
  *   cursor: the device's cursor plane reaches the viewer (size, top-left, hot spot, slot offset in the fd).
  *   wake: the device adds 1 to the eventfd after each frame; the viewer gets the frame in a few ms, not at the next
- *     vblank.
+ *     vblank. A device that makes the eventfd blocking and reads it itself does not stop the frames, and the display
+ *     still closes.
  *   bad values: an index past the buffers, sizes of 0 and past the maximum, a stride below the width, not a multiple
  *     of 4 or past the buffer, a wrong format, and bad cursor fields are refused: nothing is shown from them, nothing
  *     crashes, and the next good frame shows again, whole. A cursor being written (odd count) is not taken. A
@@ -160,6 +161,21 @@ static void *dev_main(void *a)
 		dev_frames++;
 		struct timespec ts = { 0, 300000 };
 		nanosleep(&ts, NULL);
+	}
+	return NULL;
+}
+
+/* a device that reads the wake eventfd itself, blocking */
+static int thief_stop;
+static uint64_t thief_reads;
+
+static void *thief_main(void *a)
+{
+	(void)a;
+	while (!__atomic_load_n(&thief_stop, __ATOMIC_ACQUIRE)) {
+		uint64_t v;
+		if (read(dev_efd, &v, sizeof(v)) == (ssize_t)sizeof(v))
+			thief_reads++;
 	}
 	return NULL;
 }
@@ -623,10 +639,42 @@ int main(int argc, char **argv)
 	}
 	printf("bad sources: %zu refused or empty, each followed by the buffers shown again\n", sizeof(bs) / sizeof(bs[0]));
 
+	/* a device that turns the shared eventfd blocking and reads it itself: the host must never wait on it */
+	int fl = fcntl(dev_efd, F_GETFL);
+	CHECK(fl >= 0 && fcntl(dev_efd, F_SETFL, fl & ~O_NONBLOCK) == 0, "clear O_NONBLOCK on the eventfd");
+	pthread_t tt;
+	CHECK(pthread_create(&tt, NULL, thief_main, NULL) == 0, "eventfd reader thread");
+	enum { NTHIEF = 50 };
+	int tn = 0;
+	for (int i = 0; i < NTHIEF; i++) {
+		const uint32_t want = 0x00500000u + (uint32_t)i;
+		dev_publish(320, 200, 320 * 4, UMPIC_FMT_XRGB8888, want);
+		for (int k = 0; k < 25; k++)
+			if (raw_frame(c1, &f, 20, &bad, &col) == 0 && col == want) {
+				tn++;
+				break;
+			}
+	}
+	__atomic_store_n(&thief_stop, 1, __ATOMIC_RELEASE);
+	int joined = 0;
+	for (int k = 0; k < 500 && !joined; k++) {   /* the host may take a count first: wake until the reader is out */
+		dev_wake();
+		msleep(10);
+		joined = pthread_tryjoin_np(tt, NULL) == 0;
+	}
+	CHECK(joined, "the eventfd reader thread did not end");
+	if (fl >= 0)
+		fcntl(dev_efd, F_SETFL, fl);
+	CHECK(tn == NTHIEF, "a device reading its own eventfd (blocking): %d of %d frames came", tn, NTHIEF);
+	printf("eventfd: made blocking and read by the device meanwhile: %d of %d frames came, %llu counts taken by "
+	       "it\n", tn, NTHIEF, (unsigned long long)thief_reads);
+
 	close(c1);
 	raw_unmap();
 	CHECK(wait_looking(0, 1000), "looking %u after the viewer left", looking());
+	alarm(30);                                   /* a display thread stuck in a read never lets destroy return */
 	umdisp_destroy(d);
+	alarm(0);
 
 	/* ---------------- scanout in the memory BAR ---------------- */
 	/* the BAR as the slot has it: a range of a memfd at an offset (umpci_host.c map_memfd) */
@@ -718,6 +766,7 @@ int main(int argc, char **argv)
 		{ "offset at the BAR's end", BAR_LEN, RW, RH, RST, UMPIC_FMT_XRGB8888 },
 		{ "the last row past the BAR", BAR_LEN - (uint64_t)RST * (RH - 1), RW, RH, RST, UMPIC_FMT_XRGB8888 },
 		{ "offset huge", UINT64_MAX - 4096, RW, RH, RST, UMPIC_FMT_XRGB8888 },
+		{ "offset not a multiple of 4", REG_OFF + 2, RW, RH, RST, UMPIC_FMT_XRGB8888 },
 		{ "stride below the width", REG_OFF, RW, RH, RW * 4 - 4, UMPIC_FMT_XRGB8888 },
 		{ "stride not a multiple of 4", REG_OFF, RW, RH, RST + 2, UMPIC_FMT_XRGB8888 },
 		{ "stride huge", REG_OFF, RW, RH, 0xfffffff0u, UMPIC_FMT_XRGB8888 },

@@ -32,7 +32,7 @@
  * cur_slot does not name, then the fields.
  * Wake: after each store of latest, and after each change of the source, the device adds 1 to the eventfd; the host
  * then takes it at once instead of at its next vblank (at most one wake every UMPIC_WAKE_GAP_MS; the count means
- * nothing).
+ * nothing). The host never waits in a read of it, whatever the device does with the file's flags or its count.
  *
  * Limits: a share viewer holds the buffer of its frame until it ACKs, for at most 500 ms; a viewer slower than that
  * can see a torn frame. Two image changes faster than the host's tick can show one torn cursor image, healed by
@@ -98,7 +98,8 @@ struct umpic_hdr {
 	uint32_t cur_hot_x, cur_hot_y;      /* the hot spot inside the image (a viewer draws it at its own pointer) */
 	uint32_t src_seq;                   /* odd while the device writes the source fields */
 	uint32_t src;                       /* UMPIC_SRC_* */
-	uint64_t src_off;                   /* UMPIC_SRC_REGION: the scanout's byte offset in the memory BAR */
+	uint64_t src_off;                   /* UMPIC_SRC_REGION: the scanout's byte offset in the memory BAR, a multiple
+	                                       of 4 */
 	uint32_t src_w, src_h;              /* UMPIC_SRC_REGION: 1..UMPIC_MAX_W, 1..UMPIC_MAX_H */
 	uint32_t src_stride;                /* UMPIC_SRC_REGION: bytes a row, >= src_w * 4, a multiple of 4 */
 	uint32_t src_format;                /* UMPIC_SRC_REGION: UMPIC_FMT_XRGB8888 */

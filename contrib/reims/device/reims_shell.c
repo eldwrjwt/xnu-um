@@ -405,6 +405,7 @@ static void *pic_thread(void *a)
 		if (rvg_graphics_device_display_source(g_dev, 0, &ds) == RVG_OK) {
 			if (ds.shown == RVG_DISPLAY_SHOWS_SCANOUT && ds.width >= 1 && ds.width <= UMPIC_MAX_W && ds.height >= 1 &&
 			    ds.height <= UMPIC_MAX_H && ds.stride >= ds.width * 4u && (ds.stride & 3u) == 0 &&
+			    (ds.offset & 3u) == 0 &&
 			    ds.offset <= g_region_size && (uint64_t)ds.stride * ds.height <= g_region_size - ds.offset) {
 				src = UMPIC_SRC_REGION;
 				w = ds.width;
@@ -415,18 +416,10 @@ static void *pic_thread(void *a)
 				src = UMPIC_SRC_BUF;
 			}
 		}
-		if (!published || src != cur.src || off != cur.off || w != cur.w || h != cur.h || st != cur.stride) {
-			if (src != UMPIC_SRC_BUF)
-				have = 0;               /* a presented surface again starts from the display as it is then */
-			cur.src = src;
-			cur.off = off;
-			cur.w = w;
-			cur.h = h;
-			cur.stride = st;
-			src_publish(src, off, w, h, st);
-			published = 1;
-			active = t;
-		}
+		const int changed = !published || src != cur.src || off != cur.off || w != cur.w || h != cur.h ||
+		                    st != cur.stride;
+		if (changed && src != UMPIC_SRC_BUF)
+			have = 0;                   /* a presented surface again starts from the display as it is then */
 		if (!looking)
 			have = 0;                   /* the next viewer starts from the display as it is then */
 		uint64_t wait = PIC_AWAY_NS;
@@ -434,8 +427,11 @@ static void *pic_thread(void *a)
 			const uint64_t poke = __atomic_load_n(&g_pic_poke_ns, __ATOMIC_RELAXED);
 			wait = t - active < PIC_ACTIVE_NS || t - poke < PIC_ACTIVE_NS ? PIC_FAST_NS : PIC_IDLE_NS;
 		}
+		/* the frame first, then the source that names it: a change to presented frames never shows the buffer the
+		   host still holds from before. A change copies at once; otherwise frames keep PIC_MIN_GAP_NS apart */
+		int copied = 0;
 		if (looking && src == UMPIC_SRC_BUF && (!have || ds.count != ds_count)) {
-			if (t - last_copy >= PIC_MIN_GAP_NS) {
+			if (changed || t - last_copy >= PIC_MIN_GAP_NS) {
 				uint64_t c = have ? count : 0;
 				const int r = pic_copy(&c, &seq);
 				if (r >= 0) {
@@ -446,11 +442,23 @@ static void *pic_thread(void *a)
 				if (r == 1) {
 					last_copy = t;
 					active = t;
-					pic_wake();
+					copied = 1;
 				}
 			} else if (last_copy + PIC_MIN_GAP_NS - t < wait) {
 				wait = last_copy + PIC_MIN_GAP_NS - t;   /* the frame waits only for the distance */
 			}
+		}
+		if (changed) {
+			cur.src = src;
+			cur.off = off;
+			cur.w = w;
+			cur.h = h;
+			cur.stride = st;
+			src_publish(src, off, w, h, st);   /* wakes the host, for the frame too */
+			published = 1;
+			active = t;
+		} else if (copied) {
+			pic_wake();
 		}
 		const struct timespec ts = { 0, (long)wait };
 		nanosleep(&ts, NULL);
