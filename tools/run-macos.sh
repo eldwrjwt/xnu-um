@@ -1186,6 +1186,108 @@ if [ "$SKASRUN" = ring ]; then
 fi
 for a in $OS27BA; do case " $* " in *" ${a%%=*}="*) ;; *) BA="$BA $a" ;; esac; done     # OS27=1; an explicit one wins
 if [ -n "$PCIF" ]; then case " $* " in *" um_pcislot="*) ;; *) BA="$BA um_pcislot=1" ;; esac; fi
+# TRUST_BUNDLES (colon/space-separated Mach-O or .bundle paths) / TRUST_CDHASH (comma-separated 40-hex CDHashes):
+# populate the kernel's static trust cache (/chosen/memory-map/TrustCache via um_trust_cdhash=).
+# When TRUST_BUNDLES is unset and PCI_SLOT is active, auto-include reims-graphics.bundle if present in the overlay.
+case " $* " in *" um_trust_cdhash="*) ;; *)
+	TB_LIST=${TRUST_BUNDLES-}
+	if [ -z "${TRUST_BUNDLES+x}" ] && [ -n "$PCIF" ] && [ -n "${OD:-}" ]; then
+		_RG="$OD/upper/Library/GPUBundles/reims-graphics.bundle/Contents/MacOS/reims-graphics"
+		[ -f "$_RG" ] && TB_LIST=$_RG
+	fi
+	if [ "$TB_LIST" != none ] && { [ -n "$TB_LIST" ] || [ -n "${TRUST_CDHASH:-}" ]; }; then
+		TC_HASHES=$(python3 - "$TB_LIST" "${TRUST_CDHASH:-}" <<'PY'
+import hashlib, os, plistlib, re, struct, sys
+
+def extract_macho_cdhashes(data):
+    out = []
+    if len(data) < 32:
+        return out
+    magic, = struct.unpack_from('<I', data, 0)
+    if magic == 0xfeedfacf:
+        ncmds = struct.unpack_from('<I', data, 16)[0]
+        off = 32
+        for _ in range(ncmds):
+            if off + 8 > len(data):
+                break
+            cmd, cmdsize = struct.unpack_from('<II', data, off)
+            if cmdsize < 8 or off + cmdsize > len(data):
+                break
+            if cmd == 0x1d and cmdsize >= 16:
+                doff, dsize = struct.unpack_from('<II', data, off + 8)
+                sb = data[doff:doff + dsize]
+                if len(sb) >= 12:
+                    smag, slen, scnt = struct.unpack_from('>III', sb, 0)
+                    if smag == 0xfade0cc0:
+                        for i in range(scnt):
+                            if 12 + (i + 1) * 8 > len(sb):
+                                break
+                            btype, boff = struct.unpack_from('>II', sb, 12 + i * 8)
+                            if boff + 40 > len(sb):
+                                continue
+                            cmag, clen = struct.unpack_from('>II', sb, boff)
+                            if cmag == 0xfade0c02 and boff + clen <= len(sb):
+                                htype = sb[boff + 37]
+                                if htype == 2:
+                                    out.append(hashlib.sha256(sb[boff:boff + clen]).hexdigest()[:40])
+            off += cmdsize
+    return out
+
+def macho_cdhashes(path):
+    if os.path.isdir(path):
+        plist_p = os.path.join(path, 'Contents', 'Info.plist')
+        if os.path.isfile(plist_p):
+            try:
+                info = plistlib.load(open(plist_p, 'rb'))
+                exe = info.get('CFBundleExecutable')
+                if exe:
+                    path = os.path.join(path, 'Contents', 'MacOS', exe)
+            except Exception:
+                return []
+    if not os.path.isfile(path):
+        return []
+    data = open(path, 'rb').read()
+    if len(data) < 8:
+        return []
+    bemag, = struct.unpack_from('>I', data, 0)
+    if bemag in (0xcafebabe, 0xcafebabf):
+        narch, = struct.unpack_from('>I', data, 4)
+        out = []
+        for i in range(narch):
+            if bemag == 0xcafebabe:
+                base = 8 + i * 20
+                if base + 20 > len(data):
+                    break
+                _, _, foff, fsz, _ = struct.unpack_from('>IIIII', data, base)
+            else:
+                base = 8 + i * 32
+                if base + 32 > len(data):
+                    break
+                _, _, foff, fsz, _, _ = struct.unpack_from('>IIQQII', data, base)
+            out.extend(extract_macho_cdhashes(data[foff:foff + fsz]))
+        return out
+    return extract_macho_cdhashes(data)
+
+hashes = []
+for raw in re.split(r'[:\s]+', sys.argv[1].strip()):
+    if raw:
+        for h in macho_cdhashes(raw):
+            if h not in hashes:
+                hashes.append(h)
+for raw in re.split(r'[,\s]+', sys.argv[2].strip()):
+    h = raw.lower()
+    if re.fullmatch(r'[0-9a-f]{40}', h) and h not in hashes:
+        hashes.append(h)
+print(','.join(hashes))
+PY
+)
+		if [ -n "$TC_HASHES" ]; then
+			BA="$BA um_trust_cdhash=$TC_HASHES"
+			echo "run-macos: TRUST_BUNDLES: um_trust_cdhash=$TC_HASHES" >&2
+		fi
+	fi
+	;;
+esac
 BA="$BA $*"
 # um_pvlock=1 is refused with um_inproc / um_shape_b (lock_park's futexes are process-private, so wakes between guest
 # processes would be lost). The last value given counts.

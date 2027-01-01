@@ -34,7 +34,7 @@ um_a64_cntvct(void)
 }
 
 /* um_a64_dt.c: the flattened device tree and boot_args a booter would pass */
-uint32_t um_a64_build_device_tree(uint8_t *buf, uint32_t cap);
+uint32_t um_a64_build_device_tree(uint8_t *buf, uint32_t cap, uint64_t tc_pa, uint64_t tc_len);
 void     um_a64_build_boot_args(struct boot_args *a, void *dt, uint32_t dt_len);
 
 /* um_a64_cswitch.c: sp = sp_top (16-byte aligned), fp = lr = 0, then um_a64_arm_init() (um_start.c) */

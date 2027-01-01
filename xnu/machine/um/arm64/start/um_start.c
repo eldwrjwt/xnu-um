@@ -36,6 +36,7 @@
 #include <arm/rtclock.h>
 #include <vm/vm_protos.h>
 #include "um_private.h"
+#include "um_trustcache.h"
 
 __attribute__((noreturn, visibility("default")))
 void um_kernel_entry(const struct um_hostops *ops, const struct um_boot_info *bi);
@@ -50,6 +51,7 @@ bool um_a64_irq_ready;
 
 #define UM_A64_DT_SIZE 16384
 static uint8_t um_a64_dt[UM_A64_DT_SIZE] __attribute__((aligned(16)));
+static uint8_t um_a64_tc_scratch[4096];
 static boot_args um_a64_boot_args __attribute__((aligned(16)));
 
 typedef void (*um_a64_kputc_t)(char);
@@ -82,7 +84,26 @@ um_kernel_entry(const struct um_hostops *ops, const struct um_boot_info *bi)
 	um_early_putx("xnu-um: host page ", um_bi.host_page_size);
 	um_early_putx("xnu-um: counter Hz ", um_a64_cntfrq());
 
-	dt_len = um_a64_build_device_tree(um_a64_dt, sizeof(um_a64_dt));
+	uint32_t tc_count = 0;
+	uint32_t tc_len = um_trustcache_build(um_bi.boot_args, um_a64_tc_scratch,
+	    (uint32_t)sizeof(um_a64_tc_scratch), &tc_count);
+	uint64_t tc_pa = 0;
+
+	if (tc_len != 0) {
+		uint64_t hi = um_bi.phys_avail_end & ~(uint64_t)0x3fff;
+		uint64_t lo = (um_bi.phys_free + 0x3fff) & ~(uint64_t)0x3fff;
+		if (hi > lo + 16384 && hi <= um_bi.phys_base + um_bi.phys_size) {
+			tc_pa = hi - 16384;
+			um_bi.phys_avail_end = tc_pa;
+			bcopy(um_a64_tc_scratch, (uint8_t *)um_bi.physmap + (tc_pa - um_bi.phys_base), tc_len);
+			um_early_putx("xnu-um: trust cache: entries ", tc_count);
+			um_early_putx("xnu-um: trust cache: pa ", tc_pa);
+		} else {
+			tc_len = 0;
+		}
+	}
+
+	dt_len = um_a64_build_device_tree(um_a64_dt, sizeof(um_a64_dt), tc_pa, tc_len);
 	um_a64_build_boot_args(&um_a64_boot_args, um_a64_dt, dt_len);
 	um_early_putx("xnu-um: device tree bytes ", dt_len);
 

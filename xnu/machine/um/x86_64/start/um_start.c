@@ -28,6 +28,7 @@
 #include <pexpert/i386/boot.h>
 #include <sys/csr.h>
 #include "um_private.h"
+#include "um_trustcache.h"
 #include "um_slot.h"
 #include "um_x86.h"
 #include "um_pcislot.h"
@@ -53,8 +54,9 @@ static uint8_t um_bootdata[UM_BOOTDATA_SIZE] __attribute__((aligned(4096)));
 static boot_args um_boot_args __attribute__((aligned(4096)));
 /* last page of the window: EFI system table (um_firmware.c); the device tree goes at offset 0 */
 #define UM_BOOTDATA_EFI_OFF (UM_BOOTDATA_SIZE - 4096u)
+static uint8_t um_tc_scratch[4096];
 void um_x86_firmware_init(boot_args *args, void *efi_st_va, uint32_t efi_st_pa);
-uint32_t um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display);
+uint32_t um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display, uint64_t tc_pa, uint64_t tc_len);
 void um_crypto_register(void);
 
 vm_offset_t
@@ -116,9 +118,28 @@ um_build_boot_args(boot_args *a)
 	} else {
 		/* no host device tree: a minimal one (/chosen/random-seed, um_firmware.c) */
 		uint32_t display = 0;   /* um_dtdisp=1: /arm-io/disp0, see um_firmware.c */
+		uint32_t tc_count = 0;
+		uint32_t tc_len = um_trustcache_build(um_bi.boot_args, um_tc_scratch,
+		    (uint32_t)sizeof(um_tc_scratch), &tc_count);
+		uint64_t tc_pa = 0;
+
+		if (tc_len != 0) {
+			uint64_t hi = um_bi.phys_avail_end & ~(uint64_t)0xfff;
+			uint64_t lo = (um_bi.phys_free + 0xfff) & ~(uint64_t)0xfff;
+			if (hi > lo + 4096 && hi <= um_bi.phys_base + um_bi.phys_size) {
+				tc_pa = hi - 4096;
+				um_bi.phys_avail_end = tc_pa;
+				bcopy(um_tc_scratch, (uint8_t *)um_bi.physmap + (tc_pa - um_bi.phys_base), tc_len);
+				um_early_putx("xnu-um: trust cache: entries ", tc_count);
+				um_early_putx("xnu-um: trust cache: pa ", tc_pa);
+			} else {
+				tc_len = 0;
+			}
+		}
 
 		(void)um_early_bootarg_u32("um_dtdisp", &display);
-		a->deviceTreeLength = um_x86_build_device_tree(um_bootdata, UM_BOOTDATA_EFI_OFF, display == 1);
+		a->deviceTreeLength = um_x86_build_device_tree(um_bootdata, UM_BOOTDATA_EFI_OFF, display == 1,
+		    tc_pa, tc_len);
 		if (display == 1) {
 			um_early_puts("xnu-um: device tree: /arm-io/disp0 added (um_dtdisp=1)\n");
 		}

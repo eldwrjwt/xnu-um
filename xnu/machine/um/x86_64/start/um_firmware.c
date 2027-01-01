@@ -165,7 +165,7 @@ um_x86_firmware_init(boot_args *args, void *efi_st_va, uint32_t efi_st_pa)
  *   /chosen { name = "chosen"; random-seed = 64 bytes; }   (PE_get_random_seed: early_random's seed)
  * The seed comes from RDSEED/RDRAND (unprivileged) mixed with the host clock.
  */
-uint32_t um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display);
+uint32_t um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display, uint64_t tc_pa, uint64_t tc_len);
 
 struct um_dt_w {
 	uint8_t *buf;
@@ -233,7 +233,7 @@ um_dt_str(struct um_dt_w *w, const char *name, const char *val)
  *                      nvram-proxy-data (the CHRP bank IODTNVRAM starts from)
  *   /efi               firmware-abi "EFI64" (the macOS installer classifies a machine with /efi
  *                      and no apple-coprocessor-version as legacy Intel)
- *   No /chosen/memory-map TrustCache: xnu-um kernels carry no static trust cache (an Intel Mac has none).
+ *   /chosen/memory-map TrustCache: added when um_trust_cdhash= supplies static trust cache entries.
  *   /efi/platform      system-id -> IOPlatformUUID (generatePlatformUUID). No FSBFrequency:
  *                      tsc_init keeps its BASE_NHM_CLOCK_SOURCE / ART defaults as before.
  *   /arm-io/disp0      only with um_dtdisp=1 (arm64 programs of macOS 27): device_type "display-subsystem". Their
@@ -244,7 +244,7 @@ um_dt_str(struct um_dt_w *w, const char *name, const char *val)
  * getProperty with a NULL key), as it never sees one on an Intel Mac at that point.
  */
 uint32_t
-um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display)
+um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display, uint64_t tc_pa, uint64_t tc_len)
 {
 	struct um_dt_w w = { .buf = buf, .cap = cap, .off = 0 };
 	const struct um_identity *id = um_identity_get(um_hw_random64);
@@ -274,7 +274,7 @@ um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display)
 	um_dt_str(&w, "serial-number", id->serial);
 
 	um_dt_u32(&w, id->have_boot_uuid ? 7 : 6);   /* /chosen */
-	um_dt_u32(&w, 0);
+	um_dt_u32(&w, tc_len != 0 ? 1u : 0u);
 	um_dt_str(&w, "name", "chosen");
 	um_dt_prop(&w, "random-seed", seed, sizeof(seed));
 	bzero(seed, sizeof(seed));
@@ -289,6 +289,17 @@ um_x86_build_device_tree(uint8_t *buf, uint32_t cap, bool display)
 	u32 = 0;
 	um_dt_prop(&w, "nvram-current-bank", &u32, 4);
 	um_dt_prop(&w, "nvram-proxy-data", id->nvram_image, id->nvram_size);
+	if (tc_len != 0) {
+		struct {
+			uint64_t paddr;
+			uint64_t length;
+		} tc_range = { tc_pa, tc_len };
+
+		um_dt_u32(&w, 2);       /* /chosen/memory-map: name, TrustCache */
+		um_dt_u32(&w, 0);
+		um_dt_str(&w, "name", "memory-map");
+		um_dt_prop(&w, "TrustCache", &tc_range, sizeof(tc_range));
+	}
 
 	um_dt_u32(&w, 2);       /* /efi */
 	um_dt_u32(&w, 1);

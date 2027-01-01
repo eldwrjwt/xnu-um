@@ -94,7 +94,7 @@ um_a64_random64(void)
 }
 
 uint32_t
-um_a64_build_device_tree(uint8_t *buf, uint32_t cap)
+um_a64_build_device_tree(uint8_t *buf, uint32_t cap, uint64_t tc_pa, uint64_t tc_len)
 {
 	struct um_dt_w w = { .buf = buf, .cap = cap, .off = 0 };
 	static const char compat[] = "xnu-um";
@@ -120,12 +120,23 @@ um_a64_build_device_tree(uint8_t *buf, uint32_t cap)
 	um_dt_str(&w, "target-type", "xnu-um");
 
 	um_dt_u32(&w, 4);       /* /chosen */
-	um_dt_u32(&w, 0);
+	um_dt_u32(&w, tc_len != 0 ? 1u : 0u);
 	um_dt_str(&w, "name", "chosen");
 	um_dt_prop(&w, "random-seed", seed, sizeof(seed));
 	bzero(seed, sizeof(seed));
 	um_dt_u64(&w, "dram-base", um_bi.phys_base);
 	um_dt_u64(&w, "dram-size", um_bi.phys_size);
+	if (tc_len != 0) {
+		struct {
+			uint64_t paddr;
+			uint64_t length;
+		} tc_range = { tc_pa, tc_len };
+
+		um_dt_u32(&w, 2);       /* /chosen/memory-map: name, TrustCache */
+		um_dt_u32(&w, 0);
+		um_dt_str(&w, "name", "memory-map");
+		um_dt_prop(&w, "TrustCache", &tc_range, sizeof(tc_range));
+	}
 
 	um_dt_u32(&w, 3);       /* /arm-io: no children (no MMIO devices) */
 	um_dt_u32(&w, 0);

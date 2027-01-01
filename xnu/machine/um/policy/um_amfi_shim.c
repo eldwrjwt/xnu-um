@@ -37,9 +37,12 @@ um_tc_ret(uint8_t component, uint8_t error)
 }
 
 static TCReturn_t
-um_tc_loadModule(__unused TrustCacheRuntime_t *rt, __unused const TCType_t type, __unused TrustCache_t *tc,
+um_tc_loadModule(__unused TrustCacheRuntime_t *rt, const TCType_t type, __unused TrustCache_t *tc,
     __unused const uintptr_t addr, __unused const size_t size)
 {
+	if (type == kTCTypeStatic) {
+		return um_tc_ret(kTCComponentLoadModule, kTCReturnSuccess);
+	}
 	return um_tc_ret(kTCComponentLoadModule, kTCReturnUnsupported);
 }
 
