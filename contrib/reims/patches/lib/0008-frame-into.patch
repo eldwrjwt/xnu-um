@@ -69,6 +69,10 @@ Doc, from the review: the file's checks (its map and its length) run only where 
 be written, so an unchanged frame is RVG_OK even for a file they would refuse; and the host
 has an unchanged frame where it was written, which may be another range of its ring.
 
+Lint: the export's `#[allow(clippy::too_many_arguments)]` stands above its
+`#[unsafe(no_mangle)]`, right before the signature, as tests/exports.rs wants; the tests import
+no unused trait and borrow no reference again (clippy -D warnings).
+
 License: GPL-2.0-or-later OR LGPL-3.0-or-later, as reims-vgpu itself (its LICENSE and LICENSES/,
 beside these patches).
 ---
@@ -194,8 +198,8 @@ beside these patches).
 +/// `device` is NULL or a live graphics device handle; `count` is NULL or readable and writable;
 +/// `fd` is open through the call; `width` and `height` are each NULL or writable.
 +#[cfg(target_os = "linux")]
-+#[unsafe(no_mangle)]
 +#[allow(clippy::too_many_arguments)] // the C form: each of the range's values, and the answer's
++#[unsafe(no_mangle)]
 +pub unsafe extern "C" fn rvg_graphics_device_display_frame_into(
 +    device: *mut RvgGraphicsDevice,
 +    display: u32,
@@ -271,7 +275,7 @@ beside these patches).
 +#[cfg(target_os = "linux")]
 +#[test]
 +fn a_graphics_device_s_display_reads_into_the_host_s_memory() {
-+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
++    use std::os::fd::FromRawFd as _;
 +    use std::os::unix::fs::FileExt as _;
 +    let (stride, rows): (u32, u64) = (8192, 1080);
 +    let size = u64::from(stride) * rows;
@@ -1121,7 +1125,7 @@ beside these patches).
 +    assert_eq!(into, Ok(written(1)));
 +    let sels = log.sels_since(mark);
 +    assert!(!sels.contains(&"commit"), "a read of nothing drew");
-+    assert_eq!(imports(&log, mark, size), 1, "{sels:?}");
++    assert_eq!(imports(log, mark, size), 1, "{sels:?}");
 +    let bytes = host_bytes(&file, 0, size);
 +    assert!(black_rows(&bytes, stride as usize, 0xab), "not black");
 +
@@ -1142,7 +1146,7 @@ beside these patches).
 +        let calls = log.since(mark);
 +        let sels: Vec<&str> = calls.iter().map(|c| c.sel).collect();
 +        let sel_count = |sel: &str| sels.iter().filter(|s| **s == sel).count();
-+        assert_eq!(imports(&log, mark, size), 0, "made again: {sels:?}");
++        assert_eq!(imports(log, mark, size), 0, "made again: {sels:?}");
 +        assert_eq!(sel_count("commit"), 1, "{sels:?}");
 +        assert_eq!(sel_count("waitUntilCompleted"), 1, "{sels:?}");
 +        let copies: Vec<_> = calls.iter().filter(|c| c.sel == COPY_OUT).collect();
@@ -1179,12 +1183,12 @@ beside these patches).
 +            read(offset);
 +        }
 +    }
-+    assert_eq!(imports(&log, mark, size), 3, "a ring of three");
++    assert_eq!(imports(log, mark, size), 3, "a ring of three");
 +
 +    let mark = log.mark();
 +    read(offsets[3]);
 +    read(offsets[4]);
-+    assert_eq!(imports(&log, mark, size), 2, "two more");
++    assert_eq!(imports(log, mark, size), 2, "two more");
 +    let bytes = host_bytes(&file, offsets[4] - 64, size + 64);
 +    assert!(bytes[..64].iter().all(|&b| b == 0x5a), "before the range");
 +    let inside = black_rows(&bytes[64..], stride as usize, 0x5a);
@@ -1194,16 +1198,16 @@ beside these patches).
 +    for &offset in &offsets[1..] {
 +        read(offset);
 +    }
-+    assert_eq!(imports(&log, mark, size), 0, "the four kept");
++    assert_eq!(imports(log, mark, size), 0, "the four kept");
 +    read(offsets[0]);
-+    assert_eq!(imports(&log, mark, size), 1, "the one let go, made again");
++    assert_eq!(imports(log, mark, size), 1, "the one let go, made again");
 +
 +    platform.world().recover();
 +    let mark = log.mark();
 +    for _ in 0..2 {
 +        read(offsets[0]);
 +    }
-+    assert_eq!(imports(&log, mark, size), 1, "after a recovery");
++    assert_eq!(imports(log, mark, size), 1, "after a recovery");
 +}
 +
 +/// A frame that does not fit the host's range at its stride (rows closer than the frame's, or a
@@ -1282,10 +1286,10 @@ beside these patches).
 +        let into = device.display_frame_into(0, 0, target(&file, 0, stride, size));
 +        assert_eq!(into, Ok(written(1)), "read {count}");
 +    }
-+    assert_eq!(imports(&log, mark, size), 1, "asked again");
++    assert_eq!(imports(log, mark, size), 1, "asked again");
 +    let into = device.display_frame_into(0, 0, first_target);
 +    assert_eq!(into, Ok(written(1)));
-+    assert_eq!(imports(&log, mark, first_size), 0, "made again");
++    assert_eq!(imports(log, mark, first_size), 0, "made again");
 +    let bytes = host_bytes(&file, 0, size);
 +    assert!(black_rows(&bytes, stride as usize, 0xc3), "not black");
 +    let lines = lines.end();
