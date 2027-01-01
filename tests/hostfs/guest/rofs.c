@@ -32,6 +32,8 @@
  *   fileid  the root of a hostfs mount is file ID 2 with parent 1, as on APFS (CarbonCore's FileIDTree): stat
  *           st_ino of "/" and of the dslocal mount's root, readdir of "/" ("." 2, ".." 1), getattrlist ATTR_CMN_FILEID /
  *           ATTR_CMN_PARENTID of "/" and of a top-level directory (parent 2), and fsgetpath(fsid, 2) = "/"
+ *   volattr what the volume lists as supported attributes (ATTR_VOL_ATTRIBUTES, all five groups) is what getattrlist(2)
+ *           returns for /, a directory, a regular file and a symlink, in both directions
  *   dslocal /sbin/mount_hostfs -o update / (what launchd's mount -P 2 runs): it must exit 0, mount host export 1 at
  *           /System/Volumes/Data (apfs, from-name "hostfs1", unchanged) and, when the host has export 2, export 2 at
  *           /private/var/db/dslocal with f_fstypename "apfs" and f_mntfromname "/dev/hostfs2" (opendirectoryd takes
@@ -632,6 +634,64 @@ static void step_fileid(void)
 	if (fd >= 0) sys1(SYS_close, fd);
 }
 
+/* the volume's list of attributes (ATTR_VOL_ATTRIBUTES) against what getattrlist returns, one attribute per call */
+/* returned: with the list of returned attributes; otherwise the call itself must succeed */
+static unsigned int answered(const char *path, int group, unsigned int bit, int returned)
+{
+	static unsigned int b[2048];
+	struct attrlist_ al = { ATTR_BIT_MAP_COUNT, 0, 0, 0, 0, 0, 0 };
+	unsigned int *req = &al.commonattr;
+	req[group] = bit;
+	if (returned) {
+		al.commonattr |= 0x80000000u;   /* ATTR_CMN_RETURNED_ATTRS */
+	}
+	if (group == 1) {
+		al.volattr |= 0x80000000u;      /* ATTR_VOL_INFO */
+	}
+	memset(b, 0, sizeof(b));
+	if (sys5(SYS_getattrlist, path, &al, b, sizeof(b), 0x21) != 0) {        /* NOFOLLOW | ATTR_CMN_EXTENDED */
+		return 0;
+	}
+	return returned ? b[1 + group] & bit : bit;
+}
+static void step_volattr(void)
+{
+	static const char *const name[5] = { "common", "volume", "directory", "file", "extended" };
+	/*
+	 * Listed but not returned, or only for some files: what XNU adds to every volume's list by itself (script, Finder
+	 * info, generation count, document id, ACL and both UUIDs, encodings used) and the request flag ATTR_VOL_INFO.
+	 */
+	static const unsigned int mayfail[5] = { 0x01d84100u, 0x80010000u, 0, 0, 0 };
+	static const char *const path[4] = { "/", "/t", "/t/read.bin", "/link" };
+	struct attrlist_ al = { ATTR_BIT_MAP_COUNT, 0, 0, 0x80000000u | 0x40000000u, 0, 0, 0 };
+	unsigned int v[11];     /* length, valid[5], native[5] */
+	long r = sys5(SYS_getattrlist, "/", &al, v, sizeof(v), 0);
+	say("volattr", r == 0 && v[0] == sizeof(v), "ATTR_VOL_ATTRIBUTES of /", r);
+	if (r != 0) {
+		return;
+	}
+	for (int g = 0; g < 5; g++) {
+		unsigned int notret = 0, notlist = 0;
+		um_printf("rofs: volattr info %s valid %x native %x\n", name[g], v[1 + g], v[6 + g]);
+		say("volattr", (v[6 + g] & ~v[1 + g]) == 0, "native is part of valid", g);
+		for (int p = 0; p < 4; p++) {
+			if ((g == 1 || g == 2) && p > 1) continue;      /* a directory */
+			if (g == 3 && p != 2) continue;                 /* a regular file */
+			for (unsigned int bit = 1; bit != 0; bit <<= 1) {
+				unsigned int a = answered(path[p], g, bit, 1);
+				if ((v[1 + g] & bit & ~mayfail[g]) != 0 &&
+				    (a == 0 || answered(path[p], g, bit, 0) == 0)) notret |= bit;
+				if (a != 0 && (v[1 + g] & bit) == 0) notlist |= bit;
+			}
+		}
+		if (notret | notlist) {
+			um_printf("rofs: volattr %s listed, not returned: %x; returned, not listed: %x\n", name[g], notret, notlist);
+		}
+		say("volattr", notret == 0, "every listed attribute is returned", g);
+		say("volattr", notlist == 0, "every returned attribute is listed", g);
+	}
+}
+
 /* the dslocal mount made by mount_hostfs (struct statfs64: f_fstypename at 72, f_mntonname 88, f_mntfromname 1112) */
 #define SYS_statfs64 345
 #define SYS_unmount 159
@@ -858,6 +918,7 @@ int um_main(int argc, char **argv, char **envp)
 	step_bulk();
 	step_bulkx();
 	step_fileid();
+	step_volattr();
 	step_dslocal();
 	for (int i = 0; i < 2; i++) {
 		say("sync", sys1(SYS_sync, 0) == 0, "sync()", i);

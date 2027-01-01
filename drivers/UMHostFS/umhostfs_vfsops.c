@@ -687,6 +687,8 @@ umhfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 	VFSATTR_RETURN(fsap, f_filecount, st.files > st.ffree ? st.files - st.ffree : 0);
 	VFSATTR_RETURN(fsap, f_dircount, 0);
 	VFSATTR_RETURN(fsap, f_fssubtype, 0);
+	VFSATTR_RETURN(fsap, f_quota, 0);       /* none; XNU lists both for every volume */
+	VFSATTR_RETURN(fsap, f_reserved, 0);
 
 	if (VFSATTR_IS_ACTIVE(fsap, f_capabilities)) {
 		vol_capabilities_attr_t *c = &fsap->f_capabilities;
@@ -726,23 +728,37 @@ umhfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 	}
 	if (VFSATTR_IS_ACTIVE(fsap, f_attributes)) {
 		vol_attributes_attr_t *at = &fsap->f_attributes;
-		at->validattr.commonattr = at->nativeattr.commonattr =
+		/*
+		 * native: the value comes from this file system; valid: also what XNU derives for every file. Both must
+		 * say what getattrlist really returns (tests/hostfs/guest, step volattr). XNU adds only part of its own
+		 * set to the answer, so a missing bit reads as unsupported: CoreServicesInternal of macOS 27 masks all its
+		 * requests with the root volume's answer, and without ATTR_CMN_FULLPATH no file had a canonical path.
+		 * No value here, so not listed: backup and added time, entry count, private size, clone id, extended flags,
+		 * real device and real file system id (XNU asks the file system for both).
+		 */
+		at->nativeattr.commonattr =
 		    ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_FSID | ATTR_CMN_OBJTYPE | ATTR_CMN_OBJTAG |
 		    ATTR_CMN_OBJID | ATTR_CMN_OBJPERMANENTID | ATTR_CMN_PAROBJID | ATTR_CMN_CRTIME |
 		    ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME | ATTR_CMN_ACCTIME | ATTR_CMN_OWNERID | ATTR_CMN_GRPID |
-		    ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_USERACCESS | ATTR_CMN_FILEID |
-		    ATTR_CMN_PARENTID;
-		at->validattr.volattr = at->nativeattr.volattr =
+		    ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID | ATTR_CMN_PARENTID |
+		    ATTR_CMN_DATA_PROTECT_FLAGS;
+		at->validattr.commonattr = at->nativeattr.commonattr | ATTR_CMN_USERACCESS | ATTR_CMN_FULLPATH;
+		at->nativeattr.volattr =
 		    ATTR_VOL_FSTYPE | ATTR_VOL_SIGNATURE | ATTR_VOL_SIZE | ATTR_VOL_SPACEFREE |
 		    ATTR_VOL_SPACEAVAIL | ATTR_VOL_IOBLOCKSIZE | ATTR_VOL_OBJCOUNT | ATTR_VOL_FILECOUNT |
-		    ATTR_VOL_DIRCOUNT | ATTR_VOL_MOUNTPOINT |
+		    ATTR_VOL_DIRCOUNT | ATTR_VOL_MOUNTPOINT | ATTR_VOL_FSSUBTYPE | ATTR_VOL_SPACEUSED |
 		    ATTR_VOL_NAME | ATTR_VOL_MOUNTFLAGS | ATTR_VOL_MOUNTEDDEVICE | ATTR_VOL_CAPABILITIES |
-		    ATTR_VOL_ATTRIBUTES | ATTR_VOL_INFO | ATTR_VOL_UUID;
-		at->validattr.dirattr = at->nativeattr.dirattr = ATTR_DIR_LINKCOUNT | ATTR_DIR_MOUNTSTATUS;
-		at->validattr.fileattr = at->nativeattr.fileattr =
+		    ATTR_VOL_ATTRIBUTES | ATTR_VOL_INFO | ATTR_VOL_UUID |
+		    ATTR_VOL_QUOTA_SIZE | ATTR_VOL_RESERVED_SIZE;
+		at->validattr.volattr = at->nativeattr.volattr | ATTR_VOL_OWNER;
+		at->nativeattr.dirattr = ATTR_DIR_ALLOCSIZE | ATTR_DIR_IOBLOCKSIZE | ATTR_DIR_DATALENGTH;
+		at->validattr.dirattr = at->nativeattr.dirattr | ATTR_DIR_LINKCOUNT | ATTR_DIR_MOUNTSTATUS;
+		at->nativeattr.fileattr =
 		    ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE | ATTR_FILE_IOBLOCKSIZE |
 		    ATTR_FILE_DEVTYPE | ATTR_FILE_DATALENGTH | ATTR_FILE_DATAALLOCSIZE;
-		at->validattr.forkattr = at->nativeattr.forkattr = 0;
+		at->validattr.fileattr = at->nativeattr.fileattr | ATTR_FILE_RSRCLENGTH | ATTR_FILE_RSRCALLOCSIZE;
+		at->nativeattr.forkattr = ATTR_CMNEXT_LINKID;
+		at->validattr.forkattr = ATTR_CMNEXT_LINKID | ATTR_CMNEXT_RELPATH | ATTR_CMNEXT_NOFIRMLINKPATH;
 		VFSATTR_SET_SUPPORTED(fsap, f_attributes);
 	}
 	if (VFSATTR_IS_ACTIVE(fsap, f_vol_name)) {

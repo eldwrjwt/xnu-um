@@ -14,6 +14,7 @@
 #      ROFS_XLIST=0 (skip step_xlist, a > 16 KiB listxattr; on by default),
 #      MOUNT_HOSTFS (absolute: a prebuilt mount_hostfs instead of the tree's),
 #      SKAS_RUN=ptrace (the other engine; default ring, as tools/run-macos.sh),
+#      FAST=1 [0] (the fast mode with the launcher's settings; HOSTBIN then names the fast host program),
 #      TMO (seconds, default 120), W (scratch dir; default: a new mktemp -d under $K/scratch/hostfs, kept for inspection).
 # Builds rofs inside xnu-um-dev and runs the guest there too (docker -u). Writes nothing in the repo.
 set -euo pipefail
@@ -79,7 +80,14 @@ snap > "$W/before.txt"
 # 3. boot
 KM=(-v "$(dirname "$KERNEL")":/kimg:ro -v "$(dirname "$HOSTBIN")":/hbin:ro)
 BA="-v debug=0x14e serial=3 rd=hostfs allow_legacy_mach_msg=1 um_dax_log=1 $*"
-"$R/tools/drun.sh" --memory=3072m --memory-swap=3072m --name "xnu-um-hostfs-guest-$$" -u "$(id -u):$(id -g)" -e HOME=/tmp --cap-add SYS_PTRACE --security-opt seccomp=unconfined \
+HE=()
+if [ "${FAST:-0}" = 1 ]; then      # the same as FAST=1 in tools/run-macos.sh
+	BA="$BA um_shape_b=2 um_inproc=1 um_kb_user=* um_heapf=3 um_sysrw=1 um_pvlock=0 um_ip_prewait=1 um_kb_keep=1"
+	BA="$BA um_kb_light=1 um_spin_yield=1 um_hosted=1 um_lock_one=1 um_lock_sleep=50 um_enter_share=1"
+	HE=(-e XNU_UM_SHAPE_B=1 -e XNU_UM_INPROC=1 -e XNU_UM_INPROC_SYSRW=1 -e XNU_UM_SYSRW=0
+	    -e XNU_UM_GSBASE_INSN=1 -e XNU_UM_SLOT_WAKE1=1)
+fi
+"$R/tools/drun.sh" --memory=3072m --memory-swap=3072m --name "xnu-um-hostfs-guest-$$" -u "$(id -u):$(id -g)" -e HOME=/tmp "${HE[@]}" --cap-add SYS_PTRACE --security-opt seccomp=unconfined \
     -v "$W":/w "${KM[@]}" xnu-um-dev:latest sh -c "timeout $TMO /hbin/$(basename "$HOSTBIN") -v \
     --kernel /kimg/$(basename "$KERNEL") --mem 2G --cpus 2 --skas run=$SKAS_RUN --hostfs root=/w/root $HDSL --boot-args \"$BA\"; echo EXIT=\$?" \
     > "$LOG" 2>&1 || true
@@ -88,6 +96,7 @@ snap > "$W/after.txt"
 # 4. verdict
 checks=0; fails=0
 ck() { checks=$((checks + 1)); if [ "$1" = 1 ]; then echo "  ok   $2"; else echo "  FAIL $2"; fails=$((fails + 1)); fi; }
+if [ "${FAST:-0}" = 1 ]; then ck "$(grep -a -q "^xnu-um hosted: on for " "$LOG" && echo 1 || echo 0)" "the fast mode is on"; fi
 g=$(grep -a -c '^rofs: .* FAIL ' "$LOG" || true)
 ck "$(grep -a -q '^rofs: DONE fail=0' "$LOG" && echo 1 || echo 0)" "guest: rofs: DONE fail=0 (guest FAIL lines: $g)"
 while read -r f at mt ct sz sum; do
