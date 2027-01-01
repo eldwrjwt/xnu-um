@@ -39,6 +39,7 @@
 #include "um_falloc.h"
 #ifdef UMPCI_USE_HELPER
 #include "um_helper.h"
+#include "umpci_wsl.h"
 #endif
 
 extern char **environ;
@@ -464,6 +465,13 @@ static const char *const g_root_ro[] = {
 };
 static const char *const g_root_links[] = { "/lib", NULL };
 
+/* wsl=1: 1 when path is a character device (the helper binds it only as one, too) */
+static int wsl_is_chr(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISCHR(st.st_mode);
+}
+
 int umpci_slot_open(struct umpci_slot *s, char *const argv[])
 {
 	return umpci_slot_open_opts(s, argv, NULL);
@@ -473,6 +481,7 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 {
 	/* the device's whole environment (the helper adds HOME=/nonexistent and MESA_SHADER_CACHE_DISABLE=1) */
 	static const char *const env[] = { "PATH=/usr/bin:/bin", "LANG=C", NULL };
+	static const char *const env_wsl[] = { "PATH=/usr/bin:/bin", "LANG=C", UMPCI_WSL_LDPATH, NULL };
 	struct um_helper *h = NULL;
 	const char *why = NULL;
 	char render[PATH_MAX];
@@ -500,14 +509,26 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		fprintf(stderr, "umpci: gpu=1: render node %s, udmabuf %s, RLIMIT_NOFILE 4096\n",
 		    nd > udma ? render : "none (software Vulkan only)", udma ? "/dev/udmabuf" : "none on this host");
 	}
+	const int wsl = s->gpu && o->wsl;
 	/* gpu=1 with a render node: that one GPU's sysfs entries, read-only, so libdrm/Mesa find the
 	   device: /sys/dev/char/226:<N> (a symlink), the PCI device directory it resolves to, /sys/class/drm/renderD<N>
 	   (a symlink). Nothing else under /sys. */
 	const char *ro[UM_HELPER_ROOT_MAX_RO + 1];
 	char sys_char[64], sys_class[64], sys_dev[PATH_MAX];
 	int nr = 0;
-	for (const char *const *p = g_root_ro; *p && nr < UM_HELPER_ROOT_MAX_RO - 3; p++)
+	for (const char *const *p = g_root_ro; *p && nr < UM_HELPER_ROOT_MAX_RO - 3 - UMPCI_WSL_RO; p++)
 		ro[nr++] = *p;
+	/* wsl=1: /dev/dxg (required) and WSL2's two library folders (umpci_wsl.h); without it nothing is added */
+	const int wr = umpci_wsl_root(wsl, wsl_is_chr, ro, &nr, UM_HELPER_ROOT_MAX_RO - 3, devs, &nd,
+	    UM_HELPER_ROOT_MAX_DEV);
+	if (wr != 0) {
+		fprintf(stderr, wr == -ENODEV ? "umpci: wsl=1: no character device " UMPCI_WSL_DXG ": device not started\n" :
+		    "umpci: wsl=1: the root has no room for it: device not started\n");
+		return wr;
+	}
+	if (wsl)
+		fprintf(stderr, "umpci: wsl=1: " UMPCI_WSL_DXG ", " UMPCI_WSL_LIB " and " UMPCI_WSL_DRIVERS " read-only, "
+		    UMPCI_WSL_LDPATH "\n");
 	unsigned rn;
 	if (s->gpu && nd > 0 && devs[0] != NULL && sscanf(devs[0], "/dev/dri/renderD%u", &rn) == 1) {
 		char lk[96];
@@ -526,7 +547,7 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 	const struct um_helper_root root = { .ro = ro, .dev = devs, .links = g_root_links,
 		.rw_dir = o ? o->cache : NULL, .rw_at = o && o->cache ? "/cache" : NULL, .ro_dir = o ? o->drv : NULL };
 	struct um_helper_cfg c = {
-		.name = "xnu-um-pcidev", .path = argv[0], .argv = (const char *const *)argv + 1, .env = env,
+		.name = "xnu-um-pcidev", .path = argv[0], .argv = (const char *const *)argv + 1, .env = wsl ? env_wsl : env,
 		.pass_host_env = 0, .watch_fd = -1, .rlimit_nofile = s->gpu ? 4096 : 64, .oom_score_adj = 500,
 		.require_ns = 1, .root = &root, .on_msg = h_on_msg, .on_exit = h_on_exit, .ctx = s,
 	};

@@ -4,7 +4,8 @@
  * changes (no process, no thread, no irq line, no boot layout change). The kernel side needs boot-arg um_pcislot=1.
  *
  *   --pci-slot dev=<device executable>[,arg=<one argument>][,mem32=<base>][,pref=<base>][,limit_ms=<ms>][,msi_trace=<n>]
- *              [,gpu=1[,render=/dev/dri/renderD<N>]][,proto=vfio-user[,start_ms=<ms>]][,cache=<dir>][,drv=<dir>]
+ *              [,gpu=1[,render=/dev/dri/renderD<N>][,wsl=1]][,proto=vfio-user[,start_ms=<ms>]][,cache=<dir>]
+ *              [,drv=<dir>]
  *
  * The device program is not part of xnu-um: the user names it with dev=, there is no default. A key not in this
  * list, or an item that is not key=value, is refused with one line (slot stays empty): a typing error must not
@@ -19,6 +20,9 @@
  * Vulkan ICD directory, drirc.d and /dev/null, read-only; nothing else). gpu=1 (off by default) is the real GPU
  * device only: its render node (render=, else the lowest /dev/dri/renderD<N>) and /dev/udmabuf when the host has
  * them, RLIMIT_NOFILE 4096; the dummy device's HELLO is then refused. render= without gpu=1 is refused.
+ * wsl=1 (off by default, only with gpu=1; umpci_wsl.h): WSL2's GPU path too: /dev/dxg (required: without it the
+ * device is not started), /usr/lib/wsl/lib and /usr/lib/wsl/drivers read-only, and LD_LIBRARY_PATH=/usr/lib/wsl/lib
+ * in the environment. Not run on WSL2 by us.
  *
  * cache=<dir> (off by default): the device's one writable directory, at /cache in its root (read-write, nosuid,
  * nodev, noexec), for a device program's own cache (e.g. Mesa's shader cache). It must be ours, mode 0700, on a mount
@@ -72,6 +76,7 @@
 #include <string.h>
 #include "runtime.h"
 #include "umpci_host.h"
+#include "umpci_wsl.h"
 
 #define PCISLOT_MEM32_LEN UMPCI_MEM32_SPAN
 #define PCISLOT_PREF_LEN  UMPCI_MEMORY_MAX
@@ -187,7 +192,7 @@ static int parse_base(const char *o, const char *key, uint64_t len, uint64_t *v)
 static int pcislot_keys_ok(const char *o)
 {
 	static const char *const known[] = { "dev", "arg", "mem32", "pref", "limit_ms", "msi_trace", "gpu", "render",
-		"proto", "start_ms", "cache", "drv" };
+		"proto", "start_ms", "cache", "drv", "wsl" };
 	const size_t nk = sizeof(known) / sizeof(known[0]);
 
 	for (;;) {
@@ -204,7 +209,7 @@ static int pcislot_keys_ok(const char *o)
 			i++;
 		if (i == nk) {
 			um_log("pci-slot: unknown key \"%.*s\" refused (known: dev arg mem32 pref limit_ms msi_trace gpu render "
-			    "proto start_ms cache drv): slot stays empty", (int)(q - o), o);
+			    "proto start_ms cache drv wsl): slot stays empty", (int)(q - o), o);
 			return 0;
 		}
 		if (e == NULL)
@@ -264,7 +269,7 @@ static void pcislot_install(struct um_hostops *ops)
 		return;
 	}
 	char gb[4], rb[256];
-	struct umpci_open_opts oo = { 0, NULL, UMPCI_PROTO_OURS, 0, NULL, NULL };
+	struct umpci_open_opts oo = { 0, NULL, UMPCI_PROTO_OURS, 0, NULL, NULL, 0 };
 	if (um_opt_kv(o, "gpu", gb, sizeof(gb))) {
 		if (strcmp(gb, "0") && strcmp(gb, "1")) {
 			um_log("pci-slot: gpu=%s refused (0 or 1): slot stays empty", gb);
@@ -278,6 +283,13 @@ static void pcislot_install(struct um_hostops *ops)
 			return;
 		}
 		oo.render = rb;
+	}
+	char wb[4];
+	if (um_opt_kv(o, "wsl", wb, sizeof(wb))) {
+		if (umpci_wsl_key(wb, &oo.wsl) != 0 || (oo.wsl && !oo.gpu)) {
+			um_log("pci-slot: wsl=%s refused (0 or 1; 1 needs gpu=1): slot stays empty", wb);
+			return;
+		}
 	}
 	char pb[16], sb[16];
 	if (um_opt_kv(o, "proto", pb, sizeof(pb))) {

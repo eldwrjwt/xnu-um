@@ -131,6 +131,14 @@ with the device's `icd=` setting:
 The guest's container has no GPU node (docs/pci-slot.md), so only a software driver runs there; a driver for real
 hardware needs its render node in that container, which the launcher does not give.
 
+**WSL2** (not run by us): the slot's `wsl=1` key ([docs/pci-slot.md](../../docs/pci-slot.md#wsl2s-gpu)) gives the
+device `/dev/dxg`, `/usr/lib/wsl/lib` and `/usr/lib/wsl/drivers`, for Mesa's dzn with `icd=` its loader file:
+
+    PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,wsl=1,cache=/k/scratch/reims1-cache,drv=/k/scratch/vkdrv/dzn,arg=1280x800/30+icd=/k/scratch/vkdrv/dzn/dzn_icd.json"
+
+The launcher's container has neither `/dev/dxg` nor `/usr/lib/wsl`, so there the device does not start (one line
+says why, and the slot stays empty); it needs a host program started where they are. dzn must also meet the floor below.
+
 ## What the device needs of a Vulkan driver
 
 The device refuses to start on a Vulkan device that lacks any item of metal2vulkan's floor (metal2vulkan-runtime's

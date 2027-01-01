@@ -93,6 +93,7 @@ struct umpci_open_opts {
 	uint32_t start_ms;              /* vfio-user: the whole start's deadline (R6); 0 = 2000 */
 	const char *cache;              /* NULL, or the device's one writable directory (um_helper.h rw_dir), at /cache */
 	const char *drv;                /* NULL, or one more read-only directory (um_helper.h ro_dir), at its own path */
+	int wsl;                        /* gpu only: WSL2's /dev/dxg and its two library folders (umpci_wsl.h); 0: off */
 };
 
 /* Starts `argv[0]` with the slot's socket as fd 3, takes its HELLO and memfd. 0, or -errno (slot left empty; also when

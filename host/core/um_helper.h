@@ -55,7 +55,7 @@
    any mount step failing, or the switch of the root, ends the child before execve and fails the spawn. Refused
    (-EPERM) when the runtime runs as uid 0: with the identity uid map the helper would keep its capabilities. */
 #define UM_HELPER_ROOT_MAX_RO  16
-#define UM_HELPER_ROOT_MAX_DEV 2
+#define UM_HELPER_ROOT_MAX_DEV 3      /* the PCI slot's render node, /dev/udmabuf and (wsl=1) /dev/dxg */
 struct um_helper_root {
 	const char *const *ro;        /* NULL-terminated, absolute paths, at most UM_HELPER_ROOT_MAX_RO */
 	const char *const *dev;       /* NULL-terminated, absolute paths, at most UM_HELPER_ROOT_MAX_DEV, may be NULL */

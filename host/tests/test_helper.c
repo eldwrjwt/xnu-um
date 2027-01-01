@@ -9,6 +9,8 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "um_helper.h"
+#include "../dev/pci/umpci_host.h"
+#include "../dev/pci/umpci_wsl.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -168,6 +170,58 @@ static int copy_file(const char *from, const char *to, mode_t mode)
 	if (o >= 0)
 		close(o);
 	return r;
+}
+
+/* 7: the PCI slot's wsl= key and what it adds to the device's root (dev/pci/umpci_wsl.h; pure, no spawn) */
+static int g_dxg_calls;
+static int dxg_yes(const char *p)
+{
+	g_dxg_calls++;
+	return strcmp(p, UMPCI_WSL_DXG) == 0;
+}
+static int dxg_no(const char *p)
+{
+	(void)p;
+	g_dxg_calls++;
+	return 0;
+}
+
+static void wsl_cases(void)
+{
+	int on = 7;
+	CHECK(umpci_wsl_key("1", &on) == 0 && on == 1, "wsl=1 not taken");
+	CHECK(umpci_wsl_key("0", &on) == 0 && on == 0, "wsl=0 not taken");
+	static const char *const bad[] = { "", "2", "01", "10", "true", "yes", " 1", "1 " };
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		on = 7;
+		CHECK(umpci_wsl_key(bad[i], &on) == -EINVAL && on == 7, "wsl=\"%s\" not refused", bad[i]);
+	}
+	CHECK(umpci_wsl_key(NULL, &on) == -EINVAL, "wsl without a value not refused");
+	const struct umpci_open_opts dflt = { 0 };
+	CHECK(dflt.wsl == 0, "wsl not off by default");
+
+	/* off: nothing added and nothing looked at, whatever the host has */
+	const char *ro[8] = { "/usr/lib64", NULL }, *dev[4] = { "/dev/dri/renderD128", NULL };
+	int nr = 1, nd = 1;
+	g_dxg_calls = 0;
+	CHECK(umpci_wsl_root(0, dxg_yes, ro, &nr, 8, dev, &nd, 3) == 0 && nr == 1 && nd == 1 && ro[1] == NULL &&
+	      dev[1] == NULL && g_dxg_calls == 0, "wsl=0 changed the root (%d ro, %d dev, %d calls)", nr, nd, g_dxg_calls);
+	/* on, no /dev/dxg: refused, nothing added */
+	CHECK(umpci_wsl_root(1, dxg_no, ro, &nr, 8, dev, &nd, 3) == -ENODEV && nr == 1 && nd == 1 && ro[1] == NULL &&
+	      dev[1] == NULL, "wsl=1 without /dev/dxg not refused");
+	CHECK(umpci_wsl_root(1, NULL, ro, &nr, 8, dev, &nd, 3) == -ENODEV && nr == 1 && nd == 1,
+	    "wsl=1 without a check not refused");
+	/* on, no room: refused, nothing added */
+	CHECK(umpci_wsl_root(1, dxg_yes, ro, &nr, 2, dev, &nd, 3) == -E2BIG && nr == 1 && nd == 1,
+	    "wsl=1 without room for the folders not refused");
+	CHECK(umpci_wsl_root(1, dxg_yes, ro, &nr, 8, dev, &nd, 1) == -E2BIG && nr == 1 && nd == 1,
+	    "wsl=1 without room for the device not refused");
+	/* on: /dev/dxg and the two folders, after what was there */
+	CHECK(umpci_wsl_root(1, dxg_yes, ro, &nr, 8, dev, &nd, 3) == 0 && nr == 3 && nd == 2 &&
+	      !strcmp(dev[1], "/dev/dxg") && !strcmp(ro[1], "/usr/lib/wsl/lib") && !strcmp(ro[2], "/usr/lib/wsl/drivers") &&
+	      !strcmp(ro[0], "/usr/lib64") && !strcmp(dev[0], "/dev/dri/renderD128"), "wsl=1 root additions wrong");
+	CHECK(!strcmp(UMPCI_WSL_LDPATH, "LD_LIBRARY_PATH=/usr/lib/wsl/lib"), "wsl=1 library path wrong");
+	CHECK(UM_HELPER_ROOT_MAX_DEV >= 3, "no room for a render node, udmabuf and /dev/dxg");
 }
 
 /* 6: no optional directory (the root as before); cache and drv; the refusals */
@@ -389,6 +443,8 @@ int main(void)
 		printf("minimal root: skipped (no namespaces here; XNU_UM_TEST_REQUIRE_NS=1 runs it)\n");
 	else
 		root_cases();
+	/* 7. the PCI slot's wsl= key (pure) */
+	wsl_cases();
 out:
 	close(leak);
 	printf("test-helper: %d checks, %d failures\n", checks, fails);

@@ -67,6 +67,28 @@ Two weaknesses:
   boot's influence into the next boot that uses it. Give each kind of VM a cache of its own, and never put one in an
   image or share it with another VM.
 
+## WSL2's GPU
+
+The key `wsl=1` of `--pci-slot`, off by default and only with `gpu=1`, adds WSL2's GPU path to the device's root, for
+a device whose Vulkan driver runs on Direct3D 12 (Mesa's dzn). **It has not been run on WSL2 by us.** Nothing
+detects WSL2: only the key turns it on.
+
+WSL2 gives a Linux system the host's GPU through the device `/dev/dxg`, the libraries `libd3d12.so` and
+`libdxcore.so` in `/usr/lib/wsl/lib`, and the host's driver package in `/usr/lib/wsl/drivers`, from which
+Direct3D 12 loads the GPU maker's driver. Each of the two folders is a mount of its own there, which is why they are
+not given through `drv=` (that key refuses a mount's root). With `wsl=1` the device also gets:
+
+- `/dev/dxg`, bound as the render node is. If it is missing or not a character device, the device is not started,
+  with one line.
+- `/usr/lib/wsl/lib` and `/usr/lib/wsl/drivers`, read-only, with nosuid and nodev, at their own paths, as the library
+  folders are. A missing one is left out and named in one line.
+- `LD_LIBRARY_PATH=/usr/lib/wsl/lib` in its fixed environment.
+
+A render node and `/dev/udmabuf` are taken when the host has them, as with `gpu=1` alone; neither is needed. Without
+the key the root and the environment are as described above. The launcher's container has no `/dev/dxg` and no
+`/usr/lib/wsl`, so with `run-macos.sh` the device does not start with this key (the slot stays empty); it is meant
+for a host program that runs where they are.
+
 ## The memory BAR
 
 The memory BAR (BAR2, at most 1 GiB) sits in a fixed window below RAM, the last window of the kernel's linear map. It is
