@@ -29,7 +29,12 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
+#include <libkern/OSKextLib.h>
 #include <kern/thread.h>
+
+#ifndef kIOBundleResourceFileKey
+#define kIOBundleResourceFileKey "IOBundleResourceFile"   /* IOKitKeys.h */
+#endif
 
 extern "C" int umhostfs_publish_root_nub(int bmajor, int bminor);
 extern "C" int umhostfs_publish_root_media(void);
@@ -99,6 +104,25 @@ umhostfs_root_media_wait(void *arg, wait_result_t __unused wr)
 	m->release();
 }
 
+/* The root media's icon, as IOBlockStorageDriver gives a whole internal disk on a Mac: the storage family's
+   Internal.icns. Without it the volume has no icon source, and iconservices draws the desktop's "Macintosh HD" icon
+   as an empty picture. */
+static void
+umhostfs_root_media_icon(IOMedia *m)
+{
+	OSDictionary *icon = OSDictionary::withCapacity(2);
+	OSString *bundle = OSString::withCString("com.apple.iokit.IOStorageFamily");
+	OSString *file = OSString::withCString("Internal.icns");
+
+	if (icon && bundle && file && icon->setObject(kCFBundleIdentifierKey, bundle) &&
+	    icon->setObject(kIOBundleResourceFileKey, file)) {
+		m->setProperty(kIOMediaIconKey, icon);
+	}
+	OSSafeReleaseNULL(file);
+	OSSafeReleaseNULL(bundle);
+	OSSafeReleaseNULL(icon);
+}
+
 /* Publish the root IOMedia; 0: a thread publishes the root nub once it has a BSD node, -1: not used (disabled
    or failed), the caller falls back to the dummy root device. */
 extern "C" int
@@ -128,6 +152,7 @@ umhostfs_publish_root_media(void)
 		OSSafeReleaseNULL(m);
 		return -1;
 	}
+	umhostfs_root_media_icon(m);
 	m->registerService();
 	st->release();   /* the registry holds it now */
 	if (kernel_thread_start(umhostfs_root_media_wait, m, &th) != KERN_SUCCESS) {
