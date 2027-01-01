@@ -171,12 +171,14 @@ static int64_t disp_open(void *ctx, struct um_dev_info *info)
 	struct umdisp_config c = g_cfg;
 	c.input = g_in;
 	if (g_pic) {
-		uint64_t psz = 0;
-		void *pm = NULL;
-		int pfd = -1;
-		if (um_picture_get(&pfd, &pm, &psz) == 0 && psz == UMPIC_SIZE) {
-			c.pic_map = pm;
-			c.pic_fd = pfd;
+		struct um_picture pp;
+		if (um_picture_get(&pp) == 0 && pp.size == UMPIC_SIZE) {
+			c.pic_map = pp.map;
+			c.pic_fd = pp.fd;
+			c.pic_efd = pp.efd;
+			c.pic_bar_fd = pp.bar_fd;
+			c.pic_bar_off = pp.bar_off;
+			c.pic_bar_len = pp.bar_len;
 		} else {
 			um_log("display0: pic=1 but the PCI slot has no picture memory (--pci-slot ...,pic=1): the guest "
 			       "framebuffer is shown");

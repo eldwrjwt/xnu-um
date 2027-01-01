@@ -47,9 +47,15 @@ struct umdisp_config {
 	                                                modes (0: 60000; refresh=auto picks 1000/vncms for a VNC-only display) */
 	/* picture memory (include/um/picture.h; pic=1): a mapping of UMPIC_SIZE bytes, RW shared, and its memfd. Its
 	   frames and cursor are the picture of vnc=, share= and png=; the guest is told no display is connected; resize
-	   is off. NULL: off (the guest framebuffer) */
+	   is off. NULL: off (the guest framebuffer). pic_efd: the device's eventfd; when it is readable the display takes
+	   the newest buffer at once (picture.h "wake"); 0..2 (a zeroed config) or -1: none, the vblank alone.
+	   pic_bar_fd: the device's memory BAR's memfd, the BAR pic_bar_len bytes at pic_bar_off in it, where a scanout
+	   (UMPIC_SRC_REGION) is read in place; 0..2 or -1: none */
 	void *pic_map;
 	int pic_fd;
+	int pic_efd;
+	int pic_bar_fd;
+	uint64_t pic_bar_off, pic_bar_len;
 };
 
 /*
@@ -112,8 +118,13 @@ struct umdisp_share;
 struct umshare_ack;
 struct umshare_frame;
 struct umshare_seg;
+/* fd2 (-1: none): a second fd for the viewer (pic=1: the picture memory), fd2_size bytes, reopened as ram_fd is */
 int  umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, uint64_t shm_off,
-                       uint64_t shm_size, const struct umdisp_shm *s, struct umdisp_share **out);
+                       uint64_t shm_size, const struct umdisp_shm *s, int fd2, uint64_t fd2_size,
+                       struct umdisp_share **out);
+/* the fd that becomes readable when the share has something for umdisp_share_poll: the viewer's socket, or the
+   listening one while no viewer is connected */
+int  umdisp_share_fd(const struct umdisp_share *sh);
 /* non-blocking: accept a viewer, drain its ACKs into ack() and its INPUT messages into input0. Returns 1 while a
    viewer is connected; a malformed message closes the connection. */
 int  umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const struct umshare_ack *a), void *ctx);

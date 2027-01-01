@@ -70,8 +70,8 @@ Two weaknesses:
 ## WSL2's GPU
 
 The key `wsl=1` of `--pci-slot`, off by default and only with `gpu=1`, adds WSL2's GPU path to the device's root, for
-a device whose Vulkan driver runs on Direct3D 12 (Mesa's dzn). **It has not been run on WSL2 by us.** Nothing
-detects WSL2: only the key turns it on.
+a device whose Vulkan driver runs on Direct3D 12 (Mesa's dzn). A user has run it on WSL2 with a hardware GPU
+through dzn; we have not run it ourselves. Nothing detects WSL2: only the key turns it on.
 
 WSL2 gives a Linux system the host's GPU through the device `/dev/dxg`, the libraries `libd3d12.so` and
 `libdxcore.so` in `/usr/lib/wsl/lib`, and the host's driver package in `/usr/lib/wsl/drivers`, from which
@@ -93,15 +93,20 @@ host program in that container can then reach the GPU too, not only the device p
 
 The key `pic=1` of `--pci-slot`, off by default and only with `proto=vfio-user`, gives the device a screen the host's
 viewers show. The slot makes one memfd of fixed size (about 95 MiB of address space; pages only where the device
-writes), seals it against growing and shrinking, and hands it to the device as its fd 5. The layout is in
-`include/um/picture.h`: a header, two cursor images and three frame buffers of at most 3840x2160, each page aligned.
+writes), seals it against growing and shrinking, and hands it to the device as its fd 5, with an eventfd as its
+fd 6. The layout is in `include/um/picture.h`: a header, two cursor images and three frame buffers of at most
+3840x2160, each page aligned.
 
+- The source says what the display shows: the guest's scanout at an offset in the memory BAR (the host reads it
+  there in place), a presented frame in the buffers, or nothing.
 - The device copies a new frame into a buffer the host is not reading, then names it as the newest. The host takes
-  the newest at each vertical blank and reads only that one, so no viewer sees a half-written frame.
+  the newest and reads only that one, so no viewer sees a half-written frame.
+- After each frame and each change of the source the device adds 1 to the eventfd. The host then takes it at once,
+  at most every 2 ms, instead of at its next vertical blank.
 - The host sets a flag while a viewer is connected. Without one the device copies nothing.
-- The cursor is its own plane: an image of at most 64x64, its position and whether it shows.
-- The host checks every value the device writes: buffer index, size, stride, format and the cursor's fields. A frame
-  with a wrong value shows nothing; the next good one shows again.
+- The cursor is its own plane: an image of at most 64x64, its position, its hot spot and whether it shows.
+- The host checks every value the device writes: the source (a scanout must lie wholly inside the memory BAR), buffer
+  index, size, stride, format and the cursor's fields. A wrong value shows nothing; the next good one shows again.
 
 `--display pic=1` shows this memory instead of the guest framebuffer ([display.md](display.md)). `run-macos.sh` adds
 it when `PCI_SLOT` has `pic=1`. The memory stays mapped as long as the host runs, also after the device ends.

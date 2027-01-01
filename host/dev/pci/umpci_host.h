@@ -27,6 +27,7 @@ struct umpci_slot {
 	struct umpci_hello hello;
 	void *memfd_map;                /* the device's memfd, mapped shared (BAR hello.memfd_bar), or NULL */
 	uint64_t memfd_len;
+	uint64_t memfd_off;             /* the BAR's offset in the memfd (vfio-user's region offset; 0 for HELLO's) */
 	int memfd;                      /* the host's own copy of the device's memfd (close-on-exec), or -1 */
 	uint32_t punched;               /* the device ended and the memfd was emptied (set once, after the two below) */
 	uint32_t bar2_offered;          /* set by the slot module once the memory BAR is attached and offered */
@@ -80,8 +81,9 @@ struct umpci_slot {
 	uint64_t dma_refused;           /* DMA_READ/WRITE the device asked for, refused */
 	/* pic=1 (include/um/picture.h): the picture memfd (close-on-exec) and the host's RW shared mapping of it, or -1
 	   and NULL. Made before the device starts, given to it as its fd 5; after a good open they stay for the host's
-	   lifetime (the display reads the mapping), also when the device ends. */
-	int pic_fd;
+	   lifetime (the display reads the mapping), also when the device ends. pic_efd: the eventfd (close-on-exec,
+	   non-blocking) the device wakes the display with, its fd 6, or -1. */
+	int pic_fd, pic_efd;
 	void *pic_map;
 };
 

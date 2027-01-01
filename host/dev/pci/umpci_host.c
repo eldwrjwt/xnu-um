@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <dirent.h>
@@ -308,6 +309,7 @@ static int map_memfd(struct umpci_slot *s, int memfd, uint64_t len, uint64_t off
 	s->memfd = own;
 	s->memfd_map = p;
 	s->memfd_len = len;
+	s->memfd_off = off;
 	return 0;
 }
 
@@ -320,6 +322,7 @@ static void slot_init(struct umpci_slot *s)
 	s->vsock = -1;
 	s->vwake = -1;
 	s->pic_fd = -1;
+	s->pic_efd = -1;
 	pthread_mutex_init(&s->lock, NULL);
 	pthread_mutex_init(&s->vsend_lock, NULL);
 	/* no clock attribute: every timed wait names CLOCK_MONOTONIC itself (pthread_cond_clockwait), which the fast
@@ -375,19 +378,26 @@ static void unmap_memfd(struct umpci_slot *s)
 
 /* pic=1: the picture memory (picture.h): a memfd of UMPIC_SIZE, sealed GROW, SHRINK and SEAL (its size never changes,
    so no mapping of it can fault past its end), mapped RW shared, the header's host part written. Pages are allocated
-   only where the device writes. 0 or -errno */
+   only where the device writes; and the eventfd the device wakes the display with. 0 or -errno */
+static int fd_high(int fd)
+{
+	if (fd < 0 || fd >= 10)   /* above the numbers the standalone spawn dup2s into (3..6), so none overwrites it */
+		return fd < 0 ? -errno : fd;
+	const int hi = fcntl(fd, F_DUPFD_CLOEXEC, 10);
+	const int e = errno;
+	close(fd);
+	return hi < 0 ? -e : hi;
+}
+
 static int pic_create(struct umpci_slot *s)
 {
-	int fd = memfd_create("xnu-um-pic", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+	const int fd = fd_high(memfd_create("xnu-um-pic", MFD_CLOEXEC | MFD_ALLOW_SEALING));
 	if (fd < 0)
-		return -errno;
-	if (fd < 10) {   /* above the numbers the standalone spawn dup2s into (3..5), so none of them overwrites it */
-		const int hi = fcntl(fd, F_DUPFD_CLOEXEC, 10);
-		const int e = errno;
+		return fd;
+	const int efd = fd_high(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+	if (efd < 0) {
 		close(fd);
-		if (hi < 0)
-			return -e;
-		fd = hi;
+		return efd;
 	}
 	void *m = MAP_FAILED;
 	int rc = 0;
@@ -397,6 +407,7 @@ static int pic_create(struct umpci_slot *s)
 		rc = -errno;
 	if (rc != 0) {
 		close(fd);
+		close(efd);
 		return rc;
 	}
 	struct umpic_hdr *h = m;
@@ -405,6 +416,7 @@ static int pic_create(struct umpci_slot *s)
 		.buf_size = UMPIC_BUF_SIZE, .cursor_off = UMPIC_CURSOR_OFF, .cursor_size = UMPIC_CURSOR_SIZE,
 		.hold = UMPIC_NONE, .latest = UMPIC_NONE };
 	s->pic_fd = fd;
+	s->pic_efd = efd;
 	s->pic_map = m;
 	return 0;
 }
@@ -415,8 +427,11 @@ static void pic_drop(struct umpci_slot *s)
 		munmap(s->pic_map, UMPIC_SIZE);
 	if (s->pic_fd >= 0)
 		close(s->pic_fd);
+	if (s->pic_efd >= 0)
+		close(s->pic_efd);
 	s->pic_map = NULL;
 	s->pic_fd = -1;
+	s->pic_efd = -1;
 }
 
 #ifdef UMPCI_USE_HELPER
@@ -599,10 +614,10 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		.pass_host_env = 0, .watch_fd = -1, .rlimit_nofile = s->gpu ? 4096 : 64, .oom_score_adj = 500,
 		.require_ns = 1, .root = &root, .on_msg = h_on_msg, .on_exit = h_on_exit, .ctx = s,
 	};
-	int sv[2] = { -1, -1 }, dfd[2] = { -1, -1 };
+	int sv[2] = { -1, -1 }, dfd[3] = { -1, -1, -1 };
 	if (s->proto == UMPCI_PROTO_VFU) {
 		/* vfio-user: a stream socketpair, the device's end as its fd 4; fd 3 (the helper's control socket) unused;
-		   pic=1: the picture memfd as its fd 5 */
+		   pic=1: the picture memfd as its fd 5, the eventfd as its fd 6 */
 		if (o && o->pic) {
 			const int pr = pic_create(s);
 			if (pr != 0) {
@@ -617,8 +632,9 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 		}
 		dfd[0] = sv[1];
 		dfd[1] = s->pic_fd;
+		dfd[2] = s->pic_efd;
 		c.fds = dfd;
-		c.nfds = s->pic_fd >= 0 ? 2 : 1;
+		c.nfds = s->pic_fd >= 0 ? 3 : 1;
 		c.on_msg = NULL;                /* nothing on the control socket */
 	}
 	int rc = um_helper_spawn(&c, &h, &why);
@@ -820,9 +836,11 @@ int umpci_slot_open_opts(struct umpci_slot *s, char *const argv[], const struct 
 	if (vfu) {
 		posix_spawn_file_actions_adddup2(&fa, sv[1], 4);
 		posix_spawn_file_actions_addopen(&fa, 3, "/dev/null", O_RDONLY, 0);
-		if (s->pic_fd >= 0)
+		if (s->pic_fd >= 0) {
 			posix_spawn_file_actions_adddup2(&fa, s->pic_fd, UMPIC_FD);
-		posix_spawn_file_actions_addclosefrom_np(&fa, s->pic_fd >= 0 ? UMPIC_FD + 1 : 5);
+			posix_spawn_file_actions_adddup2(&fa, s->pic_efd, UMPIC_EVFD);
+		}
+		posix_spawn_file_actions_addclosefrom_np(&fa, s->pic_fd >= 0 ? UMPIC_EVFD + 1 : 5);
 	} else {
 		posix_spawn_file_actions_adddup2(&fa, sv[1], 3);
 		posix_spawn_file_actions_addclosefrom_np(&fa, 4);

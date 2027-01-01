@@ -303,8 +303,10 @@ int main(int argc, char **argv)
 	CHECK(c1 >= 0, "connect");
 	if (c1 < 0)
 		return 1;
-	CHECK(hl.magic == UMSHARE_MAGIC && hl.version == 2 && (hl.flags & UMSHARE_HELLO_INPUT),
-	      "hello: magic %#x version %u flags %#x (want version 2 with the input flag)", hl.magic, hl.version, hl.flags);
+	CHECK(hl.magic == UMSHARE_MAGIC && hl.version == UMSHARE_VERSION && (hl.flags & UMSHARE_HELLO_INPUT) &&
+	      !(hl.flags & UMSHARE_HELLO_FD2) && hl.fd2_size == 0,
+	      "hello: magic %#x version %u flags %#x fd2 %llu (want version %u, the input flag, one fd)", hl.magic,
+	      hl.version, hl.flags, (unsigned long long)hl.fd2_size, UMSHARE_VERSION);
 	CHECK(raw_frame(c1, 1, 3000) == 0, "first frame");   /* the host knows the mode from here on */
 	raw_in(c1, UMSHARE_IN_KEY, 4, 1, 0, 0);
 	expect(UMIN_EV_KEY, 0x70004, 1, 0, 0, "key a down");
@@ -376,9 +378,9 @@ int main(int argc, char **argv)
 	printf("protocol: %d of %zu malformed messages closed the connection, none reached input0\n", nclosed,
 	       sizeof(bad) / sizeof(bad[0]));
 
-	/* a v2 viewer (no input, only ACKs) stays connected */
+	/* a viewer that sends no input, only ACKs, stays connected */
 	int c2 = raw_connect(sock, &hl);
-	CHECK(c2 >= 0, "connect (v2 client)");
+	CHECK(c2 >= 0, "connect (a client that only ACKs)");
 	int got = 0;
 	for (int i = 0; c2 >= 0 && i < 5; i++) {
 		fill(fb, spx, 10 + i * 20, 10, 8, 8, 0x00ff00ffu);
@@ -425,6 +427,8 @@ int main(int argc, char **argv)
 		expect(UMIN_EV_KEY, 0x700e1, 1, 0, 0, "window: shift down");
 		expect(UMIN_EV_RESET, 0, 0, 0, 0, "window: closed with shift held, released");
 		CHECK(file_has(vout, "window closed"), "umview says the window closed and the guest goes on (see %s)", vout);
+		CHECK(file_has(vout, "umview: input->changed frame: ") && file_has(vout, " frames passed over"),
+		      "umview prints input->changed frame and the frames passed over (see %s)", vout);
 		printf("window: input round trip SDL -> INPUT -> input0, focus loss and close released what was held\n");
 
 		/* a new viewer connects after the closed one: the guest went on */

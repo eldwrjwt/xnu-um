@@ -10,14 +10,21 @@
  *             guest buffer; exit 2 if the last frame mismatches (earlier ones may race a concurrent writer).
  *   --window  a resizable SDL2 window on the user's screen (libSDL2 is dlopen'ed; no GPU or Vulkan needed): the
  *             damaged rectangles are uploaded from the mapping into one streaming texture, the guest's pointer plane
- *             is drawn over it, and the frame is ACKed after the present. Keys, the pointer, buttons and the wheel
- *             go back to the guest (v3 INPUT messages) when xnu-um takes them; losing the focus releases everything.
- *             Closing the window ends this viewer only; the guest goes on, and a new umview can connect.
+ *             is drawn over it, and the frame is ACKed as soon as it is in the texture, before the present (which
+ *             does not wait for the screen's refresh). A frame with a newer one already waiting is only ACKed; its
+ *             damage is uploaded with the newer one, so the window always shows the newest picture. Keys, the
+ *             pointer, buttons and the wheel go back to the guest (INPUT messages) when xnu-um takes them; losing the
+ *             focus releases everything. While it does, the pointer plane is drawn at this window's own pointer (less
+ *             its hot spot) at once, not where the guest's last frame had it. Closing the window ends this viewer
+ *             only; the guest goes on, and a new umview can connect. At the end it prints the time from an input
+ *             event to the first frame that changed the picture (p50/p90/p99/max).
  *   --events FILE  with --window, test aid: after the first frame, feed the window these SDL events, one per line:
  *             key USAGE 0|1, motion X Y, button SDLBUTTON 0|1, wheel X Y, focuslost, close.
  *   --frames N  exit after N frames.  --quiet  no per-frame lines.
  *
- * Every frame is ACKed with its completion time, so xnu-um logs vblank -> presented latency.
+ * A frame names the fd its pixels and its pointer image are in (px_fd, cursor_fd); with pic=1 the first fd is the
+ * device's memory BAR (a scanout there is shown in place) and the second the picture memory (presented frames).
+ * Every frame is ACKed with its completion time, so xnu-um logs vblank -> done latency.
  * Usage: umview [--vk|--check|--window] [--verify] [--events FILE] [--frames N] [--quiet] SOCKET
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -410,8 +417,16 @@ static struct {
 	/* the last frame's pointer plane, for a redraw without a frame */
 	int cur_on;
 	int32_t cx, cy;
-	uint32_t cw, ch, cgen;
+	uint32_t cw, ch, cgen, hx, hy;
 	int cur_loaded;
+	/* our own pointer over the window, in screen pixels: the pointer plane is drawn there at once (its hot spot on
+	   it), not where the guest's last frame had it */
+	int have_ptr;
+	int32_t px, py;
+	/* input -> the first frame that changed after it: the time of the first input sent since the last such frame */
+	uint64_t in_ns;
+	uint64_t *in_lat;
+	uint32_t in_n, in_cap;
 } WN;
 
 static int win_init(int sock, const struct umshare_hello *hl)
@@ -421,6 +436,8 @@ static int win_init(int sock, const struct umshare_hello *hl)
 		return -1;
 	}
 	WN.sdl.SetHint("SDL_RENDER_SCALE_QUALITY", "linear");
+	WN.sdl.SetHint("SDL_RENDER_VSYNC", "0");   /* a present does not wait for the screen's refresh (the environment
+	                                              may still say otherwise: SDL_RENDER_VSYNC=1) */
 	if (WN.sdl.Init(SDL_INIT_VIDEO) != 0) {
 		fprintf(stderr, "umview: SDL video: %s\n", WN.sdl.GetError());
 		return -1;
@@ -497,7 +514,9 @@ static void win_draw(void)
 	WN.sdl.RenderClear(WN.ren);
 	WN.sdl.RenderCopy(WN.ren, WN.tex, NULL, NULL);
 	if (WN.cur_on && WN.cur_loaded && WN.ctex) {
-		SDL_Rect_ src = { 0, 0, (int)WN.cw, (int)WN.ch }, dst = { WN.cx, WN.cy, (int)WN.cw, (int)WN.ch };
+		const int32_t x = WN.have_ptr ? WN.px - (int32_t)WN.hx : WN.cx;
+		const int32_t y = WN.have_ptr ? WN.py - (int32_t)WN.hy : WN.cy;
+		SDL_Rect_ src = { 0, 0, (int)WN.cw, (int)WN.ch }, dst = { x, y, (int)WN.cw, (int)WN.ch };
 		WN.sdl.RenderCopy(WN.ren, WN.ctex, &src, &dst);
 	}
 	WN.sdl.RenderPresent(WN.ren);
@@ -542,15 +561,17 @@ static int win_verify(const uint8_t *fb, const struct umshare_frame *f)
 	return rc;
 }
 
-/* one frame: upload the damaged rectangles (all of the plane into a fresh texture) from the mapping and present.
-   fb/fb_size: where the pixels are (all of guest RAM, or a segment view); base/size: all of guest RAM (the pointer
-   image). Returns the bytes uploaded, -1 if there is no window. */
+/* one frame: upload the damaged rectangles (all of the plane into a fresh texture, or with all) from the mapping; the
+   caller presents (win_draw). After this the frame's pixels are in the texture: the mapping is not read again.
+   fb/fb_size: where the pixels are (all of guest RAM, a segment view, or the fd px_fd names); base/size: the fd the
+   pointer image is in. Returns the bytes uploaded, -1 if there is no window. */
 static int64_t win_frame(const uint8_t *base, uint64_t size, const uint8_t *fb, uint64_t fb_size,
-                         const struct umshare_frame *f, int verify, int *vbad)
+                         const struct umshare_frame *f, int all, int verify, int *vbad)
 {
 	int fresh = win_target(f->width, f->height);
 	if (fresh < 0)
 		return -1;
+	fresh |= all;
 	int64_t bytes = 0;
 	int px_ok = f->px_off != UMSHARE_NO_PIXELS;
 	if (!px_ok && !WN.said_no_px) {
@@ -613,10 +634,11 @@ static int64_t win_frame(const uint8_t *base, uint64_t size, const uint8_t *fb, 
 		WN.cy = f->cursor_y;
 		WN.cw = f->cursor_w;
 		WN.ch = f->cursor_h;
+		WN.hx = f->cursor_hot_x < f->cursor_w ? f->cursor_hot_x : 0;
+		WN.hy = f->cursor_hot_y < f->cursor_h ? f->cursor_hot_y : 0;
 	}
 	if (verify && px_ok)
 		*vbad = win_verify(fb, f) != 0;
-	win_draw();
 	return bytes;
 }
 
@@ -625,10 +647,92 @@ static void win_send(uint32_t kind, uint32_t code, int32_t value, int32_t x, int
 	if (!WN.input)
 		return;
 	struct umshare_input m = { .type = UMSHARE_INPUT, .kind = kind, .code = code, .value = value, .x = x, .y = y };
-	if (send(WN.sock, &m, sizeof(m), MSG_NOSIGNAL) == (ssize_t)sizeof(m))
+	if (send(WN.sock, &m, sizeof(m), MSG_NOSIGNAL) == (ssize_t)sizeof(m)) {
 		WN.inputs++;
-	else
+		if (!WN.in_ns)
+			WN.in_ns = mono_ns(CLOCK_MONOTONIC);
+	} else {
 		WN.ninputs_dropped++;
+	}
+}
+
+/* a frame that changed the picture was shown at t: the time since the first input before it is one sample */
+static void win_in_sample(uint64_t t)
+{
+	if (!WN.in_ns)
+		return;
+	if (WN.in_n == WN.in_cap) {
+		uint32_t nc = WN.in_cap ? WN.in_cap * 2 : 1024;
+		uint64_t *p = nc <= 1u << 20 ? realloc(WN.in_lat, (size_t)nc * sizeof(*p)) : NULL;
+		if (!p) {
+			WN.in_ns = 0;
+			return;
+		}
+		WN.in_lat = p;
+		WN.in_cap = nc;
+	}
+	WN.in_lat[WN.in_n++] = t > WN.in_ns ? t - WN.in_ns : 0;
+	WN.in_ns = 0;
+}
+
+static int cmp_u64(const void *a, const void *b)
+{
+	const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+/* --window: the damage of frames passed over (a newer one was already waiting), as one box, for the next frame shown;
+   any change of where the picture is means the next frame is uploaded whole */
+static struct {
+	int have, whole;
+	struct umshare_frame g;   /* the geometry of the last one passed over */
+	struct umdisp_rect box;
+} CA;
+
+static int same_geom(const struct umshare_frame *a, const struct umshare_frame *b)
+{
+	return a->width == b->width && a->height == b->height && a->src_w == b->src_w && a->src_h == b->src_h &&
+	       a->plane_x == b->plane_x && a->plane_y == b->plane_y && a->px_off == b->px_off && a->stride == b->stride &&
+	       a->px_fd == b->px_fd && a->format == b->format;
+}
+
+static void carry_add(const struct umshare_frame *f)
+{
+	if (CA.have && !same_geom(&CA.g, f))
+		CA.whole = 1;
+	CA.g = *f;
+	uint32_t n = f->ndamage < UMSHARE_MAX_DAMAGE ? f->ndamage : UMSHARE_MAX_DAMAGE;
+	for (uint32_t i = 0; i < n; i++) {
+		const struct umdisp_rect r = f->damage[i];
+		if (r.x1 <= r.x0 || r.y1 <= r.y0)
+			continue;
+		if (!CA.have || CA.box.x1 <= CA.box.x0) {
+			CA.box = r;
+		} else {
+			if (r.x0 < CA.box.x0) CA.box.x0 = r.x0;
+			if (r.y0 < CA.box.y0) CA.box.y0 = r.y0;
+			if (r.x1 > CA.box.x1) CA.box.x1 = r.x1;
+			if (r.y1 > CA.box.y1) CA.box.y1 = r.y1;
+		}
+		CA.have = 1;
+	}
+	CA.have = 1;
+}
+
+/* the frame about to be shown takes the carried damage: 1 when it must be uploaded whole */
+static int carry_take(struct umshare_frame *f)
+{
+	if (!CA.have)
+		return 0;
+	int whole = CA.whole || !same_geom(&CA.g, f);
+	if (!whole && CA.box.x1 > CA.box.x0 && CA.box.y1 > CA.box.y0) {
+		if (f->ndamage < UMSHARE_MAX_DAMAGE)
+			f->damage[f->ndamage++] = CA.box;
+		else
+			whole = 1;
+	}
+	memset(&CA, 0, sizeof(CA));
+	return whole;
 }
 
 /* SDL events -> the guest. 1: the window was closed */
@@ -650,6 +754,12 @@ static int win_pump(void)
 			if (u.x >= (int32_t)WN.tw) u.x = (int32_t)WN.tw - 1;
 			if (u.y >= (int32_t)WN.th) u.y = (int32_t)WN.th - 1;
 			win_send(UMSHARE_IN_POINTER, 0, 0, u.x, u.y);
+			if (WN.input) {            /* the guest follows this pointer: draw its cursor here now */
+				WN.px = u.x;
+				WN.py = u.y;
+				WN.have_ptr = 1;
+				redraw = 1;
+			}
 			break;
 		case UMSDL_BUTTON:
 			win_send(UMSHARE_IN_BUTTON, u.code, u.value, 0, 0);
@@ -734,14 +844,17 @@ static int win_script(const char *path)
 }
 
 /* ---------------- CPU consumer ---------------- */
-static uint64_t check_frame(const uint8_t *base, const struct umshare_frame *f, int64_t *bytes)
+static uint64_t check_frame(const uint8_t *base, uint64_t size, const struct umshare_frame *f, int64_t *bytes)
 {
 	uint64_t h = 0;
 	*bytes = 0;
-	if (f->px_off == UMSHARE_NO_PIXELS)
+	if (f->px_off == UMSHARE_NO_PIXELS || (uint64_t)f->stride < (uint64_t)f->src_w * 4 || f->px_off > size ||
+	    (uint64_t)f->stride * f->src_h > size - f->px_off)
 		return 0;
 	for (uint32_t i = 0; i < f->ndamage && i < UMSHARE_MAX_DAMAGE; i++) {
 		const struct umdisp_rect *r = &f->damage[i];
+		if (r->x0 < 0 || r->y0 < 0 || r->x1 > (int32_t)f->src_w || r->y1 > (int32_t)f->src_h)
+			continue;
 		for (int32_t y = r->y0; y < r->y1; y++) {
 			const uint32_t *row = (const uint32_t *)(const void *)(base + f->px_off + (uint64_t)y * f->stride);
 			for (int32_t x = r->x0; x < r->x1; x++)
@@ -784,23 +897,34 @@ int main(int argc, char **argv)
 		usleep(100000);
 	}
 	struct umshare_hello hl;
-	union { char buf[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } u;
+	union { char buf[CMSG_SPACE(2 * sizeof(int))]; struct cmsghdr align; } u;
 	struct iovec iov = { &hl, sizeof(hl) };
 	struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
-	int fd = -1;
+	int fd = -1, fd2 = -1;
 	if (recvmsg(s, &mh, MSG_CMSG_CLOEXEC) != (ssize_t)sizeof(hl) || hl.magic != UMSHARE_MAGIC ||
 	    hl.version != UMSHARE_VERSION) {
-		fprintf(stderr, "umview: bad hello\n");
+		fprintf(stderr, "umview: bad hello (this umview speaks version %u)\n", UMSHARE_VERSION);
 		return 1;
 	}
 	struct cmsghdr *c = CMSG_FIRSTHDR(&mh);
-	if (c && c->cmsg_type == SCM_RIGHTS)
-		memcpy(&fd, CMSG_DATA(c), sizeof(int));
-	/* one read-only shared mapping of all of guest RAM: page cache pages of the memfd, write-back cached, the same
-	   physical pages the guest renders into. Untouched pages cost nothing. */
+	if (c && c->cmsg_type == SCM_RIGHTS) {
+		const size_t nfd = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+		int fds[2] = { -1, -1 };
+		memcpy(fds, CMSG_DATA(c), (nfd < 2 ? nfd : 2) * sizeof(int));
+		fd = fds[0];
+		fd2 = nfd >= 2 && (hl.flags & UMSHARE_HELLO_FD2) ? fds[1] : -1;
+	}
+	/* one read-only shared mapping of all of guest RAM (pic=1: of the device's memory BAR): page cache pages of the
+	   memfd, write-back cached, the same physical pages the guest renders into. Untouched pages cost nothing. The
+	   second fd (pic=1: the picture memory), when given, is mapped the same way. */
 	uint8_t *base = fd >= 0 ? mmap(NULL, hl.fd_size, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
 	if (base == MAP_FAILED) {
 		perror("umview: mmap guest RAM");
+		return 1;
+	}
+	uint8_t *base2 = fd2 >= 0 && hl.fd2_size ? mmap(NULL, hl.fd2_size, PROT_READ, MAP_SHARED, fd2, 0) : NULL;
+	if (base2 == MAP_FAILED) {
+		perror("umview: mmap the second fd");
 		return 1;
 	}
 	const char *why = NULL;
@@ -816,7 +940,7 @@ int main(int argc, char **argv)
 	        use_vk ? "Vulkan host-pointer import on " : use_win ? "SDL window" : "CPU check", use_vk ? V.name : "");
 	uint64_t n = 0, sum_bytes = 0, sum_cpu = 0, sum_lat = 0, max_lat = 0, sum_px = 0;
 	int rc = 0, vbad = 0, closed = 0, gone = 0, scripted = 0;
-	uint64_t nbad = 0, nviews = 0, nsegframes = 0;
+	uint64_t nbad = 0, nviews = 0, nsegframes = 0, nskip = 0;
 	/* v2: the current segment view (one per list) */
 	uint8_t *pv = NULL;
 	uint64_t pv_len = 0;
@@ -833,7 +957,7 @@ int main(int argc, char **argv)
 					closed = 1;
 					break;
 				}
-				int pr = poll(&pf, 1, 8);
+				int pr = poll(&pf, 1, 2);   /* the window's events at most 2 ms late */
 				if (pr > 0 || (pr < 0 && errno != EINTR))
 					break;
 			}
@@ -847,8 +971,19 @@ int main(int argc, char **argv)
 			gone = 1;
 			break;
 		}
-		const uint8_t *fb = base;
+		/* the fds the frame names: 0 the first, 1 the second (when the HELLO gave one) */
+		if (f.px_fd > 1 || (f.px_fd == 1 && !base2))
+			f.px_off = UMSHARE_NO_PIXELS;
+		if (f.cursor_fd > 1 || (f.cursor_fd == 1 && !base2))
+			f.cursor_enable = 0;
+		const uint8_t *fb = f.px_fd == 1 && base2 ? base2 : base;
+		const uint8_t *cbase = f.cursor_fd == 1 && base2 ? base2 : base;
+		const uint64_t csize = f.cursor_fd == 1 && base2 ? hl.fd2_size : hl.fd_size;
 		struct umshare_hello hv = hl;
+		if (f.px_fd == 1 && base2)
+			hv.fd_size = hl.fd2_size;
+		if (f.px_off == UMSHARE_SEGS && f.px_fd != 0)
+			f.px_off = UMSHARE_NO_PIXELS;     /* a segment list is always of the first fd */
 		if (f.px_off == UMSHARE_SEGS) {
 			if (f.nsegs) {
 				uint64_t nl = 0;
@@ -873,6 +1008,21 @@ int main(int argc, char **argv)
 				f.px_off = UMSHARE_NO_PIXELS;   /* a list we never got (or a malformed one) */
 			}
 		}
+		/* --window: a frame with a newer one already waiting is not drawn, only ACKed; its damage goes with the next
+		   one, so the window always shows the newest picture */
+		int all = 0;
+		if (use_win && !verify) {
+			struct pollfd q = { .fd = s, .events = POLLIN };
+			if (poll(&q, 1, 0) == 1 && (q.revents & POLLIN)) {
+				carry_add(&f);
+				struct umshare_ack a = { .type = UMSHARE_ACK, .seq = f.seq, .done_ns = mono_ns(CLOCK_MONOTONIC) };
+				send(s, &a, sizeof(a), MSG_NOSIGNAL);
+				n++;
+				nskip++;
+				continue;
+			}
+			all = carry_take(&f);
+		}
 		uint64_t c0 = mono_ns(CLOCK_THREAD_CPUTIME_ID);
 		int64_t bytes = 0;
 		uint64_t h = 0;
@@ -888,19 +1038,26 @@ int main(int argc, char **argv)
 			}
 		} else if (use_win) {
 			vbad = 0;
-			bytes = win_frame(base, hl.fd_size, fb, hv.fd_size, &f, verify, &vbad);
+			bytes = win_frame(cbase, csize, fb, hv.fd_size, &f, all, verify, &vbad);
 			if (bytes < 0) {
 				rc = 1;
 				break;
 			}
 			nbad += (uint64_t)vbad;
 		} else {
-			h = check_frame(fb, &f, &bytes);
+			h = check_frame(fb, hv.fd_size, &f, &bytes);
 		}
+		/* --window: the pixels are in the texture now, so the ACK (which lets xnu-um reuse the buffer) goes before
+		   the present */
 		uint64_t done = mono_ns(CLOCK_MONOTONIC), cpu = mono_ns(CLOCK_THREAD_CPUTIME_ID) - c0;
 		struct umshare_ack a = { .type = UMSHARE_ACK, .seq = f.seq, .done_ns = done, .upload_bytes = (uint64_t)bytes,
 		                         .cpu_ns = cpu };
 		send(s, &a, sizeof(a), MSG_NOSIGNAL);
+		if (use_win) {
+			win_draw();
+			if (f.ndamage || all)
+				win_in_sample(mono_ns(CLOCK_MONOTONIC));
+		}
 		uint64_t lat = done - f.vblank_ns, px = (uint64_t)bytes / 4;
 		n++;
 		sum_bytes += (uint64_t)bytes;
@@ -928,6 +1085,21 @@ int main(int argc, char **argv)
 		fprintf(stderr, "umview: %s; %llu input events sent%s; the guest goes on\n",
 		        closed ? "window closed" : gone ? "xnu-um closed the connection" : "done",
 		        (unsigned long long)WN.inputs, WN.ninputs_dropped ? " (some could not be sent)" : "");
+		/* input -> the first changed frame on the screen (stdout, beside the frame line below) */
+		if (WN.in_n) {
+			qsort(WN.in_lat, WN.in_n, sizeof(*WN.in_lat), cmp_u64);
+			const uint32_t k = WN.in_n - 1;
+			printf("umview: input->changed frame: %u samples, p50 %llu us p90 %llu us p99 %llu us max %llu us\n",
+			       WN.in_n, (unsigned long long)(WN.in_lat[k / 2] / 1000),
+			       (unsigned long long)(WN.in_lat[(uint64_t)k * 90 / 100] / 1000),
+			       (unsigned long long)(WN.in_lat[(uint64_t)k * 99 / 100] / 1000),
+			       (unsigned long long)(WN.in_lat[k] / 1000));
+		} else {
+			printf("umview: input->changed frame: 0 samples\n");
+		}
+		printf("umview: %llu frames passed over (a newer one was waiting), their damage shown with the next\n",
+		       (unsigned long long)nskip);
+		free(WN.in_lat);
 		win_close();
 	}
 	if (verify) {
@@ -936,11 +1108,12 @@ int main(int argc, char **argv)
 		if (vbad)
 			rc = 2;
 	}
-	if (n)
+	const uint64_t ns = n - nskip;   /* the frames shown: the averages are over these */
+	if (ns)
 		printf("umview: %llu frames; per frame: damage %llu px, %s %llu B, viewer cpu %llu us, vblank->done avg %llu us max %llu us; "
-		       "%s\n", (unsigned long long)n, (unsigned long long)(sum_px / n),
-		       use_vk ? "GPU DMA" : use_win ? "texture upload" : "read in place", (unsigned long long)(sum_bytes / n),
-		       (unsigned long long)(sum_cpu / n / 1000), (unsigned long long)(sum_lat / n / 1000),
+		       "%s\n", (unsigned long long)ns, (unsigned long long)(sum_px / ns),
+		       use_vk ? "GPU DMA" : use_win ? "texture upload" : "read in place", (unsigned long long)(sum_bytes / ns),
+		       (unsigned long long)(sum_cpu / ns / 1000), (unsigned long long)(sum_lat / ns / 1000),
 		       (unsigned long long)(max_lat / 1000),
 		       use_win ? "uploaded from the mapping, damaged rectangles only" : "CPU copies by viewer: 0 B");
 	if (nsegframes)

@@ -11,13 +11,17 @@
  *   FRAME {seq, px_off, damage[]}     -->  import / upload damaged rects / present
  *     [+ segs[nsegs] when px_off == UMSHARE_SEGS and the list changed: the viewer remaps them into one view]
  *                                     <--  ACK {seq, done_ns}   (xnu-um: latency = done_ns - vblank_ns)
- *                                     <--  INPUT {kind, code, value, x, y}   (v3: HELLO has UMSHARE_HELLO_INPUT)
+ *                                     <--  INPUT {kind, code, value, x, y}   (when HELLO has UMSHARE_HELLO_INPUT)
  *
- * v3 adds the INPUT message, viewer -> xnu-um: keys, the absolute pointer, buttons, the wheel and "release all". The
- * HELLO keeps version 2 (the frame layout is unchanged, so a v2 viewer connects as before) and announces v3 with the
- * UMSHARE_HELLO_INPUT flag; a viewer sends INPUT only when it sees that flag. xnu-um checks every field of every
+ * The INPUT message, viewer -> xnu-um: keys, the absolute pointer, buttons, the wheel and "release all", announced
+ * by the UMSHARE_HELLO_INPUT flag; a viewer sends INPUT only when it sees that flag. xnu-um checks every field of every
  * message it receives: a message that is not exactly an ACK or a valid INPUT (short, unknown type, oversized, a field
  * out of range) closes the connection. When the viewer goes away, whatever it held down is released in the guest.
+ *
+ * HELLO.version is the layout of HELLO and FRAME; a viewer of another version stops at the HELLO. Version 3 adds the
+ * cursor's hot spot (the viewer may draw the cursor at its own pointer at once, without waiting for a frame) and a
+ * second fd (UMSHARE_HELLO_FD2, --display pic=1: the device's memory BAR is the first fd, the picture memory the
+ * second); px_fd and cursor_fd name the fd a frame's pixels and cursor image are in.
  *
  * All times are host CLOCK_MONOTONIC ns. Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -27,7 +31,7 @@
 #include "../../../include/um/dev_display.h"
 
 #define UMSHARE_MAGIC      0x56534d55u  /* "UMSV" */
-#define UMSHARE_VERSION    2u           /* HELLO.version: the frame layout (v3 is announced by UMSHARE_HELLO_INPUT) */
+#define UMSHARE_VERSION    3u           /* HELLO.version: the layout of HELLO and FRAME */
 #define UMSHARE_MAX_DAMAGE 16u
 #define UMSHARE_NO_PIXELS  UINT64_MAX   /* px_off: source is not in the fd (GPU image, GPU-window pages) */
 #define UMSHARE_SEGS       (UINT64_MAX - 1u) /* px_off: the source is the concatenation of a segment list (v2) */
@@ -39,11 +43,13 @@ struct umshare_seg { uint64_t off, len; };
 
 enum { UMSHARE_HELLO = 1, UMSHARE_FRAME = 2, UMSHARE_ACK = 3, UMSHARE_INPUT = 4 };
 #define UMSHARE_HELLO_RW    1u          /* the fd is O_RDWR (wl_shm compositors map PROT_WRITE) */
-#define UMSHARE_HELLO_INPUT 2u          /* v3: xnu-um takes INPUT messages */
+#define UMSHARE_HELLO_INPUT 2u          /* xnu-um takes INPUT messages */
+#define UMSHARE_HELLO_FD2   4u          /* a second fd comes with the first (both read-only unless RW) */
 
 struct umshare_hello {
 	uint32_t type, magic, version, flags;
-	uint64_t fd_size;                /* bytes in the fd (guest RAM size) */
+	uint64_t fd_size;                /* bytes in the fd (guest RAM size; pic=1: the memory BAR's file) */
+	uint64_t fd2_size;               /* UMSHARE_HELLO_FD2: bytes in the second fd, else 0 */
 	uint64_t shm_off;                /* display0 shm (struct umdisp_shm) offset in the fd */
 	uint64_t shm_size;
 	uint32_t fb_offset, fb_size, fb_count, cursor_offset; /* copies of the shm header fields */
@@ -64,6 +70,8 @@ struct umshare_frame {
 	uint32_t seg_gen;                /* px_off == UMSHARE_SEGS: identity of the segment list (changes with the list) */
 	uint32_t nsegs;                  /* segments following this struct in the same message: the list for seg_gen,
 	                                    sent once per connection and list; 0 = the list of seg_gen as sent before */
+	uint32_t px_fd, cursor_fd;       /* the fd px_off and cursor_off are in: 0 the first, 1 the second */
+	uint32_t cursor_hot_x, cursor_hot_y; /* the hot spot inside the cursor image (< cursor_w, < cursor_h) */
 	struct umdisp_rect damage[UMSHARE_MAX_DAMAGE];
 };
 

@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -118,9 +119,18 @@ struct umdisp_dev {
 	int pic_wait;                         /* this tick: a newer buffer waits for the share viewer's ACK */
 	uint32_t pic_w, pic_h;                /* the display's size: the last good frame's (before it: the mode's) */
 	uint32_t pic_cseq;                    /* the cursor sequence count last taken */
-	struct { uint32_t show, slot, w, h, gen; int32_t x, y; } pic_cursor; /* checked copy */
+	struct { uint32_t show, slot, w, h, gen, hot_x, hot_y; int32_t x, y; } pic_cursor; /* checked copy */
 	uint64_t pic_share_seq, pic_share_acked, pic_share_ns; /* the share viewer reads a buffer until it ACKs */
 	uint64_t pic_frames, pic_bad, pic_retries, pic_cursor_bad;
+	/* the source (picture.h src): a checked copy; REGION reads the memory BAR through our own read-only mapping */
+	uint32_t pic_sseq;                    /* the source sequence count last taken */
+	struct { uint32_t src, w, h, stride; uint64_t off; } pic_src;
+	int pic_src_new;                      /* the source changed since the last frame */
+	const uint8_t *pic_bar;               /* the memory BAR, PROT_READ, pic_bar_len bytes, or NULL */
+	uint64_t pic_bar_len, pic_bar_off;    /* its length; its offset in the fd the share viewer gets */
+	int pic_efd;                          /* the device's wake eventfd, or -1 */
+	uint32_t pic_share_fd;                /* the picture memory's fd in the share: 1 next to the BAR's, else 0 */
+	uint64_t pic_src_bad, pic_wakes, pic_region_frames;
 };
 
 /* the cursor as the sinks draw it: the guest's cursor plane, or the picture memory's cursor */
@@ -128,6 +138,7 @@ struct curv {
 	int on;
 	int32_t x, y;                         /* the image's top-left on the screen */
 	uint32_t w, h, gen;                   /* w, h <= UMDISP_CURSOR_MAX */
+	uint32_t hot_x, hot_y;                /* the hot spot inside the image (< w, < h; 0 when hidden) */
 	const uint8_t *img;                   /* premultiplied ARGB8888, UMDISP_CURSOR_MAX * 4 bytes a row */
 	uint64_t off;                         /* the image's offset in the fd the share viewer has */
 };
@@ -772,17 +783,19 @@ static void cursor_get(struct umdisp_dev *d, struct curv *cv)
 		const uint64_t off = UMPIC_CURSOR_OFF + (uint64_t)slot * UMPIC_CURSOR_SIZE;
 		*cv = (struct curv){ .on = d->pic_cursor.show != 0, .x = d->pic_cursor.x, .y = d->pic_cursor.y,
 		                     .w = d->pic_cursor.w, .h = d->pic_cursor.h, .gen = d->pic_cursor.gen,
+		                     .hot_x = d->pic_cursor.hot_x, .hot_y = d->pic_cursor.hot_y,
 		                     .img = (const uint8_t *)d->pic + off, .off = off };
 		return;
 	}
 	const struct umdisp_plane *c = &d->shm->planes[UMDISP_PLANE_CURSOR];
-	*cv = (struct curv){ .on = c->enable && c->width <= UMDISP_CURSOR_MAX && c->height <= UMDISP_CURSOR_MAX &&
-	                           c->width && c->height,
-	                     .x = c->x - (int32_t)c->hot_x, .y = c->y - (int32_t)c->hot_y, .w = c->width, .h = c->height,
+	const uint32_t hx = c->hot_x, hy = c->hot_y, cw = c->width, chh = c->height;   /* each read once */
+	*cv = (struct curv){ .on = c->enable && cw <= UMDISP_CURSOR_MAX && chh <= UMDISP_CURSOR_MAX && cw && chh,
+	                     .x = c->x - (int32_t)hx, .y = c->y - (int32_t)hy, .w = cw, .h = chh,
+	                     .hot_x = hx < cw ? hx : 0, .hot_y = hy < chh ? hy : 0,
 	                     .gen = c->req_gen, .img = (const uint8_t *)d->env.shm + d->shm->cursor_offset,
 	                     .off = d->env.shm_pa - d->env.ram_phys_base + d->shm->cursor_offset };
 	if (!cv->on)
-		cv->w = cv->h = 0;
+		cv->w = cv->h = cv->hot_x = cv->hot_y = 0;
 }
 
 /* ---- headless PNG: rows straight from the source pixels (guest VRAM), cursor blended per row ---- */
@@ -968,6 +981,8 @@ static void pic_cursor_take(struct umdisp_dev *d)
 	uint32_t w = __atomic_load_n(&h->cur_w, __ATOMIC_RELAXED), ch = __atomic_load_n(&h->cur_h, __ATOMIC_RELAXED);
 	int32_t x = __atomic_load_n(&h->cur_x, __ATOMIC_RELAXED), y = __atomic_load_n(&h->cur_y, __ATOMIC_RELAXED);
 	uint32_t gen = __atomic_load_n(&h->cur_gen, __ATOMIC_RELAXED);
+	uint32_t hx = __atomic_load_n(&h->cur_hot_x, __ATOMIC_RELAXED), hy = __atomic_load_n(&h->cur_hot_y,
+	                                                                                  __ATOMIC_RELAXED);
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
 	if (__atomic_load_n(&h->cur_seq, __ATOMIC_RELAXED) != s1)
 		return;                          /* written meanwhile: the next tick takes it */
@@ -989,6 +1004,60 @@ static void pic_cursor_take(struct umdisp_dev *d)
 	d->pic_cursor.x = x;
 	d->pic_cursor.y = y;
 	d->pic_cursor.gen = gen;
+	d->pic_cursor.hot_x = hx < w ? hx : 0;   /* outside the image: the top-left */
+	d->pic_cursor.hot_y = hy < ch ? hy : 0;
+}
+
+/* the source fields when the device is not writing them, checked: a scanout must lie inside the memory BAR. A
+   wrong one counts as pic_src_bad and shows nothing (UMPIC_SRC_NONE) */
+static void pic_src_take(struct umdisp_dev *d)
+{
+	struct umpic_hdr *h = d->pic;
+	uint32_t s1 = __atomic_load_n(&h->src_seq, __ATOMIC_ACQUIRE);
+	if ((s1 & 1u) || s1 == d->pic_sseq)
+		return;
+	uint32_t src = __atomic_load_n(&h->src, __ATOMIC_RELAXED);
+	uint64_t off = __atomic_load_n(&h->src_off, __ATOMIC_RELAXED);
+	uint32_t w = __atomic_load_n(&h->src_w, __ATOMIC_RELAXED), ht = __atomic_load_n(&h->src_h, __ATOMIC_RELAXED);
+	uint32_t st = __atomic_load_n(&h->src_stride, __ATOMIC_RELAXED);
+	uint32_t fmt = __atomic_load_n(&h->src_format, __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	if (__atomic_load_n(&h->src_seq, __ATOMIC_RELAXED) != s1)
+		return;
+	d->pic_sseq = s1;
+	int ok = src == UMPIC_SRC_NONE || src == UMPIC_SRC_BUF;
+	if (src == UMPIC_SRC_REGION)
+		ok = d->pic_bar && w >= 1 && w <= UMPIC_MAX_W && ht >= 1 && ht <= UMPIC_MAX_H && st >= w * 4u &&
+		     (st & 3u) == 0 && fmt == UMPIC_FMT_XRGB8888 && off <= d->pic_bar_len &&
+		     (uint64_t)st * ht <= d->pic_bar_len - off;
+	if (!ok) {
+		d->pic_src_bad++;
+		src = UMPIC_SRC_NONE;
+	}
+	if (src != UMPIC_SRC_REGION)
+		w = ht = st = 0, off = 0;
+	if (src != d->pic_src.src || off != d->pic_src.off || w != d->pic_src.w || ht != d->pic_src.h ||
+	    st != d->pic_src.stride) {
+		d->pic_src.src = src;
+		d->pic_src.off = off;
+		d->pic_src.w = w;
+		d->pic_src.h = ht;
+		d->pic_src.stride = st;
+		d->pic_src_new = 1;
+		if (src == UMPIC_SRC_REGION) {
+			d->pic_w = w;
+			d->pic_h = ht;
+		} else if (src == UMPIC_SRC_BUF && d->pic_ok) {
+			d->pic_w = d->pic_desc.width;
+			d->pic_h = d->pic_desc.height;
+		}
+	}
+}
+
+/* there is a picture to show: the scanout, or a good buffer held */
+static int pic_have(const struct umdisp_dev *d)
+{
+	return d->pic_src.src == UMPIC_SRC_REGION || (d->pic_src.src == UMPIC_SRC_BUF && d->pic_ok);
 }
 
 /*
@@ -1037,8 +1106,10 @@ static void pic_tick(struct umdisp_dev *d, uint64_t now)
 			d->pic_ok = pic_desc_ok(&b);
 			d->pic_dirty = 1;
 			if (d->pic_ok) {
-				d->pic_w = b.width;
-				d->pic_h = b.height;
+				if (d->pic_src.src != UMPIC_SRC_REGION) {
+					d->pic_w = b.width;
+					d->pic_h = b.height;
+				}
 				if (!d->pic_frames++)
 					boot_event(d, EV_PIXELS, "first frame from the picture memory");
 			} else {
@@ -1046,13 +1117,21 @@ static void pic_tick(struct umdisp_dev *d, uint64_t now)
 			}
 		}
 	}
+	pic_src_take(d);
 	pic_cursor_take(d);
 }
 
-/* the held buffer's pixels, or NULL */
+/* the source's pixels (the scanout in the memory BAR, or the held buffer), or NULL */
 static const uint8_t *pic_pixels(struct umdisp_dev *d, uint32_t *w, uint32_t *h, uint32_t *st, uint32_t *fmt)
 {
-	if (!d->pic_ok || d->pic_cur >= UMPIC_NBUF)
+	if (d->pic_src.src == UMPIC_SRC_REGION) {
+		*w = d->pic_src.w;
+		*h = d->pic_src.h;
+		*st = d->pic_src.stride;
+		*fmt = UMDISP_FMT_XRGB8888;
+		return d->pic_bar + d->pic_src.off;
+	}
+	if (d->pic_src.src != UMPIC_SRC_BUF || !d->pic_ok || d->pic_cur >= UMPIC_NBUF)
 		return NULL;
 	*w = d->pic_desc.width;
 	*h = d->pic_desc.height;
@@ -1195,15 +1274,23 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 	d->perf.consumed++;
 
 	/* damage. The picture memory: its buffers take turns, so the key is the size and not the buffer; only a buffer
-	   taken since the last scan is hashed (a held buffer does not change) */
+	   taken since the last scan is hashed (a held buffer does not change). The scanout in the memory BAR: the guest
+	   writes it with no signal, so it is hashed in place on every frame */
+	const int region = d->pic && d->pic_src.src == UMPIC_SRC_REGION;
+	d->pic_src_new = 0;
 	uint64_t key = px ? ((uint64_t)w << 48 ^ (uint64_t)h << 32 ^ (uint64_t)st << 8 ^ fmt) : 0;
 	if (px && !d->pic)
 		key ^= (uint64_t)(uintptr_t)px ^ (uint64_t)p->req_gen << 20;
+	if (px && region)
+		key ^= d->pic_src.off ^ 1ull << 63;
 	if (key != d->src_key || !d->tile_dirty) {
 		d->src_key = key;
 		tiles_reset(d, px ? w : 1, px ? h : 1);
 	}
-	if (px && d->tile_dirty && d->pic) {
+	if (px && d->tile_dirty && region) {
+		tiles_scan(d, px, w, h, st, 0, d->nty);
+		d->pic_region_frames++;
+	} else if (px && d->tile_dirty && d->pic) {
 		if (d->pic_dirty || !d->tiles_valid)
 			tiles_scan(d, px, w, h, st, 0, d->nty);
 		d->pic_dirty = 0;
@@ -1274,9 +1361,13 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 			f.plane_x = x0; f.plane_y = y0;
 			f.px_off = UMSHARE_NO_PIXELS;
 			uint32_t nseg = 0;
-			if (px && d->pic)   /* the share fd is the picture memfd */
+			if (px && region) {              /* the scanout: the memory BAR's fd, the first */
+				f.px_off = d->pic_bar_off + d->pic_src.off;
+			} else if (px && d->pic) {       /* a buffer of the picture memory's fd */
 				f.px_off = (uint64_t)(px - (const uint8_t *)d->pic);
-			else if (px && !tmp && d->ram_hva && px >= d->ram_hva && px + (size_t)st * h <= d->ram_hva + d->env.ram_size)
+				f.px_fd = d->pic_share_fd;
+			} else if (px && !tmp && d->ram_hva && px >= d->ram_hva &&
+			           px + (size_t)st * h <= d->ram_hva + d->env.ram_size)
 				f.px_off = (uint64_t)(px - d->ram_hva);
 			else if (px && !tmp && px == d->pv_va && share_seg_list(d, (uint64_t)st * h, &nseg) == 0) {
 				f.px_off = UMSHARE_SEGS;   /* v2: the viewer remaps the same pages itself */
@@ -1286,13 +1377,15 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 			f.cursor_enable = (uint32_t)cursor;
 			f.cursor_w = cv.w; f.cursor_h = cv.h; f.cursor_gen = cv.gen;
 			f.cursor_x = cv.x; f.cursor_y = cv.y;
+			f.cursor_hot_x = cv.hot_x; f.cursor_hot_y = cv.hot_y;
 			f.cursor_off = cv.off;
+			f.cursor_fd = d->pic ? d->pic_share_fd : 0;
 			f.send_ns = now_ns();
 			int r = umdisp_share_send(d->share, &f, f.nsegs ? d->share_segs : NULL);
 			if (r == 0) {
 				if (f.nsegs)
 					d->share_seg_gen = f.seg_gen;
-				if (d->pic && px) {   /* the viewer reads this buffer until it ACKs this frame */
+				if (d->pic && px && !region) {   /* the viewer reads this buffer until it ACKs this frame */
 					d->pic_share_seq = f.seq;
 					d->pic_share_ns = f.send_ns;
 				}
@@ -1421,6 +1514,22 @@ static uint32_t resize_tick(struct umdisp_dev *d, uint32_t W, uint32_t H)
 	return UMDISP_IRQ_HOTPLUG;
 }
 
+/* the share viewer's ACKs and input; a viewer that came or went (d->lock held) */
+static void share_poll(struct umdisp_dev *d)
+{
+	if (!d->share)
+		return;
+	int live = umdisp_share_poll(d->share, on_ack, d);
+	if (live && !d->share_live && d->tile_dirty) {
+		memset(d->tile_dirty, DIRTY_ALL, (size_t)d->ntx * d->nty);   /* new viewer: full first frame */
+		d->cur_key_share = 0;
+		d->share_seg_gen = 0;                                        /* and the segment list again */
+	}
+	if (live != d->share_live)
+		d->pic_share_acked = d->pic_share_seq;   /* a viewer that left holds nothing; a new one nothing yet */
+	d->share_live = live;
+}
+
 void umdisp_tick(struct umdisp_dev *d)
 {
 	struct umdisp_shm *s = d->shm;
@@ -1442,17 +1551,7 @@ void umdisp_tick(struct umdisp_dev *d)
 	}
 	uint32_t W = s->modes[s->cur_mode < s->nmodes ? s->cur_mode : 0].width;
 	uint32_t H = s->modes[s->cur_mode < s->nmodes ? s->cur_mode : 0].height;
-	if (d->share) {   /* before pic_tick, so an ACK that came in frees the held buffer on this tick */
-		int live = umdisp_share_poll(d->share, on_ack, d);
-		if (live && !d->share_live && d->tile_dirty) {
-			memset(d->tile_dirty, DIRTY_ALL, (size_t)d->ntx * d->nty);   /* new viewer: full first frame */
-			d->cur_key_share = 0;
-			d->share_seg_gen = 0;                                        /* and the segment list again */
-		}
-		if (live != d->share_live)
-			d->pic_share_acked = d->pic_share_seq;   /* a viewer that left holds nothing; a new one nothing yet */
-		d->share_live = live;
-	}
+	share_poll(d);   /* before pic_tick, so an ACK that came in frees the held buffer on this tick */
 	if (d->pic) {   /* the device's picture sets the size, so the pointer's range and the viewers' size follow it */
 		pic_tick(d, now_ns());
 		W = d->pic_w;
@@ -1502,7 +1601,8 @@ void umdisp_tick(struct umdisp_dev *d)
 	if (d->vnc && s->clip.size)
 		clip_tick(d);
 	d->perf.vblanks++;
-	if ((d->sdl || png_due || d->share_live || d->vnc_ready || d->cfg.damage_stat) && (d->pic ? d->pic_ok : !s->blank))
+	if ((d->sdl || png_due || d->share_live || d->vnc_ready || d->cfg.damage_stat) &&
+	    (d->pic ? pic_have(d) : !s->blank))
 		emit_frame(d, W, H, png_due, t_latch);
 	if (d->cfg.perf_log_ms && t_latch >= d->next_perf_ns) {
 		if (d->next_perf_ns)
@@ -1526,21 +1626,76 @@ void umdisp_tick(struct umdisp_dev *d)
 		d->env.raise_irq(d->env.ctx);
 }
 
+/*
+ * Between two vblanks (the vsync thread): the share viewer's messages and the device's wake are taken as they come,
+ * not at the next vblank. Input reaches the guest at once; a buffer the device published (picture.h "wake") or a new
+ * source is taken and sent to the share viewer and the SDL window at once. The vblank itself (the guest's interrupt,
+ * plane latching, VNC, PNG) keeps its grid.
+ */
+static void wake_now(struct umdisp_dev *d)
+{
+	pthread_mutex_lock(&d->lock);
+	share_poll(d);
+	if (d->pic) {
+		uint64_t t = now_ns();
+		pic_tick(d, t);
+		if ((d->pic_dirty || d->pic_src_new) && pic_have(d) && d->pic_w == d->fw && d->pic_h == d->fh &&
+		    (d->share_live || d->sdl)) {
+			const int vr = d->vnc_ready;
+			d->vnc_ready = 0;               /* VNC keeps its own rate */
+			emit_frame(d, d->fw, d->fh, 0, t);
+			d->vnc_ready = vr;
+		}
+	}
+	pthread_mutex_unlock(&d->lock);
+}
+
 static void *vsync_main(void *arg)
 {
 	struct umdisp_dev *d = arg;
 	pthread_setname_np(pthread_self(), "umdisp-vsync");
-	uint64_t next = now_ns();
+	uint64_t next = now_ns(), wake_ok = 0;
+	const uint64_t gap = (uint64_t)UMPIC_WAKE_GAP_MS * 1000000ull;   /* at most one wake this often */
 	while (!atomic_load(&d->stop)) {
 		uint32_t m = d->shm->cur_mode < d->shm->nmodes ? d->shm->cur_mode : 0;
 		uint32_t mhz = d->shm->modes[m].refresh_mhz ? d->shm->modes[m].refresh_mhz : 60000;
 		next += 1000000000000ull / mhz;
-		uint64_t t = now_ns();
-		if (next > t) {
-			struct timespec ts = { (time_t)((next - t) / 1000000000ull), (long)((next - t) % 1000000000ull) };
-			nanosleep(&ts, NULL);
-		} else {
-			next = t;
+		for (;;) {
+			uint64_t t = now_ns();
+			if (next <= t) {
+				next = t;               /* late: the grid starts again from now, no burst of vblanks */
+				break;
+			}
+			struct pollfd pf[2];
+			nfds_t n = 0;
+			uint64_t until = next;
+			if (t >= wake_ok) {
+				pthread_mutex_lock(&d->lock);
+				const int sfd = umdisp_share_fd(d->share);
+				pthread_mutex_unlock(&d->lock);
+				if (sfd >= 0)
+					pf[n++] = (struct pollfd){ .fd = sfd, .events = POLLIN };
+				if (d->pic_efd >= 0)
+					pf[n++] = (struct pollfd){ .fd = d->pic_efd, .events = POLLIN };
+			} else if (wake_ok < until) {
+				until = wake_ok;
+			}
+			struct timespec ts = { (time_t)((until - t) / 1000000000ull), (long)((until - t) % 1000000000ull) };
+			if (!n) {
+				nanosleep(&ts, NULL);
+				continue;
+			}
+			if (ppoll(pf, n, &ts, NULL) <= 0)
+				continue;
+			for (nfds_t i = 0; i < n; i++)
+				if (pf[i].fd == d->pic_efd && pf[i].revents) {
+					uint64_t v;
+					if (read(d->pic_efd, &v, sizeof(v)) < 0 && errno != EAGAIN)
+						d->pic_efd = -1;    /* not a working eventfd: the vblank alone from now on */
+					d->pic_wakes++;
+				}
+			wake_now(d);
+			wake_ok = now_ns() + gap;
 		}
 		umdisp_tick(d);
 	}
@@ -1571,12 +1726,26 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 	s->magic = UMDISP_MAGIC;
 	s->version = UMDISP_VERSION;
 	s->header_size = sizeof(*s);
+	d->pic_efd = -1;
 	if (c.pic_map && ((struct umpic_hdr *)c.pic_map)->magic == UMPIC_MAGIC &&
 	    ((struct umpic_hdr *)c.pic_map)->size == UMPIC_SIZE && c.pic_fd >= 0) {
 		d->pic = c.pic_map;
 		d->pic_cur = UMPIC_NONE;
 		c.resize = 0;            /* the device's frames keep their size */
 		d->cfg.resize = 0;
+		d->pic_efd = c.pic_efd > 2 ? c.pic_efd : -1;
+		if (c.pic_bar_fd > 2 && c.pic_bar_len) {   /* our own read-only mapping: it outlives the slot's */
+			void *b = mmap(NULL, c.pic_bar_len, PROT_READ, MAP_SHARED, c.pic_bar_fd, (off_t)c.pic_bar_off);
+			if (b != MAP_FAILED) {
+				d->pic_bar = b;
+				d->pic_bar_len = c.pic_bar_len;
+				d->pic_bar_off = c.pic_bar_off;
+			} else {
+				fprintf(stderr, "umdisplay: pic: the memory BAR could not be mapped (%s): a scanout there is not "
+				        "shown\n", strerror(errno));
+			}
+		}
+		d->pic_share_fd = d->pic_bar ? 1 : 0;
 	} else if (c.pic_map) {
 		fprintf(stderr, "umdisplay: pic: the picture memory's header is not valid; showing the guest framebuffer\n");
 	}
@@ -1620,8 +1789,10 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 	d->pic_w = c.modes[pref].width;   /* the display's size until the device's first frame */
 	d->pic_h = c.modes[pref].height;
 	if (d->pic)
-		fprintf(stderr, "umdisplay: pic: the picture is the device's picture memory (%ux%u until its first frame); "
-		        "the guest framebuffer is reported disconnected\n", d->pic_w, d->pic_h);
+		fprintf(stderr, "umdisplay: pic: the picture is the device's (%ux%u until its first frame): its scanout %s, "
+		        "its presented frames from the picture memory, woken by %s; the guest framebuffer is reported "
+		        "disconnected\n", d->pic_w, d->pic_h, d->pic_bar ? "read in place in its memory BAR" : "not shown",
+		        d->pic_efd >= 0 ? "its eventfd" : "nothing (vblank only)");
 
 	if (c.sink == UMDISP_SINK_SDL) {
 		d->sdl = umdisp_sdl_open(c.modes[pref].width, c.modes[pref].height, c.input);
@@ -1652,10 +1823,15 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 		        ", hash scan of written tile rows only" : "runtime write tracking refused, hash scan");
 	}
 	if (c.share_path) {
-		/* pic: the viewer gets the picture memfd, read-only (the header's host fields are the host's alone) */
-		int r = d->pic ? umdisp_share_open(c.share_path, 0, c.pic_fd, UMPIC_SIZE, 0, 0, s, &d->share) :
+		/* pic: the viewer gets the memory BAR's memfd (the scanout in place; all of the device's region, guest
+		   surfaces included) and the picture memfd (buffers, cursor), both read-only (the header's host fields are
+		   the host's alone); with no memory BAR the picture memfd alone */
+		int r = d->pic && d->pic_bar ? umdisp_share_open(c.share_path, 0, c.pic_bar_fd, c.pic_bar_off + c.pic_bar_len,
+		                                                 0, 0, s, c.pic_fd, UMPIC_SIZE, &d->share) :
+		        d->pic ? umdisp_share_open(c.share_path, 0, c.pic_fd, UMPIC_SIZE, 0, 0, s, -1, 0, &d->share) :
 		        d->ram_hva ? umdisp_share_open(c.share_path, c.share_rw, env->ram_fd, env->ram_size,
-		                                       env->shm_pa - env->ram_phys_base, env->shm_size, s, &d->share) : -ENODEV;
+		                                       env->shm_pa - env->ram_phys_base, env->shm_size, s, -1, 0, &d->share) :
+		        -ENODEV;
 		if (r < 0)
 			fprintf(stderr, "umdisplay: share %s: %s (live viewer off)\n", c.share_path, strerror(-r));
 		else
@@ -1754,8 +1930,13 @@ void umdisp_destroy(struct umdisp_dev *d)
 		__atomic_store_n(&d->pic->looking, 0u, __ATOMIC_RELEASE);   /* nobody looks any more */
 	if (d->pic)
 		fprintf(stderr, "umdisplay: pic: %llu frames taken, %llu refused (bad description), %llu retries, %llu bad "
-		        "cursors\n", (unsigned long long)d->pic_frames, (unsigned long long)d->pic_bad,
-		        (unsigned long long)d->pic_retries, (unsigned long long)d->pic_cursor_bad);
+		        "cursors, %llu bad sources, %llu scanout frames read in place, %llu wakes\n",
+		        (unsigned long long)d->pic_frames, (unsigned long long)d->pic_bad,
+		        (unsigned long long)d->pic_retries, (unsigned long long)d->pic_cursor_bad,
+		        (unsigned long long)d->pic_src_bad, (unsigned long long)d->pic_region_frames,
+		        (unsigned long long)d->pic_wakes);
+	if (d->pic_bar)
+		munmap((void *)(uintptr_t)d->pic_bar, d->pic_bar_len);
 	if (d->rs_offers)
 		fprintf(stderr, "umdisplay: resize: %llu modes offered to the guest, %llu taken\n",
 		        (unsigned long long)d->rs_offers, (unsigned long long)d->rs_taken);

@@ -148,29 +148,25 @@ static int64_t op_dev_close(uint32_t id)
 }
 
 /* the picture memory (include/um/picture.h): set once by the PCI slot at install, read by display0 at its open */
-static struct { int fd; void *map; uint64_t size; } g_pic = { -1, NULL, 0 };
+static struct um_picture g_pic = { -1, -1, NULL, 0, -1, 0, 0 };
 static int g_pic_state;   /* 0 unset, 1 being set, 2 set */
 
-int um_picture_set(int fd, void *map, uint64_t size)
+int um_picture_set(const struct um_picture *p)
 {
 	int z = 0;
-	if (fd < 0 || !map || !size || !__atomic_compare_exchange_n(&g_pic_state, &z, 1, 0, __ATOMIC_ACQ_REL,
-	    __ATOMIC_ACQUIRE))
+	if (!p || p->fd < 0 || !p->map || !p->size ||
+	    !__atomic_compare_exchange_n(&g_pic_state, &z, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return -1;
-	g_pic.fd = fd;
-	g_pic.map = map;
-	g_pic.size = size;
+	g_pic = *p;
 	__atomic_store_n(&g_pic_state, 2, __ATOMIC_RELEASE);
 	return 0;
 }
 
-int um_picture_get(int *fd, void **map, uint64_t *size)
+int um_picture_get(struct um_picture *p)
 {
 	if (__atomic_load_n(&g_pic_state, __ATOMIC_ACQUIRE) != 2)
 		return -1;
-	*fd = g_pic.fd;
-	*map = g_pic.map;
-	*size = g_pic.size;
+	*p = g_pic;
 	return 0;
 }
 

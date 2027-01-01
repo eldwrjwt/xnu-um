@@ -2,9 +2,16 @@
  * Picture memory: the screen of a device program in the PCI slot (docs/pci-slot.md), shown by the host display
  * (docs/display.md). --pci-slot ...,pic=1 makes the slot create one memfd of UMPIC_SIZE bytes, sealed against
  * growing and shrinking, map it, write the host part of the header and hand it to the device as its fd 5 (fd 4 is
- * the vfio-user socket). --display ...,pic=1 makes display0 take its picture (frames and cursor) from that memory
- * for vnc=, share= and png=, in place of the guest framebuffer. No socket, no thread and no library of the device
- * is involved on the host: the host reads memory.
+ * the vfio-user socket), with an eventfd as its fd 6. --display ...,pic=1 makes display0 take its picture (frames
+ * and cursor) from the device, for vnc=, share= and png=, in place of the guest framebuffer. No socket and no
+ * library of the device is involved on the host: the host reads memory, and the eventfd only wakes it.
+ *
+ * What the display shows (src, below) is one of:
+ *   UMPIC_SRC_REGION  the guest's scanout, in the device's memory BAR: the host reads it there in place (no copy by
+ *                     anyone), as it reads UMFramebuffer's frame buffer, and finds the changed rows itself. A frame
+ *                     can be torn by the guest's own writes, as with UMFramebuffer.
+ *   UMPIC_SRC_BUF     a frame the device copied into one of the buffers below (a presented surface).
+ *   UMPIC_SRC_NONE    nothing (blank, panel off, not set yet): the host shows nothing new.
  *
  * Layout (fixed; every buffer UMPIC_ALIGN aligned, so a page of any of them is a page of the memfd):
  *   0                  struct umpic_hdr
@@ -20,16 +27,19 @@
  *           own until it stores another hold, else it tries again at the next tick. All of these are sequentially
  *           consistent atomics.
  *   looking (host): 1 while a viewer is there. With 0 the device copies nothing.
- * Cursor (the device's own plane; the frames hold no cursor): a sequence count, odd while the device writes the
- * fields; it writes a new image into the slot that cur_slot does not name, then the fields. The host takes the
- * fields when the count is even and the same before and after.
+ * Source and cursor: each a sequence count, odd while the device writes its fields; the host takes the fields when
+ * the count is even and the same before and after. For the cursor the device writes a new image into the slot that
+ * cur_slot does not name, then the fields.
+ * Wake: after each store of latest, and after each change of the source, the device adds 1 to the eventfd; the host
+ * then takes it at once instead of at its next vblank (at most one wake every UMPIC_WAKE_GAP_MS; the count means
+ * nothing).
  *
  * Limits: a share viewer holds the buffer of its frame until it ACKs, for at most 500 ms; a viewer slower than that
  * can see a torn frame. Two image changes faster than the host's tick can show one torn cursor image, healed by
  * the next cur_gen.
  *
- * The host trusts nothing the device writes: every index, size, stride, format and position is checked before it
- * is used, and a buffer whose description is wrong shows nothing.
+ * The host trusts nothing the device writes: every index, offset, size, stride, format and position is checked
+ * before it is used (a scanout must lie inside the memory BAR), and a description that is wrong shows nothing.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -39,8 +49,10 @@
 #include <stdint.h>
 
 #define UMPIC_MAGIC        0x43495055u  /* "UPIC" */
-#define UMPIC_VERSION      1u
+#define UMPIC_VERSION      2u
 #define UMPIC_FD           5            /* the device's fd */
+#define UMPIC_EVFD         6            /* the device's fd: the eventfd that wakes the host */
+#define UMPIC_WAKE_GAP_MS  2u
 #define UMPIC_ALIGN        16384u
 #define UMPIC_MAX_W        3840u
 #define UMPIC_MAX_H        2160u
@@ -54,6 +66,8 @@
 #define UMPIC_SIZE         ((uint64_t)UMPIC_BUF_OFF + (uint64_t)UMPIC_NBUF * UMPIC_BUF_SIZE)
 #define UMPIC_FMT_XRGB8888 1u           /* = UMDISP_FMT_XRGB8888 */
 #define UMPIC_NONE         UMPIC_NBUF   /* latest / hold: no buffer */
+
+enum { UMPIC_SRC_NONE = 0, UMPIC_SRC_REGION = 1, UMPIC_SRC_BUF = 2 };
 
 struct umpic_buf {                      /* device, before it publishes the buffer */
 	uint32_t width, height;             /* 1..UMPIC_MAX_W, 1..UMPIC_MAX_H */
@@ -81,6 +95,13 @@ struct umpic_hdr {
 	uint32_t cur_w, cur_h;              /* 1..UMPIC_CURSOR_MAX */
 	int32_t  cur_x, cur_y;              /* the image's top-left on the screen (the hot spot already applied) */
 	uint32_t cur_gen;                   /* changes whenever the image changes */
+	uint32_t cur_hot_x, cur_hot_y;      /* the hot spot inside the image (a viewer draws it at its own pointer) */
+	uint32_t src_seq;                   /* odd while the device writes the source fields */
+	uint32_t src;                       /* UMPIC_SRC_* */
+	uint64_t src_off;                   /* UMPIC_SRC_REGION: the scanout's byte offset in the memory BAR */
+	uint32_t src_w, src_h;              /* UMPIC_SRC_REGION: 1..UMPIC_MAX_W, 1..UMPIC_MAX_H */
+	uint32_t src_stride;                /* UMPIC_SRC_REGION: bytes a row, >= src_w * 4, a multiple of 4 */
+	uint32_t src_format;                /* UMPIC_SRC_REGION: UMPIC_FMT_XRGB8888 */
 };
 
 #endif

@@ -180,10 +180,19 @@ void um_dev_irq(uint32_t dev_id);
 /* reserve a free irq line for a device outside the registry (the PCI slot): never handed to dev_open,
    never notified or closed by the registry. 0 when none is free. */
 uint32_t um_dev_reserve_line(void);
-/* the picture memory (include/um/picture.h, --pci-slot pic=1): the memfd and the host's shared RW mapping of it.
+/* the picture memory (include/um/picture.h, --pci-slot pic=1): the memfd and the host's shared RW mapping of it, the
+   eventfd the device wakes the host with (-1: none), and the device's memory BAR (where its scanout lies): its memfd
+   (-1: none), the BAR's offset in that file and its length. The fds stay the slot's: a user dups or maps them.
    set: once (the PCI slot at install), 0 or -1; get: 0 once set, else -1 (display0 at its open, pic=1) */
-int um_picture_set(int fd, void *map, uint64_t size);
-int um_picture_get(int *fd, void **map, uint64_t *size);
+struct um_picture {
+	int fd, efd;
+	void *map;
+	uint64_t size;
+	int bar_fd;
+	uint64_t bar_off, bar_len;
+};
+int um_picture_set(const struct um_picture *p);
+int um_picture_get(struct um_picture *p);
 
 /* ---------- boot info ---------- */
 /* modules may provide an Apple device tree before the kernel starts */

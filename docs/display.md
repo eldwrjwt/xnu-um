@@ -25,7 +25,7 @@ hidd         <- UMHID (kext)         <- event ring                   <- host: vi
 | `VIEW=window` | a window on this desktop: socket `$WORK/scratch/RUN/window.sock`; the launcher prints the `umview` command |
 | `SCREEN_PNG=DIR` | write each changed picture to a folder |
 | `INPUT_SCRIPT=FILE` | replay keys and mouse from a file (format: `host/dev/display/inscript.c`) |
-| `GLASS=1` | with `AUTOLOGIN=1`: macOS's normal glass effects |
+| `GLASS=1` | with `AUTOLOGIN=1`: macOS's normal glass effects (the normal case with a GPU device in the slot) |
 
 **Who can connect.** The viewer listens only on a unix socket, never on a network port. The socket is readable by you
 alone (mode 0600 in a folder with mode 0700), and connections of other users are closed. There is no password. For
@@ -53,8 +53,9 @@ With a GPU device in the PCI slot ([pci-slot.md](pci-slot.md)), macOS draws on t
 UMFramebuffer. The slot's `pic=1` key and the display's `pic=1` option bring that picture to the viewers:
 
 ```
-WindowServer -> GPU device's driver (kext) -> device program -> picture memory (memfd) -> host: VNC, window, PNG
-hidd         <- UMHID (kext)               <- event ring                              <- host: viewer or script
+WindowServer -> GPU device's driver (kext) -> scanout in the device's memory BAR          -> host: VNC, window, PNG
+                                           -> device program -> picture memory (memfd) -> host (presented frames)
+hidd         <- UMHID (kext)               <- event ring                                 <- host: viewer or script
 ```
 
 - `run-macos.sh` gives `--display pic=1` when `PCI_SLOT` has `pic=1`. `VIEW=1`, `VIEW=window` and `SCREEN_PNG` then
@@ -63,10 +64,29 @@ hidd         <- UMHID (kext)               <- event ring                        
   one, so the login window and the pointer are both on it.
 - The size of the picture, and the range of the pointer, are those of the device's frames. Viewer-driven resizing is
   off.
-- The device copies a frame only while a viewer is connected, at most about 60 times a second. The cursor is drawn by
-  the viewer, as with UMFramebuffer.
-- The window viewer maps the picture memory read-only. It never gets guest memory in this mode.
+- **The scanout, in place.** While the device's display shows the guest's scanout, the device only says where it is
+  in its memory BAR (offset, size, stride). The host reads the pixels there itself, as it reads UMFramebuffer's frame
+  buffer, and finds the changed rows by hashing them. Nothing is drawn or copied for it, and no GPU work is done. The
+  host checks that the whole scanout lies inside the BAR; anything else shows nothing. The guest writes the scanout
+  with no signal, so a frame can be torn, as with UMFramebuffer.
+- **Presented frames.** While the display shows a surface the guest presented, the device draws it and copies it into
+  the picture memory, only when the display changed and at most about 60 times a second, and only while a viewer is
+  connected.
+- **Wake.** The device wakes the host with an eventfd after each frame and each change of what it shows; the host then
+  sends the frame at once instead of at its next vertical blank. The host also takes the viewer's input and
+  acknowledgements as they come.
+- The cursor is drawn by the viewer as its own plane, as with UMFramebuffer. The window viewer draws it at its own
+  pointer as soon as the mouse moves, with the guest's hot spot.
+- **What the window viewer sees.** It gets two fds, both read-only: the device's memory BAR (where the scanout is) and
+  the picture memory. The BAR holds all of the device's memory, so the viewer can read the guest's other GPU surfaces
+  too, not only the screen. It never gets the guest's RAM in this mode. Without a memory BAR it gets the picture
+  memory alone, and a scanout is not shown.
 - The in-process SDL sink (`sink=sdl`) still shows UMFramebuffer.
+
+The window viewer (`umview --window`) presents without waiting for the screen's refresh and acknowledges a frame as
+soon as it is in its texture. When a newer frame is already waiting it skips the older one and uploads both frames'
+changes with the newer one. At the end it prints the time from an input event to the first frame that changed the
+picture (`input->changed frame: ... p50 ... p90 ... p99 ... max`) and how many frames it skipped.
 
 Without `pic=1` in the slot, `--display pic=1` writes one line and shows the guest framebuffer as before.
 
@@ -96,5 +116,6 @@ from an external GPU bundle whose device program runs in the PCI slot ([pci-slot
 ## Tests
 
 `make -C tests/gpu check-vnc` tests the viewer without a guest. `make -C tests/gpu check-pic` tests the picture memory
-without a guest: a fake device's frames reach a viewer whole, and bad values are refused. Real pictures from a guest
+without a guest: a fake device's frames reach a viewer whole and woken in a few milliseconds, a scanout in a fake
+memory BAR is shown in place, and bad values are refused. Real pictures from a guest
 are the only proof that the desktop works: use `SCREEN_PNG`.

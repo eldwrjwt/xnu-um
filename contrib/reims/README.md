@@ -118,15 +118,21 @@ macOS 26, fast mode, desktop, lavapipe (Mesa's software Vulkan driver of the gue
 
     O="$WORK/scratch/reims-out"
     mkdir -m 0700 "$WORK/scratch/reims1-cache"
-    XNU_UM_JOB_MB=7168 tools/bootslot.sh env RUN=reims1 FAST=1 GUI=1 OSK=1 AUTOLOGIN=1 VIEW=1 \
+    XNU_UM_JOB_MB=7168 tools/bootslot.sh env RUN=reims1 FAST=1 GUI=1 OSK=1 AUTOLOGIN=1 GLASS=1 VIEW=1 \
         KEXT_BUNDLES="$O/kext/ReimsGraphics.kext" KEXTS_ADD=com.apple.iokit.IOPCIFamily \
         PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,cache=/k/scratch/reims1-cache,pic=1,arg=1280x800/30" \
         tools/run-macos.sh
 
 - `pic=1` shows the device's screen live in the viewer of `VIEW=1` or `VIEW=window`, with the mouse and keyboard
-  ([docs/display.md](../../docs/display.md#a-gpu-devices-screen)). The device copies each new frame of its display into
-  the slot's picture memory, at most every 16 ms and only while a viewer is connected; the cursor goes there as its
-  own plane. Without `pic=1` the viewers show nothing of the device.
+  ([docs/display.md](../../docs/display.md#a-gpu-devices-screen)). While the display shows the guest's scanout, the
+  host reads it in place in the device's memory BAR; the device draws and copies nothing. A surface the guest
+  presents is copied into the slot's picture memory, only when it changed, at most about 60 times a second and only
+  while a viewer is connected. The device wakes the host at once for each. The cursor is its own plane. Without
+  `pic=1` the viewers show nothing of the device.
+- `GLASS=1` keeps macOS's glass effects (blur, transparency). That is the normal case with a GPU device: the device
+  draws them, not the CPU. Without it the automatic login turns on "Reduce transparency", as for software drawing.
+  It takes effect only on a fresh upper layer (a new `RUN`, or `OVL_FRESH=1`). With lavapipe the effects are drawn on
+  the CPU again, so they are slow there.
 - `OUT` must lie below `$WORK`: the launcher takes kexts only from there, and `$WORK` is `/k` in the container,
   so `cache=` names its folder as `/k/...`.
 - `arg=` is the device's one argument: the display mode, then `/S` for a picture of the screen every S seconds in
@@ -147,8 +153,9 @@ with the device's `icd=` setting:
 Except with `wsl=1` below, the guest's container has no GPU node (docs/pci-slot.md), so only a software driver runs
 there; a driver for real hardware needs its render node in that container, which the launcher does not give.
 
-**WSL2** (not run by us): the slot's `wsl=1` key ([docs/pci-slot.md](../../docs/pci-slot.md#wsl2s-gpu)) gives the
-device `/dev/dxg`, `/usr/lib/wsl/lib` and `/usr/lib/wsl/drivers`, for Mesa's dzn with `icd=` its loader file:
+**WSL2** (run by a user with a hardware GPU through dzn; not run by us): the slot's `wsl=1` key
+([docs/pci-slot.md](../../docs/pci-slot.md#wsl2s-gpu)) gives the device `/dev/dxg`, `/usr/lib/wsl/lib` and
+`/usr/lib/wsl/drivers`, for Mesa's dzn with `icd=` its loader file:
 
     PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,wsl=1,cache=/k/scratch/reims1-cache,drv=/k/scratch/vkdrv/dzn,arg=1280x800/30+icd=/k/scratch/vkdrv/dzn/dzn_icd.json"
 
@@ -241,7 +248,7 @@ the one of `PR_SET_MDWE` needs Linux 6.3 or later.
 - The launcher's container has no GPU node, except with `wsl=1`: in a boot elsewhere, only a software Vulkan driver
   runs.
 - No Shared pool, no scanout BARs, no window of the library's own: the device is headless. Its screen reaches the
-  viewers through the slot's `pic=1`, a copy of each new frame.
+  viewers through the slot's `pic=1`: the scanout read in place in the memory BAR, a copy of each presented frame.
 - The display's size is fixed by `arg=WxH` for the whole boot.
-- Not run by us: any hardware Vulkan driver in the slot, Microsoft's Direct3D 12 driver (dzn), NVIDIA's driver,
-  WSL2, arm64 guests, macOS 27.
+- Run by a user, not by us: a hardware GPU on WSL2 through Microsoft's Direct3D 12 driver (dzn).
+- Not run by us: any hardware Vulkan driver in the slot outside WSL2, NVIDIA's driver, arm64 guests, macOS 27.

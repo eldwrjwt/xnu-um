@@ -30,7 +30,8 @@
 struct umdisp_share {
 	int lfd;                 /* listening AF_UNIX socket */
 	int cfd;                 /* connected viewer or -1 */
-	int share_fd;            /* guest RAM memfd, reopened O_RDONLY unless rw */
+	int share_fd;            /* guest RAM memfd (pic=1: the memory BAR's), reopened O_RDONLY unless rw */
+	int share_fd2;           /* the second fd (pic=1: the picture memory), reopened as share_fd, or -1 */
 	struct umshare_hello hello;
 	char path[108];
 	struct umin_dev *input;  /* input0 for the viewer's INPUT messages, or NULL (atomic: set from another thread) */
@@ -40,8 +41,25 @@ struct umdisp_share {
 	uint64_t inputs;         /* INPUT messages taken from this viewer */
 };
 
+/* the viewer's own fd for fd: O_RDWR dup with rw, else the same file reopened read-only (the viewer cannot map it
+   writable). -1 on failure */
+static int viewer_fd(int fd, int rw)
+{
+	if (rw)
+		return fcntl(fd, F_DUPFD_CLOEXEC, 3);
+	char p[64];
+	snprintf(p, sizeof(p), "/proc/self/fd/%d", fd);
+	return open(p, O_RDONLY | O_CLOEXEC);
+}
+
+int umdisp_share_fd(const struct umdisp_share *sh)
+{
+	return !sh ? -1 : sh->cfd >= 0 ? sh->cfd : sh->lfd;
+}
+
 int umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, uint64_t shm_off,
-                      uint64_t shm_size, const struct umdisp_shm *s, struct umdisp_share **out)
+                      uint64_t shm_size, const struct umdisp_shm *s, int fd2, uint64_t fd2_size,
+                      struct umdisp_share **out)
 {
 	struct sockaddr_un sa = { .sun_family = AF_UNIX };
 	if (!path || !*path || strlen(path) >= sizeof(sa.sun_path) || ram_fd < 0)
@@ -71,15 +89,12 @@ int umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, u
 		return -ENOMEM;
 	sh->cfd = -1;
 	sh->lfd = -1;
+	sh->share_fd2 = -1;
 	snprintf(sh->path, sizeof(sh->path), "%s", path);
-	if (rw) {
-		sh->share_fd = fcntl(ram_fd, F_DUPFD_CLOEXEC, 3);
-	} else {
-		char p[64];
-		snprintf(p, sizeof(p), "/proc/self/fd/%d", ram_fd);
-		sh->share_fd = open(p, O_RDONLY | O_CLOEXEC);   /* same memfd, but the viewer cannot map it writable */
-	}
+	sh->share_fd = viewer_fd(ram_fd, rw);
 	int err = sh->share_fd < 0 ? -errno : 0;
+	if (!err && fd2 >= 0 && (sh->share_fd2 = viewer_fd(fd2, rw)) < 0)
+		err = -errno;
 	if (!err) {
 		sh->lfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 		if (sh->lfd < 0)
@@ -93,11 +108,13 @@ int umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, u
 	if (err) {
 		if (sh->lfd >= 0) close(sh->lfd);
 		if (sh->share_fd >= 0) close(sh->share_fd);
+		if (sh->share_fd2 >= 0) close(sh->share_fd2);
 		free(sh);
 		return err;
 	}
 	sh->hello = (struct umshare_hello){ .type = UMSHARE_HELLO, .magic = UMSHARE_MAGIC, .version = UMSHARE_VERSION,
-		.flags = (rw ? UMSHARE_HELLO_RW : 0) | UMSHARE_HELLO_INPUT, .fd_size = ram_size, .shm_off = shm_off,
+		.flags = (rw ? UMSHARE_HELLO_RW : 0) | UMSHARE_HELLO_INPUT | (sh->share_fd2 >= 0 ? UMSHARE_HELLO_FD2 : 0),
+		.fd_size = ram_size, .fd2_size = sh->share_fd2 >= 0 ? fd2_size : 0, .shm_off = shm_off,
 		.shm_size = shm_size, .fb_offset = s->fb_offset, .fb_size = s->fb_size, .fb_count = s->fb_count,
 		.cursor_offset = s->cursor_offset };
 	*out = sh;
@@ -207,14 +224,17 @@ void umdisp_share_set_input(struct umdisp_share *sh, struct umin_dev *input)
 
 static int send_hello(struct umdisp_share *sh)
 {
-	union { char buf[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } u;
+	union { char buf[CMSG_SPACE(2 * sizeof(int))]; struct cmsghdr align; } u;
+	const int fds[2] = { sh->share_fd, sh->share_fd2 };
+	const size_t nb = (sh->share_fd2 >= 0 ? 2 : 1) * sizeof(int);
 	struct iovec iov = { &sh->hello, sizeof(sh->hello) };
-	struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
+	struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = CMSG_SPACE(nb) };
+	memset(&u, 0, sizeof(u));
 	struct cmsghdr *c = CMSG_FIRSTHDR(&m);
 	c->cmsg_level = SOL_SOCKET;
 	c->cmsg_type = SCM_RIGHTS;
-	c->cmsg_len = CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(c), &sh->share_fd, sizeof(int));
+	c->cmsg_len = CMSG_LEN(nb);
+	memcpy(CMSG_DATA(c), fds, nb);
 	return sendmsg(sh->cfd, &m, MSG_NOSIGNAL) == (ssize_t)sizeof(sh->hello) ? 0 : -1;
 }
 
@@ -302,5 +322,7 @@ void umdisp_share_close(struct umdisp_share *sh)
 		close(sh->cfd);
 	close(sh->lfd);
 	close(sh->share_fd);
+	if (sh->share_fd2 >= 0)
+		close(sh->share_fd2);
 	free(sh);
 }
