@@ -36,7 +36,7 @@ int proc_pid_rusage(int, int, void *);
 #define E_AGAIN 35
 #define SLACK_KB 1024                   /* other programs of the guest have such memory too */
 static struct {
-	volatile uint64_t ready, checked, bad, end;
+	volatile uint64_t ready, checked, bad, end, done;
 	volatile uint64_t turns[MOST];
 } *g;
 static char text[16384];
@@ -406,29 +406,50 @@ static long refused(int nth)
 	return sysctlbyname("machdep.um.shm_refuse", &v, &len, nth < 0 ? NULL : &nth, nth < 0 ? 0 : sizeof(nth)) ? -1 : (long)v;
 }
 
+/* the shared objects of the system, once no program that starts or ends has changed their number for 6 s; at most a minute */
+static long steady(void)
+{
+	long was = -1, v = figure("machdep.um.shm", " live:");
+
+	for (int i = 0, same = 0; i < 30 && same < 3; i++) {
+		was = v;
+		usleep(2000000);
+		v = figure("machdep.um.shm", " live:");
+		same = v == was ? same + 1 : 0;
+	}
+	return v;
+}
+
 static uint64_t storm(size_t n, size_t times, int nth)
 {
 	static uint64_t ru[64];
 	pid_t pid[MOST];
 	uint64_t bad = 0, asked = 0;
-	const long m0 = figure("machdep.um.shm", " live:"), r0 = nth ? refused(nth) : 0;
+	const long m0 = steady(), r0 = nth ? refused(nth) : 0;
 	const uint64_t t = now_us();
+	uint64_t said = t;
 
-	g->bad = g->end = g->ready = 0;
+	g->bad = g->end = g->ready = g->done = 0;
 	for (size_t i = 0; i < n; i++) {
 		pid[i] = fork();
 		if (pid[i] < 0)
 			_exit(1);
 		if (pid[i] == 0) {
 			uint64_t b = 0;
-			for (size_t r = 0; r < times; r++)
+			for (size_t r = 0; r < times; r++) {
 				b += st_round(i, r);
+				add(&g->done, 1);
+			}
 			add(&g->bad, b);
 			add(&g->ready, 1);
 			_exit(0);
 		}
 	}
 	for (size_t i = 0; __atomic_load_n(&g->ready, __ATOMIC_ACQUIRE) < n; i++) {
+		if (i % 64 == 0 && now_us() - said > 10000000) {
+			said = now_us();
+			dprintf(1, "@@MS storm: %lu of %lu rounds after %lu s\n", g->done, n * times, (said - t) / 1000000);
+		}
 		if (i % 64 == 0 && now_us() - t > 240000000) {
 			dprintf(1, "@@MS storm: %lu of %lu programs ready after 240 s\n", g->ready, n);
 			for (size_t k = 0; k < n; k++)
