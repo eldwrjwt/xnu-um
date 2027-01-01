@@ -52,6 +52,19 @@ a change of the picture; a move without a button held may also be answered by th
 default. `umview --events FILE` plays a timed script (`wait MS`,
 `drag X0 Y0 X1 Y1 N MS`, `keys USAGE N MS`) for repeatable runs.
 
+**The picture's lag (`umview --window --lag X,Y`).** This measures what you see. Open a window (a Terminal window
+is best, as the keys then type into it) and give a point in its title bar, in the guest's screen pixels; with `LAT=1`
+the launcher prints the command. Keep your hands off the window for about 20 s. umview then:
+
+- drags the window 300 x 200 pixels away and back, 3 s each way at 60 moves a second;
+- finds the window's place in each frame it presents, and takes the lag as the time the present call returned minus
+  the time the pointer was sent to that place;
+- types 20 letters and times each one to the next presented change.
+
+It prints one line: p50/p90/p99/max of the lag (also in frames of 16.7 ms), window places per second, the longest
+stand-still, and the keys. The monitor's own delay is not in it. Frames where the window was not found (drawn half, or
+covered) are counted on their own.
+
 **Glass effects.** Blur is expensive without a GPU. The layer for automatic login therefore turns on "Reduce
 transparency". WindowServer then needs only a fraction of the CPU time.
 

@@ -22,6 +22,12 @@
  *             one per line, each at its time: key USAGE 0|1, motion X Y, button SDLBUTTON 0|1, wheel X Y, focuslost,
  *             close; wait MS (the following lines come MS later); drag X0 Y0 X1 Y1 N MS (left button down at X0 Y0,
  *             N moves MS apart to X1 Y1, up); keys USAGE N MS (N presses MS apart).
+ *   --lag X,Y  with --window, measurement: 2 s after the first frame, drag the window whose title bar is at X,Y
+ *             (screen pixels) 300 x 200 pixels away and back at a constant speed (3 s each way, 60 moves a second),
+ *             then type 20 "a"s into it, and print one line: the lag of the picture as presented (the window's place
+ *             found in each presented frame, against the time the pointer was sent there; p50/p90/p99/max), window
+ *             places per second, the longest stand-still, and key press -> the next presented change. The window's
+ *             own mouse and keys are ignored meanwhile; umview ends after it.
  *   --frames N  exit after N frames.  --quiet  no per-frame lines.
  *
  * A frame names the fd its pixels and its pointer image are in (px_fd, cursor_fd); with pic=1 the first fd is the
@@ -436,6 +442,45 @@ static struct {
 	uint64_t scr_t0;
 } WN;
 
+/* --lag X,Y (measurement): the picture's lag as presented. The window whose title bar is at X,Y (screen pixels) is
+   dragged at a constant speed, LAG_MOVES moves LAG_STEP_NS apart (3 s), there and back; then LAG_KEYS letters are
+   typed into it. For each presented frame with new pixels the dragged window's place is found in what was presented
+   (a patch of it taken before the drag, compared at each place the pointer was sent to): lag = the time the present
+   call returned minus the time the pointer was sent to that place. A key: the time to the first presented frame
+   with new pixels (within 1 s). The monitor's own delay is not in it. */
+#define LAG_MOVES   180
+#define LAG_STEP_NS 16666667ull
+#define LAG_KEYS    20
+#define LAG_PW      160                 /* the patch, around and below the grab point */
+#define LAG_PH      64
+#define LAG_SUB     4                   /* every 4th pixel of it, both ways, is compared */
+#define LAG_NPTS    ((LAG_PW / LAG_SUB) * (LAG_PH / LAG_SUB))
+#define LAG_MAXS    8192
+enum { LAG_MOVE, LAG_BUTTON, LAG_MARK, LAG_END, LAG_KEY, LAG_DONE };
+static struct {
+	int on, started, done;
+	int32_t x0, y0;                     /* the grab point */
+	struct lag_op { uint64_t at; uint32_t op, code, value; int32_t x, y; } *op;
+	uint32_t nop, iop;
+	uint32_t *shadow;                   /* the presented picture (the texture's pixels), sw x sh */
+	uint32_t sw, sh;
+	int32_t cx, cy;                     /* where the pointer was sent last */
+	/* the drag going on (seg >= 0): the places the pointer was sent to, path[0] the grab point */
+	int seg, state;                     /* state 0: the window not moved yet, 1 moving, 2 arrived */
+	struct { uint64_t t; int32_t x, y; } path[LAG_MOVES + 1];
+	uint32_t npath;
+	uint32_t ref[LAG_PH][LAG_PW];
+	int32_t rx, ry;
+	uint32_t last_k;
+	uint64_t first_t, last_change, still_max, move_ns;
+	uint32_t positions, arrived, unmatched, ambiguous;
+	uint64_t lag[LAG_MAXS];
+	uint32_t nlag;
+	/* keys */
+	uint64_t key_t, klag[LAG_KEYS];
+	uint32_t nk, kpress, knone;
+} LG = { .seg = -1 };
+
 static int win_init(int sock, const struct umshare_hello *hl)
 {
 	if (umsdl_load(&WN.sdl, 1)) {
@@ -474,6 +519,10 @@ static void win_close(void)
 	}
 	free(WN.scr);
 	WN.scr = NULL;
+	free(LG.shadow);
+	LG.shadow = NULL;
+	free(LG.op);
+	LG.op = NULL;
 }
 
 /* a window and a texture for the mode w x h (the texture cleared to black); 1 fresh, 0 as it was, -1 failed */
@@ -508,6 +557,12 @@ static int win_target(uint32_t w, uint32_t h)
 	WN.sdl.RenderSetLogicalSize(WN.ren, (int)w, (int)h);       /* scaled into any window size, pointer mapped back */
 	WN.tw = w;
 	WN.th = h;
+	if (LG.on) {   /* --lag: the presented picture kept beside the texture, black as it */
+		free(LG.shadow);
+		LG.shadow = calloc((size_t)w * h, 4);
+		LG.sw = LG.shadow ? w : 0;
+		LG.sh = LG.shadow ? h : 0;
+	}
 	uint32_t *zero = calloc(w, 4);
 	if (zero) {
 		for (uint32_t y = 0; y < h; y++) {
@@ -622,8 +677,16 @@ static int64_t win_frame(const uint8_t *base, uint64_t size, const uint8_t *fb, 
 			if (sx1 <= sx0 || sy1 <= sy0 || r.x1 <= r.x0 || r.y1 <= r.y0)
 				continue;
 			SDL_Rect_ d = { (int)sx0, (int)sy0, (int)(sx1 - sx0), (int)(sy1 - sy0) };
-			WN.sdl.UpdateTexture(WN.tex, &d, fb + f->px_off + (uint64_t)r.y0 * f->stride + (uint64_t)r.x0 * 4,
-			                     (int)f->stride);
+			const uint8_t *src = fb + f->px_off + (uint64_t)r.y0 * f->stride + (uint64_t)r.x0 * 4;
+			int pitch = (int)f->stride;
+			if (LG.shadow && LG.sw == WN.tw && LG.sh == WN.th) {   /* --lag: the pixels go through the copy */
+				uint32_t *dst = LG.shadow + (size_t)d.y * LG.sw + (uint32_t)d.x;
+				for (int yy = 0; yy < d.h; yy++)
+					memcpy(dst + (size_t)yy * LG.sw, src + (uint64_t)yy * f->stride, (size_t)d.w * 4);
+				src = (const uint8_t *)dst;
+				pitch = (int)(LG.sw * 4);
+			}
+			WN.sdl.UpdateTexture(WN.tex, &d, src, pitch);
 			bytes += (int64_t)d.w * d.h * 4;
 		}
 	}
@@ -663,6 +726,21 @@ static void win_send(uint32_t kind, uint32_t code, int32_t value, int32_t x, int
 		WN.inputs++;
 		if (!WN.in_ns)
 			WN.in_ns = m.send_ns;
+		if (LG.on && kind == UMSHARE_IN_POINTER) {   /* --lag: the drag's path, as sent */
+			LG.cx = x;
+			LG.cy = y;
+			if (LG.seg >= 0 && LG.npath && LG.npath <= LAG_MOVES) {
+				LG.path[LG.npath].t = m.send_ns;
+				LG.path[LG.npath].x = x;
+				LG.path[LG.npath].y = y;
+				LG.npath++;
+			}
+		}
+		if (LG.on && kind == UMSHARE_IN_KEY && value == 1) {   /* --lag: a key press waits for its answer */
+			LG.knone += LG.key_t != 0;
+			LG.key_t = m.send_ns;
+			LG.kpress++;
+		}
 	} else {
 		WN.ninputs_dropped++;
 	}
@@ -691,6 +769,217 @@ static int cmp_u64(const void *a, const void *b)
 {
 	const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
 	return x < y ? -1 : x > y;
+}
+
+/* --lag: one step of the run at at_ns */
+static int lag_add(uint64_t at, uint32_t op, uint32_t code, uint32_t value, int32_t x, int32_t y)
+{
+	if (LG.nop % 256 == 0) {
+		void *p = realloc(LG.op, ((size_t)LG.nop + 256) * sizeof(*LG.op));
+		if (!p)
+			return -1;
+		LG.op = p;
+	}
+	LG.op[LG.nop++] = (struct lag_op){ at, op, code, value, x, y };
+	return 0;
+}
+
+/* --lag: the run, from t0 on: to the grab point, button down, the drag there and back, button up, the keys */
+static int lag_start(uint64_t t0)
+{
+	LG.started = 1;
+	const int32_t w = (int32_t)LG.sw, h = (int32_t)LG.sh;
+	if (!LG.shadow || LG.x0 < 0 || LG.y0 < 0 || LG.x0 >= w || LG.y0 >= h) {
+		fprintf(stderr, "umview: --lag %d,%d: %s\n", LG.x0, LG.y0, LG.shadow ? "not on the screen" : "no memory");
+		return -1;
+	}
+	/* 300 x 200 pixels away, toward where there is room */
+	const int32_t dx = LG.x0 + 300 < w - LAG_PW / 2 ? 300 : -300, dy = LG.y0 + 200 < h - LAG_PH ? 200 : -200;
+	uint64_t t = t0;
+	int rc = lag_add(t, LAG_MOVE, 0, 0, LG.x0, LG.y0);
+	t += 200000000ull;
+	rc |= lag_add(t, LAG_BUTTON, 0, 1, 0, 0);
+	t += 600000000ull;                        /* the window comes to the front meanwhile */
+	for (int leg = 0; leg < 2; leg++) {
+		const int32_t ax = leg ? LG.x0 + dx : LG.x0, ay = leg ? LG.y0 + dy : LG.y0;
+		const int32_t bx = leg ? LG.x0 : LG.x0 + dx, by = leg ? LG.y0 : LG.y0 + dy;
+		rc |= lag_add(t, LAG_MARK, (uint32_t)leg, 0, 0, 0);
+		for (int k = 1; k <= LAG_MOVES; k++)
+			rc |= lag_add(t + (uint64_t)k * LAG_STEP_NS, LAG_MOVE, 0, 0, ax + (bx - ax) * k / LAG_MOVES,
+			              ay + (by - ay) * k / LAG_MOVES);
+		t += (uint64_t)LAG_MOVES * LAG_STEP_NS + 1000000000ull;
+		rc |= lag_add(t, LAG_END, (uint32_t)leg, 0, 0, 0);
+	}
+	rc |= lag_add(t, LAG_BUTTON, 0, 0, 0, 0);
+	t += 500000000ull;
+	for (int k = 0; k < LAG_KEYS; k++, t += 400000000ull) {   /* "a" */
+		rc |= lag_add(t, LAG_KEY, 4, 1, 0, 0);
+		rc |= lag_add(t + 60000000ull, LAG_KEY, 4, 0, 0, 0);
+	}
+	t += 1000000000ull;
+	rc |= lag_add(t, LAG_DONE, 0, 0, 0, 0);
+	if (rc)
+		return -1;
+	fprintf(stderr, "umview: --lag: dragging the window at %d,%d by %+d,%+d and back (%d moves of %.1f ms each way), "
+	        "then %d key presses; hands off the window for %.1f s\n", LG.x0, LG.y0, dx, dy, LAG_MOVES,
+	        (double)LAG_STEP_NS / 1e6, LAG_KEYS, (double)(t - t0) / 1e9);
+	return 0;
+}
+
+/* mismatching compared pixels of the patch moved by dx, dy in the presented picture; -1: less than half on it */
+static int lag_diff(int32_t dx, int32_t dy)
+{
+	int bad = 0, on = 0;
+	for (int y = 0; y < LAG_PH; y += LAG_SUB)
+		for (int x = 0; x < LAG_PW; x += LAG_SUB) {
+			const int32_t sx = LG.rx + x + dx, sy = LG.ry + y + dy;
+			if (sx < 0 || sy < 0 || sx >= (int32_t)LG.sw || sy >= (int32_t)LG.sh)
+				continue;
+			on++;
+			bad += (LG.shadow[(size_t)sy * LG.sw + (uint32_t)sx] & 0xffffffu) != LG.ref[y][x];
+		}
+	return on * 2 < LAG_NPTS ? -1 : bad;
+}
+
+/* the drag's start: the grab point and the patch, from the presented picture */
+static void lag_mark(int seg)
+{
+	LG.seg = seg;
+	LG.state = 0;
+	LG.path[0].t = mono_ns(CLOCK_MONOTONIC);
+	LG.path[0].x = LG.cx;
+	LG.path[0].y = LG.cy;
+	LG.npath = 1;
+	LG.last_k = 0;
+	int32_t rx = LG.cx - LAG_PW / 2, ry = LG.cy - 16;
+	if (rx > (int32_t)LG.sw - LAG_PW) rx = (int32_t)LG.sw - LAG_PW;
+	if (ry > (int32_t)LG.sh - LAG_PH) ry = (int32_t)LG.sh - LAG_PH;
+	if (rx < 0) rx = 0;
+	if (ry < 0) ry = 0;
+	LG.rx = rx;
+	LG.ry = ry;
+	for (int y = 0; y < LAG_PH; y++)
+		for (int x = 0; x < LAG_PW; x++) {
+			const uint32_t sx = (uint32_t)(rx + x), sy = (uint32_t)(ry + y);
+			LG.ref[y][x] = sx < LG.sw && sy < LG.sh ? LG.shadow[(size_t)sy * LG.sw + sx] & 0xffffffu : 0;
+		}
+}
+
+/* --lag: a frame with new pixels was presented at t */
+static void lag_frame(uint64_t t)
+{
+	if (!LG.on || !LG.shadow)
+		return;
+	if (LG.key_t) {                           /* the answer to a key press */
+		if (t - LG.key_t <= 1000000000ull && LG.nk < LAG_KEYS)
+			LG.klag[LG.nk++] = t - LG.key_t;
+		else
+			LG.knone++;
+		LG.key_t = 0;
+	}
+	if (LG.seg < 0 || LG.state == 2 || LG.npath < 2)
+		return;
+	int best = -1;
+	uint32_t kmin = 0, kmax = 0;
+	for (uint32_t k = 0; k < LG.npath; k++) {
+		const int dd = lag_diff(LG.path[k].x - LG.path[0].x, LG.path[k].y - LG.path[0].y);
+		if (dd < 0)
+			continue;
+		if (best < 0 || dd < best) {
+			best = dd;
+			kmin = kmax = k;
+		} else if (dd == best) {
+			kmax = k;
+		}
+	}
+	if (best < 0 || best > LAG_NPTS / 10) {   /* not there: drawn half (torn), or covered */
+		LG.unmatched++;
+		return;
+	}
+	if (kmax - kmin > 3) {                    /* the patch is too even here to tell */
+		LG.ambiguous++;
+		return;
+	}
+	const uint32_t k = kmax;
+	if (LG.state == 0) {
+		if (!k)
+			return;                           /* not moved yet */
+		LG.state = 1;
+		LG.first_t = t;
+		LG.last_change = t;
+	}
+	if (LG.nlag < LAG_MAXS)
+		LG.lag[LG.nlag++] = t - LG.path[k].t;
+	if (k != LG.last_k) {
+		LG.positions++;
+		if (t - LG.last_change > LG.still_max)
+			LG.still_max = t - LG.last_change;
+		LG.last_change = t;
+		LG.last_k = k;
+	}
+	if (k == LAG_MOVES) {                     /* arrived */
+		LG.state = 2;
+		LG.arrived++;
+		LG.move_ns += t - LG.first_t;
+	}
+}
+
+static double lag_ms(const uint64_t *v, uint32_t n, uint32_t pct)
+{
+	return n ? (double)v[(uint64_t)(n - 1) * pct / 100] / 1e6 : 0.0;
+}
+
+/* --lag: the one summary line (stdout) */
+static void lag_report(void)
+{
+	qsort(LG.lag, LG.nlag, sizeof(*LG.lag), cmp_u64);
+	qsort(LG.klag, LG.nk, sizeof(*LG.klag), cmp_u64);
+	printf("umview: lag: drag %u frames, lag p50 %.1f p90 %.1f p99 %.1f max %.1f ms (p50 %.1f frames of 16.7 ms), "
+	       "%.1f window places/s (pointer 60/s), longest stand-still %.1f ms, %u of 2 drags arrived, %u frames not "
+	       "found, %u unclear | keys: %u of %u answered, p50 %.1f p90 %.1f max %.1f ms | time of present: "
+	       "SDL_RenderPresent returned (the monitor not in it)\n", LG.nlag, lag_ms(LG.lag, LG.nlag, 50),
+	       lag_ms(LG.lag, LG.nlag, 90), lag_ms(LG.lag, LG.nlag, 99), lag_ms(LG.lag, LG.nlag, 100),
+	       lag_ms(LG.lag, LG.nlag, 50) / 16.667, LG.move_ns ? (double)LG.positions * 1e9 / (double)LG.move_ns : 0.0,
+	       (double)LG.still_max / 1e6, LG.arrived, LG.unmatched, LG.ambiguous, LG.nk, LG.kpress,
+	       lag_ms(LG.klag, LG.nk, 50), lag_ms(LG.klag, LG.nk, 90), lag_ms(LG.klag, LG.nk, 100));
+	fflush(stdout);
+}
+
+/* --lag: the steps that are due */
+static void lag_tick(void)
+{
+	if (!LG.on || !LG.started || LG.done)
+		return;
+	const uint64_t now = mono_ns(CLOCK_MONOTONIC);
+	while (LG.iop < LG.nop && now >= LG.op[LG.iop].at) {
+		const struct lag_op *o = &LG.op[LG.iop++];
+		switch (o->op) {
+		case LAG_MOVE:
+			win_send(UMSHARE_IN_POINTER, 0, 0, o->x, o->y);
+			WN.px = o->x;                     /* our pointer is drawn there */
+			WN.py = o->y;
+			WN.have_ptr = 1;
+			break;
+		case LAG_BUTTON:
+			win_send(UMSHARE_IN_BUTTON, 0, (int32_t)o->value, 0, 0);
+			break;
+		case LAG_MARK:
+			lag_mark((int)o->code);
+			break;
+		case LAG_END:
+			LG.seg = -1;
+			break;
+		case LAG_KEY:
+			win_send(UMSHARE_IN_KEY, o->code, (int32_t)o->value, 0, 0);
+			break;
+		default:
+			LG.knone += LG.key_t != 0;
+			LG.key_t = 0;
+			lag_report();
+			LG.done = 1;
+			return;
+		}
+	}
 }
 
 /* --window: the damage of frames passed over (a newer one was already waiting), as one box, for the next frame shown;
@@ -754,7 +1043,11 @@ static int win_pump(void)
 	int redraw = 0;
 	while (WN.sdl.PollEvent(&e)) {
 		struct umsdl_in u;
-		switch (umsdl_event(&e, &u)) {
+		int kind = umsdl_event(&e, &u);
+		if (LG.started && !LG.done && (kind == UMSDL_KEY || kind == UMSDL_POINTER || kind == UMSDL_BUTTON ||
+		                               kind == UMSDL_WHEEL))
+			continue;                        /* --lag runs: the window's own input would change the path */
+		switch (kind) {
 		case UMSDL_KEY:
 			win_send(UMSHARE_IN_KEY, u.code, u.value, 0, 0);
 			break;
@@ -969,12 +1262,17 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--quiet")) quiet = 1;
 		else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atol(argv[++i]);
 		else if (!strcmp(argv[i], "--events") && i + 1 < argc) events = argv[++i];
+		else if (!strcmp(argv[i], "--lag") && i + 1 < argc) {
+			char tail = 0;
+			LG.on = sscanf(argv[++i], "%d,%d%c", &LG.x0, &LG.y0, &tail) == 2 ? 1 : -1;
+		}
 		else path = argv[i];
 	}
 	struct sockaddr_un sa = { .sun_family = AF_UNIX };
-	if (!path || strlen(path) >= sizeof(sa.sun_path) || (events && !use_win)) {
-		fprintf(stderr, "usage: umview [--vk|--check|--window] [--verify] [--events FILE] [--frames N] [--quiet] "
-		        "SOCKET\n");
+	if (!path || strlen(path) >= sizeof(sa.sun_path) || (events && !use_win) || LG.on < 0 || (LG.on && !use_win) ||
+	    (LG.on && events)) {
+		fprintf(stderr, "usage: umview [--vk|--check|--window] [--verify] [--events FILE | --lag X,Y] [--frames N] "
+		        "[--quiet] SOCKET\n");
 		return 1;
 	}
 	memcpy(sa.sun_path, path, strlen(path) + 1);
@@ -1045,6 +1343,11 @@ int main(int argc, char **argv)
 			struct pollfd pf = { .fd = s, .events = POLLIN };
 			for (;;) {
 				script_tick();
+				lag_tick();
+				if (LG.done) {
+					closed = 1;
+					break;
+				}
 				if (win_pump()) {
 					closed = 1;
 					break;
@@ -1148,8 +1451,15 @@ int main(int argc, char **argv)
 		send(s, &a, sizeof(a), MSG_NOSIGNAL);
 		if (use_win) {
 			win_draw();
-			if (f.ndamage || all)
-				win_in_sample(mono_ns(CLOCK_MONOTONIC));
+			const uint64_t tp = mono_ns(CLOCK_MONOTONIC);   /* the present call has returned */
+			if (f.ndamage || all) {
+				win_in_sample(tp);
+				lag_frame(tp);
+			}
+			if (LG.on && !LG.started && lag_start(tp + 2000000000ull)) {
+				rc = 1;
+				break;
+			}
 		}
 		uint64_t lat = done - f.vblank_ns, px = (uint64_t)bytes / 4;
 		n++;

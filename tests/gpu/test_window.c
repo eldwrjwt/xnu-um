@@ -8,7 +8,8 @@
  *     that only ACKs stays connected.
  *   window (needs libSDL2-2.0.so.0; SDL_VIDEODRIVER=dummy): umview --window --verify checks each frame's picture
  *     against guest memory, for a framebuffer plane and for a v2 segment list; an --events script makes the round trip
- *     SDL event -> INPUT message -> input0 (focus loss and a key held at close released); a second viewer reconnects.
+ *     SDL event -> INPUT message -> input0 (focus loss and a key held at close released); a second viewer reconnects;
+ *     --lag drags a window the test draws where the pointer is and finds it in each presented frame.
  *     Without SDL the window part is skipped (one line).
  *
  * Usage: test_window OUTDIR UMVIEW
@@ -232,6 +233,74 @@ static void wait_quiet(struct umdisp_dev *d, uint64_t f0)
 	}
 }
 
+/* --lag: a window as the "guest" draws it, its grab point at gx, gy (an uneven pattern, so each place is one) */
+enum { LW0 = -120, LW1 = 120, LH0 = -20, LH1 = 80 };
+static void lag_window(uint32_t *fb, uint32_t spx, int32_t gx, int32_t gy, int on)
+{
+	for (int32_t y = LH0; y < LH1; y++)
+		for (int32_t x = LW0; x < LW1; x++) {
+			const int32_t sx = gx + x, sy = gy + y;
+			if (sx < 0 || sy < 0 || sx >= W || sy >= H)
+				continue;
+			const uint32_t u = (uint32_t)(x - LW0), v = (uint32_t)(y - LH0);
+			fb[(size_t)sy * spx + (uint32_t)sx] = on ? ((u * 7u + v * 13u) & 0xffu) << 16 | (u & 0xffu) << 8 |
+			                                           ((u ^ v) * 5u & 0xffu) : 0x00203040u;
+		}
+}
+
+/* --lag: plays the guest until the viewer exits: the window follows the pointer while the left button is down, each
+   key press draws a box. The viewer's exit status, or -1 */
+static int lag_guest(pid_t pid, uint32_t *fb, uint32_t spx, int32_t gx, int32_t gy, int ms)
+{
+	int32_t px = gx, py = gy;
+	int down = 0, keys = 0;
+	lag_window(fb, spx, gx, gy, 1);
+	for (int t = 0; t < ms; t++) {
+		int st = 0;
+		if (waitpid(pid, &st, WNOHANG) == pid)
+			return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+		struct umin_event e;
+		if (pop(&e, 0))
+			continue;                            /* pop waited 1 ms */
+		if (e.type == UMIN_EV_ABS) {
+			px = e.x;
+			py = e.y;
+		} else if (e.type == UMIN_EV_BUTTON && e.code == 0) {
+			down = e.value;
+		} else if (e.type == UMIN_EV_KEY && e.value == 1 && keys < 40) {
+			fill(fb, spx, 4 + (keys % 40) * 14, H - 12, 10, 10, 0x00f0f0f0u);
+			keys++;
+		}
+		if (down && (px != gx || py != gy)) {
+			lag_window(fb, spx, gx, gy, 0);
+			gx = px;
+			gy = py;
+			lag_window(fb, spx, gx, gy, 1);
+		}
+	}
+	kill(pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+	return -1;
+}
+
+/* the number after key in the line of path that holds line_key; -1 when not there */
+static double line_num(const char *path, const char *line_key, const char *key)
+{
+	char line[1024];
+	double v = -1;
+	FILE *f = fopen(path, "r");
+	while (f && fgets(line, sizeof(line), f))
+		if (strstr(line, line_key)) {
+			const char *p = strstr(line, key);
+			if (p && sscanf(p + strlen(key), "%lf", &v) != 1)
+				v = -1;
+			break;
+		}
+	if (f)
+		fclose(f);
+	return v;
+}
+
 static int exit_status(pid_t pid)
 {
 	int st = 0;
@@ -436,6 +505,20 @@ int main(int argc, char **argv)
 		char *a3[] = { (char *)umview, "--window", "--quiet", "--frames", "3", sock, NULL };
 		int rc3 = wait_toggling(spawn(vout, a3), fb, spx, 20000);
 		CHECK(rc3 == 0, "a second umview --window exit status %d (see %s)", rc3, vout);
+
+		/* --lag: the window dragged there and back is found in each presented frame; the keys are answered */
+		struct umin_event le;
+		while (next(&le, 0) == 0)
+			;                                    /* the events of the parts before */
+		snprintf(vout, sizeof(vout), "%s/umview-lag.txt", run);
+		char *a5[] = { (char *)umview, "--window", "--quiet", "--lag", "200,100", sock, NULL };
+		int rc5 = lag_guest(spawn(vout, a5), fb, spx, 200, 100, 60000);
+		const double lag50 = line_num(vout, "umview: lag: drag", "lag p50 ");
+		CHECK(rc5 == 0 && file_has(vout, "2 of 2 drags arrived") && file_has(vout, "keys: 20 of 20 answered") &&
+		      lag50 >= 0 && lag50 < 100, "umview --lag: exit %d, lag p50 %.1f ms; want both drags, all 20 keys and "
+		      "p50 < 100 ms (see %s)", rc5, lag50, vout);
+		fill(fb, spx, 0, 0, W, H, 0x00203040);
+		printf("window: --lag found the dragged window in the presented frames, lag p50 %.1f ms\n", lag50);
 		umdisp_destroy(d);
 
 		/* frames, each checked against guest memory by readback. The viewer runs until display0 closes, and each

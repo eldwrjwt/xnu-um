@@ -72,7 +72,9 @@
 #            over it, so the preference is unset. Only on a fresh upper (OVL_FRESH=1 or a new RUN): cfprefsd copies
 #            the preference into the upper on the first boot. A layer without -glass is unchanged (no preference)
 #   LAT      [0] with VIEW=window: 1 = the host logs input -> shown of the window viewer split into its steps
-#            ("umdisplay: lat" lines every 10 s and at the end; --display lat=1). Measurement only
+#            ("umdisplay: lat" lines every 10 s and when the viewer leaves; --display lat=1), and the script prints
+#            the umview --lag command (a window dragged there and back: the picture's lag as presented, one line).
+#            Measurement only
 #   LAYERS_ONLY=1  print the overlay stack this run would mount (a pinned upper's own, else the current layers)
 #            and stop; nothing is written (tools/macos-root/test_run_macos_layers.py)
 #   TMO      seconds before `timeout` stops the run [150; CMD mode 360; SHELL=1 0]; 0 = no timeout
@@ -593,6 +595,8 @@ if [ "${VIEW:-0}" = window ]; then
 	[ -x "$UV" ] ||
 		echo "run-macos: VIEW=window: build the viewer once, outside the container: make -C $R/host/dev/display build/umview" >&2
 	echo "run-macos: VIEW=window: in your desktop session on this machine: $UV --window $VS" >&2
+	[ "${LAT:-0}" = 1 ] &&
+		echo "run-macos: LAT=1: picture lag (X,Y: a window's title bar): $UV --window --lag X,Y $VS" >&2
 fi
 case "${VIEW:-0}" in 0|1|window) ;; *) echo "run-macos: VIEW=$VIEW: 0, 1 (VNC) or window"; exit 1 ;; esac
 # PCI_SLOT with pic=1: the device's picture memory is the picture of the viewers and of SCREEN_PNG (--display pic=1);
