@@ -213,16 +213,31 @@ static int file_has(const char *path, const char *text)
 	return found;
 }
 
-static void wait_acked(struct umdisp_dev *d, uint64_t f0)
+/* after a write: a frame sent after f0 is ACKed and no frame came for 150 ms. The host may find one write over several
+   vblanks, band by band (display.c, idle backoff), so one write can take several frames; the next write must not
+   race the viewer's check of them. At most 5 s. */
+static void wait_quiet(struct umdisp_dev *d, uint64_t f0)
 {
 	struct umdisp_perf p;
-	for (int k = 0; k < 300; k++) {
+	uint64_t last = UINT64_MAX;
+	int still = 0;
+	for (int k = 0; k < 1000 && still < 30; k++) {
 		umdisp_perf_get(d, &p);
-		if (p.share_frames > f0 && p.lat_n == p.share_frames)
-			break;
+		if (p.share_frames > f0 && p.lat_n == p.share_frames && p.share_frames == last)
+			still++;
+		else
+			still = 0;
+		last = p.share_frames;
 		msleep(5);
 	}
-	msleep(40);
+}
+
+static int exit_status(pid_t pid)
+{
+	int st = 0;
+	if (waitpid(pid, &st, 0) != pid)
+		return -1;
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
 int main(int argc, char **argv)
@@ -380,28 +395,8 @@ int main(int argc, char **argv)
 		printf("test_window: SKIP the window part: no libSDL2-2.0.so.0 here\n");
 	} else {
 		dlclose(sdl);
-		char vout[320], nf[16];
-		/* frames, each checked against guest memory (the writer waits for each ACK, so no race) */
-		enum { STEPS = 12 };
-		snprintf(vout, sizeof(vout), "%s/umview-window.txt", run);
-		snprintf(nf, sizeof(nf), "%d", STEPS + 1);
-		char *a1[] = { (char *)umview, "--window", "--verify", "--quiet", "--frames", nf, sock, NULL };
+		char vout[320];
 		struct umdisp_perf p;
-		umdisp_perf_get(d, &p);
-		pid_t v1 = spawn(vout, a1);
-		wait_acked(d, p.share_frames);
-		for (int i = 0; i < STEPS; i++) {
-			umdisp_perf_get(d, &p);
-			fill(fb, spx, 20 + i * 40, 40 + (i % 5) * 60, 64, 48, 0x00ff0000u | (uint32_t)(i * 20) << 8);
-			wait_acked(d, p.share_frames);
-		}
-		int st = 0;
-		waitpid(v1, &st, 0);
-		CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "umview --window exit status %d",
-		      WIFEXITED(st) ? WEXITSTATUS(st) : -1);
-		CHECK(file_has(vout, "last frame matches guest memory"), "window picture = guest memory (see %s)", vout);
-		CHECK(file_has(vout, "texture upload"), "window summary line (see %s)", vout);
-		printf("window: %d frames shown and checked against guest memory\n", STEPS + 1);
 
 		/* input round trip: SDL events -> INPUT -> input0; focus loss, and a key held at close */
 		char script[320];
@@ -439,11 +434,42 @@ int main(int argc, char **argv)
 		CHECK(rc3 == 0, "a second umview --window exit status %d (see %s)", rc3, vout);
 		umdisp_destroy(d);
 
+		/* frames, each checked against guest memory by readback. The viewer runs until display0 closes, and each
+		   write waits until the display is quiet, so no check races a write. */
+		enum { STEPS = 12 };
+		char sock3[320];
+		snprintf(sock3, sizeof(sock3), "%s/w3.sock", run);
+		dc.share_path = sock3;
+		d = NULL;
+		CHECK(umdisp_create(&de, &dc, &d) == 0, "umdisp_create (frames)");
+		if (!d)
+			return 1;
+		snprintf(vout, sizeof(vout), "%s/umview-window.txt", run);
+		char *a1[] = { (char *)umview, "--window", "--verify", "--quiet", sock3, NULL };
+		umdisp_perf_get(d, &p);
+		pid_t v1 = spawn(vout, a1);
+		wait_quiet(d, p.share_frames);
+		for (int i = 0; i < STEPS; i++) {
+			umdisp_perf_get(d, &p);
+			fill(fb, spx, 20 + i * 40, 40 + (i % 5) * 60, 64, 48, 0x00ff0000u | (uint32_t)(i * 20) << 8);
+			wait_quiet(d, p.share_frames);
+		}
+		umdisp_perf_get(d, &p);
+		uint64_t nfr = p.share_frames;
+		umdisp_destroy(d);   /* the viewer sees the connection close, checks its last frame and exits */
+		d = NULL;
+		int rc1 = exit_status(v1);
+		CHECK(rc1 == 0, "umview --window --verify exit status %d (see %s)", rc1, vout);
+		CHECK(file_has(vout, "last frame matches guest memory"), "window picture = guest memory (see %s)", vout);
+		CHECK(file_has(vout, "texture upload"), "window summary line (see %s)", vout);
+		CHECK(nfr >= STEPS + 1, "frames %llu for %d writes", (unsigned long long)nfr, STEPS);
+		printf("window: %llu frames for %d writes shown and checked against guest memory\n", (unsigned long long)nfr,
+		       STEPS);
+
 		/* v2 segment list: a PAGES primary from 3 out-of-order RAM pieces; a list change mid-run */
 		char sock2[320];
 		snprintf(sock2, sizeof(sock2), "%s/w2.sock", run);
 		dc.share_path = sock2;
-		d = NULL;
 		CHECK(umdisp_create(&de, &dc, &d) == 0, "umdisp_create (pages)");
 		if (!d)
 			return 1;
@@ -466,11 +492,10 @@ int main(int argc, char **argv)
 		__atomic_fetch_add(&pr->req_gen, 1, __ATOMIC_RELEASE);
 		enum { MOVES = 4 };
 		snprintf(vout, sizeof(vout), "%s/umview-pages.txt", run);
-		snprintf(nf, sizeof(nf), "%d", MOVES + 2);
-		char *a4[] = { (char *)umview, "--window", "--verify", "--quiet", "--frames", nf, sock2, NULL };
+		char *a4[] = { (char *)umview, "--window", "--verify", "--quiet", sock2, NULL };
 		umdisp_perf_get(d, &p);
 		pid_t v4 = spawn(vout, a4);
-		wait_acked(d, p.share_frames);
+		wait_quiet(d, p.share_frames);
 		for (int m = 0; m <= MOVES; m++) {
 			umdisp_perf_get(d, &p);
 			if (m < MOVES) {
@@ -481,18 +506,20 @@ int main(int argc, char **argv)
 				sgt[1] = (struct umdisp_seg){ B + 100 * pg, 100 * pg };   /* a new list: piece 1 elsewhere */
 				__atomic_fetch_add(&pr->req_gen, 1, __ATOMIC_RELEASE);
 			}
-			wait_acked(d, p.share_frames);
+			wait_quiet(d, p.share_frames);
 		}
 #undef PIX
-		waitpid(v4, &st, 0);
-		CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "umview --window (pages) exit status %d (see %s)",
-		      WIFEXITED(st) ? WEXITSTATUS(st) : -1, vout);
+		umdisp_destroy(d);
+		d = NULL;
+		int rc4 = exit_status(v4);
+		CHECK(rc4 == 0, "umview --window (pages) exit status %d (see %s)", rc4, vout);
 		CHECK(file_has(vout, "last frame matches guest memory"), "window picture (pages) = guest memory (see %s)",
 		      vout);
 		CHECK(file_has(vout, "2 views built"), "the viewer built 2 segment views (see %s)", vout);
 		printf("window: v2 segment list shown and checked, list change followed\n");
 	}
-	umdisp_destroy(d);
+	if (d)
+		umdisp_destroy(d);
 	umin_destroy(in);
 	free(ibuf);
 	printf("%s\n", fails ? "test_window: FAILED" : "test_window: ok");
