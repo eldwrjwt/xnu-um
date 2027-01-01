@@ -11,6 +11,13 @@
  *   FRAME {seq, px_off, damage[]}     -->  import / upload damaged rects / present
  *     [+ segs[nsegs] when px_off == UMSHARE_SEGS and the list changed: the viewer remaps them into one view]
  *                                     <--  ACK {seq, done_ns}   (xnu-um: latency = done_ns - vblank_ns)
+ *                                     <--  INPUT {kind, code, value, x, y}   (v3: HELLO has UMSHARE_HELLO_INPUT)
+ *
+ * v3 adds the INPUT message, viewer -> xnu-um: keys, the absolute pointer, buttons, the wheel and "release all". The
+ * HELLO keeps version 2 (the frame layout is unchanged, so a v2 viewer connects as before) and announces v3 with the
+ * UMSHARE_HELLO_INPUT flag; a viewer sends INPUT only when it sees that flag. xnu-um checks every field of every
+ * message it receives: a message that is not exactly an ACK or a valid INPUT (short, unknown type, oversized, a field
+ * out of range) closes the connection. When the viewer goes away, whatever it held down is released in the guest.
  *
  * All times are host CLOCK_MONOTONIC ns. Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -20,7 +27,7 @@
 #include "../../../include/um/dev_display.h"
 
 #define UMSHARE_MAGIC      0x56534d55u  /* "UMSV" */
-#define UMSHARE_VERSION    2u
+#define UMSHARE_VERSION    2u           /* HELLO.version: the frame layout (v3 is announced by UMSHARE_HELLO_INPUT) */
 #define UMSHARE_MAX_DAMAGE 16u
 #define UMSHARE_NO_PIXELS  UINT64_MAX   /* px_off: source is not in the fd (GPU image, GPU-window pages) */
 #define UMSHARE_SEGS       (UINT64_MAX - 1u) /* px_off: the source is the concatenation of a segment list (v2) */
@@ -30,8 +37,9 @@
    piece the source needs. */
 struct umshare_seg { uint64_t off, len; };
 
-enum { UMSHARE_HELLO = 1, UMSHARE_FRAME = 2, UMSHARE_ACK = 3 };
-#define UMSHARE_HELLO_RW 1u             /* the fd is O_RDWR (wl_shm compositors map PROT_WRITE) */
+enum { UMSHARE_HELLO = 1, UMSHARE_FRAME = 2, UMSHARE_ACK = 3, UMSHARE_INPUT = 4 };
+#define UMSHARE_HELLO_RW    1u          /* the fd is O_RDWR (wl_shm compositors map PROT_WRITE) */
+#define UMSHARE_HELLO_INPUT 2u          /* v3: xnu-um takes INPUT messages */
 
 struct umshare_hello {
 	uint32_t type, magic, version, flags;
@@ -65,6 +73,30 @@ struct umshare_ack {
 	uint64_t done_ns;                /* viewer finished presenting (or importing) this frame */
 	uint64_t upload_bytes;           /* bytes the viewer moved (GPU DMA of damaged rects), for the stats */
 	uint64_t cpu_ns;                 /* viewer CPU time for this frame */
+};
+
+/* v3: one input event, viewer -> xnu-um. Fields a kind does not use must be 0. */
+enum umshare_in_kind {
+	UMSHARE_IN_KEY = 1,              /* code: HID keyboard usage (page 7), 4..231; value 1 down, 0 up */
+	UMSHARE_IN_POINTER = 2,          /* x, y: absolute position in screen pixels, 0..UMSHARE_IN_COORD_MAX (xnu-um
+	                                    clamps to the current mode) */
+	UMSHARE_IN_BUTTON = 3,           /* code: 0 left, 1 right, 2 middle, 3 and 4 the side buttons; value 1 down, 0 up */
+	UMSHARE_IN_WHEEL = 4,            /* x, y: scroll in 1/120 detents, |x|, |y| <= UMSHARE_IN_WHEEL_MAX; y > 0 away
+	                                    from the user, x > 0 to the right */
+	UMSHARE_IN_RELEASE_ALL = 5,      /* every key and button up (the viewer lost the focus) */
+};
+#define UMSHARE_IN_KEY_MIN    4u
+#define UMSHARE_IN_KEY_MAX    231u      /* 0xe7, right GUI: the last keyboard usage */
+#define UMSHARE_IN_BUTTON_MAX 4u
+#define UMSHARE_IN_COORD_MAX  16383
+#define UMSHARE_IN_WHEEL_MAX  (120 * 100)
+
+struct umshare_input {
+	uint32_t type;                   /* UMSHARE_INPUT */
+	uint32_t kind;                   /* enum umshare_in_kind */
+	uint32_t code;
+	int32_t  value;
+	int32_t  x, y;
 };
 
 #endif

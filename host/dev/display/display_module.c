@@ -5,7 +5,8 @@
  *             [,input=<script file>][,share=<unix socket path>][,sharerw=1][,vnc=<unix socket path>][,vncms=<ms>][,clip=0][,resize=0][,resizemax=<w>x<h>][,resizewait=<s>][,perfms=<ms>][,off=1]
  *
  * share=PATH: live zero-copy scanout for a local viewer (share.c, umshare.h, umview.c): a filesystem AF_UNIX
- * socket (mode 0600, same uid only; never a network socket). The path must not exist. perfms=N logs the
+ * socket (mode 0600 in a directory of ours with mode 0700, same uid only; never a network socket). The path must not
+ * exist. The viewer's keyboard and pointer go to input0 (share v3; umview --window). perfms=N logs the
  * per-frame cost counters (bytes copied / scanned / encoded, CPU time, latency) every N ms.
  *
  * Scanout is zero-copy when the guest's primary plane is a plain packed fb (UMFramebuffer): the sink reads guest VRAM

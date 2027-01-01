@@ -1,9 +1,14 @@
 /*
  * display0 live-scanout share, xnu-um side (protocol: umshare.h). A local AF_UNIX socket only: no network
- * listener. One viewer at a time; it must run as the same uid (SO_PEERCRED). The guest RAM memfd goes to the
+ * listener. The socket's directory must be ours with mode 0700 (as for vnc=), the socket is mode 0600. One viewer at
+ * a time; it must run as the same uid (SO_PEERCRED). The guest RAM memfd goes to the
  * viewer once, read-only unless sharerw=1; afterwards only small FRAME messages flow, never pixels.
  *
  * The socket path must not exist yet (xnu-um never deletes files; use a fresh path per run).
+ *
+ * v3 input (umshare.h): the viewer's INPUT messages go into input0 (umin_push, as vnc.c does), on the thread that
+ * polls the share (the vsync thread). Every message is checked field by field; anything else closes the connection.
+ * What the viewer holds down is tracked, and released in the guest when it says "release all" or goes away.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -19,6 +24,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 struct umdisp_share {
@@ -27,14 +33,39 @@ struct umdisp_share {
 	int share_fd;            /* guest RAM memfd, reopened O_RDONLY unless rw */
 	struct umshare_hello hello;
 	char path[108];
+	struct umin_dev *input;  /* input0 for the viewer's INPUT messages, or NULL (atomic: set from another thread) */
+	uint32_t mode_w, mode_h; /* the mode of the last frame sent: the pointer is clamped to it */
+	uint32_t keys[8];        /* keyboard usages the viewer holds down in the guest */
+	uint32_t buttons;        /* buttons it holds down (bit = button index) */
+	uint64_t inputs;         /* INPUT messages taken from this viewer */
 };
 
 int umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, uint64_t shm_off,
                       uint64_t shm_size, const struct umdisp_shm *s, struct umdisp_share **out)
 {
 	struct sockaddr_un sa = { .sun_family = AF_UNIX };
-	if (!path || strlen(path) >= sizeof(sa.sun_path) || ram_fd < 0)
+	if (!path || !*path || strlen(path) >= sizeof(sa.sun_path) || ram_fd < 0)
 		return -EINVAL;
+	/* the directory is the access gate, as for vnc=: ours, 0700 */
+	char dir[sizeof(sa.sun_path)];
+	snprintf(dir, sizeof(dir), "%s", path);
+	char *sl = strrchr(dir, '/');
+	if (sl == dir)
+		sl[1] = 0;
+	else if (sl)
+		*sl = 0;
+	else
+		snprintf(dir, sizeof(dir), ".");
+	struct stat st;
+	if (stat(dir, &st) || !S_ISDIR(st.st_mode)) {
+		fprintf(stderr, "umdisplay: share: socket directory %s is missing\n", dir);
+		return -ENOENT;
+	}
+	if (st.st_uid != geteuid() || (st.st_mode & 077)) {
+		fprintf(stderr, "umdisplay: share: socket directory %s must be owned by uid %u with mode 0700 "
+		        "(is uid %u, %03o)\n", dir, (unsigned)geteuid(), (unsigned)st.st_uid, (unsigned)(st.st_mode & 0777));
+		return -EPERM;
+	}
 	struct umdisp_share *sh = calloc(1, sizeof(*sh));
 	if (!sh)
 		return -ENOMEM;
@@ -66,17 +97,112 @@ int umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, u
 		return err;
 	}
 	sh->hello = (struct umshare_hello){ .type = UMSHARE_HELLO, .magic = UMSHARE_MAGIC, .version = UMSHARE_VERSION,
-		.flags = rw ? UMSHARE_HELLO_RW : 0, .fd_size = ram_size, .shm_off = shm_off, .shm_size = shm_size,
-		.fb_offset = s->fb_offset, .fb_size = s->fb_size, .fb_count = s->fb_count, .cursor_offset = s->cursor_offset };
+		.flags = (rw ? UMSHARE_HELLO_RW : 0) | UMSHARE_HELLO_INPUT, .fd_size = ram_size, .shm_off = shm_off,
+		.shm_size = shm_size, .fb_offset = s->fb_offset, .fb_size = s->fb_size, .fb_count = s->fb_count,
+		.cursor_offset = s->cursor_offset };
 	*out = sh;
 	return 0;
 }
 
+static uint64_t mono_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* one event and its SYNC into input0 (none attached: the event is dropped, the state is still tracked) */
+static void push(struct umdisp_share *sh, uint16_t type, uint32_t code, int32_t value, int32_t x, int32_t y)
+{
+	struct umin_dev *in = __atomic_load_n(&sh->input, __ATOMIC_ACQUIRE);
+	if (!in)
+		return;
+	struct umin_event e = { .type = type, .code = code, .value = value, .x = x, .y = y, .time_ns = mono_ns() };
+	umin_push(in, &e);
+	struct umin_event sync = { .type = UMIN_EV_SYNC, .time_ns = e.time_ns };
+	umin_push(in, &sync);
+}
+
+/* nothing stays pressed in the guest: a key left down would auto-repeat there for ever */
+static void release_all(struct umdisp_share *sh)
+{
+	int held = sh->buttons != 0;
+	for (int i = 0; i < 8; i++)
+		held |= sh->keys[i] != 0;
+	if (held)
+		push(sh, UMIN_EV_RESET, 0, 0, 0, 0);
+	memset(sh->keys, 0, sizeof(sh->keys));
+	sh->buttons = 0;
+}
+
+static int is_bit(int32_t v)
+{
+	return v == 0 || v == 1;
+}
+
+/* one INPUT message, checked field by field (umshare.h): 0 taken, -1 invalid */
+static int take_input(struct umdisp_share *sh, const struct umshare_input *m)
+{
+	switch (m->kind) {
+	case UMSHARE_IN_KEY:
+		if (m->code < UMSHARE_IN_KEY_MIN || m->code > UMSHARE_IN_KEY_MAX || !is_bit(m->value) || m->x || m->y)
+			return -1;
+		if (m->value)
+			sh->keys[m->code / 32] |= 1u << (m->code % 32);
+		else
+			sh->keys[m->code / 32] &= ~(1u << (m->code % 32));
+		push(sh, UMIN_EV_KEY, 0x07u << 16 | m->code, m->value, 0, 0);
+		return 0;
+	case UMSHARE_IN_POINTER: {
+		if (m->code || m->value || m->x < 0 || m->y < 0 || m->x > UMSHARE_IN_COORD_MAX || m->y > UMSHARE_IN_COORD_MAX)
+			return -1;
+		int32_t x = m->x, y = m->y;
+		if (sh->mode_w && x >= (int32_t)sh->mode_w)
+			x = (int32_t)sh->mode_w - 1;
+		if (sh->mode_h && y >= (int32_t)sh->mode_h)
+			y = (int32_t)sh->mode_h - 1;
+		push(sh, UMIN_EV_ABS, 0, 0, x, y);
+		return 0;
+	}
+	case UMSHARE_IN_BUTTON:
+		if (m->code > UMSHARE_IN_BUTTON_MAX || !is_bit(m->value) || m->x || m->y)
+			return -1;
+		if (m->value)
+			sh->buttons |= 1u << m->code;
+		else
+			sh->buttons &= ~(1u << m->code);
+		push(sh, UMIN_EV_BUTTON, m->code, m->value, 0, 0);
+		return 0;
+	case UMSHARE_IN_WHEEL:
+		if (m->code || m->value || m->x < -UMSHARE_IN_WHEEL_MAX || m->x > UMSHARE_IN_WHEEL_MAX ||
+		    m->y < -UMSHARE_IN_WHEEL_MAX || m->y > UMSHARE_IN_WHEEL_MAX)
+			return -1;
+		push(sh, UMIN_EV_SCROLL, 0, 0, m->x, m->y);
+		return 0;
+	case UMSHARE_IN_RELEASE_ALL:
+		if (m->code || m->value || m->x || m->y)
+			return -1;
+		release_all(sh);
+		return 0;
+	default:
+		return -1;
+	}
+}
+
 static void drop(struct umdisp_share *sh, const char *why)
 {
-	fprintf(stderr, "umdisplay: share viewer disconnected (%s)\n", why);
+	fprintf(stderr, "umdisplay: share viewer disconnected (%s), %llu input events from it\n", why,
+	        (unsigned long long)sh->inputs);
 	close(sh->cfd);
 	sh->cfd = -1;
+	release_all(sh);
+	sh->inputs = 0;
+}
+
+void umdisp_share_set_input(struct umdisp_share *sh, struct umin_dev *input)
+{
+	if (sh)
+		__atomic_store_n(&sh->input, input, __ATOMIC_RELEASE);
 }
 
 static int send_hello(struct umdisp_share *sh)
@@ -114,22 +240,32 @@ int umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const stru
 		        sh->hello.flags & UMSHARE_HELLO_RW ? "read-write" : "read-only");
 	}
 	for (;;) {
-		struct umshare_ack a;
-		ssize_t n = recv(sh->cfd, &a, sizeof(a), MSG_DONTWAIT);
-		if (n == (ssize_t)sizeof(a) && a.type == UMSHARE_ACK) {
-			if (ack)
-				ack(ctx, &a);
-			continue;
+		/* MSG_TRUNC: n is the message's real length, so an oversized one is seen as such */
+		union { struct umshare_ack a; struct umshare_input in; uint8_t raw[64]; } m;
+		ssize_t n = recv(sh->cfd, &m, sizeof(m), MSG_DONTWAIT | MSG_TRUNC);
+		if (n < 0) {
+			if (errno == EAGAIN || errno == EWOULDBLOCK)
+				break;
+			drop(sh, strerror(errno));
+			return 0;
 		}
 		if (n == 0) {
 			drop(sh, "eof");
 			return 0;
 		}
-		if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-			drop(sh, strerror(errno));
-			return 0;
+		if (n == (ssize_t)sizeof(m.a) && m.a.type == UMSHARE_ACK) {
+			if (ack)
+				ack(ctx, &m.a);
+			continue;
 		}
-		break;   /* EAGAIN, or a malformed message (ignored) */
+		if (n == (ssize_t)sizeof(m.in) && m.in.type == UMSHARE_INPUT && take_input(sh, &m.in) == 0) {
+			sh->inputs++;
+			continue;
+		}
+		char why[96];
+		snprintf(why, sizeof(why), "malformed message: %zd bytes, type %u", n, n >= 4 ? m.a.type : 0u);
+		drop(sh, why);
+		return 0;
 	}
 	return 1;
 }
@@ -140,6 +276,8 @@ int umdisp_share_send(struct umdisp_share *sh, const struct umshare_frame *f, co
 		return -ENOTCONN;
 	if (f->nsegs > UMSHARE_MAX_SEGS || (f->nsegs && !segs))
 		return -EINVAL;
+	sh->mode_w = f->width;
+	sh->mode_h = f->height;
 	/* one SEQPACKET message: the frame, then f->nsegs segments */
 	struct iovec iov[2] = { { (void *)f, sizeof(*f) }, { (void *)segs, (size_t)f->nsegs * sizeof(*segs) } };
 	struct msghdr m = { .msg_iov = iov, .msg_iovlen = f->nsegs ? 2 : 1 };

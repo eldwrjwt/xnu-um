@@ -7,13 +7,14 @@ OUT ?= build
 SRCS = display.c input.c png.c edid.c inscript.c sdl.c share.c vnc.c
 OBJS = $(SRCS:%.c=$(OUT)/%.o)
 all: $(OUT)/libumdisplay.a $(OUT)/umview
-$(OUT)/%.o: %.c umdisplay.h umdev_env.h ../../../include/um/dev_display.h ../../../include/um/dev_input.h
+HDRS = umdisplay.h umdev_env.h umshare.h umsdl.h ../../../include/um/dev_display.h ../../../include/um/dev_input.h
+$(OUT)/%.o: %.c $(HDRS)
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(OUT)/libumdisplay.a: $(OBJS)
 	$(AR) rcs $@ $^
-# local live viewer (share= socket); Vulkan headers only, libvulkan is dlopen'ed
-$(OUT)/umview: umview.c umshare.h ../../../include/um/dev_display.h
+# local live viewer (share= socket); Vulkan headers only, SDL2 ABI subset in umsdl.h; libvulkan, libSDL2 dlopen'ed
+$(OUT)/umview: umview.c umshare.h umsdl.h ../../../include/um/dev_display.h
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $< -ldl -o $@
 clean:

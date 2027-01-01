@@ -212,6 +212,8 @@
 #            (--display sink=headless,png=...; SCREEN_PNG_MS [2000] ms between checks, SCREEN_PNG_MAX [300] files)
 #   VIEW=1   interactive VNC (RFB 3.8) viewer on the unix socket $K/scratch/<RUN>/view.sock (VIEW_SOCK=PATH), mode 0600
 #            in a 0700 dir, no TCP; remote: ssh -L 127.0.0.1:5900:<that path> <this host>, VNC client on localhost:5900
+#   VIEW=window  a window on this machine's desktop: the screen is shared on $K/scratch/<RUN>/window.sock (same rules)
+#            and the script prints the one umview --window command for your desktop session (SDL2 there; both modes)
 #   INPUT_SCRIPT=FILE  (a file under $K) keyboard/mouse script the display backend replays into the guest once, timed
 #            from host start (wait MS / type TEXT / tap USAGE / abs X Y / click N ...; host/dev/display/inscript.c)
 #   OSK=1    Apple SMC with the user's own OSK keys: the host reads the key file
@@ -569,6 +571,27 @@ if [ "${VIEW:-0}" = 1 ]; then
 	echo "run-macos: VIEW: VNC viewer on unix socket $VS (mode 0600, same uid only; no TCP)" >&2
 	echo "run-macos: VIEW: from your laptop: ssh -L 127.0.0.1:5900:$VS $(hostname -f 2>/dev/null || hostname)   then a VNC client on localhost:5900" >&2
 fi
+# VIEW=window: the guest's screen in a window of this machine's desktop (host/dev/display/umview.c --window, SDL2 from
+# the desktop session). The display backend shares the screen on a filesystem unix socket only (share=; no TCP
+# listener at all): mode 0600 in a 0700 directory, peers of another uid refused. The viewer maps guest RAM read-only
+# (no pixel is copied by the host) and sends keyboard and pointer back (share v3). Nothing graphical starts here or in
+# the container: this prints the one command to run in your desktop session. VIEW_SOCK overrides the path
+# [$K/scratch/<RUN>/window.sock]. Closing the window ends only the viewer; the same command connects again.
+if [ "${VIEW:-0}" = window ]; then
+	VS=${VIEW_SOCK:-$K/scratch/${OVL:-view}/window.sock}; VD=$(dirname "$VS"); VSC=/k${VS#"$K"}
+	case "$VS" in "$K"/*) ;; *) echo "run-macos: VIEW_SOCK must be under $K"; exit 1 ;; esac
+	case "$VS" in *[[:space:],]*) echo "run-macos: VIEW_SOCK $VS: no spaces or commas"; exit 1 ;; esac
+	[ ${#VS} -lt 104 ] || { echo "run-macos: VIEW_SOCK $VS: too long for a unix socket path"; exit 1; }
+	mkdir -p "$VD" && chmod 0700 "$VD" || { echo "run-macos: VIEW: cannot make $VD mode 0700"; exit 1; }
+	if [ -e "$VS" ] || [ -L "$VS" ]; then "$R/tools/trash.sh" "$VS" >&2 || exit 1; fi   # never deleted, moved aside
+	if [ -n "$DISPO" ]; then DISPO="$DISPO,share=$VSC"; else DISPO="--display sink=headless,share=$VSC"; fi
+	UV=$R/host/dev/display/build/umview
+	echo "run-macos: VIEW=window: screen shared on unix socket $VS (mode 0600, same uid only; no TCP)" >&2
+	[ -x "$UV" ] ||
+		echo "run-macos: VIEW=window: build the viewer once, outside the container: make -C $R/host/dev/display build/umview" >&2
+	echo "run-macos: VIEW=window: in your desktop session on this machine: $UV --window $VS" >&2
+fi
+case "${VIEW:-0}" in 0|1|window) ;; *) echo "run-macos: VIEW=$VIEW: 0, 1 (VNC) or window"; exit 1 ;; esac
 OSKE=()      # OSK=1: only the key file's path goes to the host; its contents are never touched here
 SMCO=
 if [ "${OSK:-0}" = 1 ]; then

@@ -1459,6 +1459,8 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 			fprintf(stderr, "umdisplay: share %s: %s (live viewer off)\n", c.share_path, strerror(-r));
 		else
 			fprintf(stderr, "umdisplay: share: local socket %s (mode 0600, same uid only)\n", c.share_path);
+		if (d->share && c.input)
+			umdisp_share_set_input(d->share, c.input);
 	}
 	if (c.vnc_path) {
 		int r = umdisp_vnc_open(c.vnc_path, &d->vnc);
@@ -1569,6 +1571,7 @@ void umdisp_set_input(struct umdisp_dev *d, struct umin_dev *input)
 	if (d->fw && d->fh)
 		umin_set_abs_range(input, d->fw, d->fh);
 	umdisp_vnc_set_input(d->vnc, input);
+	umdisp_share_set_input(d->share, input);
 	pthread_mutex_unlock(&d->lock);
 	if (d->sdl)
 		umdisp_sdl_set_input(d->sdl, input);

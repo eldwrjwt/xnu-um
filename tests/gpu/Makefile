@@ -9,7 +9,7 @@ OUT ?= $(abspath ../../../scratch/gpu/build)
 R = ../..
 LIBDISP = $(OUT)/display/libumdisplay.a
 
-all: $(OUT)/test_share $(OUT)/test_vnc
+all: $(OUT)/test_share $(OUT)/test_vnc $(OUT)/test_window
 
 $(LIBDISP): FORCE
 	$(MAKE) -C $(R)/host/dev/display OUT=$(OUT)/display
@@ -33,9 +33,16 @@ check-share: $(OUT)/test_share $(LIBDISP)
 	VK_ICD_FILENAMES=$${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json} $(OUT)/test_share $(OUT)/out-share $(OUT)/display/umview
 	$(OUT)/test_share $(OUT)/out-share $(OUT)/display/umview --check
 
-check: all check-share
+# share v3 input and umview --window (SDL2 dummy video driver; the window part is skipped without libSDL2)
+$(OUT)/test_window: test_window.c $(LIBDISP)
+	$(CC) $(CFLAGS) $< $(LIBDISP) -ldl -o $@
+check-window: $(OUT)/test_window $(LIBDISP)
+	mkdir -p $(OUT)/out-window
+	$(OUT)/test_window $(OUT)/out-window $(OUT)/display/umview
+
+check: all check-share check-window
 
 clean:
 	rm -rf $(OUT)
 FORCE:
-.PHONY: all check check-share check-vnc clean FORCE
+.PHONY: all check check-share check-vnc check-window clean FORCE

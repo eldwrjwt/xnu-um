@@ -108,10 +108,14 @@ struct umshare_frame;
 struct umshare_seg;
 int  umdisp_share_open(const char *path, int rw, int ram_fd, uint64_t ram_size, uint64_t shm_off,
                        uint64_t shm_size, const struct umdisp_shm *s, struct umdisp_share **out);
-/* non-blocking: accept a viewer, drain its ACKs into ack(). Returns 1 while a viewer is connected. */
+/* non-blocking: accept a viewer, drain its ACKs into ack() and its INPUT messages into input0. Returns 1 while a
+   viewer is connected; a malformed message closes the connection. */
 int  umdisp_share_poll(struct umdisp_share *sh, void (*ack)(void *ctx, const struct umshare_ack *a), void *ctx);
 /* 0 sent; -EAGAIN viewer busy (keep the damage, retry); other negative: viewer dropped / none */
 int  umdisp_share_send(struct umdisp_share *sh, const struct umshare_frame *f, const struct umshare_seg *segs);
+/* v3: the viewer's INPUT messages go to input (NULL: checked and dropped); any thread */
+struct umin_dev;
+void umdisp_share_set_input(struct umdisp_share *sh, struct umin_dev *input);
 void umdisp_share_close(struct umdisp_share *sh);
 
 /* ---- RFB 3.8 viewer on a unix socket (vnc.c) ---- */

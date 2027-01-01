@@ -229,6 +229,9 @@ Dock and Finder are up after about 60 to 70 seconds. Start an application from t
 
       ssh -L 127.0.0.1:5900:WORK/scratch/NAME/view.sock HOST
 
+- `VIEW=window` shows the screen in a window on the same machine, in both modes. Build the viewer once outside the
+  container (`make -C host/dev/display build/umview`, needs `libSDL2` at run time); the launcher prints the
+  `umview --window SOCKET` command to start in your desktop session. Closing the window leaves the guest running.
 - Without a VNC client: `python3 -I tests/gpu/vnc_client.py SOCKET png:/path/a.png click:224,611 type:'hello\n'`
 - `SCREEN_PNG=DIR` (below `$WORK`) writes each changed picture as a PNG, checked every 2 seconds, at most 300 files.
 - `INPUT_SCRIPT=FILE` (below `$WORK`) plays keys and mouse moves into the guest. Commands: `wait MS`, `type TEXT`, `tap

@@ -21,6 +21,7 @@ hidd         <- UMHID (kext)         <- event ring                   <- host: vi
 | setting of `run-macos.sh` | effect |
 |---|---|
 | `VIEW=1` | VNC viewer on the socket `$WORK/scratch/RUN/view.sock`; the launcher prints the `ssh` line for remote use |
+| `VIEW=window` | a window on this desktop: socket `$WORK/scratch/RUN/window.sock`; the launcher prints the `umview` command |
 | `SCREEN_PNG=DIR` | write each changed picture to a folder |
 | `INPUT_SCRIPT=FILE` | replay keys and mouse from a file (format: `host/dev/display/inscript.c`) |
 | `GLASS=1` | with `AUTOLOGIN=1`: macOS's normal glass effects |
@@ -30,8 +31,15 @@ alone (mode 0600 in a folder with mode 0700), and connections of other users are
 remote use forward the socket with `ssh`. Do not put it behind a TCP port that others can reach.
 
 In the fast mode the compressed encoding ZRLE works only if the host program was built with a static `libz.a`; without
-it viewers get Hextile. The last line of `make -C host fast` tells which. The host's SDL window (`sink=sdl`) is not
-possible there.
+it viewers get Hextile. The last line of `make -C host fast` tells which.
+
+**The window (`VIEW=window`, both modes).** The window is a separate program, `umview --window`, in your desktop
+session; the host program loads no SDL. Build it once outside the container with
+`make -C host/dev/display build/umview`; it needs only a C compiler and, when it runs, `libSDL2-2.0.so.0` (X11 or
+Wayland, also WSLg; no GPU). It maps the guest's memory read-only, uploads changed rectangles to one texture and sends
+keyboard and pointer back. The socket follows the rules above. Closing the window ends only the viewer, and keys held
+at that moment are released in the guest; start the command again to reconnect. Clipboard and window-size changes are
+not there yet.
 
 One viewer at a time. It gets changed parts only, at most 30 times a second. An idle viewer costs almost nothing.
 
