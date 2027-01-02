@@ -165,8 +165,9 @@ struct um_slot_ops_b1 {
 	/* hosted_present that also says which pages: bit (address - base) / 4096 of bits is set for each one it counts, none is cleared.
 	   The ranges lie at or above base, page aligned, and the caller's bits reach to the end of the last one */
 	int64_t (*hosted_pages)(um_as_t as, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits); /* [SLEEP] */
-	/* all private anonymous memory of as's process in bytes, or a negative errno. Linux's own count, exact and without a scan. Never less than
-	   hosted_present over all its ranges: the program's private copies of file pages, the host's few private pages in that process and
+	/* all private anonymous memory of as's process in bytes, or a negative errno. Linux's own count, without a scan. On
+	   some Linux versions it lacks a few pages of each running thread (before 6.2) or CPU. But for these it is never less
+	   than hosted_present over all its ranges: the program's private copies of file pages, the host's few private pages in that process and
 	   what UM_HA_FREE gave up and is still there are in it as well. Zero pages are not, but hosted_present has them on Linux
 	   before 6.7. Pages in swap are not: an error when the host has swap. Any caller; waits for nothing */
 	int64_t (*hosted_anon)(um_as_t as); /* [SPIN] */

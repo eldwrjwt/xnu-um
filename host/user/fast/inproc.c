@@ -2861,9 +2861,11 @@ int64_t um_ip_lazy_of(int pid)
 }
 
 /*
- * /proc/PID/statm: resident less shared is the count of anonymous pages. On this Linux (6.12.120, get_mm_counter_sum) every read adds up what
- * each CPU still holds back, so it is exact; an older one can be off by 32 pages per CPU either way (ho/rss/rssx.c tests it). The line is
- * made in one go, shared first.
+ * /proc/PID/statm: resident less shared is the count of anonymous pages. Exact where Linux adds up at each read what
+ * every CPU still holds back (get_mm_counter_sum, 6.12.120 has it). Without that, from 6.2 on, it can be off by some
+ * pages per CPU either way. Before 6.2 each thread keeps its last page faults, about 64, to itself: the count is too low
+ * by up to that many pages for each running thread, and exact for threads that ended. The line is made in one go, shared
+ * first.
  */
 static _Atomic uint64_t g_mf_n, g_mf_max;          /* files opened for it, the longest open (ns) */
 /* 1: this host has swap. Pages in it are not in statm; /proc/PID/status has both figures */

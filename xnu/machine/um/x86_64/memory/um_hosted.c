@@ -212,9 +212,11 @@ static uint64_t um_ho_skip[2];          /* unmaps without a count because little
    than this. Limits do not use it. 0: before every unmap that can hide a peak */
 TUNABLE_WRITEABLE(uint32_t, um_hosted_gone_kb, "um_hosted_gone_kb", 0);
 /*
- * 1: what is there of a task's host-owned memory is taken from the host's own count of the process's anonymous pages. It costs a few
- * microseconds and no scan, and is never too low; it is too high by the program's private copies of file pages and the like. What MADV_FREE gave up is in it until
- * Linux takes it, as in stock. Falls back to the scan when the host does not have it.
+ * 1: what is there of a task's host-owned memory is taken from the host's own count of the process's anonymous pages. It
+ * costs a few microseconds and no scan. It is too high by the program's private copies of file pages and the like. What
+ * MADV_FREE gave up is in it until Linux takes it, as in stock. On some Linux versions it is also too low by a few pages
+ * (before 6.2: up to about 64 for each running thread; see um_ip_anon in the host): a footprint and its peak then read
+ * that much too low, and a memory limit is noticed that much later. Falls back to the scan when the host does not have it.
  */
 TUNABLE_WRITEABLE(uint32_t, um_hosted_quick, "um_hosted_quick", 1);
 TUNABLE_WRITEABLE(uint32_t, um_hosted_bytes, "um_hosted_bytes", 1);
@@ -1464,7 +1466,7 @@ um_ho_exact_over(task_t task, ledger_amount_t level)
 		struct um_ho_acct *a = um_ho_acct_of(np, l);
 		if (a != NULL && (a->fresh != 0 || a->rest != 0 || os_atomic_load(&um_pmap_hp(vm_map_pmap(task->map))->folding, relaxed) != 0)) {
 			a->t_count = 0;         /* an older count can be short of what was opened since */
-			a = um_ho_count(np, l, UM_HO_C_LOOK);       /* never too low: what is not over by this one is not over */
+			a = um_ho_count(np, l, UM_HO_C_LOOK);       /* not over by this one: not over, but for what um_hosted_quick says */
 			(void)um_ledger_balance_raw(l, task_ledgers.phys_footprint, true, &bal);
 			if (a != NULL && bal - (ledger_amount_t)a->untouched > level) {
 				a->t_count = 0;
