@@ -39,7 +39,6 @@ static int fails;
 #define RAM_BASE 0x80000000ull
 #define RAM_SIZE (64ull << 20)
 #define SHM_OFF  (40ull << 20)
-#define PERIOD_NS 100000000ull             /* the mode's 10 Hz */
 enum { W = 640, H = 400 };
 static uint8_t *ram;
 static struct umdisp_shm *S;
@@ -169,6 +168,18 @@ static int flags_become(uint32_t bit, int set, int ms)
 	return 0;
 }
 
+/* 1 when the host's vblank count passes vc within ms. A vblank counts itself just after it sends its frame; a frame
+   sent between vblanks is followed by no count until the next one, a period later */
+static int count_passes(uint64_t vc, int ms)
+{
+	for (int t = 0; t < ms * 4; t++) {
+		if (__atomic_load_n(&S->vblank_count, __ATOMIC_ACQUIRE) > vc)
+			return 1;
+		usleep_ns(250000ull);
+	}
+	return 0;
+}
+
 /* a new interrupt (more than n0 so far) within ms: 1, with host_flags and irq_status as it found them. The host sets
    the bit at the vblank, sends that vblank's frame, then adds to irq_status and raises the interrupt: the guest
    reads the state in its handler, so that is where the state is judged */
@@ -268,15 +279,16 @@ int main(int argc, char **argv)
 	uint64_t lat[10];
 	int nlat = 0, ring_late = 0;
 	for (int i = 0; i < 10; i++) {
-		const uint64_t vb = after_vblank();
+		after_vblank();
 		usleep_ns(30000000ull);
 		fill(fb, spx, 100, 100, 64, 64, ++col);
+		const uint64_t vc = __atomic_load_n(&S->vblank_count, __ATOMIC_ACQUIRE);
 		const uint64_t t0 = now_ns();
 		umdisp_notify(d, UMDISP_QUEUE_FRAMEDONE);
 		uint64_t tf = 0;
 		if (raw_frame(c1, 200, &tf) == 0) {
 			lat[nlat++] = tf - t0;
-			ring_late += tf >= vb + PERIOD_NS - 15000000ull;   /* the next vblank's frame, not the look's */
+			ring_late += count_passes(vc, 40);   /* the next vblank's frame, not the look's */
 		}
 		drain(c1, 20);
 	}
@@ -294,13 +306,13 @@ int main(int argc, char **argv)
 	umdisp_perf_get(d, &p0);
 	int early = 0, nnr = 0;
 	for (int i = 0; i < 5; i++) {
-		const uint64_t vb = after_vblank();
+		after_vblank();
 		usleep_ns(30000000ull);
 		fill(fb, spx, 100, 100, 64, 64, ++col);
-		uint64_t tf = 0;
-		if (raw_frame(c1, 1000, &tf) == 0) {
+		const uint64_t vc = __atomic_load_n(&S->vblank_count, __ATOMIC_ACQUIRE);
+		if (raw_frame(c1, 1000, NULL) == 0) {
 			nnr++;
-			early += tf < vb + PERIOD_NS - 15000000ull;
+			early += !count_passes(vc, 40);
 		}
 		drain(c1, 20);
 	}
@@ -404,12 +416,17 @@ int main(int argc, char **argv)
 	after_vblank();
 	usleep_ns(30000000ull);
 	fill(fb, spx, 100, 100, 64, 64, ++col);
+	const uint64_t vcb = __atomic_load_n(&S->vblank_count, __ATOMIC_ACQUIRE);
 	const uint64_t tb = now_ns();
+	umdisp_perf_get(d, &p0);
 	umdisp_notify(d, UMDISP_QUEUE_FRAMEDONE);
 	uint64_t tbf = 0;
-	CHECK(raw_frame(c1, 200, &tbf) == 0 && tbf - tb < 20000000ull, "a viewer again: the ring's frame after %.2f ms "
-	      "(want < 20)", tbf ? (double)(tbf - tb) / 1e6 : -1.0);
+	const int bgot = raw_frame(c1, 200, &tbf) == 0, bvbl = bgot && count_passes(vcb, 40);
 	umdisp_perf_get(d, &p1);
+	/* what the look is for: the ring's frame before the next vblank, sent by the look */
+	CHECK(bgot && !bvbl && p1.fd_sent > p0.fd_sent, "a viewer again: the ring's frame after %.2f ms, %s, %llu sent "
+	      "by a look (want it before the next vblank, sent by a look)", bgot ? (double)(tbf - tb) / 1e6 : -1.0,
+	      bvbl ? "with a vblank" : "between vblanks", (unsigned long long)(p1.fd_sent - p0.fd_sent));
 	CHECK(p1.fd_flips == 3, "%llu viewer bit changes (want 3: on, off, on)", (unsigned long long)p1.fd_flips);
 	close(c1);
 	umdisp_destroy(d);
