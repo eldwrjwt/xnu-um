@@ -118,7 +118,7 @@ int um_boot_ext_init(const struct um_boot_ext_src *s)
 	}
 #endif
 	if (drop)
-		um_log("boot_ext: %u um_* tunables did not fit in %zu bytes (still in boot-args)", drop,
-		       sizeof(g_ext.tunables));
+		um_log("boot_ext: %u um_* tunables did not fit in %llu bytes (still in boot-args)", drop,
+		       (unsigned long long)sizeof(g_ext.tunables));
 	return n;
 }

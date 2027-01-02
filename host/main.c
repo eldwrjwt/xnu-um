@@ -387,11 +387,11 @@ int main(int argc, char **argv)
 		const char *hs = getenv("XNU_UM_HOSTOPS_SIZE");
 		int tr = um_hostops_trim(&g_ops, hs);
 		if (tr > 0)
-			um_log("hostops table cut to %u of %zu bytes (XNU_UM_HOSTOPS_SIZE): later ops absent", g_ops.size,
-			       sizeof(g_ops));
+			um_log("hostops table cut to %u of %llu bytes (XNU_UM_HOSTOPS_SIZE): later ops absent", g_ops.size,
+			       (unsigned long long)sizeof(g_ops));
 		else if (tr < 0)
-			um_log("XNU_UM_HOSTOPS_SIZE=%s ignored: needs a multiple of 8 in [%u, %zu]", hs, um_hostops_min_size(),
-			       sizeof(g_ops));
+			um_log("XNU_UM_HOSTOPS_SIZE=%s ignored: needs a multiple of 8 in [%u, %llu]", hs, um_hostops_min_size(),
+			       (unsigned long long)sizeof(g_ops));
 	}
 	g_kops = g_ops;
 	if (g_ops.size >= sizeof(struct um_hostops_x))
@@ -550,7 +550,8 @@ int main(int argc, char **argv)
 	g_bi.boot_args = um_boot_args_build(bootargs);
 	/* XNU's BOOT_LINE_LENGTH without the final 0: it would drop the rest without a word */
 	if (strlen(g_bi.boot_args) > 1023) {
-		um_log("the boot-args have %zu bytes, XNU keeps 1023: leave some out", strlen(g_bi.boot_args));
+		um_log("the boot-args have %llu bytes, XNU keeps 1023: leave some out",
+		       (unsigned long long)strlen(g_bi.boot_args));
 		exit(1);
 	}
 	g_bi.device_tree = um_boot_dt(&g_bi.device_tree_size);
