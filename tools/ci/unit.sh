@@ -84,11 +84,17 @@ timed() { "$@" 2>&1 | while IFS= read -r l; do echo "$l"; [[ $l != /*/test-* ]] 
 
 # Linux reclaims memory by itself only near a limit: test-linuxmem again in a cgroup with one, as the same user. Needs
 # root to make the cgroup, so only on GitHub's machines. memory.events: "max" counts how often the limit was met.
-limited() { sudo -n systemd-run --quiet --scope --collect -p MemoryMax=512M -p MemorySwapMax=0 --uid="$(id -u)" --gid="$(id -g)" "$@"; }
+# OOMPolicy: by default systemd ends everything in the scope (SIGTERM) after an OOM kill in it; then nothing tells which.
+limited() { sudo -n systemd-run --quiet --scope --collect --unit="unit-$$-$1" -p OOMPolicy=continue -p MemoryMax=512M -p MemorySwapMax=0 --uid="$(id -u)" --gid="$(id -g)" "${@:2}"; }
 cg='/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)'
 linuxmem() {
-	limited timeout -k 10 "$LIMIT" sh -c "\"\$1\" \"\$2\"; r=\$?; echo \"memory.events:\" \$(cat $cg/memory.events); exit \$r" sh \
+	local r
+	limited test timeout -k 10 "$LIMIT" sh -c "\"\$1\" \"\$2\"; r=\$?; echo \"memory.events:\" \$(cat $cg/memory.events); exit \$r" sh \
 		"$OUT/host/test-linuxmem" "$OUT/host"
+	r=$?
+	[ $r = 0 ] || sudo -n journalctl --no-pager -q -o cat -n 400 _TRANSPORT=kernel + UNIT="unit-$$-test.scope" |
+		grep -iE 'oom|memory cgroup|killed|scope' | tail -n 8 | cut -c1-160 | sed 's/^/journal: /'
+	return $r
 }
 
 # the folder for run-time files of a suite
@@ -110,7 +116,7 @@ suite host        timed mk host all test B="$OUT/host"
 tell host '^test-linuxmem:'
 if [ -z "${GITHUB_ACTIONS:-}" ]; then
 	skip linuxmem-limit "needs root for a cgroup; only on GitHub's machines"
-elif [ "$(limited sh -c "cat $cg/memory.max" 2> /dev/null < /dev/null)" != 536870912 ]; then
+elif [ "$(limited probe sh -c "cat $cg/memory.max" 2> /dev/null < /dev/null)" != 536870912 ]; then
 	skip linuxmem-limit "no cgroup with a memory limit here"
 else
 	suite linuxmem-limit linuxmem
