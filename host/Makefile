@@ -176,6 +176,11 @@ $(B)/test-iphfc: $(call obj,tests/test_iphfc.c)
 $(B)/test-iphfa: $(call obj,tests/test_iphfa.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
+# built here, run by tools/ci/unit.sh in a cgroup of its own: it needs a memory limit and swap
+all: $(B)/test-swapseek
+$(B)/test-swapseek: $(call obj,tests/test_swapseek.c)
+	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
+
 # what um_fs and um_cfile ask of Linux under memory pressure, on the Linux at hand
 $(B)/test-linuxmem: $(call obj,tests/test_linuxmem.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@

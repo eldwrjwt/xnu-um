@@ -85,7 +85,10 @@ timed() { "$@" 2>&1 | while IFS= read -r l; do echo "$l"; [[ $l != /*/test-* ]] 
 # Linux reclaims memory by itself only near a limit: test-linuxmem again in a cgroup with one, as the same user. Needs
 # root to make the cgroup, so only on GitHub's machines. memory.events: "max" counts how often the limit was met.
 # OOMPolicy: by default systemd ends everything in the scope (SIGTERM) after an OOM kill in it; then nothing tells which.
-limited() { sudo -n systemd-run --quiet --scope --collect --unit="unit-$$-$1" -p OOMPolicy=continue -p MemoryMax=512M -p MemorySwapMax=0 --uid="$(id -u)" --gid="$(id -g)" "${@:2}"; }
+limited() {   # limited NAME MAX SWAP COMMAND...
+	sudo -n systemd-run --quiet --scope --collect --unit="unit-$$-$1" -p OOMPolicy=continue -p MemoryMax="$2" -p MemorySwapMax="$3" \
+		--uid="$(id -u)" --gid="$(id -g)" "${@:4}"
+}
 cg='/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)'
 # what the kernel says of the last OOM kill: who asked for memory, who was killed, what filled the cgroup (in MiB)
 oomlines() {
@@ -97,11 +100,22 @@ oomlines() {
 }
 linuxmem() {
 	local r
-	limited test timeout -k 10 "$LIMIT" sh -c "\"\$1\" \"\$2\"; r=\$?; echo \"memory.events:\" \$(cat $cg/memory.events); exit \$r" sh \
+	limited test 512M 0 timeout -k 10 "$LIMIT" sh -c "\"\$1\" \"\$2\"; r=\$?; echo \"memory.events:\" \$(cat $cg/memory.events); exit \$r" sh \
 		"$OUT/host/test-linuxmem" "$OUT/host"
 	r=$?
 	[ $r = 0 ] || sudo -n journalctl --no-pager -q -o cat -n 400 _TRANSPORT=kernel + UNIT="unit-$$-test.scope" | oomlines
 	return $r
+}
+
+# Pages of a memory file that Linux has swapped out: what mincore and SEEK_DATA say of them. Reports, does not judge.
+swapmib() { awk 'NR > 1 { s += $3 - $4 } END { print int(s / 1024) }' /proc/swaps 2> /dev/null; }
+swapseek() {
+	local r
+	limited swap 192M 1G timeout -k 10 "$LIMIT" sh -c "\"\$1\" 320; r=\$?; echo \"memory.events:\" \$(cat $cg/memory.events); exit \$r" sh \
+		"$OUT/host/test-swapseek"
+	r=$?
+	[ $r = 0 ] || echo "test-swapseek: no answer, exit $r"
+	[ $r = 0 ] || return 77
 }
 
 # the folder for run-time files of a suite
@@ -123,11 +137,21 @@ suite host        timed mk host all test B="$OUT/host"
 tell host '^test-linuxmem:'
 if [ -z "${GITHUB_ACTIONS:-}" ]; then
 	skip linuxmem-limit "needs root for a cgroup; only on GitHub's machines"
-elif [ "$(limited probe sh -c "cat $cg/memory.max" 2> /dev/null < /dev/null)" != 536870912 ]; then
+elif [ "$(limited probe 512M 0 sh -c "cat $cg/memory.max" 2> /dev/null < /dev/null)" != 536870912 ]; then
 	skip linuxmem-limit "no cgroup with a memory limit here"
 else
 	suite linuxmem-limit linuxmem
 	tell linuxmem-limit '^test-linuxmem:|under the cgroup limit|^memory.events:'
+fi
+if [ "$(swapmib)" -lt 512 ]; then
+	skip swapseek "needs 512 MiB of free swap, this machine has $(swapmib) MiB"
+elif [ -z "${GITHUB_ACTIONS:-}" ]; then
+	skip swapseek "needs root for a cgroup; only on GitHub's machines"
+elif [ "$(limited swapprobe 192M 1G sh -c "cat $cg/memory.max $cg/memory.swap.max" 2> /dev/null < /dev/null | tr '\n' ' ')" != "201326592 1073741824 " ]; then
+	skip swapseek "no cgroup with a memory and a swap limit here"
+else
+	suite swapseek swapseek
+	tell swapseek '^test-swapseek:|^memory.events:'
 fi
 suite machine     mk xnu/machine/um/tests all-tests run
 [ "$ARCH" != x86_64 ] || tell machine '^host: .*AVX-512 parts|^test_fpu_state:'
