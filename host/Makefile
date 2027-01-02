@@ -57,7 +57,8 @@ MODULE_LDLIBS :=
   dev/pci/module.mk
 
 LOADER_SRCS := loader/fixups.c loader/macho_parse.c loader/apply.c loader/load.c loader/pac.c loader/plist.c loader/kext.c loader/kc.c loader/memacct.c loader/imgcache.c
-RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c cpu/where.c mem/mem.c mem/swapstate.c mem/memroom.c mem/dax.c core/dev.c core/stubs.c core/errno.c \
+MEM := mem/mem.c mem/memlazy.c mem/memnat.c
+RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c cpu/where.c $(MEM) mem/swapstate.c mem/memroom.c mem/dax.c core/dev.c core/stubs.c core/errno.c \
                 core/crash.c cpu/hstack.c core/helper.c core/bootext.c mem/slideshare.c core/opsize.c mem/memlog.c core/hostthread.c core/exitrep.c arch/$(ADIR)/arch.c arch/$(ADIR)/irq.S \
                 arch/$(ADIR)/hstack.S
 # Fast mode (inproc's in-process mode). The in-process sources, per architecture: IP_SRCS. Only `make fast` can run
@@ -117,19 +118,19 @@ $(B)/test-kext-vt: $(call obj,tests/test_kext_vt.c $(filter-out loader/kext.c,$(
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 # lazy kernel mappings: the real mem/mem.c on a small guest RAM memfd (userfaultfd; native runs only)
-$(B)/test-kmem-lazy: $(call obj,tests/test_kmem_lazy.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
+$(B)/test-kmem-lazy: $(call obj,tests/test_kmem_lazy.c $(MEM) mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # shared slid pages, strict variant: slideshare.c read-only lookups over the real mem.c/dax.c windows
-$(B)/test-slideshare: $(call obj,tests/test_slideshare.c mem/slideshare.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
+$(B)/test-slideshare: $(call obj,tests/test_slideshare.c mem/slideshare.c $(MEM) mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # DAX window indexes: the real dax.c (inode hash, slot table, first-fit hint) against a model, plus 4 threads
-$(B)/test-dax: $(call obj,tests/test_dax.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
+$(B)/test-dax: $(call obj,tests/test_dax.c $(MEM) mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # host-reserved RAM fit: the real mem.c (host allocations from the top, um_phys_host_fit)
-$(B)/test-hostfit: $(call obj,tests/test_hostfit.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
+$(B)/test-hostfit: $(call obj,tests/test_hostfit.c $(MEM) mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # guest RAM for a vfio-user device (the slot's guestram=1): the slot's real host half, standalone transport, against
@@ -138,11 +139,11 @@ $(B)/test-vfudma: $(call obj,tests/test_vfudma.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # native window: the real mem.c (nat_alloc/free/discard/mincore, a forked child maps the memfd as a stub)
-$(B)/test-native: $(call obj,tests/test_native.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
+$(B)/test-native: $(call obj,tests/test_native.c $(MEM) mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # per-memfd memory logger: the real memlog.c over the real mem.c windows
-$(B)/test-memlog: $(call obj,tests/test_memlog.c mem/memlog.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c core/helper.c)
+$(B)/test-memlog: $(call obj,tests/test_memlog.c mem/memlog.c $(MEM) mem/swapstate.c mem/dax.c core/errno.c core/helper.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # guest aborts: the real abort.c, several vCPUs aborting at once through one shared panic buffer
@@ -183,7 +184,7 @@ $(B)/test-iphfa: $(call obj,tests/test_iphfa.c)
 
 # built here, run by tools/ci/unit.sh in a cgroup of its own: it needs a memory limit and swap
 all: $(B)/test-swapseek
-$(B)/test-swapseek: $(call obj,tests/test_swapseek.c mem/mem.c mem/swapstate.c mem/dax.c core/errno.c)
+$(B)/test-swapseek: $(call obj,tests/test_swapseek.c $(MEM) mem/swapstate.c mem/dax.c core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # what um_fs and um_cfile ask of Linux under memory pressure, on the Linux at hand

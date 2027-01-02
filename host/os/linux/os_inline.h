@@ -6,6 +6,8 @@
 #include <malloc.h>
 #include <poll.h>
 #include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -83,6 +85,7 @@ OS_HERE int os_ram_show_pages(void *at, uint64_t size, int prot, os_ram_t ram, u
 OS_HERE int os_ram_give_back(os_ram_t ram, uint64_t off, uint64_t size) { return um_fpunch(ram, off, size); }
 OS_HERE int os_ram_used(os_ram_t ram, uint64_t *bytes)
 {
+	*bytes = 0;
 	struct stat st;
 	if (fstat(ram, &st))
 		return errno;
@@ -99,6 +102,17 @@ OS_HERE int os_protect(void *at, uint64_t size, int prot) { return mprotect(at, 
 OS_HERE int os_resident(const void *at, uint64_t pages, uint8_t *yes)
 {
 	return mincore((void *)(uintptr_t)at, pages * os_page_size(), yes) ? errno : 0;
+}
+OS_HERE uint64_t os_memory_limit(void)     /* cgroup v2 */
+{
+	FILE *f = fopen("/sys/fs/cgroup/memory.max", "re");
+	char b[32] = "";
+	if (!f)
+		return 0;
+	if (!fgets(b, sizeof(b), f))
+		b[0] = 0;
+	fclose(f);
+	return b[0] >= '0' && b[0] <= '9' ? strtoull(b, NULL, 10) : 0;
 }
 OS_HERE void os_malloc_trim(void) { malloc_trim(0); }
 OS_HERE int os_undumped(void *at, uint64_t size) { return madvise(at, size, MADV_DONTDUMP) ? errno : 0; }

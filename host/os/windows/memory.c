@@ -410,6 +410,7 @@ int os_protect(void *at, uint64_t size, int prot)
 
 int os_resident(const void *at, uint64_t pages, uint8_t *yes) { (void)at; memset(yes, 1, pages); return 0; }
 int os_undumped(void *at, uint64_t size) { (void)at; (void)size; return 0; }
+uint64_t os_memory_limit(void) { return 0; }
 void os_malloc_trim(void) { }
 
 /* ---------------- files in memory ---------------- */

@@ -24,19 +24,13 @@
 #include "runtime_int.h"
 #include "inproc.h"
 #include <errno.h>
-#include <fcntl.h>
-#include <linux/userfaultfd.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <unistd.h>
 #include "iplk.h"
+#include "mem_int.h"
 #include "os.h"
 
 static os_ram_t g_fd = -1;
@@ -354,236 +348,6 @@ int um_pcimem_attach(int memfd, uint64_t len)
 	return 0;
 }
 
-/* ---------------- native window (own memfd, after the GPU window) ----------------
- * [g_nat_pa, g_nat_pa + g_nat_size) is backed by g_nfd ("xnu-um-nat") at offset pa - g_nat_pa and mapped RW linearly
- * in the physmap. Stubs map it MAP_SHARED (skas STUB_FD_NAT), so a task's first touch is a host page fault with no
- * XNU event. Ranges are handed out by a first-fit extent allocator (offsets into the window, page granular); freeing
- * punches the pages. The memfd is sparse: host memory is only what tasks and the kernel touched. */
-#define NAT_MAX_EXTENTS 65536
-static os_ram_t g_nfd = -1;
-static uint8_t *g_nat_va;
-static uint64_t g_nat_pa, g_nat_size;
-static struct { uint64_t lo, hi; } g_nx[NAT_MAX_EXTENTS];   /* free extents, sorted, disjoint, not adjacent */
-static unsigned g_nnx;
-static _Atomic uint64_t g_nat_allocs, g_nat_frees, g_nat_bytes, g_nat_live, g_nat_discards;
-#if defined(__aarch64__)
-#define NAT_KPAGE 16384u   /* arm64 XNU kernel pages */
-#else
-#define NAT_KPAGE 4096u
-#endif
-
-static uint64_t nat_window_open(uint64_t want)
-{
-	if (!want)
-		return 0;
-	if (g_hpage > NAT_KPAGE) {   /* 64K hosts: um_nat_mincore/discard work per kernel page (docs/arm64.md) */
-		um_log("native window off: host page %llu > kernel page %u (unsupported)", (unsigned long long)g_hpage,
-		       NAT_KPAGE);
-		return 0;
-	}
-	const int e = os_ram_make("xnu-um-nat", want, &g_nfd);
-	if (e)
-		um_log("native window off: no memory for it: %s", strerror(e));
-	return e ? 0 : want;
-}
-
-int um_nat_window(uint64_t *pa, uint64_t *size, int *memfd)
-{
-	*pa = g_nat_pa;
-	*size = g_nat_size;
-	*memfd = g_nfd;
-	return g_nfd >= 0 && g_nat_size != 0;
-}
-
-int um_nat_pa_in_window(uint64_t pa, uint64_t len)
-{
-	return g_nat_size && len && pa >= g_nat_pa && pa - g_nat_pa < g_nat_size && len <= g_nat_size - (pa - g_nat_pa);
-}
-
-static int nat_args_ok(uint64_t pa, uint64_t size)
-{
-	return size && !((pa | size) & (NAT_KPAGE - 1)) && um_nat_pa_in_window(pa, size);
-}
-
-int64_t um_nat_alloc(uint64_t size, uint64_t *pa)
-{
-	if (!pa || !size || (size & (NAT_KPAGE - 1)) || !g_nat_size)
-		return -UM_DARWIN_EINVAL;
-	pthread_mutex_lock(&g_lock);
-	for (unsigned i = 0; i < g_nnx; i++) {
-		if (g_nx[i].hi - g_nx[i].lo < size)
-			continue;
-		uint64_t off = g_nx[i].lo;
-		g_nx[i].lo += size;
-		if (g_nx[i].lo == g_nx[i].hi) {
-			memmove(&g_nx[i], &g_nx[i + 1], (g_nnx - i - 1) * sizeof(g_nx[0]));
-			g_nnx--;
-		}
-		pthread_mutex_unlock(&g_lock);
-		*pa = g_nat_pa + off;
-		atomic_fetch_add(&g_nat_allocs, 1);
-		atomic_fetch_add(&g_nat_live, size);
-		return 0;   /* the range is a hole: it was never touched, or nat_free punched it */
-	}
-	pthread_mutex_unlock(&g_lock);
-	return -UM_DARWIN_ENOMEM;
-}
-
-/* punch [pa, pa + size) out of the native memfd: every mapping (physmap, stubs) reads zero afterwards */
-static int64_t nat_punch(uint64_t pa, uint64_t size)
-{
-	const int e = os_ram_give_back(g_nfd, pa - g_nat_pa, size);
-	return e ? um_err(e) : 0;
-}
-
-int64_t um_nat_free(uint64_t pa, uint64_t size)
-{
-	if (!nat_args_ok(pa, size))
-		return -UM_DARWIN_EINVAL;
-	const uint64_t lo = pa - g_nat_pa, hi = lo + size;
-	pthread_mutex_lock(&g_lock);
-	unsigned i = 0;
-	while (i < g_nnx && g_nx[i].hi <= lo)
-		i++;
-	/* the range must not overlap a free extent (double free) */
-	if (i < g_nnx && g_nx[i].lo < hi) {
-		pthread_mutex_unlock(&g_lock);
-		return -UM_DARWIN_EINVAL;
-	}
-	int join_prev = i > 0 && g_nx[i - 1].hi == lo, join_next = i < g_nnx && g_nx[i].lo == hi;
-	if (join_prev && join_next) {
-		g_nx[i - 1].hi = g_nx[i].hi;
-		memmove(&g_nx[i], &g_nx[i + 1], (g_nnx - i - 1) * sizeof(g_nx[0]));
-		g_nnx--;
-	} else if (join_prev) {
-		g_nx[i - 1].hi = hi;
-	} else if (join_next) {
-		g_nx[i].lo = lo;
-	} else {
-		if (g_nnx == NAT_MAX_EXTENTS) {
-			pthread_mutex_unlock(&g_lock);
-			return -UM_DARWIN_ENOMEM;   /* the range stays allocated (leaked to the window, not to the host) */
-		}
-		memmove(&g_nx[i + 1], &g_nx[i], (g_nnx - i) * sizeof(g_nx[0]));
-		g_nx[i].lo = lo;
-		g_nx[i].hi = hi;
-		g_nnx++;
-	}
-	/* punch under the lock: a concurrent nat_alloc must not hand the range out before its pages are gone */
-	int64_t r = nat_punch(pa, size);
-	pthread_mutex_unlock(&g_lock);
-	atomic_fetch_add(&g_nat_frees, 1);
-	atomic_fetch_sub(&g_nat_live, size);
-	return r;
-}
-
-int64_t um_nat_discard(uint64_t pa, uint64_t size)
-{
-	if (!nat_args_ok(pa, size))
-		return -UM_DARWIN_EINVAL;
-	atomic_fetch_add(&g_nat_discards, 1);
-	atomic_fetch_add(&g_nat_bytes, size);
-	return nat_punch(pa, size);
-}
-
-/*
- * The kernel pages [0, nk) of vec at window byte offset off whose bit 0 is clear are asked again: mincore says 0 for a
- * page Linux has swapped out, but the memfd's SEEK_DATA counts it as data, as it does a resident one; only a page that
- * was never made, or was punched, is in a hole. A page made between the two questions comes out as data, which is
- * what the callers want: they treat "not there" as never made (zero fill, and um_shm punches the old page), so any
- * doubt answers "there". A failed seek answers "there" for the rest of its run. One seek per swapped-out page and one
- * per run that ends in a hole: SEEK_DATA returns at once on data, while SEEK_HOLE would walk all data up to the next
- * hole, far past the run. No I/O; the seek waits only for a punch of the memfd that runs. The memfd's file offset,
- * which the seeks move, is used by nobody.
- */
-static void nat_data_fill(uint64_t off, uint64_t nk, uint8_t *vec)
-{
-	for (uint64_t k = 0; k < nk;) {
-		if (vec[k] & 1) {
-			k++;
-			continue;
-		}
-		uint64_t e = k + 1;   /* [k, e): a run of clear pages */
-		while (e < nk && !(vec[e] & 1))
-			e++;
-		for (uint64_t at = k; at < e;) {
-			const off_t d = lseek(g_nfd, (off_t)(off + at * NAT_KPAGE), SEEK_DATA);
-			if (d < 0) {
-				if (errno != ENXIO)   /* no answer: the rest of the run is there */
-					memset(vec + at, 1, e - at);
-				break;                /* ENXIO: no data up to the end of the memfd */
-			}
-			const uint64_t dk = ((uint64_t)d - off) / NAT_KPAGE;
-			if (dk >= e)
-				break;                /* the rest of the run is a hole */
-			vec[dk] = 1;
-			at = dk + 1;
-		}
-		k = e;
-	}
-}
-
-int64_t um_nat_mincore(uint64_t pa, uint64_t size, uint8_t *vec)
-{
-	if (!vec || !nat_args_ok(pa, size))
-		return -UM_DARWIN_EINVAL;
-	const uint64_t hp = g_hpage, per = NAT_KPAGE > hp ? NAT_KPAGE / hp : 1, nk = size / NAT_KPAGE;
-	uint8_t tmp[256];
-	uint64_t done = 0;   /* kernel pages filled */
-	while (done < nk) {
-		uint64_t kn = nk - done;
-		if (kn * per > sizeof(tmp))
-			kn = sizeof(tmp) / per;
-		if (mincore(g_nat_va + (pa - g_nat_pa) + done * NAT_KPAGE, kn * NAT_KPAGE, tmp)) {
-			memset(vec + done, 0, kn);   /* no answer: the seeks give it, resident pages are data too */
-		} else {
-			for (uint64_t k = 0; k < kn; k++) {
-				uint8_t res = 0;
-				for (uint64_t j = 0; j < per; j++)
-					res |= tmp[k * per + j] & 1;
-				vec[done + k] = res;
-			}
-		}
-		nat_data_fill(pa - g_nat_pa + done * NAT_KPAGE, kn, vec + done);
-		done += kn;
-	}
-	return 0;
-}
-
-void um_nat_stats(uint64_t *allocs, uint64_t *frees, uint64_t *live, uint64_t *discards, uint64_t *alloc_bytes)
-{
-	uint64_t used;
-	*allocs = atomic_load(&g_nat_allocs);
-	*frees = atomic_load(&g_nat_frees);
-	*live = atomic_load(&g_nat_live);
-	*discards = atomic_load(&g_nat_discards);
-	*alloc_bytes = g_nfd >= 0 && !os_ram_used(g_nfd, &used) ? used : 0;   /* host memory in use */
-}
-
-/* nat_resident: the window memfd's allocated bytes (shmem i_blocks: resident and swapped-out pages; holes and
-   punched pages are not counted). One fstat, no scan, never blocks on I/O. 0 with no window. */
-#define UM_DARWIN_EIO 5
-int64_t um_nat_resident(void)
-{
-	uint64_t used;
-	if (g_nfd < 0)
-		return 0;
-	return os_ram_used(g_nfd, &used) ? -UM_DARWIN_EIO : (int64_t)used;
-}
-
-/* cgroup v2 memory.max of this process's container (bytes), 0 = none or unreadable */
-static uint64_t cgroup_memory_max(void)
-{
-	FILE *f = fopen("/sys/fs/cgroup/memory.max", "re");
-	char b[32] = "";
-	if (!f)
-		return 0;
-	if (!fgets(b, sizeof(b), f))
-		b[0] = 0;
-	fclose(f);
-	return b[0] >= '0' && b[0] <= '9' ? strtoull(b, NULL, 10) : 0;
-}
-
 /* the slide window and the GPU window (kernel part gk + host part gh) are sparse shmem; together with the RAM
    they must stay under the container limit minus 512 MiB (helpers, page tables, the host's own memory), so a runaway
    in one window ends as ENOMEM-like exhaustion inside the guest (slide: stock pager path; GPU: allocation failure)
@@ -646,7 +410,7 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	{   /* the sparse windows (shmem) must fit the container next to the RAM. The native window is zero-sum
 	       against the RAM (um_native_clamp): only its cap above the RAM is charged, normally nothing. */
 		const char *c = getenv("XNU_UM_WINDOW_CLAMP");
-		uint64_t mx = c && *c == '0' ? 0 : cgroup_memory_max();
+		uint64_t mx = c && *c == '0' ? 0 : os_memory_limit();
 		uint64_t s0 = slide, k0 = gk, n0 = nreq;
 		int ch = mx && um_windows_clamp(size, mx, &slide, &gk, &gh);
 		if (mx && nreq) {
@@ -666,7 +430,7 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	if (!gpu)
 		gk = gh = 0;
 	/* the guest (um_native.c) wants base and size 2 MiB aligned; env_mb sizes are 2 MiB multiples, checked anyway */
-	uint64_t nat = aligned && !((base + size + win + slide + gpu) & ((2ull << 20) - 1)) ? nat_window_open(nreq) : 0;
+	uint64_t nat = aligned && !((base + size + win + slide + gpu) & ((2ull << 20) - 1)) ? um_nat_open(nreq) : 0;
 	int e = os_ram_make("xnu-um-ram", size + slide, &g_fd);
 	if (e)
 		return -e;
@@ -690,9 +454,7 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 		if (g_gfd >= 0)
 			os_ram_drop(g_gfd);
 		g_gfd = -1;
-		if (g_nfd >= 0)
-			os_ram_drop(g_nfd);
-		g_nfd = -1;
+		um_nat_close();
 		os_ram_drop(g_fd);           /* without the part for the slide window */
 		g_fd = -1;
 		if ((e = os_ram_make("xnu-um-ram", size, &g_fd)))
@@ -706,18 +468,10 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	if ((e = os_ram_show(p, size, rw, g_fd, 0)) ||
 	    (slide && (e = os_ram_show(p + size + win, slide, rw, g_fd, size))) ||
 	    (gpu && (e = os_ram_show(p + size + win + slide, gpu, rw, g_gfd, 0))) ||
-	    (nat && (e = os_ram_show(p + size + win + slide + gpu, nat, rw, g_nfd, 0))))
+	    (e = um_nat_place(p + size + win + slide + gpu, base + size + win + slide + gpu, nat)))
 		return -e;
-	g_nat_va = nat ? (uint8_t *)p + size + win + slide + gpu : NULL;
 	g_pci_va = pci_lead ? (uint8_t *)p - pci_lead : NULL;      /* = r: physmap + (PCIMEM_PA - phys_base) */
 	g_pci_pa = pci_lead ? PCIMEM_PA : 0;
-	g_nat_pa = nat ? base + size + win + slide + gpu : 0;
-	g_nat_size = nat;
-	if (nat) {
-		g_nx[0].lo = 0;
-		g_nx[0].hi = nat;
-		g_nnx = 1;
-	}
 	g_gpu_pa = gpu ? base + size + win + slide : 0;
 	g_gpu_size = gk;
 	g_gpu_end = g_gpu_pa + gpu;
@@ -817,12 +571,28 @@ int um_kva_is_kernel(uint64_t va)
 
 /* lock-free, same answer as before: g_kr is append-only and add_krange publishes each entry with a release store of
    g_nkr, so callers with interrupts off or under a kernel spin lock (kmem_protect from the kcview #GP / write-fault
-   path) never wait on g_lock. Unlike in_krange_nolock it checks only the handed-out ranges, also with the window on. */
+   path) never wait on g_lock. Unlike um_kwin_holds it checks only the handed-out ranges, also with the window on. */
 static int in_krange(uint64_t va, uint64_t size)
 {
 	if (va + size < va)
 		return 0;
 	const unsigned n = __atomic_load_n(&g_nkr, __ATOMIC_ACQUIRE);
+	for (unsigned i = 0; i < n; i++)
+		if (va >= g_kr[i].lo && va + size <= g_kr[i].hi)
+			return 1;
+	return 0;
+}
+
+int um_krange_holds(uint64_t va, uint64_t size) { return in_krange(va, size); }
+
+/* lock-free (install/zap may run with interrupts off): [va, va+size) inside the window or one kernel range */
+int um_kwin_holds(uint64_t va, uint64_t size)
+{
+	if (va + size < va)
+		return 0;
+	if (g_kwin_on)
+		return va >= UM_KWIN_BASE && va + size <= UM_KWIN_END;
+	unsigned n = __atomic_load_n(&g_nkr, __ATOMIC_ACQUIRE);
 	for (unsigned i = 0; i < n; i++)
 		if (va >= g_kr[i].lo && va + size <= g_kr[i].hi)
 			return 1;
@@ -875,12 +645,6 @@ int um_phys_alias_file(int fd, uint64_t pa, uint64_t len, uint64_t fileoff)
 	if (e)
 		return -e;
 	return -um_ram_punch(pa - g_base, len);
-}
-
-static int prot_of(uint32_t p)
-{
-	return ((p & UM_PROT_READ) ? OS_READ : 0) | ((p & UM_PROT_WRITE) ? OS_WRITE : 0) |
-	       ((p & UM_PROT_EXEC) ? OS_EXEC : 0);
 }
 
 static void *op_kmem_reserve(uint64_t size, uint64_t align)
@@ -1036,195 +800,6 @@ static int64_t op_kmem_protect(void *va, uint64_t size, uint32_t prot)
 	return 0;
 }
 
-/* ---------------- lazy kernel mappings (one VMA, PTEs installed and zapped per page) ----------------
- * One userfaultfd in SIGBUS mode (UFFD_FEATURE_SIGBUS: a fault is never queued, the faulting thread gets SIGBUS,
- * which um_kfault_try routes to kfault like any other kernel fault) with UFFD_FEATURE_MINOR_SHMEM. A lazy range is
- * an ordinary MAP_SHARED memfd mapping registered MISSING|MINOR, so every page without a PTE faults:
- *   install = UFFDIO_CONTINUE (maps the page-cache page); a hole (EFAULT: no page) gets UFFDIO_ZEROPAGE, which puts
- *             a zero page into the memfd and maps it; a page that is already present (EEXIST) is skipped.
- *   zap     = MADV_DONTNEED (drops the PTEs; shared shmem keeps the page cache, so contents are kept).
- * No handler thread, no host lock: install and zap work from the VMA alone (no va -> pa table), so they are safe
- * with interrupts off. UFFD_USER_MODE_ONLY (Linux 5.11) is what lets an unprivileged process create the fd when
- * vm.unprivileged_userfaultfd = 0; without it (older kernel) the fd needs that sysctl = 1 or CAP_SYS_PTRACE. A host
- * syscall that touches an absent page gets EFAULT (never a fault); the kernel only passes present pages to hostops.
- * Unavailable (no userfaultfd, denied, seccomp, Linux < 5.14 for MINOR_SHMEM, XNU_UM_KMEM_LAZY=0): the three ops
- * return -ENOTSUP and the kernel uses kmem_map_phys. */
-static int g_uffd = -1;
-static char g_uffd_why[160] = "not initialised";
-static _Atomic uint64_t g_lz_maps, g_lz_inst, g_lz_inst_pages, g_lz_zero_pages, g_lz_zaps, g_lz_zap_pages;
-#define UM_DARWIN_ENOTSUP 45
-
-static void lazy_init(void)
-{
-	if (g_uffd >= 0) { /* called again (tests): start over */
-		close(g_uffd);
-		g_uffd = -1;
-	}
-	/* never in fast mode: a fault there maps a whole chunk, also addresses for which nobody waited until the other processes had
-	   dropped their old mapping (um_ip_premap) */
-	const char *e = um_ip_on ? "0" : getenv("XNU_UM_KMEM_LAZY");
-	if (e && !strcmp(e, "0")) {
-		snprintf(g_uffd_why, sizeof g_uffd_why, "XNU_UM_KMEM_LAZY=0");
-		return;
-	}
-	int fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
-	int err = fd < 0 ? errno : 0;
-	if (fd < 0 && err == EINVAL) /* pre-5.11: no UFFD_USER_MODE_ONLY */
-		fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK);
-	if (fd < 0) {
-		err = errno;
-		snprintf(g_uffd_why, sizeof g_uffd_why, "userfaultfd: %s%s", strerror(err),
-		         err == EPERM ? " (vm.unprivileged_userfaultfd=0 without UFFD_USER_MODE_ONLY, or a seccomp filter)" :
-		         err == ENOSYS ? " (kernel without CONFIG_USERFAULTFD, or a seccomp filter)" : "");
-		return;
-	}
-	struct uffdio_api api = { .api = UFFD_API, .features = UFFD_FEATURE_SIGBUS | UFFD_FEATURE_MINOR_SHMEM };
-	if (ioctl(fd, UFFDIO_API, &api)) {
-		snprintf(g_uffd_why, sizeof g_uffd_why, "UFFDIO_API(SIGBUS|MINOR_SHMEM): %s (needs Linux 5.14)",
-		         strerror(errno));
-		close(fd);
-		return;
-	}
-	g_uffd = fd;
-	snprintf(g_uffd_why, sizeof g_uffd_why, "userfaultfd SIGBUS+MINOR_SHMEM, features %#llx",
-	         (unsigned long long)api.features);
-}
-
-int um_kmem_lazy_available(const char **why)
-{
-	if (why)
-		*why = g_uffd_why;
-	return g_uffd >= 0;
-}
-
-void um_kmem_lazy_log(void)
-{
-	if (g_uffd < 0)
-		return;
-	um_log("kmem lazy: %llu maps, %llu installs (%llu pages, %llu zero-filled), %llu zaps (%llu pages)",
-	       (unsigned long long)atomic_load(&g_lz_maps), (unsigned long long)atomic_load(&g_lz_inst),
-	       (unsigned long long)atomic_load(&g_lz_inst_pages), (unsigned long long)atomic_load(&g_lz_zero_pages),
-	       (unsigned long long)atomic_load(&g_lz_zaps), (unsigned long long)atomic_load(&g_lz_zap_pages));
-}
-
-/* lock-free (install/zap may run with interrupts off): [va, va+size) inside the window or one kernel range */
-static int in_krange_nolock(uint64_t va, uint64_t size)
-{
-	if (va + size < va)
-		return 0;
-	if (g_kwin_on)
-		return va >= UM_KWIN_BASE && va + size <= UM_KWIN_END;
-	unsigned n = __atomic_load_n(&g_nkr, __ATOMIC_ACQUIRE);
-	for (unsigned i = 0; i < n; i++)
-		if (va >= g_kr[i].lo && va + size <= g_kr[i].hi)
-			return 1;
-	return 0;
-}
-
-static int64_t op_kmem_map_lazy(void *va, uint64_t pa, uint64_t size, uint32_t prot)
-{
-	uint64_t v = (uint64_t)(uintptr_t)va;
-	if (g_uffd < 0)
-		return -UM_DARWIN_ENOTSUP;
-	if ((v | pa | size) & (g_hpage - 1) || !size)
-		return -UM_DARWIN_EINVAL;
-	/* RAM only: the DAX window and anything outside RAM are refused */
-	if (pa < g_base || pa + size > g_base + g_size || pa + size < pa || !in_krange(v, size))
-		return -UM_DARWIN_EINVAL;
-	/* PROT_NONE until registered: with the final prot, an access in between (copyio re-touching a page that pageout
-	   is relazying at another pa) would fault the memfd page in silently, a host PTE behind the kernel's back */
-	const int bad = os_ram_show(va, size, 0, g_fd, pa - g_base);
-	if (bad)
-		return um_err(bad);
-	struct uffdio_register r = { .range = { .start = v, .len = size },
-	                             .mode = UFFDIO_REGISTER_MODE_MISSING | UFFDIO_REGISTER_MODE_MINOR };
-	if (ioctl(g_uffd, UFFDIO_REGISTER, &r) ||
-	    (r.ioctls & ((1ull << _UFFDIO_CONTINUE) | (1ull << _UFFDIO_ZEROPAGE))) !=
-	        ((1ull << _UFFDIO_CONTINUE) | (1ull << _UFFDIO_ZEROPAGE))) {
-		int e = errno ? errno : EOPNOTSUPP;
-		/* never leave a plain (fault-on-demand) mapping behind: guards would become readable */
-		os_empty(va, size);
-		return e == EINVAL ? -UM_DARWIN_ENOTSUP : um_err(e);
-	}
-	const int e = prot_of(prot) ? os_protect(va, size, prot_of(prot)) : 0;
-	if (e) {
-		os_empty(va, size);
-		return um_err(e);
-	}
-	atomic_fetch_add(&g_lz_maps, 1);
-	return 0;
-}
-
-static int64_t op_kmem_pte_install(void *va, uint64_t size)
-{
-	uint64_t v = (uint64_t)(uintptr_t)va, end = v + size;
-	if (g_uffd < 0)
-		return -UM_DARWIN_ENOTSUP;
-	if ((v | size) & (g_hpage - 1) || !size || !in_krange_nolock(v, size))
-		return -UM_DARWIN_EINVAL;
-	uint64_t pages = 0, zeroed = 0;
-	int stuck = 0;
-	while (v < end) {
-		struct uffdio_continue c = { .range = { .start = v, .len = end - v }, .mode = UFFDIO_CONTINUE_MODE_DONTWAKE };
-		int rc = ioctl(g_uffd, UFFDIO_CONTINUE, &c);
-		if (c.mapped > 0) {
-			v += (uint64_t)c.mapped;
-			pages += (uint64_t)c.mapped / g_hpage;
-			stuck = 0;
-			if (!rc)
-				break;
-			continue;
-		}
-		int e = rc ? errno : EIO;
-		if (e == EAGAIN && ++stuck < 64) /* the mm is changing (another mmap in flight): retry */
-			continue;
-		if (e == EEXIST) { /* already present */
-			v += g_hpage;
-			stuck = 0;
-			continue;
-		}
-		if (e == EFAULT && ++stuck < 64) { /* hole: no page in the memfd yet; zero-fill the run up to the next page */
-			struct uffdio_zeropage z = { .range = { .start = v, .len = end - v },
-			                             .mode = UFFDIO_ZEROPAGE_MODE_DONTWAKE };
-			int zr = ioctl(g_uffd, UFFDIO_ZEROPAGE, &z);
-			if (z.zeropage > 0) {
-				v += (uint64_t)z.zeropage;
-				zeroed += (uint64_t)z.zeropage / g_hpage;
-				stuck = 0;
-				if (!zr)
-					break;
-				continue;
-			}
-			int ze = zr ? errno : EIO;
-			if (ze == EEXIST || ze == EAGAIN) /* a page appeared meanwhile, or the mm is changing: CONTINUE again */
-				continue;
-			e = ze;
-		}
-		atomic_fetch_add(&g_lz_inst, 1);
-		atomic_fetch_add(&g_lz_inst_pages, pages + zeroed);
-		atomic_fetch_add(&g_lz_zero_pages, zeroed);
-		return um_err(e == ENOENT ? EINVAL : e); /* ENOENT: not a lazy range */
-	}
-	atomic_fetch_add(&g_lz_inst, 1);
-	atomic_fetch_add(&g_lz_inst_pages, pages + zeroed);
-	atomic_fetch_add(&g_lz_zero_pages, zeroed);
-	return 0;
-}
-
-static int64_t op_kmem_pte_zap(void *va, uint64_t size)
-{
-	uint64_t v = (uint64_t)(uintptr_t)va;
-	if (g_uffd < 0)
-		return -UM_DARWIN_ENOTSUP;
-	if ((v | size) & (g_hpage - 1) || !size || !in_krange_nolock(v, size))
-		return -UM_DARWIN_EINVAL;
-	if (madvise(va, size, MADV_DONTNEED))
-		return um_err(errno);
-	atomic_fetch_add(&g_lz_zaps, 1);
-	atomic_fetch_add(&g_lz_zap_pages, size / g_hpage);
-	return 0;
-}
-
 static void op_icache_sync(void *va, uint64_t size)
 {
 	__builtin___clear_cache((char *)va, (char *)va + size);
@@ -1237,29 +812,6 @@ void um_mem_fill_ops(struct um_hostops *ops)
 	ops->kmem_unmap = op_kmem_unmap;
 	ops->kmem_protect = op_kmem_protect;
 	ops->icache_sync = op_icache_sync;
-	/* always filled (the kernel tests for NULL); -ENOTSUP when userfaultfd is not usable */
-	lazy_init();
-	ops->kmem_map_lazy = op_kmem_map_lazy;
-	ops->kmem_pte_install = op_kmem_pte_install;
-	ops->kmem_pte_zap = op_kmem_pte_zap;
-	if (um_verbose || g_uffd < 0)
-		um_log("kmem_map_lazy: %s: %s", g_uffd >= 0 ? "on" : "off, kernel uses kmem_map_phys", g_uffd_why);
-#ifdef UM_HOSTOPS_NATIVE
-	/* only with a window (boot_ext nat_size and UM_BOOTEXT_HAVE_NATIVE say the same) */
-	if (g_nat_size) {
-		ops->nat_alloc = um_nat_alloc;
-		ops->nat_free = um_nat_free;
-		ops->nat_mincore = um_nat_mincore;
-#ifdef UM_HOSTOPS_NAT_RESIDENT
-		ops->nat_resident = um_nat_resident;
-#endif
-#ifdef UM_HOSTOPS_NAT_SWAP
-		/* evaluated once here; a report, the kernel does not act on it */
-		const char *why = "";
-		const int64_t sw = um_swap_state_init(&why);
-		ops->nat_swap_state = um_nat_swap_state;
-		um_log("nat_swap_state: %lld (%s)", (long long)sw, why);
-#endif
-	}
-#endif
+	um_lazy_fill_ops(ops);
+	um_nat_fill_ops(ops);
 }

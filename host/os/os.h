@@ -45,6 +45,8 @@ OS_HERE int os_ram_used(os_ram_t ram, uint64_t *bytes);                    /* wh
 OS_HERE int os_zeros(void *at, uint64_t size, int prot);                   /* [ANY] private zero pages in the piece */
 OS_HERE int os_empty(void *at, uint64_t size);
 OS_HERE int os_protect(void *at, uint64_t size, int prot);                 /* of a filled piece; 0: it stays filled */
+/* what the container of this process allows, 0: no limit known */
+OS_HERE uint64_t os_memory_limit(void);
 /* a byte a page, bit 0: in memory now, or unknown */
 OS_HERE int os_resident(const void *at, uint64_t pages, uint8_t *yes);
 OS_HERE int os_undumped(void *at, uint64_t size);                          /* not in a memory dump of this process */
