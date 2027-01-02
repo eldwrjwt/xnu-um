@@ -10,14 +10,11 @@
 #include "macho_defs.h"
 #include "os.h"
 #include "plist.h"
-#include <errno.h>
-#include <fcntl.h>
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <unistd.h>
 
 #define KC_MAX 2
@@ -740,14 +737,21 @@ static uint8_t *map_entry(struct ent *e, uint64_t sz)
 	if (!have || (uint64_t)delta + sz > ((im->file_size + PG - 1) & ~(PG - 1)))
 		return NULL;   /* no file bytes, or the range runs past the end of the file (SIGBUS) */
 	if (!c->fd_open) {
-		c->fd = c->im->file_path ? open(c->im->file_path, O_RDONLY | O_CLOEXEC) : -1;
+		if (!c->im->file_path || os_file_open(c->im->file_path, &c->fd))
+			c->fd = -1;
 		c->fd_open = 1;
 	}
 	if (c->fd < 0)
 		return NULL;
-	uint8_t *b = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE, c->fd, (off_t)delta);
-	if (b == MAP_FAILED)
+	void *m;
+	const uint64_t whole = (sz + PG - 1) & ~(PG - 1);
+	if (os_area_take(NULL, whole, 0, false, &m))
 		return NULL;
+	if (os_file_show(m, whole, OS_READ | OS_WRITE, c->fd, (uint64_t)delta, true)) {
+		os_area_drop(m, whole);
+		return NULL;
+	}
+	uint8_t *b = m;
 	/* zero what no kept segment's file bytes cover: walk [0, sz) in vm order */
 	uint64_t at = 0;
 	for (;;) {
@@ -774,7 +778,7 @@ static uint8_t *map_entry(struct ent *e, uint64_t sz)
 			break;
 		at = nhi;
 	}
-	um_src_add(b, (sz + PG - 1) & ~(PG - 1));
+	um_src_add(b, whole);
 	um_filemap_add(b, sz, c->im->file_path);
 	return b;
 }
@@ -927,7 +931,7 @@ int um_kc_load(const struct um_kc_cfg *cfg, char *err, size_t errlen)
 			um_kext_add_region(c->stub_run, (uint64_t)(uintptr_t)c->stub_buf, STUB_CAP, VM_PROT_READ | VM_PROT_EXECUTE);
 		free(v);
 		if (c->fd_open && c->fd >= 0)
-			close(c->fd);   /* the private mappings of entries stay valid */
+			os_file_close(c->fd);   /* the private mappings of entries stay valid */
 		c->fd = -1;
 	}
 	return fails;
@@ -963,8 +967,7 @@ void um_kc_release(void)
 		c->xml = NULL;
 		/* the collection file stays mapped for symbol names; drop this process's page-table references (the clean
 		   pages stay in the page cache, shared, and fault back in if a crash report needs them) */
-		uintptr_t a = (uintptr_t)c->im->file, lo = a & ~(uintptr_t)(PG - 1);
-		madvise((void *)lo, (a + c->im->file_size - lo + PG - 1) & ~(uintptr_t)(PG - 1), MADV_DONTNEED);
+		os_file_view_idle(c->im->file, c->im->file_size);
 	}
 	malloc_trim(0);
 }

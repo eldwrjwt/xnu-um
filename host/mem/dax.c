@@ -315,8 +315,8 @@ int64_t um_dax_map_fd(int fd, uint64_t off, uint64_t size, uint64_t *pa)
 		return um_err(e);
 	}
 	/* inproc: every process, this one too, maps an extent when it touches it (um_dax_fault) */
-	if (!um_ip_on && mmap(g_va + (at - g_pa), size, PROT_READ, MAP_SHARED | MAP_FIXED, nfd, (off_t)off) == MAP_FAILED) {
-		int e = errno;
+	const int e = um_ip_on ? 0 : os_file_show(g_va + (at - g_pa), size, OS_READ, nfd, off, false);
+	if (e) {
 		free(x);
 		close(nfd);
 		pthread_mutex_unlock(&g_lk);
@@ -547,13 +547,10 @@ int64_t um_dax_map_at(void *va, uint64_t pa, uint64_t size, int prot)
 		if (um_dax_lookup(pa, g_hpage, &r))
 			return -UM_DARWIN_EINVAL;
 		uint64_t n = r.len < size ? r.len : size;
-		if (um_ip_on) {
-			const int e = um_ip_kmmap((uint64_t)(uintptr_t)v, n, prot & ~PROT_WRITE, r.fd, r.foff);
-			if (e)
-				return um_err(e);
-		} else if (mmap(v, n, prot & ~PROT_WRITE, MAP_SHARED | MAP_FIXED, r.fd, (off_t)r.foff) == MAP_FAILED) {
-			return um_err(errno);
-		}
+		const int e = um_ip_on ? um_ip_kmmap((uint64_t)(uintptr_t)v, n, prot & ~OS_WRITE, r.fd, r.foff) :
+		                         os_file_show(v, n, prot & ~OS_WRITE, r.fd, r.foff, false);
+		if (e)
+			return um_err(e);
 		v += n;
 		pa += n;
 		size -= n;

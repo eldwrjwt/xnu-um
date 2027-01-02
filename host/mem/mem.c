@@ -871,8 +871,9 @@ int um_phys_alias_file(int fd, uint64_t pa, uint64_t len, uint64_t fileoff)
 {
 	if (pa < g_base || pa + len > g_boot_next || ((pa | len | fileoff) & (g_hpage - 1)))
 		return -EINVAL;
-	if (mmap(g_map + (pa - g_base), len, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, (off_t)fileoff) == MAP_FAILED)
-		return -errno;
+	const int e = os_file_show(g_map + (pa - g_base), len, OS_READ, fd, fileoff, true);
+	if (e)
+		return -e;
 	return -um_ram_punch(pa - g_base, len);
 }
 

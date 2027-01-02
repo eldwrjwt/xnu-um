@@ -9,14 +9,10 @@
 #include "loader_int.h"
 #include "macho_defs.h"
 #include "os.h"
-#include <errno.h>
-#include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #define MACHO_PAGE 0x4000ull  /* arm64 Mach-O segment alignment; x86_64 images use 4 KiB but 16 KiB is safe */
@@ -448,26 +444,25 @@ static int set_protections(struct um_image *im, int rwx, char *err, size_t errle
 
 void um_image_file_dontneed(struct um_image *im)
 {
-	uintptr_t hp = (uintptr_t)os_page_size(), a = (uintptr_t)im->file, lo = a & ~(hp - 1);
 	if (im->file && im->file_size)
-		madvise((void *)lo, (a + im->file_size - lo + hp - 1) & ~(hp - 1), MADV_DONTNEED);
+		os_file_view_idle(im->file, im->file_size);
 }
 
 /*
  * Share read-only segments with the host page cache (um_load_opts.share_file): every whole page of a segment without
  * VM_PROT_WRITE whose loaded bytes equal the file's is replaced by a private mapping of the file at the same
  * address (pages that fixups or header sliding changed stay in the allocation). The protections are set afterwards
- * as usual; a later write to a shared page copies it (MAP_PRIVATE). Only thin files (the image is the whole file).
+ * as usual; a later write to a shared page copies it. Only thin files (the image is the whole file).
  */
 static void share_file_pages(struct um_image *im)
 {
 	uint64_t hp = os_page_size();
-	int fd = im->file_path ? open(im->file_path, O_RDONLY | O_CLOEXEC) : -1;
-	struct stat st;
-	if (fd < 0)
+	os_file_t f;
+	uint64_t size;
+	if (!im->file_path || os_file_open(im->file_path, &f))
 		return;
-	if (fstat(fd, &st) || (uint64_t)st.st_size != im->file_size) {
-		close(fd);
+	if (os_file_size(f, &size) || size != im->file_size) {
+		os_file_close(f);
 		return;
 	}
 	for (uint32_t i = 0; i < im->nsegs; i++) {
@@ -478,8 +473,7 @@ static void share_file_pages(struct um_image *im)
 		uint64_t lo = (g->vmaddr + hp - 1) & ~(hp - 1), hi = (g->vmaddr + g->filesize) & ~(hp - 1);
 		for (uint64_t va = lo; va < hi;) {
 			uint8_t *h = um_image_ptr(im, va, hp);
-			const uint8_t *f = im->file + g->fileoff + (va - g->vmaddr);
-			if (!h || memcmp(h, f, hp)) {
+			if (!h || memcmp(h, im->file + g->fileoff + (va - g->vmaddr), hp)) {
 				va += hp;
 				continue;
 			}
@@ -487,7 +481,7 @@ static void share_file_pages(struct um_image *im)
 			while (end < hi && !memcmp(um_image_ptr(im, end, hp), im->file + g->fileoff + (end - g->vmaddr), hp))
 				end += hp;
 			uint64_t off = g->fileoff + (va - g->vmaddr);
-			if (mmap(h, end - va, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, (off_t)off) != MAP_FAILED) {
+			if (!os_file_show(h, end - va, OS_READ | OS_WRITE, f, off, true)) {
 				struct um_file_run *r = realloc(im->frun, (im->nfrun + 1) * sizeof(*r));
 				if (r) {
 					im->frun = r;
@@ -498,7 +492,7 @@ static void share_file_pages(struct um_image *im)
 			va = end;
 		}
 	}
-	close(fd);   /* the mappings keep the file */
+	os_file_close(f);   /* the mappings keep the file */
 }
 
 /* kxld semantics: a linked kext's in-memory symtab carries final addresses (OSKext and

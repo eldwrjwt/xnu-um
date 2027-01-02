@@ -7,14 +7,11 @@
 #include "loader.h"
 #include "loader_int.h"
 #include "macho_defs.h"
-#include <errno.h>
-#include <fcntl.h>
+#include "os.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 void um_seterr(char *err, size_t n, const char *fmt, ...)
@@ -321,32 +318,34 @@ struct um_image *um_image_open(const char *path, uint32_t arch, char *err, size_
 {
 	char snap[4096];
 	const char *mp = um_image_snapshot(path, snap, sizeof(snap)) ? path : snap;
-	int fd = open(mp, O_RDONLY | O_CLOEXEC);
-	if (fd < 0) {
-		um_seterr(err, errlen, "%s: %s", path, strerror(errno));
+	os_file_t f;
+	int e = os_file_open(mp, &f);
+	if (e) {
+		um_seterr(err, errlen, "%s: %s", path, strerror(e));
 		return NULL;
 	}
-	struct stat st;
-	if (fstat(fd, &st) || st.st_size <= 0) {
+	uint64_t size;
+	if (os_file_size(f, &size) || !size) {
 		um_seterr(err, errlen, "%s: cannot stat or empty", path);
-		close(fd);
+		os_file_close(f);
 		return NULL;
 	}
-	void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-	close(fd);
-	if (p == MAP_FAILED) {
-		um_seterr(err, errlen, "%s: mmap: %s", path, strerror(errno));
+	const void *p;
+	e = os_file_view(f, size, &p);
+	os_file_close(f);
+	if (e) {
+		um_seterr(err, errlen, "%s: mmap: %s", path, strerror(e));
 		return NULL;
 	}
-	struct um_image *im = open_common(p, (size_t)st.st_size, path, arch, err, errlen);
+	struct um_image *im = open_common(p, size, path, arch, err, errlen);
 	if (!im) {
-		munmap(p, (size_t)st.st_size);
+		os_file_view_end(p, size);
 		return NULL;
 	}
 	im->file_path = strdup(mp);
 	for (uint32_t k = 0; k < im->nfileset; k++)
 		if (im->fileset[k].img)
 			im->fileset[k].img->file_path = im->file_path;
-	um_filemap_add(p, (uint64_t)st.st_size, im->file_path);
+	um_filemap_add(p, size, im->file_path);
 	return im;
 }

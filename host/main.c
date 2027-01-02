@@ -19,9 +19,9 @@
 #include "kc.h"
 #include "kext.h"
 #include "loader.h"
+#include "os.h"
 #include "runtime_int.h"
 #include <errno.h>
-#include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,11 +128,10 @@ static void image_cache_init(const char *kernel)
 		if (!realpath(from[i], d))
 			continue;
 		for (char *sl = strrchr(d, '/'); sl; sl = strrchr(d, '/')) {
-			struct stat st;
 			*sl = 0;
 			char c[4200];
 			snprintf(c, sizeof(c), "%s/scratch", d);
-			if (!stat(c, &st) && S_ISDIR(st.st_mode)) {
+			if (os_kind_of(c) == OS_FOLDER) {
 				snprintf(c, sizeof(c), "%s/scratch/imgcache", d);
 				if (!um_image_set_cache_dir(c)) {
 					if (um_verbose) um_log("image snapshots in %s", c);
@@ -257,8 +256,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--kext-bundle")) {
 			/* a loose (non-KC) MH_KEXT_BUNDLE kext: like --kext, but only a bundle directory */
 			TAKE();
-			struct stat st;
-			if (stat(v, &st) || !S_ISDIR(st.st_mode)) { fprintf(stderr, "xnu-um: --kext-bundle %s: not a .kext directory\n", v); exit(2); }
+			if (os_kind_of(v) != OS_FOLDER) { fprintf(stderr, "xnu-um: --kext-bundle %s: not a .kext directory\n", v); exit(2); }
 			if (nkext < 256) kexts[nkext++] = v; else { fprintf(stderr, "xnu-um: at most 256 --kext\n"); exit(2); }
 		}
 		else if (!strcmp(a, "--kext-dir")) { TAKE(); if (nkdir < 16) kdirs[nkdir++] = v; else { fprintf(stderr, "xnu-um: at most 16 --kext-dir\n"); exit(2); } }
@@ -362,7 +360,9 @@ int main(int argc, char **argv)
 	um_kernel_image = k;
 	um_memacct_add("kernel", kernel, k->base, k->map_size);
 	if (k->nfrun) {
-		int kfd = k->file_path ? open(k->file_path, O_RDONLY | O_CLOEXEC) : -1;
+		os_file_t kfd = -1;
+		if (k->file_path)
+			os_file_open(k->file_path, &kfd);
 		uint64_t shared = 0;
 		for (unsigned i = 0; kfd >= 0 && i < k->nfrun; i++) {
 			int r = um_phys_alias_file(kfd, k->pa + (uint64_t)(k->frun[i].va - k->base), k->frun[i].len, k->frun[i].fileoff);
@@ -376,7 +376,7 @@ int main(int argc, char **argv)
 			shared += k->frun[i].len;
 		}
 		if (kfd >= 0)
-			close(kfd);
+			os_file_close(kfd);
 		if (um_verbose)
 			um_log("kernel: %llu KiB of read-only segments mapped from %s (%u runs), not guest RAM",
 			       (unsigned long long)shared >> 10, k->file_path, k->nfrun);

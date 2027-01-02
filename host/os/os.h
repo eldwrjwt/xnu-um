@@ -1,10 +1,11 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * What the host program needs of the operating system it runs on. The Makefile picks the folder with the code,
  * host/os/linux. Functions marked OS_HERE are in its os_inline.h. The kernel never sees this: include/um/hostops.h
- * stays its only interface. Behind this file so far: memory, parking and time. Not meant to be: user/skas and
- * user/fast, engines made of Linux processes, and dev/hostfs, whose rules are not those of plain files.
+ * stays its only interface. Behind this file so far: memory, plain files, the console, parking and time.
+ * Not meant to be: user/skas and user/fast, engines made of Linux processes, and dev/hostfs, whose rules are not those
+ * of plain files.
  *
- * Results: 0, or the system's own error number (> 0).
+ * Results: 0, or an error number of <errno.h> (> 0), unless it says something else.
  * [ANY] also in a signal handler */
 #ifndef UM_OS_H
 #define UM_OS_H
@@ -41,6 +42,28 @@ OS_HERE int os_empty(void *at, uint64_t size);
 OS_HERE int os_protect(void *at, uint64_t size, int prot);                 /* of a filled piece; 0: it stays filled */
 OS_HERE int os_resident(const void *at, uint64_t pages, uint8_t *yes);     /* a byte a page, bit 0: in memory now */
 OS_HERE int os_undumped(void *at, uint64_t size);                          /* not in a memory dump of this process */
+
+/* ---------------- plain files: the kernel, kexts, collections ---------------- */
+typedef int os_file_t;                     /* < 0: none. On Linux a file descriptor; engines of Linux use it as one */
+OS_HERE int os_file_open(const char *path, os_file_t *f);                  /* to read */
+OS_HERE void os_file_close(os_file_t f);                                   /* what was shown or viewed of it stays */
+OS_HERE int os_file_size(os_file_t f, uint64_t *size);
+/* in a piece of an area, in place of whatever it holds. own: writes stay in this process; else there are none */
+OS_HERE int os_file_show(void *at, uint64_t size, int prot, os_file_t f, uint64_t off, bool own);
+OS_HERE int os_file_view(os_file_t f, uint64_t size, const void **p);      /* to read, anywhere */
+OS_HERE void os_file_view_end(const void *p, uint64_t size);
+OS_HERE void os_file_view_idle(const void *p, uint64_t size);              /* it stays, but is hardly needed now */
+
+enum os_kind { OS_NOT_THERE, OS_FILE, OS_FOLDER, OS_OTHER };
+OS_HERE enum os_kind os_kind_of(const char *path);
+/* fn for each name in the folder, in no order; "." and ".." may be among them */
+OS_HERE int os_folder_each(const char *path, void (*fn)(void *arg, const char *name), void *arg);
+
+/* ---------------- console ---------------- */
+OS_HERE int64_t os_console_write(const void *b, uint64_t n);               /* how much was written, or -error number */
+OS_HERE bool os_console_ready(void);                                       /* os_console_read would not wait */
+OS_HERE int64_t os_console_read(void *b, uint64_t n);                      /* how much was read, or -error number */
+OS_HERE bool os_console_size(uint32_t *columns, uint32_t *rows);           /* false: it has none */
 
 /* ---------------- parking ----------------
  * os_park sleeps while *word == value. It ends by os_wake, at `until` (a time of os_now_ns; UINT64_MAX: never), or for

@@ -9,13 +9,11 @@
 #include "macho_defs.h"
 #include "os.h"
 #include "plist.h"
-#include <dirent.h>
 #include <errno.h>
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 static struct um_kext *g_kexts, *g_load_first, *g_load_last;
@@ -52,8 +50,8 @@ static char *read_file(const char *path, size_t *len)
 	return b;
 }
 
-static int is_dir(const char *p) { struct stat st; return !stat(p, &st) && S_ISDIR(st.st_mode); }
-static int is_file(const char *p) { struct stat st; return !stat(p, &st) && S_ISREG(st.st_mode); }
+static int is_dir(const char *p) { return os_kind_of(p) == OS_FOLDER; }
+static int is_file(const char *p) { return os_kind_of(p) == OS_FILE; }
 
 /* ---------------- kernel-provided bundle ids ---------------- */
 
@@ -316,32 +314,34 @@ static struct um_kext *bundle_open(const char *dir, char *err, size_t errlen)
 	return k;
 }
 
+struct index { const char *dir; int depth; };
+static void index_name(void *arg, const char *name);
+
 static void index_dir(const char *dir, int depth)
 {
-	if (depth > 4)
+	struct index x = { dir, depth };
+	if (depth <= 4)
+		os_folder_each(dir, index_name, &x);
+}
+
+static void index_name(void *arg, const char *name)
+{
+	const struct index *x = arg;
+	size_t l = strlen(name);
+	if (name[0] == '.' || l < 6 || strcmp(name + l - 5, ".kext"))
 		return;
-	DIR *d = opendir(dir);
-	if (!d)
+	char p[4096], err[256];
+	snprintf(p, sizeof(p), "%s/%s", x->dir, name);
+	if (!is_dir(p))
 		return;
-	struct dirent *e;
-	while ((e = readdir(d))) {
-		size_t l = strlen(e->d_name);
-		if (e->d_name[0] == '.' || l < 6 || strcmp(e->d_name + l - 5, ".kext"))
-			continue;
-		char p[4096], err[256];
-		snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
-		if (!is_dir(p))
-			continue;
-		struct um_kext *k = bundle_open(p, err, sizeof(err));
-		if (k && !find_id(k->id))
-			add_kext(k);
-		else if (!k && g_cfg && g_cfg->verbose)
-			fprintf(stderr, "xnu-um kext: skipping %s\n", err);
-		char pl[4200];
-		snprintf(pl, sizeof(pl), "%s/Contents/PlugIns", p);
-		index_dir(pl, depth + 1);
-	}
-	closedir(d);
+	struct um_kext *k = bundle_open(p, err, sizeof(err));
+	if (k && !find_id(k->id))
+		add_kext(k);
+	else if (!k && g_cfg && g_cfg->verbose)
+		fprintf(stderr, "xnu-um kext: skipping %s\n", err);
+	char pl[4200];
+	snprintf(pl, sizeof(pl), "%s/Contents/PlugIns", p);
+	index_dir(pl, x->depth + 1);
 }
 
 int um_kext_add_dir(const char *dir, char *err, size_t errlen)

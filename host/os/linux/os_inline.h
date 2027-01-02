@@ -1,8 +1,11 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * os.h on Linux, the part that is used where each instruction counts. */
+#include <dirent.h>
 #include <errno.h>
 #include <linux/futex.h>
+#include <poll.h>
 #include <sched.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -93,6 +96,81 @@ OS_HERE int os_resident(const void *at, uint64_t pages, uint8_t *yes)
 	return mincore((void *)(uintptr_t)at, pages * os_page_size(), yes) ? errno : 0;
 }
 OS_HERE int os_undumped(void *at, uint64_t size) { return madvise(at, size, MADV_DONTDUMP) ? errno : 0; }
+
+OS_HERE void os_file_close(os_file_t f) { close(f); }
+OS_HERE int os_file_open(const char *path, os_file_t *f)
+{
+	*f = open(path, O_RDONLY | O_CLOEXEC);
+	return *f < 0 ? errno : 0;
+}
+OS_HERE int os_file_size(os_file_t f, uint64_t *size)
+{
+	struct stat st;
+	*size = 0;
+	if (fstat(f, &st))
+		return errno;
+	*size = (uint64_t)st.st_size;
+	return 0;
+}
+OS_HERE int os_file_show(void *at, uint64_t size, int prot, os_file_t f, uint64_t off, bool own)
+{
+	return mmap(at, size, prot, (own ? MAP_PRIVATE : MAP_SHARED) | MAP_FIXED, f, (off_t)off) == MAP_FAILED ? errno : 0;
+}
+OS_HERE int os_file_view(os_file_t f, uint64_t size, const void **p)
+{
+	void *m = mmap(NULL, size, PROT_READ, MAP_PRIVATE, f, 0);
+	*p = m == MAP_FAILED ? NULL : m;
+	return *p ? 0 : errno;
+}
+OS_HERE void os_file_view_end(const void *p, uint64_t size) { munmap((void *)(uintptr_t)p, size); }
+OS_HERE void os_file_view_idle(const void *p, uint64_t size)
+{
+	/* only the references of this process go; clean pages stay in the page cache and come back when touched */
+	const uintptr_t page = os_page_size(), at = (uintptr_t)p, lo = at & ~(page - 1);
+	madvise((void *)lo, (at + size - lo + page - 1) & ~(page - 1), MADV_DONTNEED);
+}
+OS_HERE enum os_kind os_kind_of(const char *path)
+{
+	struct stat st;
+	if (stat(path, &st))
+		return OS_NOT_THERE;
+	return S_ISREG(st.st_mode) ? OS_FILE : S_ISDIR(st.st_mode) ? OS_FOLDER : OS_OTHER;
+}
+OS_HERE int os_folder_each(const char *path, void (*fn)(void *arg, const char *name), void *arg)
+{
+	DIR *d = opendir(path);
+	if (!d)
+		return errno;
+	for (const struct dirent *e; (e = readdir(d));)
+		fn(arg, e->d_name);
+	closedir(d);
+	return 0;
+}
+
+OS_HERE int64_t os_console_write(const void *b, uint64_t n)
+{
+	const ssize_t w = write(1, b, n);
+	return w >= 0 ? w : errno == EINTR || errno == EAGAIN ? 0 : -errno;
+}
+OS_HERE bool os_console_ready(void)
+{
+	struct pollfd p = { .fd = 0, .events = POLLIN };
+	return poll(&p, 1, 0) > 0 && p.revents & POLLIN;
+}
+OS_HERE int64_t os_console_read(void *b, uint64_t n)
+{
+	const ssize_t r = read(0, b, n);
+	return r >= 0 ? r : errno == EINTR || errno == EAGAIN ? 0 : -errno;
+}
+OS_HERE bool os_console_size(uint32_t *columns, uint32_t *rows)
+{
+	struct winsize ws;
+	if ((ioctl(0, TIOCGWINSZ, &ws) && ioctl(1, TIOCGWINSZ, &ws)) || !ws.ws_row || !ws.ws_col)
+		return false;
+	*columns = ws.ws_col;
+	*rows = ws.ws_row;
+	return true;
+}
 
 static long os_futex(volatile uint32_t *word, int op, uint32_t v, const struct timespec *ts)
 {

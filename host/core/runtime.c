@@ -10,13 +10,11 @@
 #include <os.h>
 #include <errno.h>
 #include <stdatomic.h>
-#include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <unistd.h>
 
 int um_verbose;
@@ -51,12 +49,9 @@ static void op_console_write(const char *buf, uint64_t len)
 	if (um_crash_hold_console(buf, len))   /* a crash report is being written; it prints this after */
 		return;
 	while (len) {
-		ssize_t w = write(1, um_ip_touch(buf, len), len);
-		if (w < 0) {
-			if (errno == EINTR || errno == EAGAIN)
-				continue;
+		const int64_t w = os_console_write(um_ip_touch(buf, len), len);
+		if (w < 0)
 			return;
-		}
 		buf += w;
 		len -= (uint64_t)w;
 	}
@@ -64,13 +59,10 @@ static void op_console_write(const char *buf, uint64_t len)
 
 static int64_t op_console_read(char *buf, uint64_t len)
 {
-	struct pollfd p = { .fd = 0, .events = POLLIN };
-	if (!len || poll(&p, 1, 0) <= 0 || !(p.revents & POLLIN))
+	if (!len || !os_console_ready())
 		return 0;
-	ssize_t r = read(0, um_ip_touch_w(buf, len), len);
-	if (r < 0)
-		return errno == EAGAIN || errno == EINTR ? 0 : um_err(errno);
-	return r;
+	const int64_t r = os_console_read(um_ip_touch_w(buf, len), len);
+	return r < 0 ? um_err((int)-r) : r;
 }
 
 /* ---------------- abort / exit: um_host_abort is in abort.c ---------------- */
@@ -282,13 +274,13 @@ int um_runtime_init(const struct um_runtime_cfg *cfg)
 }
 
 #if UM_HOSTOPS_VERSION >= 6
-/* one ioctl per call (the kernel polls a few times a second); no signal handler, no cache, no locks */
+/* the system is asked at each call (the kernel polls a few times a second); no signal handler, no cache, no locks */
 static int64_t op_console_winsize(void)
 {
-	struct winsize ws;
-	if ((ioctl(0, TIOCGWINSZ, &ws) == 0 || ioctl(1, TIOCGWINSZ, &ws) == 0) && ws.ws_row && ws.ws_col)
-		return ((int64_t)ws.ws_row << 16) | ws.ws_col;
-	return -25; /* Darwin ENOTTY */
+	uint32_t columns, rows;
+	if (!os_console_size(&columns, &rows))
+		return -25; /* Darwin ENOTTY */
+	return ((int64_t)rows << 16) | columns;
 }
 #endif
 
