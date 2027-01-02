@@ -1,6 +1,9 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * The engine interface on top of our copy of dynarmic (0BSD, work/dyn plus patches/). */
 #include "engine.h"
+#ifdef A64_PAGES
+#include "pages.h"
+#endif
 #include "soft.h"
 
 #include <algorithm>
@@ -117,24 +120,71 @@ static void refused(u64 addr, bool write, bool tried, size_t size)
 	c->jit->HaltExecution(HaltReason::MemoryAbort);
 }
 
+#ifdef A64_PAGES
+static constexpr u64 kPage = A64_PAGE;
+
+static int missing(u64 a)	/* as guard.S reports a refused access; no signal stands behind it */
+{
+	t_sig = t_code = 0;
+	t_addr = a;
+	return 1;
+}
+
+/* An access over the end of a page: both pages are looked up before a byte is moved. Byte by byte, as such an access need not be atomic. */
+static int across(u64 a, size_t n, bool write, void *v)
+{
+	const size_t first = kPage - (a & (kPage - 1));
+	char *p[2] = {static_cast<char *>(a64_pages_at(g_conf.pages, a, write)), static_cast<char *>(a64_pages_at(g_conf.pages, a + first, write))};
+	if (!p[0] || !p[1])
+		return missing(p[0] ? a + first : a);
+	for (size_t i = 0; i < n; i++) {
+		const u64 at = reinterpret_cast<u64>(i < first ? p[0] + i : p[1] + (i - first));
+		char *b = static_cast<char *>(v) + i;
+		if (write ? a64g_st1(at, b) : a64g_ld1(at, b))
+			return 1;
+	}
+	return 0;
+}
+#endif
+
+/* One of guard.S's functions at a guest address of n bytes. */
+template<auto fn, typename... P> static int guest(u64 a, [[maybe_unused]] size_t n, [[maybe_unused]] bool write, P... p)
+{
+#ifdef A64_PAGES
+	if (g_conf.pages) {
+		if ((a & (kPage - 1)) + n > kPage) {
+			if constexpr (sizeof...(P) == 1)
+				return across(a, n, write, const_cast<void *>(static_cast<const void *>(p))...);
+			else
+				return missing(a);	/* an exchange must be atomic: the architecture wants an alignment fault */
+		}
+		void *h = a64_pages_at(g_conf.pages, a, write);
+		if (!h)
+			return missing(a);
+		a = reinterpret_cast<u64>(h);
+	}
+#endif
+	return fn(a, p...);
+}
+
 template<typename T, auto fn> static T load(u64 a)
 {
 	T v{};
 	bool ok = data_address(a);
-	if (!ok || fn(a, &v))
+	if (!ok || guest<fn>(a, sizeof v, false, &v))
 		refused(a, false, ok, sizeof v);
 	return v;
 }
 template<typename T, auto fn> static void store(u64 a, T v)
 {
 	bool ok = data_address(a);
-	if (!ok || fn(a, &v))
+	if (!ok || guest<fn>(a, sizeof v, true, &v))
 		refused(a, true, ok, sizeof v);
 }
 template<typename T, auto fn> static bool cas(u64 a, T v, T expected)
 {
 	bool ok = data_address(a);
-	int r = ok ? fn(a, &expected, &v) : 1;
+	int r = ok ? guest<fn>(a, sizeof v, true, &expected, &v) : 1;
 	if (r == 1)
 		refused(a, true, ok, sizeof v);
 	return r == 0;
@@ -144,7 +194,7 @@ struct Callbacks final : A::UserCallbacks {
 	std::optional<u32> MemoryReadCode(u64 a) override
 	{
 		u32 w;
-		if (a >> 47 || (a & 3) || !g_conf.may_exec(a) || (g_conf.read_code ? !g_conf.read_code(a, &w, 4) : a64g_ld4(a, &w)))
+		if (a >> 47 || (a & 3) || !g_conf.may_exec(a) || (g_conf.read_code ? !g_conf.read_code(a, &w, 4) : guest<a64g_ld4>(a, 4, false, &w)))
 			return std::nullopt;
 		return w;
 	}
@@ -176,9 +226,9 @@ struct Callbacks final : A::UserCallbacks {
 		bool ok = data_address(a) && (n < 16 || !(a & 15));
 		int r = 1;
 		if (ok)
-			r = n == 1 ? a64g_cas1(a, expected, desired) : n == 2 ? a64g_cas2(a, expected, desired)
-				: n == 4 ? a64g_cas4(a, expected, desired) : n == 8 ? a64g_cas8(a, expected, desired)
-				: a64g_cas16(a, expected, desired);
+			r = n == 1 ? guest<a64g_cas1>(a, n, true, expected, desired) : n == 2 ? guest<a64g_cas2>(a, n, true, expected, desired)
+				: n == 4 ? guest<a64g_cas4>(a, n, true, expected, desired) : n == 8 ? guest<a64g_cas8>(a, n, true, expected, desired)
+				: guest<a64g_cas16>(a, n, true, expected, desired);
 		if (r == 1) {
 			refused(a, true, ok, n);
 			return R::Abort;
@@ -252,7 +302,7 @@ private:
 	static u32 word(u64 pc)
 	{
 		u32 w = 0;
-		a64g_ld4(pc, &w);
+		guest<a64g_ld4>(pc, 4, false, &w);
 		return w;
 	}
 	static void at(u64 pc)
@@ -462,6 +512,14 @@ int a64_engine_init(const a64_config *cfg)
 	u.recompile_on_fastmem_failure = false;
 	u.fastmem_exclusive_access = true;
 	u.recompile_on_exclusive_fastmem_failure = false;
+#ifdef A64_PAGES
+	if (cfg->pages) {	/* the same way through the engine, with a lookup in place of the address itself */
+		u.fastmem_table = true;
+		u.fastmem_pointer = reinterpret_cast<uintptr_t>(a64_pages_root(cfg->pages));
+		u.detect_misaligned_access_via_page_table = 16 | 32 | 64 | 128;
+		u.only_detect_misalignment_via_page_table_on_page_boundary = true;
+	}
+#endif
 	/* Each thread keeps its own reservation (address and value); the store is a compare-and-swap of the value that was
 	 * loaded. The engine's global monitor would take one lock for the whole process and scan every thread's slot. A store
 	 * of the same value in between is not noticed, as in QEMU's user mode.
@@ -871,10 +929,10 @@ bool a64_copy_in(void *to, uint64_t a, size_t n)
 	if (!data_address(a) || (a + n) >> 47)
 		return false;
 	for (; n >= 8; n -= 8, a += 8, p += 8)
-		if (a64g_ld8(a, p))
+		if (guest<a64g_ld8>(a, 8, false, p))
 			return false;
 	for (; n; n--, a++, p++)
-		if (a64g_ld1(a, p))
+		if (guest<a64g_ld1>(a, 1, false, p))
 			return false;
 	return true;
 }
@@ -887,7 +945,7 @@ void a64_refused_event(struct a64_event *ev, uint64_t a, bool write)
 
 int a64_cas4(uint64_t a, uint32_t expected, uint32_t desired)
 {
-	return data_address(a) && !(a & 3) ? a64g_cas4(a, &expected, &desired) : 1;
+	return data_address(a) && !(a & 3) ? guest<a64g_cas4>(a, 4, true, &expected, &desired) : 1;
 }
 
 bool a64_copy_out(uint64_t a, const void *from, size_t n)
@@ -896,10 +954,10 @@ bool a64_copy_out(uint64_t a, const void *from, size_t n)
 	if (!data_address(a) || (a + n) >> 47)
 		return false;
 	for (; n >= 8; n -= 8, a += 8, p += 8)
-		if (a64g_st8(a, p))
+		if (guest<a64g_st8>(a, 8, true, p))
 			return false;
 	for (; n; n--, a++, p++)
-		if (a64g_st1(a, p))
+		if (guest<a64g_st1>(a, 1, true, p))
 			return false;
 	return true;
 }

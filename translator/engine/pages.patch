@@ -1,0 +1,225 @@
+--- a/src/dynarmic/backend/x64/a64_emit_x64.h
++++ b/src/dynarmic/backend/x64/a64_emit_x64.h
+@@ -407,7 +407,7 @@
+     std::array<const void*, 16> atomic_rmw_fallbacks{};  // by result register; AtomicRMWFallback
+     std::array<const void*, 4> atomic_cas_fallbacks{};   // by log2 size; AtomicCASFallback, result in rax
+     bool InlineAtomicSites() const;
+-    void EmitAtomicFallbackSites(A64EmitContext& ctx, IR::Inst* inst, const std::vector<u64>& sites, const void* thunk,
++    void EmitAtomicFallbackSites(A64EmitContext& ctx, IR::Inst* inst, SharedLabel abort, const std::vector<u64>& sites, const void* thunk,
+                                  Xbyak::Reg64 vaddr, Xbyak::Reg64 arg1, std::optional<Xbyak::Reg64> arg2, u64 arg2_imm);
+     ArgCallback CallbackOf(FallbackMap::Kind kind, size_t bits) const;
+     void EmitFallback(FallbackMap::Kind kind, const FallbackMap::Key& key);
+--- a/src/dynarmic/backend/x64/a64_emit_x64_memory.cpp
++++ b/src/dynarmic/backend/x64/a64_emit_x64_memory.cpp
+@@ -1092,6 +1092,15 @@
+     code.shr(vaddr, 8);
+ }
+ 
++// xnu-um: FastmemBase, or by the table. spare: a register for the lookup alone.
++Xbyak::RegExp AtomicAddress(BlockOfCode& code, A64EmitContext& ctx, const SharedLabel& abort, size_t log2, Xbyak::Reg64 addr, std::optional<Xbyak::Reg64> spare = std::nullopt) {
++    if (!UsesTable(ctx)) {
++        return FastmemBase(ctx.conf, addr);
++    }
++    const Xbyak::Reg64 page = ctx.reg_alloc.ScratchGpr();
++    return EmitTableVAddr(code, ctx, *abort, size_t{8} << log2, true, addr, page, spare ? *spare : ctx.reg_alloc.ScratchGpr());
++}
++
+ }  // namespace
+ 
+ void A64EmitX64::EmitA64AtomicRMW(A64EmitContext& ctx, IR::Inst* inst) {
+@@ -1111,6 +1120,7 @@
+     // guest's address and operand unchanged (so the inline code works on copies), as the call above did.
+     const bool sites = conf.check_halt_on_memory_access;
+     std::vector<u64> site;
++    const SharedLabel abort = GenSharedLabel();
+ 
+     if (op == 0 || op == 8) {
+         const Xbyak::Reg64 value = ctx.reg_alloc.UseScratchGpr(args[2]);
+@@ -1120,7 +1130,7 @@
+             code.mov(addr, vaddr);
+         }
+         StripTag(code, addr);
+-        const auto mem = SizedPtr(code, log2, FastmemBase(conf, addr));
++        const auto mem = SizedPtr(code, log2, AtomicAddress(code, ctx, abort, log2, addr));
+         site.push_back(code.getCurr<u64>());
+         if (op == 0) {
+             code.lock();
+@@ -1130,7 +1140,7 @@
+         }
+         if (sites) {
+             // a fault leaves value as it was (the operand): the stub passes it to the fallback, which returns into it
+-            EmitAtomicFallbackSites(ctx, inst, site, atomic_rmw_fallbacks[value.getIdx()], vaddr, value, std::nullopt, imm);
++            EmitAtomicFallbackSites(ctx, inst, abort, site, atomic_rmw_fallbacks[value.getIdx()], vaddr, value, std::nullopt, imm);
+             // the fallback's result is zero-extended already; Extend below runs on both paths and changes nothing then
+         }
+         Extend(code, value, value, log2, false);
+@@ -1161,7 +1171,7 @@
+         code.not_(operand);
+     }
+ 
+-    const auto mem = SizedPtr(code, log2, FastmemBase(conf, addr));
++    const auto mem = SizedPtr(code, log2, AtomicAddress(code, ctx, abort, log2, addr, tmp));
+     site.push_back(code.getCurr<u64>());
+     switch (log2) {
+     case 0: code.movzx(eax, mem); break;
+@@ -1196,7 +1206,7 @@
+     code.jnz(loop);
+ 
+     if (sites) {
+-        EmitAtomicFallbackSites(ctx, inst, site, atomic_rmw_fallbacks[0], vaddr, operand_in, std::nullopt, imm);
++        EmitAtomicFallbackSites(ctx, inst, abort, site, atomic_rmw_fallbacks[0], vaddr, operand_in, std::nullopt, imm);
+     }
+     Extend(code, rax, rax, log2, false);
+     ctx.reg_alloc.DefineValue(inst, rax);
+@@ -1211,7 +1221,7 @@
+ // thunk (all registers but the result kept, the C++ fallback as without inline atomics) and checks for an abort with
+ // the instruction's own pc, as EmitCheckMemoryAbort after a call. The stub returns to the code after the atomic.
+ // AOT: the stub calls a prelude thunk (rel32, as the read fallbacks' `call wrapped_fn`); its sites are fastmem sites.
+-void A64EmitX64::EmitAtomicFallbackSites(A64EmitContext& ctx, IR::Inst* inst, const std::vector<u64>& sites, const void* thunk,
++void A64EmitX64::EmitAtomicFallbackSites(A64EmitContext& ctx, IR::Inst* inst, SharedLabel abort, const std::vector<u64>& sites, const void* thunk,
+                                          Xbyak::Reg64 vaddr, Xbyak::Reg64 arg1, std::optional<Xbyak::Reg64> arg2, u64 arg2_imm) {
+     ASSERT(thunk && atomic_fault_return);
+     // AddFastmemSite below runs in the deferred stub, where in_loop is no longer this access's own: inline atomics in
+@@ -1220,6 +1230,7 @@
+     SharedLabel end = GenSharedLabel();
+     code.L(*end);
+     ctx.deferred_emits.emplace_back([=, this, &ctx] {
++        code.L(*abort);
+         const u64 stub = code.getCurr<u64>();
+         for (const u64 s : sites) {
+             AddFastmemSite(s, FastmemPatchInfo{stub, mcl::bit_cast<u64>(atomic_fault_return)});
+@@ -1276,12 +1287,14 @@
+         code.mov(addr, vaddr);
+     }
+     StripTag(code, addr);
++    const SharedLabel abort = GenSharedLabel();
++    const auto mem = SizedPtr(code, log2, AtomicAddress(code, ctx, abort, log2, addr));
+     const u64 site = code.getCurr<u64>();
+     code.lock();
+-    code.cmpxchg(SizedPtr(code, log2, FastmemBase(conf, addr)), SizedReg(desired, log2));
++    code.cmpxchg(mem, SizedReg(desired, log2));
+     if (sites) {
+         // a fault leaves rax as it was (expected)
+-        EmitAtomicFallbackSites(ctx, inst, {site}, atomic_cas_fallbacks[log2], vaddr, rax, desired, 0);
++        EmitAtomicFallbackSites(ctx, inst, abort, {site}, atomic_cas_fallbacks[log2], vaddr, rax, desired, 0);
+     }
+     Extend(code, rax, rax, log2, false);
+     ctx.reg_alloc.DefineValue(inst, rax);
+--- a/src/dynarmic/backend/x64/emit_x64_memory.cpp.inc
++++ b/src/dynarmic/backend/x64/emit_x64_memory.cpp.inc
+@@ -167,7 +167,7 @@
+     if (fastmem_marker) {
+         // Use fastmem
+         bool require_abort_handling = false;
+-        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
++        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, bitsize, ordered && bitsize == 128 /* cmpxchg16b */, vaddr, require_abort_handling);
+         ASSERT((disp == 0 && !sum) || (!require_abort_handling && !ordered));
+ 
+         const auto location = EmitReadMemoryMov<bitsize>(code, value_idx, sum ? sum->address : src_ptr + disp, ordered);
+@@ -300,7 +300,7 @@
+     if (fastmem_marker) {
+         // Use fastmem
+         bool require_abort_handling = false;
+-        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
++        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, bitsize, true, vaddr, require_abort_handling);
+         ASSERT((disp == 0 && !sum) || (!require_abort_handling && !ordered));
+ 
+         const auto location = EmitWriteMemoryMov<bitsize>(code, sum ? sum->address : dest_ptr + disp, value_idx, ordered);
+@@ -502,7 +502,7 @@
+         SharedLabel abort = GenSharedLabel(), end = GenSharedLabel();
+         bool require_abort_handling = false;
+ 
+-        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
++        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, bitsize, bitsize == 128, vaddr, require_abort_handling);
+ 
+         const auto location = EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, ordered);
+ 
+@@ -572,6 +572,7 @@
+     // For the check of the address, which is only on one of the ways through this code: no register can be taken there
+     // (EmitFastmemVAddr would take one itself if it got none, and what the allocator does for it would be jumped over)
+     const auto address_tmp = tmp ? tmp : std::optional{ctx.reg_alloc.ScratchGpr()};
++    const auto address_tmp2 = UsesTable(ctx) ? std::optional{ctx.reg_alloc.ScratchGpr()} : std::nullopt;
+ 
+     const auto wrapped_fn = exclusive_write_fallbacks[std::make_tuple(ordered, bitsize, vaddr.getIdx(), value.getIdx())];
+ 
+@@ -616,7 +617,7 @@
+         SharedLabel abort = GenSharedLabel();
+         bool require_abort_handling = false;
+ 
+-        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling, address_tmp);
++        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, bitsize, true, vaddr, require_abort_handling, address_tmp, address_tmp2);
+ 
+         const auto location = code.getCurr();
+ 
+--- a/src/dynarmic/backend/x64/emit_x64_memory.h
++++ b/src/dynarmic/backend/x64/emit_x64_memory.h
+@@ -154,16 +154,53 @@
+     return page + tmp;
+ }
+ 
++// xnu-um: the host address of vaddr by the table of UserConfig::fastmem_table, whose root is in r13. The root has one pointer for each 2^29
++// bytes, null for none; what it points to has two words for each 4 KiB page, for loads and for stores: host address minus guest address, or 0 for
++// "call the callback". The caller binds `abort` in the very next deferred emit: the test for a page boundary falls through into it.
+ template<typename EmitContext>
+-Xbyak::RegExp EmitFastmemVAddr(BlockOfCode& code, EmitContext& ctx, Xbyak::Label& abort, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp = std::nullopt);
++bool UsesTable(const EmitContext& ctx) {
++    if constexpr (requires { ctx.conf.fastmem_table; }) {
++        return ctx.conf.fastmem_table;
++    } else {
++        return false;
++    }
++}
++
++template<typename EmitContext>
++Xbyak::RegExp EmitTableVAddr(BlockOfCode& code, EmitContext& ctx, Xbyak::Label& abort, size_t bitsize, bool write, Xbyak::Reg64 vaddr, Xbyak::Reg64 page, Xbyak::Reg64 tmp) {
++    constexpr int leaf_bits = 29;
++    EmitDetectMisalignedVAddr(code, ctx, bitsize, abort, vaddr, tmp);
++    code.mov(page, vaddr);
++    code.shr(page, leaf_bits);
++    code.cmp(page, (1 << (47 - leaf_bits)) - 1);
++    code.ja(abort, code.T_NEAR);
++    code.mov(page, qword[r13 + page * 8]);
++    code.test(page, page);
++    code.jz(abort, code.T_NEAR);
++    code.mov(tmp.cvt32(), vaddr.cvt32());
++    code.shr(tmp.cvt32(), page_bits - 4);
++    code.and_(tmp.cvt32(), ((1 << (leaf_bits - page_bits)) - 1) << 4);
++    code.mov(page, qword[page + tmp + (write ? 8 : 0)]);
++    code.test(page, page);
++    code.jz(abort, code.T_NEAR);
++    return page + vaddr;
++}
++
++template<typename EmitContext>
++Xbyak::RegExp EmitFastmemVAddr(BlockOfCode& code, EmitContext& ctx, Xbyak::Label& abort, size_t bitsize, bool write, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp = std::nullopt, std::optional<Xbyak::Reg64> tmp2 = std::nullopt);
+ 
+ template<>
+-[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A32EmitContext>(BlockOfCode&, A32EmitContext&, Xbyak::Label&, Xbyak::Reg64 vaddr, bool&, std::optional<Xbyak::Reg64>) {
++[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A32EmitContext>(BlockOfCode&, A32EmitContext&, Xbyak::Label&, size_t, bool, Xbyak::Reg64 vaddr, bool&, std::optional<Xbyak::Reg64>, std::optional<Xbyak::Reg64>) {
+     return r13 + vaddr;
+ }
+ 
+ template<>
+-[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A64EmitContext>(BlockOfCode& code, A64EmitContext& ctx, Xbyak::Label& abort, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp) {
++[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A64EmitContext>(BlockOfCode& code, A64EmitContext& ctx, Xbyak::Label& abort, size_t bitsize, bool write, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp, std::optional<Xbyak::Reg64> tmp2) {
++    if (UsesTable(ctx)) {
++        require_abort_handling = true;
++        const Xbyak::Reg64 page = tmp ? *tmp : ctx.reg_alloc.ScratchGpr();
++        return EmitTableVAddr(code, ctx, abort, bitsize, write, vaddr, page, tmp2 ? *tmp2 : ctx.reg_alloc.ScratchGpr());
++    }
+     const size_t unused_top_bits = 64 - ctx.conf.fastmem_address_space_bits;
+ 
+     if (FastmemUnchecked(ctx.conf)) {
+--- a/src/dynarmic/interface/A64/config.h
++++ b/src/dynarmic/interface/A64/config.h
+@@ -359,6 +359,10 @@
+     /// kernel space: the access faults and the fastmem fault handler calls the callback. No inline check, no
+     /// out-of-line stub, no r13 base (r13 becomes an allocatable register). Ignored when silently_mirror_fastmem.
+     bool fastmem_unchecked = false;
++    /// xnu-um: fastmem_pointer is the root of a two-level table instead (emit_x64_memory.h, EmitTableVAddr). Every access is
++    /// looked up; one that has no entry, is out of range or crosses a page calls the callback. Set detect_misaligned_access_via_page_table to
++    /// 16 | 32 | 64 | 128 and only_detect_misalignment_via_page_table_on_page_boundary with it.
++    bool fastmem_table = false;
+ 
+     /// Determines if we should use the above fastmem_pointer for exclusive reads and
+     /// writes. On x64, dynarmic currently relies on x64 cmpxchg semantics which may not

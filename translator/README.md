@@ -27,6 +27,11 @@ Everything is compiled in one container without network. `$WORK` is any folder o
     EXT=$WORK/ext bash tests/build.sh $WORK/tests                 # our arm64 test programs, a64run for Linux, and its test builds
     EXT=$WORK/ext bash tests/all.sh $WORK/tests $WORK/results               # one line for each part; tests/run.sh runs a single one
 
+The engine can also find guest memory through a page table instead of using guest addresses as host addresses (`src/pages.h`). That is an experiment: no a64run is built with it. It needs a second patch to the engine:
+
+    bash engine/apply-pages.sh $WORK/ext/engine $WORK/ext/engine-pages
+    EXT=$WORK/ext bash tests/pages/run.sh $WORK/pages          # build, test, and times against the engine as it is
+
 On Linux `src/host_linux.c` stands in for the kernel. So these tests show the translator's own work, not what XNU, AMFI or a sandbox answer. `tests/programs/guest` has programs for a test VM; they need Apple's own arm64 files.
 
 ## State

@@ -62,6 +62,9 @@ struct a64_config {
 	bool (*sum_known)(uint64_t page, uint8_t sum[32], uint64_t *list);	/* SHA-256 of a page after page_ok, if it was kept and still counts */
 	void (*sum_keep)(uint64_t page, const uint8_t sum[32], uint64_t list);
 	bool (*page_ok)(uint64_t page);	/* like may_exec, for a whole 4 KiB page that saved code was made from; false has no other effect */
+#ifdef A64_PAGES	/* only with engine/pages.patch */
+	struct a64_pages *pages;	/* pages.h: where guest memory is; NULL: guest addresses are host addresses. Not together with saved translations */
+#endif
 };
 
 struct a64_stats {
