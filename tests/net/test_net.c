@@ -624,6 +624,64 @@ static void test_pure(void)
 	      (unsigned long long)umnet_shm_size(&c));
 }
 
+#define GUARD (1024u << 20)
+
+/* The guest owns the shared header: after setup it sets the rings' nslots and the features to huge values and moves
+   the ring counters far out. The host must keep using its own sizes: a ping through slot 0xfff000 & (256 - 1) must
+   come back, and nothing may touch memory past the window (the GUARD after it is unmapped: a fault ends the test). */
+static void test_hostile_sizes(void)
+{
+	static uint8_t f[2048], rf[65536];
+	while (rx_raw(rf, 200))
+		;
+	const uint32_t txn = S->tx.nslots, rxn = S->rx.nslots, nb = S->fill.nslots, feat = S->features;
+	const uint32_t far = 0x00fff000u;
+	S->tx.nslots = S->rx.nslots = S->fill.nslots = 1u << 24;
+	S->features = ~0u;
+	S->guest_features = ~0u;
+	struct umnet_ring *t = &S->tx, *r = &S->rx;
+	__atomic_store_n(&t->cons, far, __ATOMIC_RELEASE);
+	__atomic_store_n(&t->prod, far, __ATOMIC_RELEASE);
+	__atomic_store_n(&r->cons, far, __ATOMIC_RELEASE);
+	__atomic_store_n(&r->prod, far, __ATOMIC_RELEASE);
+	struct icmp_arg ia = { 0x4848, 1, 0x0a000202 };
+	const uint32_t len = echo_req(f, 0x0a000202, ia.id, ia.seq), s = far & (txn - 1);
+	memcpy(SHM + t->buf_offset + (uint64_t)s * t->slot_size, f, len);
+	struct umnet_desc *td = (struct umnet_desc *)(SHM + t->desc_offset);
+	td[s] = (struct umnet_desc){ .len = len };
+	__atomic_store_n(&t->prod, far + 1, __ATOMIC_RELEASE);
+	umnet_notify(D, UMNET_QUEUE_TX);
+	/* the reply, read with the real sizes */
+	uint32_t got = 0;
+	const int64_t end = now_ms() + 3000;
+	while (!got && now_ms() < end) {
+		const uint32_t c = r->cons;
+		if (c == __atomic_load_n(&r->prod, __ATOMIC_ACQUIRE)) {
+			usleep(5000);
+			continue;
+		}
+		const struct umnet_desc *rd = (const struct umnet_desc *)(SHM + r->desc_offset) + (c & (rxn - 1));
+		const uint32_t id = rd->buf < nb ? rd->buf : 0, n = rd->len;
+		if (n && n <= UMNET_SLOT_SIZE) {
+			memcpy(rf, SHM + r->buf_offset + (uint64_t)id * r->slot_size, n);
+			if (is_echo_reply(rf, n, &ia))
+				got = n;
+		}
+		__atomic_store_n(&r->cons, c + 1, __ATOMIC_RELEASE);
+		uint32_t *ids = (uint32_t *)(void *)(SHM + S->fill.desc_offset);
+		ids[S->fill.prod & (nb - 1)] = id;
+		__atomic_store_n(&S->fill.prod, S->fill.prod + 1, __ATOMIC_RELEASE);
+		umnet_notify(D, UMNET_QUEUE_RX);
+	}
+	CHECK(got && __atomic_load_n(&t->cons, __ATOMIC_ACQUIRE) == far + 1,
+	      "hostile header: nslots 2^24 and all features set by the guest, counters at %#x: the ping still goes through "
+	      "slot %u and comes back, nothing touched past the window", far, s);
+	S->tx.nslots = txn;
+	S->rx.nslots = rxn;
+	S->fill.nslots = nb;
+	S->features = feat;
+}
+
 int main(int argc, char **argv)
 {
 	const char *pcap = NULL;
@@ -649,7 +707,12 @@ int main(int argc, char **argv)
 	cfg.pcap_path = pcap;
 	cfg.verbose = 1;
 	uint64_t sz = umnet_shm_size(&cfg);
-	SHM = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	/* the window, with GUARD bytes of unmapped address space after it: an access past the window faults */
+	uint8_t *resv = mmap(NULL, sz + GUARD, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	SHM = resv == MAP_FAILED ? MAP_FAILED :
+	      mmap(resv, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	CHECK(SHM != MAP_FAILED, "shm window of %llu bytes, %u MiB unmapped after it", (unsigned long long)sz, GUARD >> 20);
+	if (SHM == MAP_FAILED) return 1;
 	S = (struct umnet_shm *)SHM;
 	RAM = mmap(NULL, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	struct umnet_env env = { .shm = SHM, .shm_size = sz, .ram = RAM, .ram_pa = RAM_PA, .ram_size = RAM_SIZE,
@@ -853,6 +916,7 @@ int main(int argc, char **argv)
 		}
 	}
 
+	test_hostile_sizes();
 	audit_sockets();
 	umnet_get_stats(D, &st);
 	printf("     stats: tx %llu (dropped %llu, denied %llu), rx %llu (dropped %llu, backlogged %llu), irqs %u\n",

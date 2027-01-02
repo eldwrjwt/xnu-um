@@ -41,7 +41,11 @@ struct umnet_dev {
 	struct umnet_desc *txd, *rxd;
 	uint32_t *fill;                    /* fill ring: RX buffer ids lent by the guest */
 	uint8_t *txb, *rxb;
-	uint32_t nbufs;                    /* RX pool size (== shm->fill.nslots) */
+	/* the ring sizes and the offered features as set up here: the copies in shared memory are the guest's to
+	   change, so the host never reads them back (a bigger nslots would index past the descriptor arrays) */
+	uint32_t txn, rxn;                 /* TX / RX descriptor slots (powers of two) */
+	uint32_t nbufs;                    /* RX pool size (fill ring slots) */
+	uint32_t features;                 /* UMNET_F_* offered to the guest */
 	Slirp *slirp;
 	int efd;
 	pthread_t thr;
@@ -359,7 +363,8 @@ static void set_irq(struct umnet_dev *d, uint32_t bits)
 static int rx_put(struct umnet_dev *d, const uint8_t *p, uint32_t len)
 {
 	struct umnet_ring *r = &d->shm->rx, *f = &d->shm->fill;
-	uint32_t gf = __atomic_load_n(&d->shm->guest_features, __ATOMIC_ACQUIRE) & d->shm->features;
+	const uint32_t rxn = d->rxn;
+	uint32_t gf = __atomic_load_n(&d->shm->guest_features, __ATOMIC_ACQUIRE) & d->features;
 	uint32_t k = 1;
 	if (len > UMNET_SLOT_SIZE) {
 		if (!(gf & UMNET_F_RX_MRG) || len > d->max_frame) {
@@ -367,14 +372,14 @@ static int rx_put(struct umnet_dev *d, const uint8_t *p, uint32_t len)
 			return -1;
 		}
 		k = (len + UMNET_SLOT_SIZE - 1) / UMNET_SLOT_SIZE;
-		if (k > d->shm->rx.nslots || k > d->nbufs) {   /* could never fit: drop instead of backlogging forever */
+		if (k > rxn || k > d->nbufs) {   /* could never fit: drop instead of backlogging forever */
 			d->shm->rx_dropped++;
 			return -1;
 		}
 	}
 	uint32_t prod = r->prod;   /* only this thread writes rx.prod and fill.cons */
 	uint32_t cons = __atomic_load_n(&r->cons, __ATOMIC_ACQUIRE);
-	if (prod - cons > r->nslots || r->nslots - (prod - cons) < k)
+	if (prod - cons > rxn || rxn - (prod - cons) < k)
 		return 0;
 	uint32_t fc = f->cons;
 	uint32_t fp = __atomic_load_n(&f->prod, __ATOMIC_ACQUIRE);
@@ -397,7 +402,7 @@ static int rx_put(struct umnet_dev *d, const uint8_t *p, uint32_t len)
 		for (uint32_t i = 0; i < k; i++) {
 			if (ids[i] >= d->nbufs)
 				continue;
-			uint32_t s = prod++ & (r->nslots - 1);
+			uint32_t s = prod++ & (rxn - 1);
 			d->rxd[s] = (struct umnet_desc){ .len = 0, .buf = ids[i] };
 		}
 		__atomic_store_n(&r->prod, prod, __ATOMIC_RELEASE);
@@ -408,7 +413,7 @@ static int rx_put(struct umnet_dev *d, const uint8_t *p, uint32_t len)
 	for (uint32_t i = 0, off = 0; i < k; i++) {
 		uint32_t n = len - off < UMNET_SLOT_SIZE ? len - off : UMNET_SLOT_SIZE;
 		memcpy(d->rxb + (uint64_t)ids[i] * UMNET_SLOT_SIZE, p + off, n);
-		uint32_t s = (prod + i) & (r->nslots - 1);
+		uint32_t s = (prod + i) & (rxn - 1);
 		d->rxd[s].len = n;
 		d->rxd[s].flags = (uint16_t)((i ? 0 : first) | (i + 1 < k ? UMNET_DESC_MORE : 0));
 		d->rxd[s].nseg = (uint16_t)(i ? 0 : k);
@@ -585,18 +590,19 @@ int umnet_tx_csum(uint8_t *f, uint32_t len)
 static uint32_t tx_drain(struct umnet_dev *d)
 {
 	struct umnet_ring *r = &d->shm->tx;
+	const uint32_t txn = d->txn;
 	uint32_t cons = r->cons, n = 0;
 	uint8_t *frame = d->txframe;
 	for (;;) {
 		uint32_t prod = __atomic_load_n(&r->prod, __ATOMIC_ACQUIRE);
 		if (cons == prod)
 			break;
-		if (prod - cons > r->nslots) {   /* guest corrupted its counter: resynchronise */
-			dlog(d, "TX ring: prod %u cons %u > %u slots, resetting", prod, cons, r->nslots);
+		if (prod - cons > txn) {   /* guest corrupted its counter: resynchronise */
+			dlog(d, "TX ring: prod %u cons %u > %u slots, resetting", prod, cons, txn);
 			cons = prod;
 			break;
 		}
-		uint32_t s = cons & (r->nslots - 1);
+		uint32_t s = cons & (txn - 1);
 		struct umnet_desc desc;
 		memcpy(&desc, &d->txd[s], sizeof(desc));   /* read once */
 		uint32_t len = desc.len;
@@ -609,7 +615,7 @@ static uint32_t tx_drain(struct umnet_dev *d)
 			memcpy(frame, d->txb + (uint64_t)s * UMNET_SLOT_SIZE, len);
 		else
 			ok = 0;
-		if (ok && (desc.flags & UMNET_DESC_CSUM) && (d->shm->features & UMNET_F_CSUM)) {
+		if (ok && (desc.flags & UMNET_DESC_CSUM) && (d->features & UMNET_F_CSUM)) {
 			if (umnet_tx_csum(frame, len))
 				d->tx_csum++;
 		}
@@ -844,8 +850,9 @@ int umnet_create(const struct umnet_env *env, const struct umnet_cfg *cfg, const
 	d->max_frame = d->mtu + 14;
 	s->mtu = (uint16_t)d->mtu;
 	s->max_frame = d->max_frame;
-	s->features = (env->ram ? UMNET_F_TX_SG : UMNET_F_NONE) | (d->mtu > 1500 ? UMNET_F_RX_MRG : 0) |
+	d->features = (env->ram ? UMNET_F_TX_SG : UMNET_F_NONE) | (d->mtu > 1500 ? UMNET_F_RX_MRG : 0) |
 	              (cfg->no_csum ? 0 : UMNET_F_CSUM);
+	s->features = d->features;
 	snprintf(s->name, sizeof(s->name), "slirp %s", api->slirp_version_string ? api->slirp_version_string() : "?");
 	s->tx.nslots = l.txn;
 	s->tx.slot_size = UMNET_SLOT_SIZE;
@@ -866,6 +873,8 @@ int umnet_create(const struct umnet_env *env, const struct umnet_cfg *cfg, const
 	d->txb = base + l.txb;
 	d->rxb = base + l.rxb;
 	d->fill = (uint32_t *)(void *)(base + l.fill);
+	d->txn = l.txn;
+	d->rxn = l.rxn;
 	d->nbufs = l.nbufs;
 
 	d->efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
