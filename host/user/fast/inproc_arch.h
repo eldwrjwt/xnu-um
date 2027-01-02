@@ -8,6 +8,7 @@
 #ifndef UM_INPROC_ARCH_H
 #define UM_INPROC_ARCH_H
 #include "inproc.h"
+#include "ipthr.h"
 #include "um/hostops.h"
 #include <signal.h>
 #include <stdint.h>

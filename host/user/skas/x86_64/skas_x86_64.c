@@ -59,6 +59,7 @@
 #include "um/hostops_b.h"
 #include "runtime_int.h"
 #include "inproc.h"
+#include "ipthr.h"
 #include "um_skas.h"
 #include "stub_layout.h"
 #include "stubgone.h"
