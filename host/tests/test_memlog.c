@@ -11,12 +11,25 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
 int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem);
+
+/* a second thread of this process, listed beside it as cgroup.threads lists it */
+static int g_tpipe[2];
+static volatile long g_tid;
+static void *idle_thread(void *arg)
+{
+	char c;
+	(void)arg;
+	g_tid = syscall(SYS_gettid);
+	return read(g_tpipe[0], &c, 1) < 0 ? NULL : NULL;
+}
 
 /* runtime.c / crash.c stand-ins (this test links memlog.c, mem.c, dax.c, errno.c and helper.c) */
 int um_verbose;
@@ -84,6 +97,68 @@ int main(void)
 	CHECK(near(col("ram"), 10) && near(col("slide"), 6) && near(col("gpu"), 3), "ram 10 slide 6 gpu 3: %s", g_line);
 	CHECK(col("own") >= 2 - 0.1 && col("own") < 3, "own >= 2 MiB: %s", g_line);
 	CHECK(strstr(g_line, "| cg shmem ") && strstr(g_line, "| rest "), "cgroup and rest columns present");
+
+	/* own use for memroom.c: our memfds (ram 10 + slide 6 + gpu 3 + extra 2 MiB) and private memory; a full sum at most
+	   every 100 ms, in between the last one and what MemAvailable lost since, never less */
+	{
+		const int64_t G1 = 1ll << 30;
+		um_mem_room_own_procs("/nonexistent/cgroup.threads");
+		CHECK(um_mem_room_own(G1) == -1, "a list that cannot be read: own use unknown");
+		/* only this process counts, not the others of the cgroup it runs in; its second thread does not count again */
+		pthread_t th;
+		CHECK(pipe(g_tpipe) == 0 && pthread_create(&th, NULL, idle_thread, NULL) == 0, "second thread");
+		while (!g_tid)
+			usleep(1000);
+		const int pf = memfd_create("test-memlog-procs", MFD_CLOEXEC);
+		char pl[64];
+		const int pn = snprintf(pl, sizeof(pl), "%ld\n%d\n", g_tid, (int)getpid());
+		CHECK(pf >= 0 && write(pf, pl, (size_t)pn) == pn, "list of our threads");
+		snprintf(pl, sizeof(pl), "/proc/self/fd/%d", pf);
+		um_mem_room_own_procs(pl);
+		const int64_t o1 = um_mem_room_own(G1);
+		CHECK(o1 >= (int64_t)(21 * M), "own use counts our memfds: %lld MiB", (long long)(o1 >> 20));
+		const int64_t o2 = um_mem_room_own(G1 - 100 * (int64_t)M), o3 = um_mem_room_own(G1 + 500 * (int64_t)M);
+		CHECK(o2 == o1 + 100 * (int64_t)M, "between sums: what MemAvailable lost counts (%lld, %lld MiB)",
+		      (long long)(o1 >> 20), (long long)(o2 >> 20));
+		CHECK(o3 == o1, "between sums: what MemAvailable gained does not (%lld MiB)", (long long)(o3 >> 20));
+		uint8_t *a = mmap(NULL, 64 * M, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		CHECK(a != MAP_FAILED, "private memory");
+		if (a != MAP_FAILED)
+			memset(a, 5, 64 * M);
+		usleep(110000);
+		const int64_t o4 = um_mem_room_own(G1);
+		CHECK(o4 - o1 >= (int64_t)(60 * M) && o4 - o1 < (int64_t)(80 * M),
+		      "the next sum counts 64 MiB of private memory once (%lld MiB more)", (long long)((o4 - o1) >> 20));
+		if (x != MAP_FAILED)
+			memset(x, 6, 2 * M);    /* a memfd mapped here: counted once, by its blocks, not as private memory */
+		usleep(110000);
+		const int64_t o5 = um_mem_room_own(G1);
+		CHECK(o5 - o4 < (int64_t)(1 * M), "a mapped memfd is not counted again (%lld KiB more)",
+		      (long long)((o5 - o4) >> 10));
+		/* a big memfd (the native window here; the heap file in fast mode) counts at the next full sum, though the
+		   memory log has not walked since, and once only after it has */
+		int nfd = -1;
+		uint64_t npa = 0, nsz = 0;
+		if (um_nat_window(&npa, &nsz, &nfd) && nsz >= 8 * M) {
+			static char buf[1 << 20];
+			memset(buf, 7, sizeof(buf));
+			for (int i = 0; i < 8; i++)
+				CHECK(pwrite(nfd, buf, sizeof(buf), (off_t)i << 20) == (ssize_t)sizeof(buf), "native window write");
+			usleep(110000);
+			const int64_t o6 = um_mem_room_own(G1);
+			CHECK(o6 - o5 >= (int64_t)(8 * M), "8 MiB more in the native window count at once (%lld KiB more)",
+			      (long long)((o6 - o5) >> 10));
+			um_memlog_sample("t-own");
+			usleep(110000);
+			const int64_t o7 = um_mem_room_own(G1);
+			CHECK(o7 - o6 < (int64_t)(1 * M) && o6 - o7 < (int64_t)(1 * M),
+			      "after the memory log's walk, not twice (%lld KiB apart)", (long long)((o7 - o6) >> 10));
+		} else
+			CHECK(0, "no native window in this test");
+		if (a != MAP_FAILED)
+			munmap(a, 64 * M);
+		CHECK(write(g_tpipe[1], "x", 1) == 1 && pthread_join(th, NULL) == 0, "second thread ends");
+	}
 
 	/* discard of slide pages shows up as a smaller slide column, RAM unchanged */
 	CHECK(um_slide_discard(spa, 4 * M) == 0, "slide discard");

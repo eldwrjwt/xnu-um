@@ -90,9 +90,22 @@ The full list is in [hostfs.md](hostfs.md#limits). The most important:
 
 ## Hosts without memory limits
 
-Where Linux does not offer the memory controller for cgroups, Docker drops `--memory` with only a warning. Guests and
-builds then have no cap, and `tools/bootslot.sh` cannot count how much running guests will still grow. It also counts
-that only where Docker uses the systemd cgroup driver. How to check: [QUICKSTART.md](../QUICKSTART.md), section 1.
+Where Linux does not offer the memory controller for cgroups, Docker drops `--memory` with only a warning. Builds then
+have no cap, and `tools/bootslot.sh` cannot count how much running guests will still grow. It also counts that only
+where Docker uses the systemd cgroup driver. How to check: [QUICKSTART.md](../QUICKSTART.md), section 1. A guest then
+counts its own use against the launcher's cap (`XNU_UM_JOB_MB`, by default 80 % of the host's memory) and acts as it
+would under the container's limit; its log says which limit counts.
+
+A machine can also give less memory than it shows, through a limit above the container that no file seen from inside
+tells: on a cloud machine a plain program was ended after it had taken about half of the memory the machine showed,
+while `MemAvailable` still showed almost all the rest, and a guest was ended the same way before XNU acted. XNU cannot
+see such a limit. Set `XNU_UM_JOB_MB` below it by hand.
+
+## Swap as room
+
+XNU counts Linux's free swap as memory that is still there, so that it ends no program while Linux could still swap.
+Where the swap is zram, that swap is itself RAM; and a program in user space that ends others by swap use or memory
+pressure (systemd-oomd, earlyoom) can end the guest before XNU acts.
 
 ## Large writes under a memory limit
 

@@ -143,6 +143,11 @@ static unsigned cls_of(uint64_t n)
 		c++;
 	return c;
 }
+/* memlog.c (own use for the room): the shared heap's memfd, -1 before it exists */
+int um_ip_heap_fd(void)
+{
+	return H.fd;
+}
 static void heap_init(void)
 {
 	H.fd = memfd_create("xnu-um-ipheap", 0);
