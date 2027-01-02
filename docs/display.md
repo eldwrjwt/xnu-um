@@ -52,20 +52,25 @@ a change of the picture; a move without a button held may also be answered by th
 default. `umview --events FILE` plays a timed script (`wait MS`,
 `drag X0 Y0 X1 Y1 N MS`, `keys USAGE N MS`) for repeatable runs.
 
-**The picture's lag (`umview --window --lag X,Y`).** This measures what you see. Open a window (a Terminal window
-is best, as the keys then type into it) and give a point in its title bar, in the guest's screen pixels; with `LAT=1`
-the launcher prints the command. Keep your hands off the window for about 20 s. It has a test in `tests/gpu`
-(check-window) but has not yet been tried in a desktop boot. umview then:
+**The picture's lag (`umview --window --lag X,Y`).** This measures what you see. Open a window (a Finder window
+is best, as the arrow keys then move its selection) and give a point in its title bar, in the guest's screen pixels;
+with `LAT=1` the launcher prints the command. Give the window's box too, `--lag-box L,T,R,B` (its left, top, right
+and bottom pixels): macOS holds a window at the screen's edge, and a held window no longer follows the pointer, so a
+drag that pushes it there loses that leg. Keep your hands off the window for about 20 s. It has a test in
+`tests/gpu` (check-window). umview then:
 
 - first drags 12 pixels and checks that what is there follows: enough points near the grab point must move with the
-  pointer exactly. If they do not (no window there, or a desktop icon, whose drag image is translucent), it stops
-  with one "stopped" line and exit status 1. The points that moved are the ones it looks for from then on; the
-  pointer's own place is left out;
-- drags the window 300 x 200 pixels away and back, 3 s each way at 60 moves a second, right and down where the
-  pointer stays on the screen, else left and up;
+  pointer. macOS may move a window a pixel less at the first move of a drag, so the window's own move is
+  found within 3 pixels of the 12. If too few points move (no window there, or a desktop icon, whose drag image is
+  translucent), it stops with one "stopped" line and exit status 1. The points that moved are the ones it looks for
+  from then on; the pointer's own place is left out;
+- drags the window away and back, 3 s each way at 60 moves a second. With the box, it goes toward where the window
+  has more room, at most 300 x 200 pixels, and keeps the window 32 pixels inside the screen. Without it, it goes
+  300 x 200 pixels right and down where the pointer stays on the screen, else left and up;
 - finds the window's place in each frame it presents, and takes the lag as the time the present call returned minus
   the time the pointer was sent to that place;
-- types 20 letters and times each one to the next presented change.
+- presses the right arrow twice, then the left and right arrows in turn, 20 presses, and times each one to the next
+  presented change.
 
 A run that ends early (the connection or the window closed) prints a "stopped" line and exits with status 1.
 Otherwise it prints one line: p50/p90/p99/max of the lag (also in frames of 16.7 ms), window places per second, the

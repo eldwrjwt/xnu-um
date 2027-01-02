@@ -9,8 +9,9 @@
  *   window (needs libSDL2-2.0.so.0; SDL_VIDEODRIVER=dummy): umview --window --verify checks each frame's picture
  *     against guest memory, for a framebuffer plane and for a v2 segment list; an --events script makes the round trip
  *     SDL event -> INPUT message -> input0 (focus loss and a key held at close released); a second viewer reconnects;
- *     --lag drags a window the test draws where the pointer is and finds it in each presented frame, and stops after
- *     its 12 px test at a picture that does not follow the drag.
+ *     --lag drags a window the test draws and moves as macOS does (a pixel less at the first move of a press, held at
+ *     the screen's edges) and finds it in each presented frame; next to the edge a leg is lost without --lag-box and
+ *     both arrive with it; it stops after its 12 px test at a picture that does not follow the drag.
  *     Without SDL the window part is skipped (one line).
  *
  * Usage: test_window OUTDIR UMVIEW
@@ -249,13 +250,19 @@ static void lag_window(uint32_t *fb, uint32_t spx, int32_t gx, int32_t gy, int o
 		}
 }
 
-/* --lag: plays the guest until the viewer exits: the window follows the pointer while the left button is down (with
-   follow; else it stays, as a picture that is not a window), each key press draws a box. The viewer's exit status,
-   or -1 */
+static int32_t clamp32(int32_t v, int32_t lo, int32_t hi)
+{
+	return v < lo ? lo : v > hi ? hi : v;
+}
+
+/* --lag: plays the guest until the viewer exits: while the left button is down the window moves as the pointer
+   moves (with follow; else it stays, as a picture that is not a window), each key press draws a box. As macOS does,
+   the first move of a press moves the window a pixel less, and the window is held at the screen's edges. The
+   viewer's exit status, or -1 */
 static int lag_guest(pid_t pid, uint32_t *fb, uint32_t spx, int32_t gx, int32_t gy, int ms, int follow)
 {
 	int32_t px = gx, py = gy;
-	int down = 0, keys = 0;
+	int down = 0, keys = 0, first = 0;
 	lag_window(fb, spx, gx, gy, 1);
 	for (int t = 0; t < ms; t++) {
 		int st = 0;
@@ -265,19 +272,27 @@ static int lag_guest(pid_t pid, uint32_t *fb, uint32_t spx, int32_t gx, int32_t 
 		if (pop(&e, 0))
 			continue;                            /* pop waited 1 ms */
 		if (e.type == UMIN_EV_ABS) {
+			int32_t dx = e.x - px, dy = e.y - py;
 			px = e.x;
 			py = e.y;
+			if (!follow || !down || (!dx && !dy))
+				continue;
+			if (first && dx)
+				dx -= dx > 0 ? 1 : -1;
+			first = 0;
+			const int32_t nx = clamp32(gx + dx, -LW0, W - LW1), ny = clamp32(gy + dy, -LH0, H - LH1);
+			if (nx != gx || ny != gy) {
+				lag_window(fb, spx, gx, gy, 0);
+				gx = nx;
+				gy = ny;
+				lag_window(fb, spx, gx, gy, 1);
+			}
 		} else if (e.type == UMIN_EV_BUTTON && e.code == 0) {
 			down = e.value;
+			first = down;
 		} else if (e.type == UMIN_EV_KEY && e.value == 1 && keys < 40) {
 			fill(fb, spx, 4 + (keys % 40) * 14, H - 12, 10, 10, 0x00f0f0f0u);
 			keys++;
-		}
-		if (follow && down && (px != gx || py != gy)) {
-			lag_window(fb, spx, gx, gy, 0);
-			gx = px;
-			gy = py;
-			lag_window(fb, spx, gx, gy, 1);
 		}
 	}
 	kill(pid, SIGKILL);
@@ -523,6 +538,44 @@ int main(int argc, char **argv)
 		fill(fb, spx, 0, 0, W, H, 0x00203040);
 		printf("window: --lag found the dragged window in the presented frames, lag p50 %.1f ms, %.1f places/s\n",
 		       lag50, lagpl);
+		CHECK(file_has(vout, "it moved 11 pixels for the 12 pixel move"), "umview --lag finds the window's move of "
+		      "11 pixels at its 12 pixel test (see %s)", vout);
+		printf("window: --lag takes the window's own move at its test (11 pixels for 12)\n");
+		/* --lag near the screen's edge: the default drag, +300,+200 from 300,100, pushes the window into the right
+		   edge, which holds it, so neither leg arrives: the first does not follow the pointer, and the second takes
+		   its points' pixels where a third of them lie off the screen. With the window's box the drag keeps it
+		   inside and both arrive */
+		while (next(&le, 0) == 0)
+			;
+		snprintf(vout, sizeof(vout), "%s/umview-lag-edge.txt", run);
+		char *a7[] = { (char *)umview, "--window", "--quiet", "--lag", "300,100", sock, NULL };
+		int rc7 = lag_guest(spawn(vout, a7), fb, spx, 300, 100, 60000, 1);
+		CHECK(rc7 == 0 && file_has(vout, "by +300,+200 and back") && file_has(vout, "0 of 2 drags arrived"),
+		      "umview --lag next to the edge without a box: exit %d; want the drag +300,+200 and 0 of 2 drags (see "
+		      "%s)", rc7, vout);
+		fill(fb, spx, 0, 0, W, H, 0x00203040);
+		while (next(&le, 0) == 0)
+			;
+		snprintf(vout, sizeof(vout), "%s/umview-lag-box-right.txt", run);
+		char *a9[] = { (char *)umview, "--window", "--quiet", "--lag", "300,100", "--lag-box", "180,80,419,179", sock,
+		               NULL };
+		int rc9 = lag_guest(spawn(vout, a9), fb, spx, 300, 100, 60000, 1);
+		CHECK(rc9 == 0 && file_has(vout, "by +188,+188 and back") && file_has(vout, "2 of 2 drags arrived"),
+		      "umview --lag --lag-box at the same point: exit %d; want the drag +188,+188 and both drags (see %s)",
+		      rc9, vout);
+		fill(fb, spx, 0, 0, W, H, 0x00203040);
+		while (next(&le, 0) == 0)
+			;
+		snprintf(vout, sizeof(vout), "%s/umview-lag-box.txt", run);
+		char *a8[] = { (char *)umview, "--window", "--quiet", "--lag", "440,100", "--lag-box", "320,80,559,179", sock,
+		               NULL };
+		int rc8 = lag_guest(spawn(vout, a8), fb, spx, 440, 100, 60000, 1);
+		CHECK(rc8 == 0 && file_has(vout, "by -288,+188 and back") && file_has(vout, "2 of 2 drags arrived") &&
+		      file_has(vout, "keys: 20 of 20 answered"), "umview --lag --lag-box next to the edge: exit %d; want the "
+		      "drag -288,+188, both drags and all 20 keys (see %s)", rc8, vout);
+		fill(fb, spx, 0, 0, W, H, 0x00203040);
+		printf("window: --lag next to the screen's edge loses a leg; with --lag-box the drag keeps the window inside "
+		       "and both legs arrive\n");
 		/* --lag at a picture that does not follow a drag: it stops after the nudge, with the reason, exit 1 */
 		while (next(&le, 0) == 0)
 			;

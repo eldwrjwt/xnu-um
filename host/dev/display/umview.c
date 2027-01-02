@@ -24,11 +24,15 @@
  *             N moves MS apart to X1 Y1, up); keys USAGE N MS (N presses MS apart).
  *   --lag X,Y  with --window, measurement: 2 s after the first frame, drag the window whose title bar is at X,Y
  *             (screen pixels) 300 x 200 pixels away and back at a constant speed (3 s each way, 60 moves a second),
- *             then type 20 "a"s into it, and print one line: the lag of the picture as presented (the window's place
- *             found in each presented frame, against the time the pointer was sent there; p50/p90/p99/max), window
- *             places per second, the longest stand-still, and key press -> the next presented change. The window's
- *             own mouse and keys are ignored meanwhile; umview ends after it. First a 12 px drag tests that what is
- *             at X,Y is a window that follows; otherwise it stops with that line and exit status 1.
+ *             then press the right and left arrow keys 20 times in it, and print one line: the lag of the picture as
+ *             presented (the window's place found in each presented frame, against the time the pointer was sent
+ *             there; p50/p90/p99/max), window places per second, the longest stand-still, and key press -> the next
+ *             presented change. The window's own mouse and keys are ignored meanwhile; umview ends after it. First a
+ *             12 px drag tests that what is at X,Y is a window that follows; otherwise it stops with that line and
+ *             exit status 1.
+ *   --lag-box L,T,R,B  with --lag: the window's box (screen pixels, edges included). The drag then goes toward
+ *             where the window has room, at most 300 x 200 pixels, and keeps the window 32 pixels inside the screen:
+ *             macOS holds a window at the screen's edge, and a held window no longer follows the pointer.
  *   --lag-save DIR  with --lag: also write the picture before and after that test and the first two frames where
  *             the window was not found, as DIR/lag-*.ppm.
  *   --frames N  exit after N frames.  --quiet  no per-frame lines.
@@ -447,11 +451,18 @@ static struct {
 } WN;
 
 /* --lag X,Y (measurement): the picture's lag as presented. The window whose title bar is at X,Y (screen pixels) is
-   dragged at a constant speed, LAG_MOVES moves LAG_STEP_NS apart (3 s), there and back; then LAG_KEYS letters are
-   typed into it. First a test: with the button down the pointer moves LAG_NUDGE pixels right; the points of an area
-   around and below the grab point that moved with it, exactly, and differ from their right neighbour (an edge), are
-   the window's points. Fewer than LAG_MINPTS: nothing there follows a drag (no window, or an icon, whose drag image
-   is translucent), and the run stops with that line. The pointer's own place is left out of the area. For each
+   dragged at a constant speed, LAG_MOVES moves LAG_STEP_NS apart (3 s), there and back; then LAG_KEYS arrow keys are
+   pressed in it (right, right, then left and right in turn, so that a selection moves at each press). The drag is
+   LAG_DX x LAG_DY pixels toward where the pointer has room. With --lag-box, the window's box, it goes toward where
+   the window has room, at most that far, and keeps the box LAG_EDGE pixels inside the screen: macOS holds a window
+   at the screen's edge, and a held window no longer follows the pointer. First a test: with the button down the
+   pointer moves LAG_NUDGE pixels right. macOS may move the window a pixel less at the first move of a drag, so the
+   window's move is found among LAG_NUDGE +- LAG_SLIP: the points of an area around and below the grab point
+   that moved by it, exactly, and differ from the pixel that far right of them (an edge), are the window's points;
+   the move that gives the most of them is taken. Fewer than LAG_MINPTS: nothing there follows a drag (no window, or
+   an icon, whose drag image is translucent), and the run stops with that line. The pointer's own place is left out
+   of the area. After the test the window keeps the same offset from the pointer, so each leg compares the moves
+   sent from its start. For each
    presented frame with new pixels the window's place is then found in what was presented (its points, taken before
    each leg, compared at each place the pointer was sent to): lag = the time the present call returned minus the
    time the pointer was sent to that place. A key: the time to the first presented frame with new pixels (within
@@ -464,17 +475,27 @@ static struct {
 #define LAG_AY      16                  /* of it, above the grab point */
 #define LAG_SUB     4                   /* every 4th pixel of it, both ways */
 #define LAG_NA      ((LAG_AW / LAG_SUB) * (LAG_AH / LAG_SUB))
-#define LAG_NUDGE   12                  /* a whole number of compared points (LAG_SUB) */
+#define LAG_NUDGE   12
+#define LAG_SLIP    3                   /* the window's move at the test may be this much more or less */
 #define LAG_MINPTS  48
+#define LAG_DX      300                 /* the drag, at most */
+#define LAG_DY      200
+#define LAG_EDGE    32                  /* with --lag-box: the window's box stays this far inside the screen */
+#define LAG_MINDRAG 60                  /* with --lag-box: a shorter drag is no test */
+#define LAG_KEY_RIGHT 0x4f              /* HID keyboard usages */
+#define LAG_KEY_LEFT  0x50
 #define LAG_CUR0    (-8)                /* the pointer's box, from the grab point: left out (a drawn pointer, a drag */
 #define LAG_CUR1    40                  /* image next to it) */
 #define LAG_MAXS    8192
 #define LAG_NSAVE   2                   /* --lag-save: frames where the window was not found, kept as pictures */
-_Static_assert(LAG_NUDGE % LAG_SUB == 0 && LAG_AW % LAG_SUB == 0, "the nudge is a whole number of compared points");
+_Static_assert(LAG_NUDGE > LAG_SLIP && LAG_AW % LAG_SUB == 0, "the nudge moves the window right");
 enum { LAG_MOVE, LAG_BUTTON, LAG_PROBE, LAG_CHECK, LAG_MARK, LAG_END, LAG_KEY, LAG_DONE };
 static struct {
 	int on, started, done, failed;
 	int32_t x0, y0;                     /* the grab point */
+	int box_on;                         /* --lag-box L,T,R,B given: the window's box, edges included */
+	int32_t box[4];
+	int32_t slip;                       /* the window's move at the test, less LAG_NUDGE */
 	const char *save;                   /* --lag-save DIR, or NULL */
 	uint32_t nsaved;
 	struct lag_op { uint64_t at; uint32_t op, code, value; int32_t x, y; } *op;
@@ -486,8 +507,8 @@ static struct {
 	int seg, state;                     /* state 0: the window not moved yet, 1 moving, 2 arrived */
 	struct { uint64_t t; int32_t x, y; } path[LAG_MOVES + 1];
 	uint32_t npath;
-	uint32_t before[LAG_NA];            /* the area before the nudge (LAG_PROBE), row by row */
-	int32_t bx, by;                     /* its top-left on the screen */
+	uint32_t *before;                   /* the picture before the nudge (LAG_PROBE), sw x sh */
+	int32_t bx, by;                     /* the area's top-left on the screen */
 	struct { int16_t x, y; } pt[LAG_NA]; /* the window's points, from the grab point */
 	uint32_t ref[LAG_NA];               /* their pixels at the start of the leg */
 	uint32_t npt, narea;
@@ -544,6 +565,8 @@ static void win_close(void)
 	WN.scr = NULL;
 	free(LG.shadow);
 	LG.shadow = NULL;
+	free(LG.before);
+	LG.before = NULL;
 	free(LG.op);
 	LG.op = NULL;
 }
@@ -582,6 +605,8 @@ static int win_target(uint32_t w, uint32_t h)
 	WN.th = h;
 	if (LG.on) {   /* --lag: the presented picture kept beside the texture, black as it */
 		free(LG.shadow);
+		free(LG.before);            /* a picture of the old size is no reference */
+		LG.before = NULL;
 		LG.shadow = calloc((size_t)w * h, 4);
 		LG.sw = LG.shadow ? w : 0;
 		LG.sh = LG.shadow ? h : 0;
@@ -837,13 +862,36 @@ static int lag_start(uint64_t t0)
 		fprintf(stderr, "umview: --lag %d,%d: %s\n", LG.x0, LG.y0, LG.shadow ? "not on the screen" : "no memory");
 		return -1;
 	}
-	/* 300 x 200 pixels away, toward where the pointer stays on the screen (the display takes a negative place as a
-	   malformed message and ends the viewer); window points off the screen are left out of the search */
-	const int32_t dx = LG.x0 + 300 < w ? 300 : -300, dy = LG.y0 + 200 < h ? 200 : -200;
-	if (LG.x0 + dx < 0 || LG.y0 + dy < 0) {
-		fprintf(stderr, "umview: --lag %d,%d: no room for a drag of 300 x 200 pixels on a %dx%d screen\n", LG.x0,
-		        LG.y0, w, h);
-		return -1;
+	int32_t dx, dy;
+	if (LG.box_on) {
+		/* toward where the window's box has more room, keeping it LAG_EDGE inside the screen */
+		const int32_t *b = LG.box;
+		if (b[0] < 0 || b[1] < 0 || b[2] >= w || b[3] >= h || b[0] >= b[2] || b[1] >= b[3] || LG.x0 < b[0] ||
+		    LG.x0 > b[2] || LG.y0 < b[1] || LG.y0 > b[3]) {
+			fprintf(stderr, "umview: --lag %d,%d: the box %d,%d,%d,%d is not on the %dx%d screen around that point\n",
+			        LG.x0, LG.y0, b[0], b[1], b[2], b[3], w, h);
+			return -1;
+		}
+		const int32_t r = w - 1 - LAG_EDGE - b[2], l = b[0] - LAG_EDGE, d = h - 1 - LAG_EDGE - b[3],
+		              u = b[1] - LAG_EDGE;
+		dx = r >= l ? (r > LAG_DX ? LAG_DX : r > 0 ? r : 0) : -(l > LAG_DX ? LAG_DX : l > 0 ? l : 0);
+		dy = d >= u ? (d > LAG_DY ? LAG_DY : d > 0 ? d : 0) : -(u > LAG_DY ? LAG_DY : u > 0 ? u : 0);
+		if (abs(dx) < LAG_MINDRAG && abs(dy) < LAG_MINDRAG) {   /* shorter: several moves share each place */
+			fprintf(stderr, "umview: --lag %d,%d: the window %d,%d,%d,%d has no room for a drag of %d pixels that "
+			        "keeps it %d pixels inside the %dx%d screen\n", LG.x0, LG.y0, b[0], b[1], b[2], b[3], LAG_MINDRAG,
+			        LAG_EDGE, w, h);
+			return -1;
+		}
+	} else {
+		/* toward where the pointer stays on the screen (the display takes a negative place as a malformed message
+		   and ends the viewer); window points off the screen are left out of the search */
+		dx = LG.x0 + LAG_DX < w ? LAG_DX : -LAG_DX;
+		dy = LG.y0 + LAG_DY < h ? LAG_DY : -LAG_DY;
+		if (LG.x0 + dx < 0 || LG.y0 + dy < 0) {
+			fprintf(stderr, "umview: --lag %d,%d: no room for a drag of %d x %d pixels on a %dx%d screen\n", LG.x0,
+			        LG.y0, LAG_DX, LAG_DY, w, h);
+			return -1;
+		}
 	}
 	uint64_t t = t0;
 	int rc = lag_add(t, LAG_MOVE, 0, 0, LG.x0, LG.y0);
@@ -868,17 +916,19 @@ static int lag_start(uint64_t t0)
 	}
 	rc |= lag_add(t, LAG_BUTTON, 0, 0, 0, 0);
 	t += 500000000ull;
-	for (int k = 0; k < LAG_KEYS; k++, t += 400000000ull) {   /* "a" */
-		rc |= lag_add(t, LAG_KEY, 4, 1, 0, 0);
-		rc |= lag_add(t + 60000000ull, LAG_KEY, 4, 0, 0, 0);
+	for (int k = 0; k < LAG_KEYS; k++, t += 400000000ull) {   /* right, right, then left and right in turn */
+		const uint32_t key = k < 2 || k % 2 ? LAG_KEY_RIGHT : LAG_KEY_LEFT;
+		rc |= lag_add(t, LAG_KEY, key, 1, 0, 0);
+		rc |= lag_add(t + 60000000ull, LAG_KEY, key, 0, 0, 0);
 	}
 	t += 1000000000ull;
 	rc |= lag_add(t, LAG_DONE, 0, 0, 0, 0);
 	if (rc)
 		return -1;
-	fprintf(stderr, "umview: --lag: dragging the window at %d,%d by %+d,%+d and back (%d moves of %.1f ms each way), "
-	        "then %d key presses; hands off the window for %.1f s\n", LG.x0, LG.y0, dx, dy, LAG_MOVES,
-	        (double)LAG_STEP_NS / 1e6, LAG_KEYS, (double)(t - t0) / 1e9);
+	fprintf(stderr, "umview: --lag: dragging the window at %d,%d by %+d,%+d and back (%d moves of %.1f ms each way%s), "
+	        "then %d arrow key presses; hands off the window for %.1f s\n", LG.x0, LG.y0, dx, dy, LAG_MOVES,
+	        (double)LAG_STEP_NS / 1e6, LG.box_on ? ", the window's box kept inside the screen" : "", LAG_KEYS,
+	        (double)(t - t0) / 1e9);
 	return 0;
 }
 
@@ -932,39 +982,73 @@ static int lag_diff(int32_t dx, int32_t dy)
 	return on * 2 < LG.npt ? -1 : bad;
 }
 
-/* the nudge's start: the area around and below the grab point as presented now */
+/* the nudge's start: the picture as presented now */
 static void lag_probe(void)
 {
 	LG.bx = LG.x0 - LAG_AW / 2;
 	LG.by = LG.y0 - LAG_AY;
-	uint32_t i = 0;
-	for (int32_t y = 0; y < LAG_AH; y += LAG_SUB)
-		for (int32_t x = 0; x < LAG_AW; x += LAG_SUB)
-			LG.before[i++] = lag_px(LG.bx + x, LG.by + y);
+	free(LG.before);
+	LG.before = malloc((size_t)LG.sw * LG.sh * 4);
+	if (LG.before)
+		memcpy(LG.before, LG.shadow, (size_t)LG.sw * LG.sh * 4);
 	lag_save("before");
 }
 
-/* the nudge's end: the window's points are those of the area that moved right by LAG_NUDGE exactly and differ from
-   the pixel LAG_NUDGE right of them (an even colour matches anywhere). 0, or -1: not enough of them */
+/* the pixel at x, y before the nudge (no alpha), or ~0u off the screen */
+static uint32_t lag_before(int32_t x, int32_t y)
+{
+	if (x < 0 || y < 0 || x >= (int32_t)LG.sw || y >= (int32_t)LG.sh)
+		return ~0u;
+	return LG.before[(size_t)y * LG.sw + (uint32_t)x] & 0xffffffu;
+}
+
+/* the area's points that moved right by s exactly and differ from the pixel s right of them before (an even colour
+   matches anywhere); with keep, they become the window's points */
+static uint32_t lag_moved(int32_t s, int keep)
+{
+	uint32_t n = 0;
+	if (keep)
+		LG.narea = 0;
+	for (int32_t y = 0; y < LAG_AH; y += LAG_SUB)
+		for (int32_t x = 0; x < LAG_AW; x += LAG_SUB) {
+			const int32_t rx = LG.bx + x - LG.x0, ry = LG.by + y - LG.y0;   /* from the grab point */
+			const uint32_t b = lag_before(LG.bx + x, LG.by + y);
+			if (b == ~0u || (rx >= LAG_CUR0 && rx < LAG_CUR1 + LAG_NUDGE + LAG_SLIP && ry >= LAG_CUR0 &&
+			                 ry < LAG_CUR1))
+				continue;                        /* off the screen, or the pointer's box */
+			LG.narea += (uint32_t)keep;
+			const uint32_t right = x + s < LAG_AW ? lag_before(LG.bx + x + s, LG.by + y) : ~0u;
+			if (right == ~0u || right == b || lag_px(LG.bx + x + s, LG.by + y) != b)
+				continue;
+			if (keep) {
+				LG.pt[n].x = (int16_t)rx;
+				LG.pt[n].y = (int16_t)ry;
+			}
+			n++;
+		}
+	return n;
+}
+
+/* the nudge's end: the window's move is the one within LAG_NUDGE +- LAG_SLIP that most points of the area made; its
+   points are the window's. 0, or -1: not enough of them */
 static int lag_check(void)
 {
 	lag_save("nudged");
 	LG.npt = LG.narea = 0;
-	uint32_t i = 0;
-	for (int32_t y = 0; y < LAG_AH; y += LAG_SUB)
-		for (int32_t x = 0; x < LAG_AW; x += LAG_SUB, i++) {
-			const int32_t rx = LG.bx + x - LG.x0, ry = LG.by + y - LG.y0;   /* from the grab point */
-			const uint32_t b = LG.before[i];
-			if (b == ~0u || (rx >= LAG_CUR0 && rx < LAG_CUR1 + LAG_NUDGE && ry >= LAG_CUR0 && ry < LAG_CUR1))
-				continue;                        /* off the screen, or the pointer's box */
-			LG.narea++;
-			const uint32_t right = x + LAG_NUDGE < LAG_AW ? LG.before[i + LAG_NUDGE / LAG_SUB] : ~0u;
-			if (right == ~0u || right == b || lag_px(LG.bx + x + LAG_NUDGE, LG.by + y) != b)
-				continue;
-			LG.pt[LG.npt].x = (int16_t)rx;
-			LG.pt[LG.npt].y = (int16_t)ry;
-			LG.npt++;
+	if (!LG.before)
+		return -1;
+	uint32_t best = 0;
+	int32_t s = LAG_NUDGE;
+	for (int32_t d = 0; d <= LAG_SLIP; d++)   /* the nudge itself first: a tie keeps the move nearer to it */
+		for (int32_t sign = 1; sign >= (d ? -1 : 1); sign -= 2) {
+			const uint32_t n = lag_moved(LAG_NUDGE + sign * d, 0);
+			if (n > best) {
+				best = n;
+				s = LAG_NUDGE + sign * d;
+			}
 		}
+	LG.slip = s - LAG_NUDGE;
+	LG.npt = lag_moved(s, 1);
 	return LG.npt >= LAG_MINPTS ? 0 : -1;
 }
 
@@ -1106,16 +1190,19 @@ static void lag_tick(void)
 			if (lag_check()) {                    /* nothing there follows: let go, and stop with the reason */
 				win_send(UMSHARE_IN_POINTER, 0, 0, LG.x0, LG.y0);
 				win_send(UMSHARE_IN_BUTTON, 0, 0, 0, 0);
-				printf("umview: lag: stopped: nothing at %d,%d follows a %d px drag (%u of %u points of the area "
-				       "moved with it, want >= %d): give a point in the title bar of an open window\n", LG.x0, LG.y0,
-				       LAG_NUDGE, LG.npt, LG.narea, LAG_MINPTS);
+				if (!LG.before)
+					printf("umview: lag: stopped: no memory for the picture before the %d px drag\n", LAG_NUDGE);
+				else
+					printf("umview: lag: stopped: nothing at %d,%d follows a %d px drag (%u of %u points of the area "
+					       "moved with it, want >= %d): give a point in the title bar of an open window\n", LG.x0,
+					       LG.y0, LAG_NUDGE, LG.npt, LG.narea, LAG_MINPTS);
 				fflush(stdout);
 				LG.failed = 1;
 				LG.done = 1;
 				return;
 			}
-			fprintf(stderr, "umview: --lag: the window follows: %u of %u points of the area are its own\n", LG.npt,
-			        LG.narea);
+			fprintf(stderr, "umview: --lag: the window follows: %u of %u points of the area are its own; it moved %d "
+			        "pixels for the %d pixel move\n", LG.npt, LG.narea, LAG_NUDGE + LG.slip, LAG_NUDGE);
 			break;
 		case LAG_MARK:
 			lag_mark((int)o->code);
@@ -1423,13 +1510,18 @@ int main(int argc, char **argv)
 			LG.on = sscanf(argv[++i], "%d,%d%c", &LG.x0, &LG.y0, &tail) == 2 ? 1 : -1;
 		}
 		else if (!strcmp(argv[i], "--lag-save") && i + 1 < argc) LG.save = argv[++i];
+		else if (!strcmp(argv[i], "--lag-box") && i + 1 < argc) {
+			char tail = 0;
+			LG.box_on = sscanf(argv[++i], "%d,%d,%d,%d%c", &LG.box[0], &LG.box[1], &LG.box[2], &LG.box[3],
+			                   &tail) == 4 ? 1 : -1;
+		}
 		else path = argv[i];
 	}
 	struct sockaddr_un sa = { .sun_family = AF_UNIX };
 	if (!path || strlen(path) >= sizeof(sa.sun_path) || (events && !use_win) || LG.on < 0 || (LG.on && !use_win) ||
-	    (LG.on && events) || (LG.save && !LG.on)) {
-		fprintf(stderr, "usage: umview [--vk|--check|--window] [--verify] [--events FILE | --lag X,Y [--lag-save DIR]] "
-		        "[--frames N] [--quiet] SOCKET\n");
+	    (LG.on && events) || (LG.save && !LG.on) || LG.box_on < 0 || (LG.box_on && !LG.on)) {
+		fprintf(stderr, "usage: umview [--vk|--check|--window] [--verify] [--events FILE | --lag X,Y "
+		        "[--lag-box L,T,R,B] [--lag-save DIR]] [--frames N] [--quiet] SOCKET\n");
 		return 1;
 	}
 	memcpy(sa.sun_path, path, strlen(path) + 1);

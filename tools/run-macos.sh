@@ -607,7 +607,8 @@ if [ "${VIEW:-0}" = window ]; then
 		echo "run-macos: VIEW=window: build the viewer once, outside the container: make -C $R/host/dev/display build/umview" >&2
 	echo "run-macos: VIEW=window: in your desktop session on this machine: $UV --window $VS" >&2
 	[ "${LAT:-0}" = 1 ] &&
-		echo "run-macos: LAT=1: picture lag (X,Y: a window's title bar): $UV --window --lag X,Y $VS" >&2
+		echo "run-macos: LAT=1: picture lag (X,Y: a window's title bar; L,T,R,B: that window's box):" \
+			"$UV --window --lag X,Y --lag-box L,T,R,B $VS" >&2
 fi
 case "${VIEW:-0}" in 0|1|window) ;; *) echo "run-macos: VIEW=$VIEW: 0, 1 (VNC) or window"; exit 1 ;; esac
 # PCI_SLOT with pic=1: the device's picture memory is the picture of the viewers and of SCREEN_PNG (--display pic=1);
