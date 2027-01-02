@@ -109,6 +109,20 @@ static void lend(uint32_t id)
 	__atomic_store_n(&f->prod, f->prod + 1, __ATOMIC_RELEASE);
 }
 
+/* memory outside the fake RAM that the device may read through env.read_pa (as the fast mode's heap file) */
+#define FAKEW_PA 0x40000000000ull
+static uint8_t FAKEW[8192];
+static _Atomic unsigned g_fake_reads;
+static int fake_read_pa(void *ctx, uint64_t pa, void *dst, uint32_t len)
+{
+	(void)ctx;
+	if (pa < FAKEW_PA || pa - FAKEW_PA > sizeof(FAKEW) || len > sizeof(FAKEW) - (pa - FAKEW_PA))
+		return -1;
+	memcpy(dst, FAKEW + (pa - FAKEW_PA), len);
+	g_fake_reads++;
+	return 0;
+}
+
 /* TX by guest-physical segments: nseg pieces of the frame, placed apart in the fake RAM */
 static uint8_t *RAM;
 #define RAM_PA   0x800000000ull
@@ -1119,7 +1133,7 @@ int main(int argc, char **argv)
 	S = (struct umnet_shm *)SHM;
 	RAM = mmap(NULL, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	struct umnet_env env = { .shm = SHM, .shm_size = sz, .ram = RAM, .ram_pa = RAM_PA, .ram_size = RAM_SIZE,
-	                         .raise_irq = irq };
+	                         .read_pa = fake_read_pa, .raise_irq = irq };
 	int r = umnet_create(&env, &cfg, link, &D);
 	CHECK(r == 0, "umnet_create: %d", r);
 	if (r) return 1;
@@ -1219,6 +1233,15 @@ int main(int argc, char **argv)
 	tx_sg(f, el, 2, RAM_PA + RAM_SIZE - 8);
 	n = rx_match(rf, 700, is_echo_reply, &ia);
 	CHECK(n == 0 && S->tx_dropped == txd0 + 1, "TX SG: segment beyond guest RAM -> frame dropped");
+	/* a segment in memory outside RAM that env.read_pa serves (the fast mode's heap file): the frame goes out */
+	ia.seq = 30;
+	el = echo_req(f, 0x0a000202, ia.id, ia.seq);
+	const uint32_t last = el / 2;   /* tx_sg's second piece starts here */
+	memcpy(FAKEW + 100, f + last, el - last);
+	tx_sg(f, el, 2, FAKEW_PA + 100);
+	n = rx_match(rf, 2000, is_echo_reply, &ia);
+	CHECK(n != 0 && g_fake_reads >= 1, "TX SG: a segment outside RAM read through env.read_pa (%u reads) -> reply",
+	      g_fake_reads);
 
 	/* v2.1 large-MTU link: a 4042-byte echo (TX by segments: longer than a slot). The reply needs 2 RX buffers: without
 	   the guest's UMNET_F_RX_MRG ack the host drops it, with the ack it comes as 2 descs (MORE, DATA_VALID) */

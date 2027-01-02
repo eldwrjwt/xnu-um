@@ -38,6 +38,9 @@ struct umnet_env {
 	/* all of guest RAM, for TX scatter-gather (UMNET_F_TX_SG); ram == NULL: not offered */
 	void    *ram;                    /* host VA of guest-physical ram_pa */
 	uint64_t ram_pa, ram_size;
+	/* optional: copy len bytes of guest memory at pa outside [ram_pa, ram_pa + ram_size) into dst; 0, or -1 (not
+	   guest memory the device may read: the frame is dropped). The fast mode's kernel heap lives there (net_module.c) */
+	int    (*read_pa)(void *ctx, uint64_t pa, void *dst, uint32_t len);
 	void   (*raise_irq)(void *ctx);  /* raise the device's interrupt line; any host thread */
 	void   (*log)(void *ctx, const char *msg);  /* optional */
 	void    *ctx;

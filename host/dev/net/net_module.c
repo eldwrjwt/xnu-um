@@ -28,6 +28,9 @@
 #include "um_helper.h"
 #include "umnet.h"
 #include <um/dev_net.h>
+#if defined(UM_FAST)
+#include "inproc.h"   /* um_ip_on, um_ip_hf_pa: the heap file (read_pa) */
+#endif
 
 #define LINK_BUF (4 << 20)   /* asked socket buffer per direction (the kernel caps it at net.core.wmem_max) */
 
@@ -40,6 +43,31 @@ static int g_helper_gone;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;   /* g_dev against the helper's on_exit */
 
 static void raise_irq(void *ctx) { um_dev_irq((uint32_t)(uintptr_t)ctx); }
+
+/* TX segments outside guest RAM. In the fast mode the kernel's zones, and with them most mbufs, live in the heap
+   file (um_heapf): their guest-physical addresses are in its window (IP_HFPA), which is no RAM. Those bytes are read
+   from the file, page by page; anything else is refused */
+static int read_pa(void *ctx, uint64_t pa, void *dst, uint32_t len)
+{
+	(void)ctx;
+#if defined(UM_FAST)
+	uint8_t *o = dst;
+	while (len) {
+		const uint32_t n = len < 4096 - (uint32_t)(pa & 4095) ? len : 4096 - (uint32_t)(pa & 4095);
+		int fd;
+		uint64_t off;
+		if (!um_ip_on || !um_ip_hf_pa(pa, n, &fd, &off) || pread(fd, o, n, (off_t)off) != (ssize_t)n)
+			return -1;
+		pa += n;
+		o += n;
+		len -= n;
+	}
+	return 0;
+#else
+	(void)pa; (void)dst; (void)len;
+	return -1;
+#endif
+}
 static void net_log(void *ctx, const char *msg) { (void)ctx; um_log("net0: %s", msg); }
 
 static void helper_exit(void *ctx, int ws)
@@ -66,7 +94,8 @@ static int64_t net_open(void *ctx, struct um_dev_info *info)
 		return -16; /* EBUSY: single open */
 	struct umnet_env env = { .shm = um_phys_to_host(info->shm_pa), .shm_size = info->shm_size,
 	                         .ram = um_physmem_map(), .ram_pa = um_physmem_base(), .ram_size = um_physmem_size(),
-	                         .raise_irq = raise_irq, .log = net_log, .ctx = (void *)(uintptr_t)info->dev_id };
+	                         .read_pa = read_pa, .raise_irq = raise_irq, .log = net_log,
+	                         .ctx = (void *)(uintptr_t)info->dev_id };
 	struct umnet_dev *d = NULL;
 	pthread_mutex_lock(&g_mu);
 	int r = umnet_create(&env, &g_cfg, g_helper_gone ? -1 : g_link, &d);

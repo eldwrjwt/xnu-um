@@ -1,6 +1,6 @@
 /*
  * xnu-um host network device: net0 rings <-> a SOCK_SEQPACKET link to a back end (umnet.h), on one thread
- * ("xnu-um-net"). The thread only copies and checks frames; the NAT runs in its own process (natmain.c).
+ * ("um-net0"). The thread only copies and checks frames; the NAT runs in its own process (natmain.c).
  *
  * Works the same in both host modes: it uses no shared library, only the locks its host build gives it (the fast
  * mode's shared ones), and in the fast mode the thread runs in the server, where devices are opened.
@@ -40,6 +40,7 @@ struct umnet_dev {
 	uint32_t txn, rxn;                 /* TX / RX descriptor slots (powers of two) */
 	uint32_t nbufs;                    /* RX pool size (fill ring slots) */
 	uint32_t features;                 /* UMNET_F_* offered to the guest */
+	uint32_t sg_bad;                   /* TX segments that were not guest memory (the first 8 are logged) */
 	int efd, link, pcap;
 	_Atomic int link_up;
 	pthread_t thr;
@@ -397,10 +398,17 @@ static int tx_gather(struct umnet_dev *d, uint32_t s, uint32_t nseg, uint32_t le
 	for (uint32_t i = 0; i < nseg; i++) {
 		struct umnet_seg g;
 		memcpy(&g, &sg[i], sizeof(g));   /* read once */
-		if (g.len == 0 || g.len > len - off || g.pa < d->env.ram_pa || g.pa - d->env.ram_pa > d->env.ram_size ||
-		    g.len > d->env.ram_size - (g.pa - d->env.ram_pa))
+		if (g.len == 0 || g.len > len - off)
 			return 0;
-		memcpy(frame + off, (const uint8_t *)d->env.ram + (g.pa - d->env.ram_pa), g.len);
+		if (g.pa >= d->env.ram_pa && g.pa - d->env.ram_pa <= d->env.ram_size &&
+		    g.len <= d->env.ram_size - (g.pa - d->env.ram_pa)) {
+			memcpy(frame + off, (const uint8_t *)d->env.ram + (g.pa - d->env.ram_pa), g.len);
+		} else if (!d->env.read_pa || d->env.read_pa(d->env.ctx, g.pa, frame + off, g.len)) {
+			if (d->sg_bad++ < 8)
+				dlog(d, "TX frame dropped: segment %#llx+%u is not guest memory the device reads",
+				     (unsigned long long)g.pa, g.len);
+			return 0;
+		}
 		off += g.len;
 	}
 	return off == len;
