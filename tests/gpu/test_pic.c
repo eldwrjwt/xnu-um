@@ -25,7 +25,8 @@
  *   lookms=2 at 10 Hz: a write after an input is shown within a few ms, sent by a look, not torn; the CPU cost of one
  *     look (a hash of the whole scanout) at 640x400, 1920x1080 and 3840x2160 is printed.
  *   vbphase=10: with the guest's vblanks published at 20 Hz, the host's vblanks follow at 20 Hz, 10 ms after each, and
- *     writes are shown then; ref_on 0 or a period out of range leaves the host at its own 60 Hz.
+ *     writes are shown then, also when a message of the viewer comes in between; ref_on 0 or a period out of range
+ *     leaves the host at its own 60 Hz.
  *   frames=1: the device names complete frames in its ring (UMPIC_SRC_SURF), read in place, each answered in the done
  *     ring. No viewer: each frame kept at once, the one before FREE and DROPPED. One at a time: every frame shown
  *     whole, SHOWN, then FREE after the next; the time from the device's done to the viewer's present is printed.
@@ -1163,6 +1164,23 @@ int main(int argc, char **argv)
 	      " ms after it:%s)", vn, vin, vall);
 	printf("vbphase=10 at a guest's 20 Hz: %.1f vblanks a second; %d of %d writes shown 10..20 ms after a guest "
 	       "vblank\n", vhz, vin, vn);
+	/* a write, then at once a message of the viewer, after the device published a buffer that is not the picture:
+	   the scanout still waits for the vblank vbphase places, not for the message */
+	dev_publish(RW, RH, RW * 4, UMPIC_FMT_XRGB8888, 0x00445566u);
+	drain(c1, 60, &lkf, &lkbad);
+	for (int k = 0; k < 60 && (now_ns() - VT) % VP / 1000000ull != 30; k++)
+		msleep(1);
+	const uint64_t mw = now_ns();
+	fill_region(bar + REG_OFF, RW, RH, RST, 0x00610000u);
+	raw_shown(c1, 0, now_ns());                 /* without frames=1 only a message: nothing to act on */
+	int mgot = 0;
+	for (int k = 0; k < 20 && !mgot; k++)
+		mgot = raw_frame(c1, &f, 200, &bad, &col) == 0 && f.ndamage && f.send_ns >= mw && col == 0x00610000u &&
+		       !bad;
+	const double mph = mgot ? (double)((f.vblank_ns - VT) % VP) / 1e6 : -1;
+	CHECK(mgot && mph >= 9.5 && mph < 20, "vbphase: a write %.1f ms after a guest vblank, then a viewer's message: "
+	      "the write latched %.1f ms after a guest vblank (want 10..20, the vblank, not the message; -1: not sent)",
+	      (double)((mw - VT) % VP) / 1e6, mph);
 	static const struct { uint32_t on; uint64_t p; const char *what; } vbad[] = {
 		{ 0, 50000000ull, "ref_on 0" }, { 1, 1000000ull, "a 1 ms period" },
 	};
