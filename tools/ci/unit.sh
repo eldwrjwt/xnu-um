@@ -132,8 +132,14 @@ fi
 suite py-firstlayer py firstlayer "$(dir py)"
 suite py-mkcmd      py mkcmd "$(dir py)"
 suite py-layers     py run_macos_layers "$(dir py)"
-suite py-os27       py run_macos_os27 "$(dir py)"
-suite py-tree       py run_macos_tree "$(dir py)"
+if [[ $OUT/ == /k/* ]]; then
+	need="needs OUT outside /k, which run-macos.sh takes for the folder in its container"
+	lacks py-os27 "$need"
+	lacks py-tree "$need"
+else
+	suite py-os27 py run_macos_os27 "$(dir py)"
+	suite py-tree py run_macos_tree "$(dir py)"
+fi
 suite py-seeddeny   py seeddeny "$R/tools/macos-root" "$(dir py)"
 
 say "unit: $ARCH: $nok ok, $nfail failed, $nskip skipped"
