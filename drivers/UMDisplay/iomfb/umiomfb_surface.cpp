@@ -257,50 +257,131 @@ showPages(const struct umiomfb_surface &s, OSObject *surf, IOMemoryDescriptor *m
  * The swapped RGhA surface is converted, with integers only, into a kext buffer of 8-bit BGRX, and that
  * buffer's pages are what the scanout shows. A later RGhA swap of the same size converts into the same buffer
  * while it is on screen (the host may read a row half old: no tearing guard). It is converted once, after the
- * GPU's writes to it are done (the head of this file), and let go right after: the buffer holds the picture. */
+ * GPU's writes to it are done (the head of this file), and let go right after: the buffer holds the picture.
+ * The source is read with IOMemoryDescriptor::readBytes, a band of rows at a time into a buffer made once: a copy
+ * from the pages' physical addresses, with no kernel mapping of the surface. A new mapping per swap would take a
+ * kernel page fault for each page on first touch, each under the kernel's page table lock. Memory that readBytes
+ * reads short is still converted, through such a mapping (halfConvertMapped). */
 struct Half {
 	OSObject *surface;              /* the RGhA surface being converted, retained; only while gShowLock is held */
 	IOMemoryDescriptor *memory;     /* its memory, retained and prepared */
-	IOMemoryMap *map;               /* a read-only kernel view of that memory */
 	struct umiomfb_surface s;       /* its facts, checked */
 	IOBufferMemoryDescriptor *buf;  /* the BGRX buffer made for its size (our reference) */
 	uint32_t bw, bh;                /* the size the scanout was given for buf */
 	uint32_t swap_id;               /* the swap that made it the newest (log lines only) */
 	uint64_t swap_at;               /* that swap's mach_absolute_time (log lines only) */
+	uint64_t prepare_took;          /* the time its memory's prepare (wiring) took, absolute time units (log lines) */
 };
 Half gHalf;
 uint8_t *gHalfTable;            /* 65536 bytes, made once */
+uint8_t *gHalfBand;             /* kHalfBand bytes, made once: the rows being converted; only while gShowLock is held */
+const uint32_t kHalfBand = 256u * 1024u;   /* two rows of the widest plane (16384 pixels of 8 bytes) */
 uint64_t gHalfConversions;
 uint32_t gHalfCountLogged;      /* conversion count lines written (the first kHalfCountLines) */
 const uint32_t kHalfCountLines = 40;
 
-/* Print only: for each of the first kHalfCountLines conversions, its swap, the ms since that swap and how many
- * source pixels are non-zero, convert to something other than black, or have alpha 0 (umiomfb_half_count).
- * Counts only, never a pixel value. With gShowLock held; one more read of the plane, a few ms. */
-void
-halfCountLog(const uint8_t *src)
+/* Converts the plane `s` of `md` (checked by umiomfb_half_check against md's length) into `dst`, a band of rows at
+ * a time: each row's width * 8 bytes are read into gHalfBand (readBytes), and the band is converted as a plane of
+ * its own, of packed rows starting at 0. With `c`, also counts the band's pixels (umiomfb_half_count) in the same
+ * pass. With gShowLock held. false when a read gave fewer bytes than asked, which readBytes does only where the
+ * descriptor has no physical segment: it does not report a failed copy. */
+bool
+halfBands(IOMemoryDescriptor *md, const struct umiomfb_surface &s, uint8_t *dst, struct umiomfb_half_counts *c)
 {
-	if (gHalfCountLogged >= kHalfCountLines) {
-		return;
+	const uint32_t rb = s.width * 8u;               /* <= 131072 (umiomfb_half_check) */
+	const uint32_t rows = kHalfBand / rb;           /* >= 2 */
+	struct umiomfb_surface b = s;
+	b.bytes_per_row = rb;
+	b.base_offset = 0;
+	b.alloc_size = kHalfBand;
+	if (c != nullptr) {
+		c->nonzero = c->lit = c->alpha0 = 0;
+	}
+	for (uint32_t y = 0; y < s.height; y += rows) {
+		const uint32_t n = s.height - y < rows ? s.height - y : rows;
+		const IOByteCount at = (IOByteCount)(s.base_offset + (uint64_t)y * s.bytes_per_row);
+		if (s.bytes_per_row == rb) {
+			if (md->readBytes(at, gHalfBand, (IOByteCount)n * rb) != (IOByteCount)n * rb) {
+				return false;
+			}
+		} else {
+			for (uint32_t i = 0; i < n; i++) {
+				if (md->readBytes(at + (IOByteCount)i * s.bytes_per_row, gHalfBand + (size_t)i * rb, rb) != rb) {
+					return false;
+				}
+			}
+		}
+		b.height = n;
+		umiomfb_half_rows(&b, gHalfBand, dst + (size_t)y * s.width * 4u, gHalfTable);
+		if (c != nullptr) {
+			struct umiomfb_half_counts k;
+			umiomfb_half_count(&b, gHalfBand, gHalfTable, &k);
+			c->nonzero += k.nonzero;
+			c->lit += k.lit;
+			c->alpha0 += k.alpha0;
+		}
+	}
+	return true;
+}
+
+/* When readBytes gave fewer bytes than asked: gHalf's source through a read-only kernel mapping, so that such a
+ * surface is still shown and never as a black frame. One line the first time. Each page of a new mapping takes a
+ * kernel fault on first touch. With gShowLock held. false when the mapping cannot be made or does not cover the
+ * allocation. */
+bool
+halfConvertMapped(uint8_t *dst, struct umiomfb_half_counts *c)
+{
+	if (umiomfb_first(&gRefusalSeen, 15)) {
+		IOLog("UMIOMFB: an RGhA surface's memory read short through readBytes: it is converted through a kernel "
+		    "mapping (logged once)\n");
+	}
+	IOMemoryMap *map = gHalf.memory->map(kIOMapReadOnly);    /* into the kernel's map, anywhere */
+	if (map == nullptr || umiomfb_half_check(&gHalf.s, map->getLength(), UINT64_MAX) != UMIOMFB_SO_OK) {
+		if (map != nullptr) {
+			map->release();
+		}
+		return false;
+	}
+	const uint8_t *src = (const uint8_t *)(uintptr_t)map->getVirtualAddress();
+	umiomfb_half_rows(&gHalf.s, src, dst, gHalfTable);
+	if (c != nullptr) {
+		umiomfb_half_count(&gHalf.s, src, gHalfTable, c);
+	}
+	map->release();
+	return true;
+}
+
+/* Converts gHalf's source into `dst` (readBytes, or the mapping when that reads short) and, for each of the first
+ * kHalfCountLines conversions, prints its swap, the ms since that swap and how many source pixels are non-zero,
+ * convert to something other than black, or have alpha 0 (umiomfb_half_count). Counts only, never a pixel value.
+ * With gShowLock held. */
+bool
+halfConvertInto(uint8_t *dst)
+{
+	struct umiomfb_half_counts c;
+	const bool count = gHalfCountLogged < kHalfCountLines;
+	if (!halfBands(gHalf.memory, gHalf.s, dst, count ? &c : nullptr) &&
+	    !halfConvertMapped(dst, count ? &c : nullptr)) {
+		return false;
+	}
+	if (!count) {
+		return true;
 	}
 	gHalfCountLogged++;
-	struct umiomfb_half_counts c;
-	umiomfb_half_count(&gHalf.s, src, gHalfTable, &c);
-	uint64_t now = 0, ns = 0;
+	uint64_t now = 0, ns = 0, pns = 0;
 	clock_get_uptime(&now);
 	absolutetime_to_nanoseconds(now - gHalf.swap_at, &ns);
-	IOLog("UMIOMFB: RGhA conversion %u of swap %u at +%llu ms: %llu of %llu source pixels non-zero, %llu not black, "
-	    "%llu with alpha 0\n", gHalfCountLogged, gHalf.swap_id, (unsigned long long)(ns / 1000000),
-	    (unsigned long long)c.nonzero, (unsigned long long)gHalf.s.width * gHalf.s.height, (unsigned long long)c.lit,
-	    (unsigned long long)c.alpha0);
+	absolutetime_to_nanoseconds(gHalf.prepare_took, &pns);
+	IOLog("UMIOMFB: RGhA conversion %u of swap %u at +%llu ms (its memory's prepare took %llu us): %llu of %llu "
+	    "source pixels non-zero, %llu not black, %llu with alpha 0\n", gHalfCountLogged, gHalf.swap_id,
+	    (unsigned long long)(ns / 1000000), (unsigned long long)(pns / 1000), (unsigned long long)c.nonzero,
+	    (unsigned long long)gHalf.s.width * gHalf.s.height, (unsigned long long)c.lit, (unsigned long long)c.alpha0);
+	return true;
 }
 
 void
 halfSourceLetGo()
 {
-	if (gHalf.map != nullptr) {
-		gHalf.map->release();
-	}
 	if (gHalf.memory != nullptr) {
 		gHalf.memory->complete();
 		gHalf.memory->release();
@@ -308,24 +389,25 @@ halfSourceLetGo()
 	if (gHalf.surface != nullptr) {
 		gHalf.surface->release();
 	}
-	gHalf.map = nullptr;
 	gHalf.memory = nullptr;
 	gHalf.surface = nullptr;
 }
 
-/* Converts the RGhA source into the buffer on screen; with gShowLock held. */
-bool
+/* Converts the RGhA source into the buffer on screen; with gShowLock held. Refuses by name when it cannot. */
+IOReturn
 halfConvert()
 {
-	if (gHalf.map == nullptr || gHalf.buf == nullptr || gCur.memory != gHalf.buf ||
-	    umiomfb_half_check(&gHalf.s, gHalf.map->getLength(), gHalf.buf->getLength()) != UMIOMFB_SO_OK) {
-		return false;
+	if (gHalf.memory == nullptr || gHalf.buf == nullptr || gCur.memory != gHalf.buf ||
+	    umiomfb_half_check(&gHalf.s, gHalf.memory->getLength(), gHalf.buf->getLength()) != UMIOMFB_SO_OK) {
+		refuse(11, "an RGhA surface without a buffer of its size for the conversion");
+		return kIOReturnUnsupported;
 	}
 	uint64_t t0 = 0, t1 = 0;
 	clock_get_uptime(&t0);
-	umiomfb_half_rows(&gHalf.s, (const uint8_t *)(uintptr_t)gHalf.map->getVirtualAddress(),
-	    (uint8_t *)gHalf.buf->getBytesNoCopy(), gHalfTable);
-	halfCountLog((const uint8_t *)(uintptr_t)gHalf.map->getVirtualAddress());
+	if (!halfConvertInto((uint8_t *)gHalf.buf->getBytesNoCopy())) {
+		refuse(10, "an RGhA surface whose memory the kext could neither read nor map");
+		return kIOReturnIOError;
+	}
 	if (gHalfConversions++ == 0) {
 		uint64_t ns = 0;
 		clock_get_uptime(&t1);
@@ -333,7 +415,7 @@ halfConvert()
 		IOLog("UMIOMFB: first RGhA conversion, %ux%u to 8-bit BGRX: %llu us\n", gHalf.s.width, gHalf.s.height,
 		    (unsigned long long)(ns / 1000));
 	}
-	return true;
+	return kIOReturnSuccess;
 }
 
 /* An RGhA swap whose GPU writes are done (presentPages); takes the caller's reference to surf. */
@@ -341,10 +423,16 @@ IOReturn
 presentHalf(const struct umiomfb_swap *swap, uint64_t ticket, uint32_t id, OSObject *surf,
     const struct umiomfb_surface &s)
 {
-	if (gHalfTable == nullptr) {
-		uint8_t *t = (uint8_t *)IOMallocData(UMIOMFB_HALF_TABLE);
-		if (t == nullptr) {
-			refuse(12, "an RGhA surface, but the conversion table could not be made");
+	if (gHalfTable == nullptr || gHalfBand == nullptr) {
+		uint8_t *t = (uint8_t *)IOMallocData(UMIOMFB_HALF_TABLE), *band = (uint8_t *)IOMallocData(kHalfBand);
+		if (t == nullptr || band == nullptr) {
+			refuse(12, "an RGhA surface, but the conversion's table or band buffer could not be made");
+			if (t != nullptr) {
+				IOFreeData(t, UMIOMFB_HALF_TABLE);
+			}
+			if (band != nullptr) {
+				IOFreeData(band, kHalfBand);
+			}
 			surf->release();
 			return kIOReturnNoMemory;
 		}
@@ -354,9 +442,16 @@ presentHalf(const struct umiomfb_swap *swap, uint64_t ticket, uint32_t id, OSObj
 			gHalfTable = t;
 			t = nullptr;
 		}
+		if (gHalfBand == nullptr) {
+			gHalfBand = band;
+			band = nullptr;
+		}
 		IOLockUnlock(gShowLock);
 		if (t != nullptr) {
 			IOFreeData(t, UMIOMFB_HALF_TABLE);
+		}
+		if (band != nullptr) {
+			IOFreeData(band, kHalfBand);
 		}
 	}
 	/* the plane, the allocation and what the kext can read are checked before any read */
@@ -372,28 +467,20 @@ presentHalf(const struct umiomfb_swap *swap, uint64_t ticket, uint32_t id, OSObj
 		return kIOReturnUnsupported;
 	}
 	md->retain();
+	uint64_t p0 = 0, p1 = 0;
+	clock_get_uptime(&p0);
 	if (md->prepare(kIODirectionOut) != kIOReturnSuccess) {
 		refuse(5, "a surface whose memory could not be wired");
 		md->release();
 		surf->release();
 		return kIOReturnNoResources;
 	}
-	IOMemoryMap *map = md->map(kIOMapReadOnly);    /* into the kernel's map, anywhere */
-	if (map == nullptr || map->getLength() < s.alloc_size) {
-		refuse(10, "an RGhA surface the kext could not map to read");
-		if (map != nullptr) {
-			map->release();
-		}
-		md->complete();
-		md->release();
-		surf->release();
-		return kIOReturnNoResources;
-	}
+	clock_get_uptime(&p1);
 	const uint64_t want = ((uint64_t)s.width * 4u * s.height + PAGE_SIZE - 1) & ~(uint64_t)PAGE_MASK;
 	IOLockLock(gShowLock);
+	gHalf.prepare_took = p1 - p0;
 	if (stale(swap->swap_id, ticket)) {
 		IOLockUnlock(gShowLock);
-		map->release();
 		md->complete();
 		md->release();
 		surf->release();
@@ -401,7 +488,6 @@ presentHalf(const struct umiomfb_swap *swap, uint64_t ticket, uint32_t id, OSObj
 	}
 	gHalf.surface = surf;
 	gHalf.memory = md;
-	gHalf.map = map;
 	gHalf.s = s;
 	gHalf.swap_id = swap->swap_id;
 	clock_get_uptime(&gHalf.swap_at);
@@ -409,13 +495,10 @@ presentHalf(const struct umiomfb_swap *swap, uint64_t ticket, uint32_t id, OSObj
 	    gHalf.buf->getLength() >= want;
 	IOReturn ret = kIOReturnSuccess;
 	if (same) {
-		if (!halfConvert()) {
-			refuse(11, "an RGhA surface without a buffer of its size for the conversion");
-			ret = kIOReturnUnsupported;
-		}
+		ret = halfConvert();
 	} else {
 		IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::withOptions(kIODirectionInOut, want, PAGE_SIZE);
-		if (buf == nullptr || umiomfb_half_check(&s, map->getLength(), buf->getLength()) != UMIOMFB_SO_OK) {
+		if (buf == nullptr || umiomfb_half_check(&s, md->getLength(), buf->getLength()) != UMIOMFB_SO_OK) {
 			refuse(11, "an RGhA surface without a buffer of its size for the conversion");
 			if (buf != nullptr) {
 				buf->release();
@@ -424,9 +507,13 @@ presentHalf(const struct umiomfb_swap *swap, uint64_t ticket, uint32_t id, OSObj
 			IOLockUnlock(gShowLock);
 			return kIOReturnNoMemory;
 		}
-		umiomfb_half_rows(&s, (const uint8_t *)(uintptr_t)map->getVirtualAddress(), (uint8_t *)buf->getBytesNoCopy(),
-		    gHalfTable);
-		halfCountLog((const uint8_t *)(uintptr_t)map->getVirtualAddress());
+		if (!halfConvertInto((uint8_t *)buf->getBytesNoCopy())) {
+			refuse(10, "an RGhA surface whose memory the kext could neither read nor map");
+			buf->release();
+			halfSourceLetGo();
+			IOLockUnlock(gShowLock);
+			return kIOReturnIOError;
+		}
 		struct umiomfb_surface o;
 		o.width = s.width;
 		o.height = s.height;
