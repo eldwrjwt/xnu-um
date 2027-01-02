@@ -300,6 +300,80 @@ um_sysctl_test_contig SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_machdep_um, OID_AUTO, test_contig, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_MASKED,
     0, 0, um_sysctl_test_contig, "I",
     "test: a contiguous allocation of N pages (-N: lower half of RAM); reads the last kern_return_t");
+
+/* write "PID MS OLD": a kernel thread holds PID's task lock for MS ms while a walk of all tasks runs (um_tasks_test,
+ * um_hosted.c). Read: the last walk, and how many ended tasks still have references now */
+kern_return_t um_tasks_test(task_t t, uint32_t ms, bool old, uint64_t out[4]);
+extern task_t proc_task(proc_t);
+extern int terminated_tasks_count;
+static char um_test_tasks_res[96];
+static uint32_t um_test_tasks_busy;
+static int
+um_sysctl_test_tasks SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[160];
+	uint64_t v[3] = { }, out[4] = { };
+	int n = 0;
+
+	if (req->newptr != USER_ADDR_NULL) {
+		if (!kauth_cred_issuser(kauth_cred_get())) {
+			return EPERM;
+		}
+		const size_t len = MIN(req->newlen, sizeof(buf) - 1);
+		int e = SYSCTL_IN(req, buf, len);
+		if (e != 0) {
+			return e;
+		}
+		buf[len] = '\0';
+		for (const char *c = buf; *c != '\0' && n < 3; n++) {
+			while (*c == ' ') {
+				c++;
+			}
+			if (*c < '0' || *c > '9') {
+				break;
+			}
+			for (; *c >= '0' && *c <= '9'; c++) {
+				v[n] = v[n] * 10 + (uint64_t)(*c - '0');
+			}
+		}
+		if (n < 2 || v[0] > INT32_MAX || v[1] == 0 || v[1] > 60000) {
+			return EINVAL;
+		}
+		proc_t p = proc_find((int)v[0]);
+		if (p == PROC_NULL) {
+			return ESRCH;
+		}
+		task_t t = proc_task(p);
+		if (t != TASK_NULL) {
+			task_reference(t);
+		}
+		proc_rele(p);
+		if (t == TASK_NULL) {
+			return ESRCH;
+		}
+		if (!os_atomic_cmpxchg(&um_test_tasks_busy, 0, 1, acquire)) {
+			task_deallocate(t);
+			return EBUSY;
+		}
+		const kern_return_t kr = um_tasks_test(t, (uint32_t)v[1], v[2] != 0, out);
+		task_deallocate(t);
+		if (kr == KERN_SUCCESS) {
+			snprintf(um_test_tasks_res, sizeof(um_test_tasks_res), "%s take_us %llu walk_us %llu tasks %llu tries %llu",
+			    v[2] != 0 ? "old" : "new", out[0] / 1000, out[1] / 1000, out[2], out[3]);
+		}
+		os_atomic_store(&um_test_tasks_busy, 0, release);
+		if (kr != KERN_SUCCESS) {
+			return ENOMEM;
+		}
+	}
+	snprintf(buf, sizeof(buf), "%s terminated_now %d", um_test_tasks_res[0] != '\0' ? um_test_tasks_res : "none",
+	    os_atomic_load(&terminated_tasks_count, relaxed));
+	return SYSCTL_OUT(req, buf, strnlen(buf, sizeof(buf)) + 1);
+}
+SYSCTL_PROC(_machdep_um, OID_AUTO, test_tasks, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_MASKED,
+    0, 0, um_sysctl_test_tasks, "A",
+    "test: write \"PID MS OLD\": PID's task lock is held for MS ms during a walk of all tasks; reads the last walk");
 #endif /* XNU_UM_TESTS */
 extern uint64_t um_reflazy_skipped;     /* um_pmap.c: NOFLUSH REF clears skipped while memory is plentiful */
 static int

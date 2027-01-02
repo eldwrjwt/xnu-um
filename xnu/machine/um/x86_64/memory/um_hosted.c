@@ -22,6 +22,7 @@
 #include <kern/task.h>
 #include <kern/processor.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <kern/lock_stat.h>
 #include <vm/vm_page_internal.h>
 #include <vm/vm_object_internal.h>
@@ -1153,6 +1154,90 @@ um_tasks_put(struct um_tasks *ts)
 	ts->n = ts->size = 0;
 }
 
+#if XNU_UM_TESTS
+/* test (machdep.um.test_tasks, um_sysctl.c): a kernel thread holds one task's lock for ms while a walk of all tasks locks
+ * each of them, as the walkers above do. old: the walk as it was, with tasks_threads_lock held throughout. */
+struct um_tasks_hold {
+	task_t   t;
+	uint32_t ms;
+	uint32_t state;                 /* 1: it has the lock; 2: it let go */
+};
+
+static void
+um_tasks_hold_wait(struct um_tasks_hold *h, uint32_t want)
+{
+	while (os_atomic_load(&h->state, acquire) < want) {
+		assert_wait_timeout((event_t)&h->state, THREAD_UNINT, 10, NSEC_PER_MSEC);
+		if (os_atomic_load(&h->state, acquire) >= want) {
+			(void)clear_wait(current_thread(), THREAD_AWAKENED);
+			break;
+		}
+		(void)thread_block(THREAD_CONTINUE_NULL);
+	}
+}
+
+static void
+um_tasks_hold_run(void *arg, __unused wait_result_t wr)
+{
+	struct um_tasks_hold *const h = arg;
+
+	task_lock(h->t);
+	os_atomic_store(&h->state, 1, release);
+	thread_wakeup((event_t)&h->state);
+	assert_wait_timeout((event_t)h, THREAD_UNINT, h->ms, NSEC_PER_MSEC);
+	(void)thread_block(THREAD_CONTINUE_NULL);
+	task_unlock(h->t);
+	os_atomic_store(&h->state, 2, release);
+	thread_wakeup((event_t)&h->state);
+}
+
+/* t referenced by the caller. out: [0] ns from the walk's start until tasks_threads_lock was let go, [1] ns of the whole
+ * walk, [2] tasks walked, [3] tries to take the list (the new walk starts with room for one: its retry runs) */
+kern_return_t um_tasks_test(task_t t, uint32_t ms, bool old, uint64_t out[4]);
+kern_return_t
+um_tasks_test(task_t t, uint32_t ms, bool old, uint64_t out[4])
+{
+	struct um_tasks_hold h = { .t = t, .ms = ms };
+	struct um_tasks ts = { };
+	thread_t th;
+	task_t x;
+	uint64_t t0, t1, t2;
+
+	if (kernel_thread_start(um_tasks_hold_run, &h, &th) != KERN_SUCCESS) {
+		return KERN_RESOURCE_SHORTAGE;
+	}
+	thread_deallocate(th);
+	um_tasks_hold_wait(&h, 1);
+	t0 = mach_absolute_time();
+	if (old) {
+		lck_mtx_lock(&tasks_threads_lock);
+		queue_iterate(&tasks, x, task_t, tasks) {
+			if (x != kernel_task) {
+				task_lock(x);
+				task_unlock(x);
+				ts.n++;
+			}
+		}
+		lck_mtx_unlock(&tasks_threads_lock);
+		t1 = t2 = mach_absolute_time();
+		out[2] = ts.n;
+	} else {
+		out[3] = um_tasks_take_sized(&ts, "um_tasks_test", 1);
+		t1 = mach_absolute_time();
+		for (uint32_t i = 0; i < ts.n; i++) {
+			task_lock(ts.t[i]);
+			task_unlock(ts.t[i]);
+		}
+		t2 = mach_absolute_time();
+		out[2] = ts.n;
+		um_tasks_put(&ts);              /* children that ended meanwhile end here */
+	}
+	um_tasks_hold_wait(&h, 2);              /* h is on this stack */
+	absolutetime_to_nanoseconds(t1 - t0, &out[0]);
+	absolutetime_to_nanoseconds(t2 - t0, &out[1]);
+	return KERN_SUCCESS;
+}
+#endif /* XNU_UM_TESTS */
 
 /* the task whose map has this page map now, with a reference (no locks held); TASK_NULL: none any more */
 static task_t
