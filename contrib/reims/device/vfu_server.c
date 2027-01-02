@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #include "vfu_server.h"
@@ -414,6 +415,65 @@ static int handle(struct vfu_dev *d, const struct vfu_hdr *h, uint8_t *body, uin
 	default:
 		return reply_err(d, h, ENOSYS);
 	}
+}
+
+/* One command message, exactly (before vfu_run the client sends each command in one sendmsg and waits for its
+   reply, so nothing follows it in the stream yet). 0, or -1 (end, error, past wait_ms, a size out of range) */
+static int read_one(struct vfu_dev *d, struct vfu_hdr *h, uint32_t *blen, int *fds, int *nfds, int wait_ms)
+{
+	struct pollfd p = { .fd = d->sock, .events = POLLIN };
+	if (poll(&p, 1, wait_ms) != 1 || read_n(d, (uint8_t *)h, sizeof(*h), fds, nfds) != 0)
+		return -1;
+	if (h->size < sizeof(*h) || h->size > VFU_MSG_MAX || (h->flags & VFU_F_TYPE_MASK) != VFU_F_COMMAND)
+		return -1;
+	*blen = h->size - (uint32_t)sizeof(*h);
+	return *blen == 0 || read_n(d, g_buf, *blen, fds, nfds) == 0 ? 0 : -1;
+}
+
+int vfu_take_dma(struct vfu_dev *d, struct vfu_dma *m, int wait_ms)
+{
+	struct vfu_hdr h;
+	uint32_t blen = 0;
+	int fds[VFU_MAX_FDS], nfds = 0;
+
+	/* VERSION, answered as vfu_run does */
+	if (read_one(d, &h, &blen, fds, &nfds, wait_ms) != 0 || h.cmd != VFU_CMD_VERSION) {
+		close_fds(fds, nfds);
+		return -EPROTO;
+	}
+	const int vr = handle(d, &h, g_buf, blen, fds, &nfds);
+	close_fds(fds, nfds);
+	nfds = 0;
+	if (vr != 0)
+		return -EPROTO;
+	/* then the DMA_MAP */
+	if (read_one(d, &h, &blen, fds, &nfds, wait_ms) != 0) {
+		close_fds(fds, nfds);
+		return -EPROTO;
+	}
+	struct vfu_dma_map q;
+	struct stat st;
+	const uint64_t pg = (uint64_t)sysconf(_SC_PAGESIZE);
+	int ok = h.cmd == VFU_CMD_DMA_MAP && blen >= sizeof(q) && nfds == 1;
+	if (ok) {
+		memcpy(&q, g_buf, sizeof(q));
+		ok = q.argsz >= sizeof(q) && q.flags == (VFU_DMA_READ_OK | VFU_DMA_WRITE_OK) && q.size != 0 &&
+		    !((q.address | q.offset | q.size) & (pg - 1)) && q.address + q.size > q.address &&
+		    q.offset + q.size > q.offset && fstat(fds[0], &st) == 0 && S_ISREG(st.st_mode) &&
+		    (uint64_t)st.st_size >= q.offset + q.size;
+	}
+	if (!ok) {
+		(void)reply_err(d, &h, EINVAL);
+		close_fds(fds, nfds);
+		return -EPROTO;
+	}
+	if (reply(d, &h, NULL, 0, NULL, 0, NULL, 0) != 0) {
+		close_fds(fds, nfds);
+		return -EPIPE;
+	}
+	*m = (struct vfu_dma){ .fd = fds[0], .flags = q.flags, .address = q.address, .size = q.size,
+		.offset = q.offset };
+	return 0;
 }
 
 /*

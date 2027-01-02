@@ -3,9 +3,9 @@
  * device's callbacks; nothing else in the device may send on the socket.
  * What it serves: VERSION 0.2, DEVICE_GET_INFO (PCI, reset), DEVICE_GET_REGION_INFO (with the fd of a mappable
  * region), DEVICE_GET_REGION_IO_FDS, DEVICE_GET_IRQ_INFO, DEVICE_SET_IRQS (MSI-X or MSI eventfds, trigger),
- * REGION_READ/WRITE (No_reply honoured), DEVICE_RESET. DMA_MAP and DMA_UNMAP are answered ENOTSUP: the device never
- * takes guest memory. Config space (region 7, 256 bytes) is emulated here: ids, class, command/status, BAR sizing,
- * one MSI-X capability.
+ * REGION_READ/WRITE (No_reply honoured), DEVICE_RESET. DMA_MAP and DMA_UNMAP are answered ENOTSUP by vfu_run; a
+ * device that takes guest RAM takes its one DMA_MAP before, with vfu_take_dma. Config space (region 7, 256 bytes) is
+ * emulated here: ids, class, command/status, BAR sizing, one MSI-X capability.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent */
 #ifndef VFU_SERVER_H
 #define VFU_SERVER_H
@@ -55,6 +55,17 @@ struct vfu_dev {
 	uint64_t irqs_dropped;                  /* vfu_irq with no eventfd set */
 };
 
+/* Guest RAM from the client: its DMA_MAP. Before vfu_init, with d->sock set: answers VERSION, then takes the next
+   message, which must be one DMA_MAP with flags exactly READ_OK | WRITE_OK and one fd, a regular file holding
+   [offset, offset + size), all page multiples; answers it and fills *m (the fd is the caller's from then on).
+   Anything else first, or a bad map: answered with an error where it is a command, then -EPROTO (the caller does not
+   start). Waits at most wait_ms for each message. 0 or -errno. */
+struct vfu_dma {
+	int fd;
+	uint32_t flags;
+	uint64_t address, size, offset;
+};
+int vfu_take_dma(struct vfu_dev *d, struct vfu_dma *m, int wait_ms);
 /* Builds config space and the ioeventfds. 0 or -errno. */
 int vfu_init(struct vfu_dev *d);
 /* Serves until the client closes: 0; a broken or unknown message: -EPROTO; a socket error: -errno. */

@@ -142,7 +142,12 @@ macOS 26, fast mode, desktop, lavapipe (Mesa's software Vulkan driver of the gue
 - `OUT` must lie below `$WORK`: the launcher takes kexts only from there, and `$WORK` is `/k` in the container,
   so `cache=` names its folder as `/k/...`.
 - `arg=` is the device's one argument: the display mode, then `/S` for a picture of the screen every S seconds in
-  `cache/display0.ppm`, then `+K=V` settings (`device/reims_shell.c` lists them).
+  `cache/display0.ppm`, then `+K=V` settings (`device/reims_shell.c` lists them). `+ram=1` (the device draws into
+  an IOSurface's own guest pages) needs the slot's `guestram=1`, which lets the device read and write all of the
+  guest's memory ([docs/pci-slot.md](../../docs/pci-slot.md)); `+nocache=1` is taken only with `+ram=1`. Use
+  `+ram=1` with a software Vulkan driver (lavapipe) only: the library needs guest RAM never to be discarded while a
+  GPU may hold imports of it, and xnu-um gives freed guest pages back to the host; that has not been tested with a
+  real GPU's imports (udmabuf, pinned pages).
 - `XNU_UM_JOB_MB=7168` is an estimate: the guest's container holds the guest, the device's 1 GiB region and the
   Vulkan driver.
 - The device writes one line for the host devices it sees (render node, udmabuf, `/dev/dxg`). With no render node

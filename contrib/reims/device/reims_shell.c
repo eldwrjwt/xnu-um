@@ -19,7 +19,7 @@
  *   BAR4 the doorbell pages, trapped: 32-bit writes -> rvg_graphics_device_doorbell_write, reads 0. (The kext built
  *        by ../build-kext.sh rings through its doorbell call only, so this BAR is not written in practice.)
  *   MSI-X, 1 vector: raise_interrupt -> vfu_irq (any library thread; vfu_server.c locks the eventfds).
- * Not given: guest RAM (the slot never gives it: no memory map), the Shared pool, BAR5 scanouts, a window
+ * Not given: guest RAM unless the setting ram=1 asks for it (below), the Shared pool, BAR5 scanouts, a window
  * (headless, mode WxH).
  *
  * The screen for the host (the slot's pic=1, include/um/picture.h): fd 5 is then the slot's picture memory, fd 6 the
@@ -68,6 +68,21 @@
  *              in the folder the slot binds with drv=. An absolute path of a regular file ending in .json.
  *   arch=A     arm64 or x86_64 (default x86_64): the guest's architecture, which reims' answers follow where an Apple
  *              silicon Mac's and an Intel Mac's differ. x86_64 for macOS 26.
+ *   ram=1      guest RAM as the device's memory map, so that reims can offer SURFACE_PAGES (an IOSurface's own guest
+ *              pages used by the GPU in place) and SURFACE_CACHE with it. It needs the slot's guestram=1
+ *              (docs/pci-slot.md), whose one vfio-user DMA_MAP of guest RAM right after VERSION, read-write, of a
+ *              regular file, is taken before the create (vfu_take_dma); the file is mapped
+ *              here read-write, never executable, kept until the process exits, and given to the create as
+ *              memory_map (one range) and memory_files. THIS PROCESS CAN THEN READ AND WRITE ALL OF THE GUEST'S
+ *              MEMORY. Without that map within 30 s, or with a map of another kind, the program does not start.
+ *              Without ram=1 a DMA_MAP is answered ENOTSUP. After the create one line gives the two feature words
+ *              the device offers and whether SURFACE_PAGES and SURFACE_CACHE are among them.
+ *   nocache=1  only with ram=1: the guest reads FEATURES_LO without SURFACE_CACHE (bit 1). The guest driver then asks
+ *              no device cache for a surface in place (and, as it ties them to the cache, no deferred blocks), so
+ *              the GPU's buffer over a surface is the surface's pages themselves and its writes reach them, not a
+ *              cache whose bytes reach the pages only when a CPU lock of the surface asks for them or the block is
+ *              let go of. The device itself is unchanged; only the guest's read of that one register is. The
+ *              features line names what the guest reads.
  * All are applied before the library's create, so before any thread of the library or of the driver.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent */
@@ -102,6 +117,12 @@
 #define SHELL_PBA_OFF   3072u           /* after the 1-vector table at RVG_GRAPHICS_MSIX_OFFSET */
 #define SHELL_FD_SCAN   4096            /* the slot's RLIMIT_NOFILE with gpu=1 */
 #define SHELL_COUNT_S   30
+/* reims' guest interface (its own headers are not used here): the feature registers in BAR0 and two FEATURES_LO bits */
+#define SHELL_REG_FEATURES_LO      8u
+#define SHELL_REG_FEATURES_HI      12u
+#define SHELL_FEATURE_SURFACE_PAGES (1u << 0)
+#define SHELL_FEATURE_SURFACE_CACHE (1u << 1)
+#define SHELL_DMA_WAIT_MS          30000
 
 static RvgGraphicsDevice *g_dev;
 static struct vfu_dev g_vd;
@@ -121,6 +142,8 @@ static void cb_raise(void *ctx, uint32_t vector)
 	(void)vfu_irq(&g_vd, vector);   /* vector < RVG_GRAPHICS_MSIX_VECTORS; vfu_irq refuses others (counted) */
 }
 
+static int g_ram = -1, g_nocache = -1;   /* settings ram= and nocache= (-1: not given) */
+
 /* ---- BAR callbacks (the server thread) ---- */
 static uint64_t bar_read(struct vfu_dev *d, uint32_t bar, uint64_t off, uint32_t size)
 {
@@ -128,7 +151,10 @@ static uint64_t bar_read(struct vfu_dev *d, uint32_t bar, uint64_t off, uint32_t
 	if (bar != RVG_GRAPHICS_PCI_BAR_REGISTERS || size != 4 || (off & 3) || off >= RVG_GRAPHICS_MSIX_OFFSET)
 		return 0;               /* BAR4 reads 0; other widths: none */
 	count(&g_reads);
-	return rvg_graphics_device_mmio_read(g_dev, off);
+	const uint32_t v = rvg_graphics_device_mmio_read(g_dev, off);
+	if (g_nocache == 1 && off == SHELL_REG_FEATURES_LO)
+		return v & ~SHELL_FEATURE_SURFACE_CACHE;   /* nocache=1: the guest takes no device cache */
+	return v;
 }
 
 static void bar_write(struct vfu_dev *d, uint32_t bar, uint64_t off, uint32_t size, uint64_t val)
@@ -167,8 +193,11 @@ static void dev_reset(struct vfu_dev *d)
  * at its last page and compared with the region there through a marker written into the region's last page (zeroed
  * memory nobody uses before the guest starts; put back to zero after). Returns a new fd (F_DUPFD_CLOEXEC), or -1.
  * The library seals it GROW+SHRINK; F_SEAL_SEAL is added here (the slot refuses a memfd whose seals could still
- * change), and the program does not start if that is refused.
+ * change), and the program does not start if that is refused. Guest RAM's file (ram=1) is never taken for it.
  */
+static ino_t g_ram_ino;         /* guest RAM's file (ram=1), 0 = none */
+static dev_t g_ram_dev;
+
 static int find_region_fd(void *base, uint64_t size)
 {
 	const long pg = sysconf(_SC_PAGESIZE);
@@ -182,6 +211,7 @@ static int find_region_fd(void *base, uint64_t size)
 		struct stat st;
 		struct statfs sf;
 		if (fd == SHELL_SOCK_FD || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (uint64_t)st.st_size < size ||
+		    (g_ram_ino && st.st_ino == g_ram_ino && st.st_dev == g_ram_dev) ||
 		    fstatfs(fd, &sf) != 0 || sf.f_type != TMPFS_MAGIC)
 			continue;
 		void *p = mmap(NULL, (size_t)pg, PROT_READ, MAP_SHARED, fd, (off_t)(size - (uint64_t)pg));
@@ -1130,14 +1160,18 @@ static int opts_parse(char *s)
 					g_arch = RVG_GUEST_ARCH_X86_64;
 				else
 					bad = 1;
-			} else
+			} else if (!strcmp(tok, "ram"))
+				bad = g_ram >= 0 || opt_num(v, 0, 1, &g_ram);
+			else if (!strcmp(tok, "nocache"))
+				bad = g_nocache >= 0 || opt_num(v, 0, 1, &g_nocache);
+			else
 				bad = 1;
 			*eq = '=';
 		}
 		if (bad) {
 			fprintf(stderr, "reims-shell: setting %s refused (arena=1..64, trim_mb=0..1024, lp=0..16, hz=10..240, "
 			    "gperf=nopt|no_quad_lod|brilinear|rho_approx, icd=/absolute/file.json that exists, "
-			    "arch=arm64|x86_64, each once)\n", tok);
+			    "arch=arm64|x86_64, ram=0|1, nocache=0|1, each once)\n", tok);
 			return -1;
 		}
 		if (!end)
@@ -1172,8 +1206,9 @@ static int opts_apply(void)
 	if (g_lp >= 0)
 		snprintf(l, sizeof(l), "%d", g_lp);
 	fprintf(stderr, "reims-shell: settings: arena max %s, trim threshold %s, LP_NUM_THREADS %s, GALLIVM_PERF %s, "
-	    "VK_DRIVER_FILES %s, guest arch %s, refresh %d Hz\n", a, t, l, g_gperf ? g_gperf : "off",
-	    g_icd[0] ? g_icd : "off", g_arch == RVG_GUEST_ARCH_ARM64 ? "arm64" : "x86_64", g_hz > 0 ? g_hz : 60);
+	    "VK_DRIVER_FILES %s, guest arch %s, refresh %d Hz, guest RAM %s, nocache %s\n", a, t, l,
+	    g_gperf ? g_gperf : "off", g_icd[0] ? g_icd : "off", g_arch == RVG_GUEST_ARCH_ARM64 ? "arm64" : "x86_64",
+	    g_hz > 0 ? g_hz : 60, g_ram == 1 ? "on" : "off", g_nocache == 1 ? "on" : "off");
 	return 0;
 }
 
@@ -1241,7 +1276,44 @@ int main(int argc, char **argv)
 	}
 	for (uint32_t i = 0; i < VFU_SRV_MAX_VEC; i++)
 		g_vd.irqfd[i] = -1;     /* a raise before vfu_init (during create) is dropped */
-	pic_open();                 /* before the create: the cursor callbacks may come from then on */
+	/* before the create: the cursor callbacks may come from then on; and before vfu_take_dma: the RAM file may
+	   get fd 5, which pic_open would close when the slot gave no picture memory */
+	pic_open();
+	/* ram=1: the slot's DMA_MAP of guest RAM comes right after VERSION, before the create, which takes it as the
+	   device's memory map: the file mapped read-write, never executable, kept mapped until the process exits */
+	RvgMemoryRange ram_range = { 0 };
+	RvgMemoryRangeFile ram_file = { .fd = -1 };
+	const RvgMemoryMap ram_map = { &ram_range, 1 };
+	const int with_ram = g_ram == 1;
+	if (g_nocache == 1 && !with_ram) {
+		fprintf(stderr, "reims-shell: nocache=1 needs ram=1 (without guest RAM there is no cache to leave out): "
+		    "not starting\n");
+		return 1;
+	}
+	if (with_ram) {
+		struct vfu_dma dm;
+		g_vd.sock = SHELL_SOCK_FD;
+		const int tr = vfu_take_dma(&g_vd, &dm, SHELL_DMA_WAIT_MS);
+		if (tr != 0) {
+			fprintf(stderr, "reims-shell: ram=1 but no valid DMA_MAP of guest RAM right after VERSION (%d): "
+			    "not starting\n", tr);
+			return 1;
+		}
+		void *p = mmap(NULL, dm.size, PROT_READ | PROT_WRITE, MAP_SHARED, dm.fd, (off_t)dm.offset);
+		struct stat rst;
+		if (p == MAP_FAILED || fstat(dm.fd, &rst) != 0) {
+			perror("reims-shell: mapping guest RAM");
+			return 1;
+		}
+		g_ram_ino = rst.st_ino;
+		g_ram_dev = rst.st_dev;
+		ram_range = (RvgMemoryRange){ .physical_address = dm.address, .physical_length = dm.size,
+			.host_address = p };
+		ram_file = (RvgMemoryRangeFile){ .fd = dm.fd, .flags = 0, .offset = dm.offset };
+		fprintf(stderr, "reims-shell: guest RAM taken: %llu MiB at %#llx, read-write (this process can read and "
+		    "write all of the guest's memory)\n", (unsigned long long)(dm.size >> 20),
+		    (unsigned long long)dm.address);
+	}
 	g_into_w = mw;              /* the first frame's stride: the mode's */
 	RvgGraphicsCallbacks cb = { .struct_size = sizeof(cb), .ctx = NULL, .raise_interrupt = cb_raise,
 		.cursor_glyph = g_pic ? cb_cursor_glyph : NULL, .cursor_show = g_pic ? cb_cursor_show : NULL,
@@ -1249,7 +1321,8 @@ int main(int argc, char **argv)
 		.presented = g_pic ? cb_presented : NULL,
 		.source_changed = g_pic && g_wake_efd >= 0 ? cb_source_changed : NULL };
 	const RvgGraphicsDeviceConfig cfg = {
-		.struct_size = sizeof(cfg), .callbacks = &cb, .window = NULL, .memory_map = NULL, .memory_files = NULL,
+		.struct_size = sizeof(cfg), .callbacks = &cb, .window = NULL, .memory_map = with_ram ? &ram_map : NULL,
+		.memory_files = with_ram ? &ram_file : NULL,
 		.guest_arch = g_arch == RVG_GUEST_ARCH_ARM64 ? RVG_GUEST_ARCH_ARM64 : RVG_GUEST_ARCH_X86_64,
 		.display_count = 1, .headless_mode_width = (uint16_t)mw, .headless_mode_height = (uint16_t)mh,
 		.headless_refresh_mhz = g_hz > 0 ? (uint32_t)g_hz * 1000u : 0,   /* 0: 60 Hz */
@@ -1260,6 +1333,18 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	drv_line();
+	{   /* what the device offers (reims offers SURFACE_PAGES and SURFACE_CACHE together, over guest RAM only) */
+		const uint32_t lo = rvg_graphics_device_mmio_read(g_dev, SHELL_REG_FEATURES_LO);
+		const uint32_t hi = rvg_graphics_device_mmio_read(g_dev, SHELL_REG_FEATURES_HI);
+		fprintf(stderr, "reims-shell: features %#010x %#010x: SURFACE_PAGES %s, SURFACE_CACHE %s%s\n", hi, lo,
+		    lo & SHELL_FEATURE_SURFACE_PAGES ? "offered" : "not offered",
+		    lo & SHELL_FEATURE_SURFACE_CACHE ? "offered" : "not offered",
+		    with_ram ? "" : " (no guest RAM: ram=1)");
+		if (g_nocache == 1)
+			fprintf(stderr, "reims-shell: nocache=1: the guest reads FEATURES_LO %#010x, without "
+			    "SURFACE_CACHE: surfaces in place have no device cache, the GPU draws into their pages\n",
+			    lo & ~SHELL_FEATURE_SURFACE_CACHE);
+	}
 	uint64_t rsize = 0;
 	void *region = rvg_graphics_device_region(g_dev, &rsize);
 	const int rfd = region ? find_region_fd(region, rsize) : -1;
