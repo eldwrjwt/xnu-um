@@ -9,8 +9,8 @@
  * g_crypto_funcs before STARTUP(EARLY_BOOT) (vm_map_store_crypto_init needs random_kmem_*). xnu-um has
  * no kernelcache kexts yet, so the machine layer registers this table at entry. Covered: ccdigest_*,
  * cchmac_*, SHA-256/SHA-512 digest infos, random_* (from read_random: the early DRBG until a kernel
- * PRNG is registered), ccrng (same source), AES ECB/CBC (um_aes.c), SHA-1, SHA-384 and MD5 (um_hash.c). NULL (a caller
- * faults at the NULL slot, which names the gap): AES-CTR/XTS/GCM, DES/3DES, ChaCha, PBKDF2, RSA, the crypto_digest_* and
+ * PRNG is registered), ccrng (same source), AES ECB/CBC/XTS (um_aes.c), SHA-1, SHA-384 and MD5 (um_hash.c). NULL (a caller
+ * faults at the NULL slot, which names the gap): AES-CTR/GCM, DES/3DES, ChaCha, PBKDF2, RSA, the crypto_digest_* and
  * crypto_hmac_* ctx APIs.
  *
  * Kernel PRNG (register_and_init_prng, also done by the corecrypto kext on hardware): one SP 800-90A
@@ -167,7 +167,7 @@ um_crypto_register(void)
 	f->random_kmem_ctx_size_fn = um_random_kmem_ctx_size;
 	f->random_kmem_init_fn = um_random_kmem_init;
 	f->ccrng_fn = um_ccrng;
-	um_aes_install(f);              /* um_aes.c: AES ECB/CBC, FIPS-197 KAT */
+	um_aes_install(f);              /* um_aes.c: AES ECB/CBC/XTS, each with a KAT */
 	um_hash_install(f);             /* um_hash.c: SHA-1, SHA-384, MD5, each with a KAT */
 	if (register_crypto_functions(f) != 0) {
 		um_fatal("xnu-um: crypto functions already registered");

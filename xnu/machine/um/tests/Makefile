@@ -7,7 +7,7 @@ HDIRS := $(sort $(dir $(shell find .. -name tests -prune -o -name 'um_*.h' -prin
 PMAP_CORE := $(shell find .. -name um_pmap_core.c)
 CPPFLAGS += -I../../../../include $(addprefix -iquote,$(HDIRS))
 vpath %.h $(HDIRS)
-TESTS = test_pmap_core test_text_rewrite test_cpuid test_x2apic test_hash
+TESTS = test_pmap_core test_text_rewrite test_cpuid test_x2apic test_hash test_aes
 # these use the x86_64 form of struct um_uregs
 X86_TESTS = test_regconv test_trap_core test_trap_fpu test_fpu_state
 ifneq ($(filter x86_64%,$(shell $(CC) -dumpmachine)),)
@@ -27,6 +27,9 @@ test_cpuid: test_cpuid.c um_cpuid_core.h
 # SHA-1, MD5 and SHA-384's start values of a kernel without corecrypto (policy/um_hash_core.h)
 test_hash: test_hash.c um_hash_core.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_hash.c
+# AES and XTS, from the same kernel (policy/um_aes_core.h)
+test_aes: test_aes.c um_aes_core.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_aes.c
 test_x2apic: test_x2apic.c um_x2apic_core.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_x2apic.c
 # trap helper: return-to-user loop + FPU layer (x86_64/um_trap_core.h, um_fpu_core.h)
