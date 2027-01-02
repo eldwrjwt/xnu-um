@@ -2526,14 +2526,16 @@ static void *vsync_main(void *arg)
 			struct pollfd pf[3];
 			nfds_t n = 0;
 			uint64_t until = looking && d->look_next < next ? d->look_next : next;
+			/* one load for the poll and the match: umdisp_destroy swaps the eventfd to -1 (closed after the join) */
+			const int efd = __atomic_load_n(&d->fd_efd, __ATOMIC_ACQUIRE);
 			if (d->fd_ring_ns) {            /* frame done: a ring waits for its look; more only add to the count */
 				if (t >= d->fd_next) {
 					fd_look(d);
 					continue;
 				}
 				until = d->fd_next < until ? d->fd_next : until;
-			} else if (d->fd_efd >= 0) {
-				pf[n++] = (struct pollfd){ .fd = d->fd_efd, .events = POLLIN };
+			} else if (efd >= 0) {
+				pf[n++] = (struct pollfd){ .fd = efd, .events = POLLIN };
 			}
 			if (t >= wake_ok) {
 				pthread_mutex_lock(&d->lock);
@@ -2555,7 +2557,7 @@ static void *vsync_main(void *arg)
 				continue;
 			int other = 0;
 			for (nfds_t i = 0; i < n; i++) {
-				if (pf[i].fd == d->fd_efd && pf[i].revents) {   /* frame done: the guest's rings */
+				if (efd >= 0 && pf[i].fd == efd && pf[i].revents) {   /* frame done: the guest's rings */
 					pthread_mutex_lock(&d->lock);
 					fd_take(d, now_ns());
 					pthread_mutex_unlock(&d->lock);

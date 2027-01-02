@@ -45,7 +45,7 @@ suite() {   # suite NAME COMMAND...
 	"$@" < /dev/null > "$f" 2>&1; r=$?
 	bad=$(grep -E '^make(\[[0-9]+\])?: .*\(ignored\)$' "$f" | grep -vc 'Error 77 (ignored)$')
 	left=$(grep -E '(^|[^A-Za-z_])(SKIP|SKIPPED|[Ss]kipped|skipping|not run)([^A-Za-z_=]|$)|Error 77 \(ignored\)$' "$f" |
-		grep -vE '^#|^\+|^(g?cc|make -) |skipped while|eviction skipped|not run by Linux' | sort -u)
+		grep -vE '^#|^\+|^(g?cc|make -) |skipped while|eviction skipped|not run by Linux|^unmount\([0-9]+\) /[^ ]* ?skipped$' | sort -u)
 	if [ $r = 77 ]; then
 		nskip=$((nskip + 1)); say "$(printf '%-18s skipped' "$n")"
 	elif [ $r != 0 ] || [ "$bad" != 0 ]; then

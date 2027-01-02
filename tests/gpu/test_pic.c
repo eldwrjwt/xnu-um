@@ -22,8 +22,9 @@
  *     does not lie wholly in the BAR, or has a bad size, stride or format, shows nothing.
  *   lat=1: pointer inputs with their send time, each read from input0 and answered by a write to the scanout, give
  *     one sample each of input -> shown.
- *   lookms=2 at 10 Hz: a write after an input is shown within a few ms, sent by a look, not torn; the CPU cost of one
- *     look (a hash of the whole scanout) at 640x400, 1920x1080 and 3840x2160 is printed.
+ *   lookms=2 at 10 Hz: a write after an input is shown within a few ms, sent by a look, not torn. At 640x400,
+ *     1920x1080 and 3840x2160 the looks go on for the window after an input and then stop, as many as the CPU cost
+ *     of one look (a hash of the whole scanout) allows; that cost is printed.
  *   vbphase=10: with the guest's vblanks published at 20 Hz, the host's vblanks follow at 20 Hz, 10 ms after each, and
  *     writes are shown then, also when a message of the viewer comes in between; ref_on 0 or a period out of range
  *     leaves the host at its own 60 Hz.
@@ -69,6 +70,8 @@ static int fails;
 #define RAM_SIZE (64ull << 20)
 #define SHM_OFF  (40ull << 20)
 enum { MODE_W = 1024, MODE_H = 768 };   /* the guest's mode: the picture's size must win over it */
+/* lookms: the looks' window after an input (display.c LOOK_FOR_NS), and how long the test watches it */
+enum { LOOK_FOR_MS = 250, LOOK_WATCH_MS = 350 };
 static uint8_t *ram;
 static struct umpic_hdr *pic;
 static struct umin_shm *ins;
@@ -502,6 +505,33 @@ static int cmp_u64(const void *a, const void *b)
 {
 	const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
 	return x < y ? -1 : x > y;
+}
+
+/* the host's grid, watched for ms: the median time from one vblank to the next, in ms (-1: fewer than 3). A rate
+   is not the grid: a vblank that wakes half a period late leaves out the ones it missed, so a busy CPU lowers the
+   rate while the grid stays */
+static double vbl_spacing(const struct umdisp_shm *s, int ms)
+{
+	uint64_t gap[256];
+	int n = 0;
+	uint64_t c = __atomic_load_n(&s->vblank_count, __ATOMIC_ACQUIRE), tc = 0;
+	const uint64_t t0 = now_ns();
+	while (now_ns() - t0 < (uint64_t)ms * 1000000ull && n < 256) {
+		const uint64_t c2 = __atomic_load_n(&s->vblank_count, __ATOMIC_ACQUIRE);
+		if (c2 != c) {
+			const uint64_t t = now_ns();
+			if (tc && c2 == c + 1)
+				gap[n++] = t - tc;
+			c = c2;
+			tc = t;
+		}
+		struct timespec ts = { 0, 250000 };
+		nanosleep(&ts, NULL);
+	}
+	if (n < 3)
+		return -1;
+	qsort(gap, (size_t)n, sizeof(gap[0]), cmp_u64);
+	return (double)gap[n / 2] / 1e6;
 }
 
 /* frames for ms, the last one kept in *last: how many came */
@@ -1097,16 +1127,34 @@ int main(int argc, char **argv)
 		int seen = 0;
 		for (int k = 0; k < 40 && !seen; k++)
 			seen = raw_frame(c1, &f, 100, &bad, &col) == 0 && f.src_w == w && f.src_h == h && col == want;
+		/* the looks go on for the whole window after the input and then stop. How many fit depends on the CPU (a
+		   look hashes the whole scanout): judged are the time of the last look, against the looks' own spacing,
+		   and a floor of a third of the looks the cost of one allows (fewer come only when the looks stop or
+		   wait; a loaded CPU gives more than half) */
 		umdisp_perf_get(d, &q0);
+		const uint64_t tin = now_ns();
 		raw_pointer_t(c1, 5, 5);
-		msleep(300);
+		uint64_t nseen = q0.look_scans, tfirst = 0, tlast = 0;
+		while (now_ns() - tin < (uint64_t)LOOK_WATCH_MS * 1000000ull) {
+			umdisp_perf_get(d, &q1);
+			if (q1.look_scans != nseen) {       /* a look has ended */
+				nseen = q1.look_scans;
+				tlast = now_ns() - tin;
+				tfirst = tfirst ? tfirst : tlast;
+			}
+			msleep(1);
+		}
 		umdisp_perf_get(d, &q1);
 		const uint64_t nlooks = q1.look_scans - q0.look_scans;
 		const double us = nlooks ? (double)(q1.look_cpu_ns - q0.look_cpu_ns) / (double)nlooks / 1e3 : 0;
-		CHECK(seen && nlooks >= 20, "lookms %ux%u: shown %d, %llu looks in 300 ms (want >= 20)", w, h, seen,
-		      (unsigned long long)nlooks);
-		printf("lookms: one look at %ux%u costs %.0f us CPU (%llu looks; %.1f MB hashed each)\n", w, h, us,
-		       (unsigned long long)nlooks, (double)st * h / 1e6);
+		const double gap = nlooks > 1 ? (double)(tlast - tfirst) / 1e6 / (double)(nlooks - 1) : 0, end = tlast / 1e6;
+		const double nmin = LOOK_FOR_MS / (3 * (us / 1e3 + dc.look_ms));
+		CHECK(seen && nlooks >= 3 && (double)nlooks >= nmin && end >= LOOK_FOR_MS - 2 * gap - 10 &&
+		      end <= LOOK_FOR_MS + 2 * gap + 50, "lookms %ux%u: shown %d, %llu looks (want >= %.1f, a third of what "
+		      "%.0f us each allows), the last ended %.0f ms after the input, %.1f ms apart (want about %d ms, the "
+		      "window)", w, h, seen, (unsigned long long)nlooks, nmin, us, end, gap, LOOK_FOR_MS);
+		printf("lookms: one look at %ux%u costs %.0f us CPU (%llu looks, the last %.0f ms after the input; %.1f MB "
+		       "hashed each)\n", w, h, us, (unsigned long long)nlooks, end, (double)st * h / 1e6);
 	}
 	close(c1);
 	raw_unmap();
@@ -1192,12 +1240,12 @@ int main(int argc, char **argv)
 		msleep(150);
 		umdisp_perf_get(d, &q0);
 		vt0 = now_ns();
-		msleep(500);
+		const double vsp = vbl_spacing(s, 500);
 		umdisp_perf_get(d, &q1);
 		vhz = (double)(q1.vblanks - q0.vblanks) * 1e9 / (double)(now_ns() - vt0);
-		CHECK(vhz > 50 && vhz < 70 && q1.ref_ticks == q0.ref_ticks, "vbphase, %s: %.1f vblanks a second (want the "
-		      "host's 60), %llu placed by the device's values", vbad[i].what, vhz,
-		      (unsigned long long)(q1.ref_ticks - q0.ref_ticks));
+		CHECK(vsp > 14 && vsp < 20 && q1.ref_ticks == q0.ref_ticks, "vbphase, %s: vblanks %.1f ms apart, %.1f a "
+		      "second (want the host's 16.7 ms apart, 60 Hz), %llu placed by the device's values", vbad[i].what, vsp,
+		      vhz, (unsigned long long)(q1.ref_ticks - q0.ref_ticks));
 	}
 	close(c1);
 	raw_unmap();
