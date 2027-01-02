@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Facts about Windows that a native Windows host would depend on: host/os/windows/probes. Apart from the unit tests on
+# purpose: it runs only when the probes change, and its result says nothing about the Linux host.
+name: windows-probes
+
+on:
+  push:
+    branches: [windows]
+    paths:
+      - host/os/windows/probes/**
+      - .github/workflows/windows-probes.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-probes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probes:
+    name: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Probes
+        timeout-minutes: 12
+        run: bash host/os/windows/probes/run.sh build/windows-probes
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat build/windows-probes/report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # The summary needs a login to be read; notes on the run do not. One per probe.
+      - name: Report as notes
+        if: always()
+        run: |
+          awk '
+            function out() { if (name != "") printf "::notice title=%s::%s\n", name, text }
+            /^## / { out(); name = substr($0, 4); text = ""; next }
+            { gsub(/%/, "%25"); text = text $0 "%0A" }
+            END { out() }' build/windows-probes/report.txt
