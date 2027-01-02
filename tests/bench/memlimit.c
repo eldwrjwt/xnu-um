@@ -25,12 +25,36 @@
  *                      Many: 20 children over a soft limit of theirs through such memory sleep in the kernel, so the
  *                      callback stays owed to all of them; one more child then crosses a fatal limit as above and must
  *                      be ended within 3 s all the same. Needs root and a test kernel (machdep.um.hosted_cb).
+ *   heldback MB ROUNDS (um_shm=0, where shared memory is XNU's own) the last resort must see free memory of XNU
+ *                      whose host copies Linux still holds, also when much of XNU's memory is in use: a holder keeps
+ *                      MB of shared memory for more than 10 s (so that the sweeps of free-page reporting have passed
+ *                      it), a second program writes MB of the same kind and exits, and 200 ms later (one look of XNU
+ *                      at the room) a child takes private memory as in over: 512 MiB less than the room before the
+ *                      second program, the last resort's margin of 384 MiB and 128 MiB more. That is enough once the
+ *                      freed memory has gone back to Linux; without it the room falls MB further, past the margin
+ *                      also when the soft steps give some hundred MiB of file pages back on the way (a child that
+ *                      left MB more would not get there: those pages alone keep the room above the margin).
+ *                      Nobody may be ended, and the holder must find its memory whole.
+ *                      A round in which the freed memory went back before the child started, or in which nobody was
+ *                      ended and the last resort never waited (backwaits: the ordinary sweep was in time), shows
+ *                      nothing ("no answer"); run it in a container small enough that the child takes 2 to 4 GiB,
+ *                      or with a test host's XNU_UM_TEST_ROOM_LESS_MB. So does a room that would have the child
+ *                      take more than 8 GiB: then the child does not run. Needs um_room=1 (the room as XNU's
+ *                      looks see it, now_mb).
+ *                      With um_shm=1, before the first sweep or with no answer at all: not judged, exit 77.
+ *   frees MB CHILDREN  (um_shm=0) a timing, not judged beyond the calls: CHILDREN children together write MB of
+ *                      shared memory, then all unmap it at the same moment, on all CPUs; three rounds. Shows the
+ *                      longest munmap and the time until all are done, to compare kernels. Each round starts after
+ *                      the first sweep of free-page reporting and 11 s after the last, so that the pages it takes
+ *                      carry the discard mark; without a first sweep: not judged, exit 77.
  *   steps FILE_MB ROUNDS     XNU acts before the last resort (um_room=1): a file of FILE_MB is read through a mapping, then
  *                      a child takes memory until 560 MiB are left. Its unused pages must go (not with um_fs=1, where
  *                      XNU has none) and macOS must report the critical
  *                      level (kern.memorystatus_vm_pressure_level 4); the child must live. Once it has ended, the level
  *                      must be 1 again, and the file must read back right.
- * In endless and twice the room at the host must never fall below half of the margin at which XNU acts.
+ * In endless and twice the room at the host must never fall below half of the margin at which XNU acts: by the
+ * kernel's least room, or, when an earlier case left that at 0, by the room of XNU's looks (now_mb, um_room=1)
+ * sampled while the child lives.
  * Run it in a container whose limit is above MB plus what the guest needs, and below what the machine has free.
  * Lines: "@@ML ..."; the last one of a case has PASS, FAIL or "not judged". Needs a test kernel for "used"
  * (machdep.um.hosted).
@@ -258,19 +282,29 @@ static int endless(long threads, long rounds, int twice)
 			usleep(1000);
 		usleep(200000);
 		const long e0 = figure("machdep.um.hosted_room", " ended:");
+		/* the room as XNU's last look saw it (now_mb, kept with um_room=1 only), sampled until the child is
+		   gone: the kernel's least since the start tells nothing once an earlier case brought it to 0 */
+		long seen = figure("machdep.um.hosted_room", " now_mb:");
+		const int sample = seen > 0;
 		const uint64_t t0 = now_us();
 		const pid_t c = fork();
 		if (c == 0)
 			take(threads);
 		if (b < 0 || c < 0 || d < 0)
 			return bad + 1;
-		while (figure("machdep.um.hosted_room", " ended:") <= e0 && (w = waitpid(c, &st, WNOHANG)) == 0)
+		while (figure("machdep.um.hosted_room", " ended:") <= e0 && (w = waitpid(c, &st, WNOHANG)) == 0) {
+			const long v = sample ? figure("machdep.um.hosted_room", " now_mb:") : -1;
+			seen = v >= 0 && v < seen ? v : seen;
 			usleep(200);
+		}
 		const uint64_t p0 = g->pages;
 		tg = now_us();
 		g->go = 1;
-		if (w == 0)
-			w = waitpid(c, &st, 0);
+		while (w == 0 && (w = waitpid(c, &st, WNOHANG)) == 0) {
+			const long v = sample ? figure("machdep.um.hosted_room", " now_mb:") : -1;
+			seen = v >= 0 && v < seen ? v : seen;
+			usleep(200);
+		}
 		const uint64_t t1 = now_us();
 		if (w != c || (twice && waitpid(d, &s3, 0) != d))
 			return bad + 1;
@@ -284,9 +318,13 @@ static int endless(long threads, long rounds, int twice)
 		const long u1 = used_mb(), e1 = figure("machdep.um.hosted_room", " ended:");
 		const long least = figure("machdep.um.hosted_room", " shortlow_mb:");
 		const long most = base >= 0 ? base + 32 : rounds == 1 ? u0 + 32 : __LONG_MAX__;
+		/* the kernel's least counts when it is this round's; after a round or case that left it at 0, the
+		   samples */
+		const int short_k = least >= 0 && least < LEAST_MB && low > 0 && least < low;
+		const int short_s = sample && low <= 0 && seen < LEAST_MB;
 		const int f = (st & 0177) != 9 || (s3 & 0177) != 9 || s2 != 0 || g->bad != 0 || before == 0 ||
-		    after == before || u1 > most || (e0 >= 0 && e1 - e0 != 1 + twice) || s4 != 0 ||
-		    (least >= 0 && least < LEAST_MB && (low <= 0 || least < low));
+		    after == before || u1 > most || (e0 >= 0 && e1 - e0 != 1 + twice) || s4 != 0 || short_k ||
+		    short_s || (!sample && low <= 0 && least >= 0 && least < LEAST_MB);
 
 		if (twice)
 			dprintf(1, "@@ML twice round %ld: the other one started %ld us before the first had gone, status %d, "
@@ -297,9 +335,9 @@ static int endless(long threads, long rounds, int twice)
 			    (g->pages - p0) / 256, t1 - tg);
 		dprintf(1, "@@ML endless round %ld threads %ld: status %d after %lu ms, %lu MiB in all, ended %ld; second "
 		    "program: status %d, turns %lu then %lu, wrong %lu, longest turn %lu us; "
-		    "used_mb %ld then %ld, least room %ld: %s\n",
+		    "used_mb %ld then %ld, least room %ld, sampled %ld: %s\n",
 		    r, threads, st, (t1 - t0) / 1000, g->pages / 256, e1 - e0, s2, before, after - before, g->bad,
-		    g->late, u0, u1, least, f ? "FAIL" : "ok");
+		    g->late, u0, u1, least, sample ? seen : -1, f ? "FAIL" : "ok");
 		base = base >= 0 ? base : u1;
 		low = least;
 		bad += f;
@@ -315,6 +353,139 @@ static int shm_on(void)
 	if (sysctlbyname("machdep.um.shm", g_buf, &n, NULL, 0) != 0 || n < 2)
 		return -1;
 	return g_buf[0] == 'o' && g_buf[1] == 'n' ? 1 : g_buf[0] == 'o' && g_buf[1] == 'f' ? 0 : -1;
+}
+
+/* a child with mb MiB of shared memory, written with v; hold: it keeps it until stop, then checks it */
+static pid_t shared_mem(long mb, uint64_t v, int hold)
+{
+	const size_t sz = (size_t)mb << 20;
+	const pid_t c = fork();
+
+	if (c != 0)
+		return c;
+	uint64_t *const p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	if (p == MAP_FAILED)
+		_exit(20);
+	for (size_t k = 0; k < sz / 8; k += PG)
+		p[k] = v + k;
+	if (!hold)
+		_exit(0);
+	g->ready = 1;
+	while (g->stop == 0)
+		usleep(10000);
+	for (size_t k = 0; k < sz / 8; k += PG)
+		if (p[k] != v + k)
+			_exit(21);
+	_exit(0);
+}
+
+#define HB_MAX_MB 8192                  /* heldback's child takes at most that much */
+
+static int heldback(long mb, long rounds)
+{
+	int bad = 0, nothing = 0;
+
+	for (int i = 0; i < 120 && figure("machdep.um.freerep", " sweeps:") < 1; i++)
+		usleep(500000);
+	if (shm_on() != 0 || figure("machdep.um.freerep", " sweeps:") < 1)
+		return -1;
+	for (long r = 0; r < rounds; r++) {
+		int sh = -1, sf = -1;
+
+		g->stop = g->ready = 0;
+		const pid_t h = shared_mem(mb, (uint64_t)r << 32, 1);
+		for (int i = 0; h > 0 && i < 600 && g->ready == 0; i++)
+			usleep(100000);
+		usleep(11000000);
+		const long now0 = figure("machdep.um.hosted_room", " now_mb:");
+		const pid_t f = shared_mem(mb, 7, 0);
+		if (h < 0 || f < 0 || g->ready == 0 || waitpid(f, &sf, 0) != f)
+			return bad + 1;
+		const long e0 = figure("machdep.um.hosted_room", " ended:");
+		const long w0 = figure("machdep.um.hosted_room", " backwaits:");
+		/* now_mb is the room of XNU's last look, and with a few GiB of room looks can be about 150 ms apart:
+		   read at once, an old figure would look as if the freed memory had gone back already */
+		usleep(200000);
+		const long now = figure("machdep.um.hosted_room", " now_mb:");
+		const long there = figure("machdep.um.hosted_room", " backthere_mb:");
+		/* MB more than is left while Linux still holds the freed memory; once it has it back, the margin of the
+		   last resort (384 MiB) and 128 MiB are left */
+		const long take = now0 - 512;
+		/* the freed memory went back before the child started, or the room is so large that no limit can be
+		   at work (no memory cgroup, and no XNU_UM_TEST_ROOM_LESS_MB): this round shows nothing, and the
+		   child would take most of the machine */
+		int none = now0 <= 0 || now > now0 - mb / 2 || take > HB_MAX_MB;      /* now0 0: um_room=0 */
+		const int o = take >= 256 && !none ? over(take, 1) : 0;
+		g->stop = 1;
+		if (waitpid(h, &sh, 0) != h)
+			return bad + 1;
+		const long e1 = figure("machdep.um.hosted_room", " ended:");
+		const long w1 = figure("machdep.um.hosted_room", " backwaits:");
+		const int fl = take < 256 || o != 0 || sh != 0 || sf != 0 || e0 < 0 || e1 != e0;
+		/* nobody ended and the last resort never waited: the ordinary sweep was in time, nothing was shown (a
+		   kernel without backwaits is judged by the ending alone) */
+		none |= !fl && w0 >= 0 && w1 == w0;
+
+		dprintf(1, "@@ML heldback round %ld: room %ld MiB, after the freer %ld MiB, back to come %ld MiB, the "
+		    "child took %ld MiB; ended %ld, backwaits %ld; holder: status %d, freer: status %d: %s\n", r, now0,
+		    now, there, take, e1 - e0, w1 - w0, sh, sf, none ? "no answer" : fl ? "FAIL" : "ok");
+		bad += fl && !none;
+		nothing += none;
+	}
+	return nothing == rounds ? -1 : bad;
+}
+
+static int frees(long mb, long children)
+{
+	const size_t sz = ((size_t)mb << 20) / (size_t)children;
+	int bad = 0;
+
+	for (int i = 0; i < 120 && figure("machdep.um.freerep", " sweeps:") < 1; i++)
+		usleep(500000);
+	if (figure("machdep.um.freerep", " sweeps:") < 1)
+		return -1;
+	for (int r = 0; r < 3; r++) {
+		usleep(11000000);       /* a sweep has passed the pages freed by the last round: they carry the mark */
+		g->ready = g->go = g->late = g->pages = 0;
+		for (long i = 0; i < children; i++) {
+			const pid_t c = fork();
+			if (c < 0)
+				return bad + 1;
+			if (c != 0)
+				continue;
+			uint64_t *const p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+			if (p == MAP_FAILED)
+				_exit(20);
+			for (size_t k = 0; k < sz / 8; k += PG)
+				p[k] = k;
+			__atomic_fetch_add(&g->ready, 1, __ATOMIC_RELAXED);
+			while (g->go == 0)
+				;
+			const uint64_t t0 = now_us();
+			if (munmap(p, sz) != 0)
+				_exit(21);
+			const uint64_t t = now_us() - t0;
+			for (uint64_t l = g->late; t > l && !__atomic_compare_exchange_n(&g->late, &l, t, 0,
+			    __ATOMIC_RELAXED, __ATOMIC_RELAXED);)
+				;
+			__atomic_fetch_add(&g->pages, 1, __ATOMIC_RELAXED);
+			_exit(0);
+		}
+		while (g->ready < (uint64_t)children)
+			usleep(1000);
+		const uint64_t t0 = now_us();
+		g->go = 1;
+		while (g->pages < (uint64_t)children)
+			;
+		const uint64_t t = now_us() - t0;
+		int st, all = 0;
+		for (long i = 0; i < children; i++)
+			all |= waitpid(-1, &st, 0) < 0 || st != 0;
+		dprintf(1, "@@ML frees round %d: %ld MiB in %ld children, longest munmap %llu us, all done in %llu us: "
+		    "%s\n", r, mb, children, (unsigned long long)g->late, (unsigned long long)t, all ? "FAIL" : "ok");
+		bad += all;
+	}
+	return bad;
 }
 
 static int shared(long mb, long rounds, int judged)
@@ -754,11 +925,14 @@ int main(int argc, char **argv)
 	const long a = argc == 4 ? strtol(argv[2], NULL, 10) : 0, n = argc == 4 ? strtol(argv[3], NULL, 10) : 0;
 	const int ov = argc == 4 && strcmp(argv[1], "over") == 0, tw = argc == 4 && strcmp(argv[1], "twice") == 0;
 	const int sh = argc == 4 && strcmp(argv[1], "shared") == 0, sp = argc == 4 && strcmp(argv[1], "steps") == 0;
-	const int to = argc == 4 && strcmp(argv[1], "told") == 0;
+	const int to = argc == 4 && strcmp(argv[1], "told") == 0, hb = argc == 4 && strcmp(argv[1], "heldback") == 0;
+	const int fr = argc == 4 && strcmp(argv[1], "frees") == 0;
+	const int known = ov || sh || sp || to || hb || (fr && n <= 64);
 
-	if (a < 1 || n < 1 || (!ov && !sh && !sp && !to && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
+	if (a < 1 || n < 1 || (!known && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
 		dprintf(2, "usage: memlimit over MB ROUNDS | endless THREADS ROUNDS | twice THREADS ROUNDS | "
-		    "shared MB ROUNDS | told MB ROUNDS | steps FILE_MB ROUNDS\n");
+		    "shared MB ROUNDS | told MB ROUNDS | heldback MB ROUNDS | frees MB CHILDREN | "
+		    "steps FILE_MB ROUNDS\n");
 		return 2;
 	}
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
@@ -766,8 +940,12 @@ int main(int argc, char **argv)
 		return 3;
 	const int judged = !sh || shm_on() != 0;
 	const int bad = sp ? steps(a, n) : to ? told(a, n) : ov ? over(a, n) : sh ? shared(a, n, judged) :
-	    endless(a, n, tw);
+	    hb ? heldback(a, n) : fr ? frees(a, n) : endless(a, n, tw);
 	room();
+	if ((hb || fr) && bad < 0) {
+		dprintf(1, "@@ML %s %ld %ld: not judged (um_shm=1, no first sweep or no answer)\n", argv[1], a, n);
+		return 77;
+	}
 	if (!judged) {
 		dprintf(1, "@@ML %s %ld %ld: not judged, needs um_shm=1\n", argv[1], a, n);
 		return 77;

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# fetch.sh: NAME URL COMMIT of what the compiler and the linker are made from. cctools-port is the head of its branch
+# 1030.6.3-ld64-956.6, libdispatch is swift-6.4.0-RELEASE, bootstrap_cmds is bootstrap_cmds-138.
+UniXNU                     https://github.com/UniXNU/UniXNU                           733ec93c4b6e41e9b08eef71c7062a9f4758418f
+llvm-project               https://github.com/llvm/llvm-project                       58c46bae21181fb4240cf964461bea738d96d50e
+cctools-port               https://github.com/tpoechtrager/cctools-port               627072c3720a03efd0ce061161c10b0ca09b8fc7
+swift-corelibs-libdispatch https://github.com/swiftlang/swift-corelibs-libdispatch    024805abec6daa9cdda569fd736b9c7686dfd735
+bootstrap_cmds             https://github.com/apple-oss-distributions/bootstrap_cmds  c71d2d72f48995baaea76148f61002e5299841de
+iig-port                   https://github.com/Nyktis/iig-port                         ea6d147d668ca15d490da638012243fcd705f30d

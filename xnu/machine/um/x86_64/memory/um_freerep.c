@@ -19,7 +19,15 @@
  * next to its free neighbours and promotes full clumps to the head of the queue, so grab/release would hand the
  * same, already reported pages back every time.
  * um_freerep_now (um_hosted_room.c: the host is short of memory, and pages were freed for it) makes the next sweep come
- * at once.
+ * at once. um_freerep_urgent (the last resort: less than its margin is left at the host, and free pages still have
+ * their host copy) does so too, and that sweep takes the largest chunks and does not pause between them, so free
+ * pages go back as fast as the host can punch.
+ * um_freerep_pages counts only pages whose host copy really went, and grows with each chunk.
+ * um_freerep_there estimates without a scan how many free pages still have their host copy: the free pages less the
+ * marked ones, which are all marked pages (um_pmap_marked_count) less those in use. A page keeps its mark while in use,
+ * so after the first sweep those are most of what XNU has handed out; each full sweep sets their number (fr_used)
+ * right. Marked pages taken since make the estimate too low, marked pages in use freed since make it too high, until
+ * the next full sweep. It is 0 while the sweeper would not run (XNU itself low on free pages).
  * A page freed later goes through pmap_recycle_page, which clears the mark, so a later sweep reports it again.
  * Free pages carry no data XNU relies on (grabbers zero-fill when they need zeroes), so dropping their host copy is
  * always safe. The host re-creates a zero page at the first touch.
@@ -42,6 +50,7 @@
 
 bool um_pmap_discard_mark(ppnum_t pn);                     /* <arch>/um_pmap.c */
 bool um_pmap_discarded(ppnum_t pn);
+uint64_t um_pmap_marked_count(void);
 
 #define FR_CHUNK_MAX    2048u
 
@@ -79,8 +88,22 @@ fr_sort(ppnum_t *a, uint32_t n)
 	}
 }
 
+static int64_t fr_used;        /* marked pages in use at the end of the last full sweep (one writer: the sweeper) */
+
+int64_t um_freerep_there(void);
+int64_t
+um_freerep_there(void)
+{
+	if (vm_page_free_count <= vm_page_free_target + FR_CHUNK_MAX) {
+		return 0;               /* no sweep runs (fr_thread, fr_sweep): nothing would come back */
+	}
+	return (int64_t)vm_page_free_count - (int64_t)um_pmap_marked_count() + os_atomic_load(&fr_used, relaxed);
+}
+
 static uint32_t fr_want;       /* a sweep at once */
+static uint32_t fr_urgent;     /* that sweep without pauses, in chunks of FR_CHUNK_MAX */
 void um_freerep_now(void);
+void um_freerep_urgent(void);
 
 void
 um_freerep_now(void)
@@ -89,13 +112,21 @@ um_freerep_now(void)
 	thread_wakeup((event_t)&fr_secs);
 }
 
+void
+um_freerep_urgent(void)
+{
+	os_atomic_store(&fr_urgent, 1, relaxed);
+	um_freerep_now();
+}
+
 static uint32_t fr_cursor;     /* next vm_pages[] index to look at */
 
-/* report and release fr_held[0..n) (taken in ascending vm_pages[] order, so runs are already sorted) */
+/* report and release fr_held[0..n) (taken in ascending vm_pages[] order, so runs are already sorted); returns the pages
+   whose host copy went */
 static uint32_t
 fr_flush(uint32_t n)
 {
-	uint32_t k = 0;
+	uint32_t k = 0, gone = 0;
 
 	for (uint32_t i = 0; i < n; i++) {
 		ppnum_t pn = VM_PAGE_GET_PHYS_PAGE(fr_held[i]);
@@ -114,6 +145,8 @@ fr_flush(uint32_t n)
 			for (uint32_t x = i; x < j; x++) {
 				pmap_recycle_page(fr_pn[x]);    /* still holds its old contents: the next owner must zero it */
 			}
+		} else {
+			gone += j - i;
 		}
 		um_freerep_runs++;
 		i = j;
@@ -121,23 +154,25 @@ fr_flush(uint32_t n)
 	for (uint32_t i = 0; i < n; i++) {
 		vm_page_release(fr_held[i], VMP_RELEASE_SKIP_FREE_CHECK);
 	}
-	return k;
+	return gone;
 }
 
 static void
 fr_sweep(void)
 {
 	uint64_t t0 = mach_absolute_time(), ns;
-	uint32_t count = vm_pages_count, scanned = 0, taken = 0, total = 0, n = 0;
-	uint32_t runs0 = (uint32_t)um_freerep_runs;
+	uint32_t count = vm_pages_count, scanned = 0, taken = 0, total = 0, kept = 0, n = 0;
+	uint32_t runs0 = (uint32_t)um_freerep_runs, k;
+	bool urgent = os_atomic_xchg(&fr_urgent, 0, relaxed) != 0;
+	uint32_t chunk = urgent ? FR_CHUNK_MAX : fr_chunk;
 
 	if (count == 0) {
 		return;
 	}
-	while (scanned < count && vm_page_free_count > vm_page_free_target + fr_chunk) {
+	while (scanned < count && vm_page_free_count > vm_page_free_target + chunk) {
 		/* hold the free-queue lock (a spin lock) for at most 4096 entries */
 		vm_free_page_lock_spin();
-		for (uint32_t lim = scanned + 4096; scanned < count && scanned < lim && n < fr_chunk; scanned++) {
+		for (uint32_t lim = scanned + 4096; scanned < count && scanned < lim && n < chunk; scanned++) {
 			uint32_t i = fr_cursor;
 			fr_cursor = i + 1 < count ? i + 1 : 0;
 			vm_page_t m = vm_page_get(i);
@@ -146,6 +181,7 @@ fr_sweep(void)
 			}
 			ppnum_t pn = VM_PAGE_GET_PHYS_PAGE(m);
 			if (um_pmap_discarded(pn)) {
+				kept++;         /* free and marked already */
 				continue;
 			}
 			vm_page_free_queue_remove(VM_MEMORY_CLASS_REGULAR, m, pn, VM_PAGE_NOT_ON_Q);
@@ -153,16 +189,24 @@ fr_sweep(void)
 			fr_held[n++] = m;
 		}
 		vm_free_page_unlock();
-		if (n == fr_chunk || (n != 0 && scanned >= count)) {
+		if (n == chunk || (n != 0 && scanned >= count)) {
 			if (n > um_freerep_held_max) {
 				um_freerep_held_max = n;
 			}
 			taken += n;
-			total += fr_flush(n);
+			k = fr_flush(n);
+			total += k;
+			os_atomic_add(&um_freerep_pages, (uint64_t)k, relaxed);        /* as it goes */
 			n = 0;
-			/* let others run between chunks: a host call can take a few hundred microseconds */
-			assert_wait_timeout((event_t)&fr_chunk, THREAD_UNINT, 1, NSEC_PER_MSEC);
-			thread_block(THREAD_CONTINUE_NULL);
+			if (!urgent && os_atomic_xchg(&fr_urgent, 0, relaxed) != 0) {
+				urgent = true;          /* asked for during this sweep: the rest of it goes fast */
+				chunk = FR_CHUNK_MAX;
+			}
+			if (!urgent) {
+				/* let others run between chunks: a host call can take a few hundred microseconds */
+				assert_wait_timeout((event_t)&fr_chunk, THREAD_UNINT, 1, NSEC_PER_MSEC);
+				thread_block(THREAD_CONTINUE_NULL);
+			}
 		}
 	}
 	if (n != 0) {
@@ -170,17 +214,22 @@ fr_sweep(void)
 			um_freerep_held_max = n;
 		}
 		taken += n;
-		total += fr_flush(n);
+		k = fr_flush(n);
+		total += k;
+		os_atomic_add(&um_freerep_pages, (uint64_t)k, relaxed);
+	}
+	if (scanned >= count) {
+		/* every marked page that is not free now, whatever freed or took pages while the sweep ran */
+		os_atomic_store(&fr_used, (int64_t)um_pmap_marked_count() - (int64_t)kept - (int64_t)total, relaxed);
 	}
 	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
 	um_freerep_sweeps++;
 	um_freerep_grabbed += taken;
-	um_freerep_pages += total;
 	um_freerep_ns += ns;
 	if (fr_verbose && total != 0) {
-		printf("xnu-um freerep: sweep %llu: %u pages reported in %u runs (%u of %u entries scanned), %llu us;"
-		    " total %llu MiB, %llu errors\n", (unsigned long long)um_freerep_sweeps, total,
-		    (uint32_t)um_freerep_runs - runs0, scanned, count, (unsigned long long)(ns / 1000),
+		printf("xnu-um freerep: sweep %llu%s: %u pages reported in %u runs (%u of %u entries scanned), %llu us;"
+		    " total %llu MiB, %llu errors\n", (unsigned long long)um_freerep_sweeps, urgent ? " (urgent)" : "",
+		    total, (uint32_t)um_freerep_runs - runs0, scanned, count, (unsigned long long)(ns / 1000),
 		    (unsigned long long)(ptoa_64(um_freerep_pages) >> 20), (unsigned long long)um_freerep_errors);
 	}
 }
@@ -200,9 +249,10 @@ fr_thread(__unused void *param, __unused wait_result_t wr)
 		}
 		thread_block(THREAD_CONTINUE_NULL);
 		os_atomic_store(&fr_want, 0, relaxed);          /* this sweep does it */
-		if (vm_page_free_count > vm_page_free_target + fr_chunk) {
+		if (vm_page_free_count > vm_page_free_target + (os_atomic_load(&fr_urgent, relaxed) ? FR_CHUNK_MAX : fr_chunk)) {
 			fr_sweep();
 		} else {
+			os_atomic_store(&fr_urgent, 0, relaxed);
 			um_freerep_skipped_floor++;
 		}
 	}

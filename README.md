@@ -146,7 +146,8 @@ docs/         the documents below
 ## Tests
 
 `tools/ci/unit.sh` runs the unit tests that need only a plain Linux host, without macOS files and without a guest. GitHub
-runs the same script on x86_64 and arm64 for every change. Which test covers what: [AGENTS.md](AGENTS.md#test).
+runs the same script on x86_64 and arm64 for every change. `tools/ci/kernel.sh` builds the x86_64 kernel and boots it with
+our own test programs, also without macOS files. Which test covers what: [AGENTS.md](AGENTS.md#test).
 
 ## Documentation
 

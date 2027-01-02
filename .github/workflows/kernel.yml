@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Builds the x86_64 kernel from public sources and starts it with our own test programs: tools/ci/kernel.sh, which also
+# runs on a developer's machine. Nothing of macOS, no corecrypto, no secret; the kernel image is not kept.
+name: kernel
+
+on:
+  push:
+    branches: [main]
+    paths: ['xnu/**', 'host/**', 'include/**', 'drivers/**', 'tests/userland/**', 'tests/kernel-smoke/**',
+            'tools/ci/kernel/**', 'tools/ci/kernel.sh', 'tools/ci/suites.sh', '.github/workflows/kernel.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  XNU_UM_CPUSET: 0-3
+
+jobs:
+  # Once per recipe (the files in the cache's key), and again when GitHub has dropped the cache. A later push does not
+  # cancel it.
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    concurrency:
+      group: kernel-tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/kernel/opt
+          key: kernel-tools-${{ hashFiles('tools/ci/kernel/Dockerfile', 'tools/ci/kernel/tools.*', 'xnu/build/llvm/build-llvm.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: tools/ci/kernel.sh build/kernel image fetch-tools tools
+
+  x86_64:
+    needs: tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: kernel-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/kernel/opt
+          key: kernel-tools-${{ hashFiles('tools/ci/kernel/Dockerfile', 'tools/ci/kernel/tools.*', 'xnu/build/llvm/build-llvm.sh') }}
+          fail-on-cache-miss: true
+      - name: Settings of Linux
+        run: sudo sysctl -w vm.max_map_count=1048576
+      - run: tools/ci/kernel.sh build/kernel image fetch-sources
+      - name: Build
+        timeout-minutes: 30
+        run: tools/ci/kernel.sh build/kernel build
+      - name: Boots
+        timeout-minutes: 15
+        run: tools/ci/kernel.sh build/kernel boots
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat build/kernel/out/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-log
+          path: |
+            build/kernel/*.log
+            build/kernel/out/log/*.log
+            xnu/out/logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7

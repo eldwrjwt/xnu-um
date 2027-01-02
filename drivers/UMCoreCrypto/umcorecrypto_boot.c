@@ -11,7 +11,7 @@
  * the first EARLY_BOOT consumer (vm_map_store_crypto_init, RANK_MIDDLE) and LOCKDOWN.
  *
  * Linked only when link.sh links corecrypto (UM_CORECRYPTO=1). It then drops the machine layer's interim provider
- * (machine/um/um_crypto.c, um_aes.c) and um_crypto_register() below takes its place in um_start's call.
+ * (machine/um/policy/um_crypto.c, um_aes.c, um_hash.c) and um_crypto_register() below takes its place in um_start's call.
  * UM-COMPONENT: osfmk
  */
 #include <kern/startup.h>

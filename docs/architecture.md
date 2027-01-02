@@ -160,15 +160,16 @@ boot-args, and all but the last need fast mode. `FAST=1` sets `um_hosted=1`; the
 With `um_hosted=1` Linux alone manages a program's private memory, from the moment the program asks for it. It is not
 part of `MEM`: that is the memory XNU itself manages, and this comes on top, up to what the container or the machine
 has. XNU does not compress it, and memory pressure in the guest does not see it. It goes back to Linux when the program
-frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. The launcher lets
-the container use 80 % of the host's memory; `XNU_UM_JOB_MB` sets another cap in
-MiB, but never less than `MEM` and its fixed extra. With `um_room=1` XNU acts in steps as that memory runs low, by
-what is left under the container's limit or on the machine: below 1536 MiB it drops unused pages of files and gives
-them to Linux, below 1024 MiB programs get macOS's memory warning, below 640 MiB the critical one, and macOS ends
-idle programs as on a Mac. Always, when less than 384 MiB is left, XNU ends the program that holds the most of it, as
-macOS does when memory runs out, and logs its name and size. If memory gets less still while that program's comes back,
-the next one is the program that has grown the most since then. `launchd` and programs with less than
-64 MiB are never chosen.
+frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. The launcher lets the
+container use 80 % of the host's memory; `XNU_UM_JOB_MB` sets another cap in MiB, but never less than `MEM` and its
+fixed extra. With `um_room=1` XNU acts in steps as that memory runs low, by what is left under the container's limit or
+on the machine: below 1536 MiB it drops unused pages of files and gives them to Linux, below 1024 MiB programs get
+macOS's memory warning, below 640 MiB the critical one, and macOS ends idle programs as on a Mac. Always, when less than
+384 MiB is left, XNU first gives Linux its own free pages that Linux still holds, at once and as fast as Linux takes
+them, and ends nobody while by its count at least 8 MiB of them are left, unless less than 96 MiB is left and it does
+not grow. Then it ends the program that holds the most of it, as macOS does when memory runs out, and logs its name and
+size. If memory gets less still while that program's comes back, the next one is the program that has grown the most
+since then. `launchd` and programs with less than 64 MiB are never chosen.
 
 Files and pages with a code signature always stay with XNU. `um_ip_reuse=1` belongs to the same work: a finished host
 process is cleaned, checked and used again for the next program. A program whose rights changed at its start always gets

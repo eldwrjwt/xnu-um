@@ -7325,13 +7325,28 @@ pmap_unlock_phys_page(ppnum_t pn)
 	simple_unlock(&um_phys_locks[pn % UM_PHYS_LOCKS]);
 }
 
+/* pages that carry UMPV_DISCARDED, free or not (um_freerep_there). A line of its own: every CPU that frees a marked
+   page writes it */
+static struct {
+	uint64_t n;
+	uint8_t pad[120];
+} __attribute__((aligned(128))) um_pmap_marked;
+
+uint64_t um_pmap_marked_count(void);
+uint64_t
+um_pmap_marked_count(void)
+{
+	return __atomic_load_n(&um_pmap_marked.n, __ATOMIC_RELAXED);
+}
+
 void
 pmap_recycle_page(ppnum_t pn)
 {
 	/* the page is being freed: whatever it held since its last report is real data again */
 	struct umpv_head *h = um_pvhead(pn);
-	if (h != NULL && (__atomic_load_n(&h->attrs, __ATOMIC_RELAXED) & UMPV_DISCARDED)) {
-		__atomic_fetch_and(&h->attrs, ~UMPV_DISCARDED, __ATOMIC_RELAXED);
+	if (h != NULL && (__atomic_load_n(&h->attrs, __ATOMIC_RELAXED) & UMPV_DISCARDED) &&
+	    (__atomic_fetch_and(&h->attrs, ~UMPV_DISCARDED, __ATOMIC_RELAXED) & UMPV_DISCARDED)) {
+		__atomic_fetch_sub(&um_pmap_marked.n, 1, __ATOMIC_RELAXED);
 	}
 }
 
@@ -7364,7 +7379,11 @@ um_pmap_discard_mark(ppnum_t pn)
 	if (h == NULL || !(h->attrs & UMPV_MANAGED)) {
 		return false;
 	}
-	return !(__atomic_fetch_or(&h->attrs, UMPV_DISCARDED, __ATOMIC_RELAXED) & UMPV_DISCARDED);
+	if (__atomic_fetch_or(&h->attrs, UMPV_DISCARDED, __ATOMIC_RELAXED) & UMPV_DISCARDED) {
+		return false;
+	}
+	__atomic_fetch_add(&um_pmap_marked.n, 1, __ATOMIC_RELAXED);
+	return true;
 }
 
 /* cache attributes: recorded per page, no effect on the host (all RAM is write-back) */

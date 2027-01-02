@@ -95,8 +95,14 @@ licence: 90 days, and you may not pass it on. Therefore:
 
 - The source is not in this repo. `CORECRYPTO_SRC` names your own copy.
 - `UM_CORECRYPTO=auto` (default) links it when it is there. **Do not pass on such a kernel image.**
-- `UM_CORECRYPTO=0 xnu/build/build.sh link` builds without it. Then our own small set is used: AES-ECB and AES-CBC,
-  SHA-256, SHA-512, HMAC and random numbers. Others are missing, among them MD5, SHA-1, SHA-384, AES-GCM, AES-XTS and
-  RSA; the kernel faults if one of them is used.
+- `UM_CORECRYPTO=0 xnu/build/build.sh link` builds without it. Then our own small set is used
+  (`xnu/machine/um/policy/um_crypto.c`, `um_aes.c`, `um_hash.c`): AES in ECB, CBC and XTS mode, MD5, SHA-1, SHA-256,
+  SHA-384, SHA-512, HMAC and random numbers. It is written to be correct, not fast and not safe against timing attacks. The
+  kernel faults when it uses one of the missing ones:
+
+| missing | used by |
+|---|---|
+| AES-GCM, ChaCha20-Poly1305, DES, 3DES | IPsec; DES and 3DES also NFS with Kerberos |
+| RSA, AES-CTR, PBKDF2, CoreCrypto's newer `crypto_digest` and `crypto_hmac` calls | nothing in this kernel; kernel extensions |
 
 See [drivers/UMCoreCrypto/README.md](../drivers/UMCoreCrypto/README.md).
