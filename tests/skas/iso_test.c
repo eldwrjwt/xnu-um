@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 #include "um_skas.h"
+#include "wp_async.h"
 
 #define PHYS_BASE 0x800000000ull
 #define PHYS_SIZE (64ull << 20)
@@ -637,9 +638,14 @@ static void t_forged_uffd(void)
 	ops.uthread_create(as, &t);
 	int n = 0, rc = um_phys_dirty_pages(UWIN_PA, PG, uwin_cb, &n), n2 = 0;
 	int rc2 = um_phys_dirty_pages(UWIN_PA, PG, uwin_cb, &n2);
-	CHECK(rc == 0 && n == 1 && rc2 == 0 && n2 == 0 && stub_uffds(um_skas_as_pid(as)) == 0,
-	      "[uffd] a task that does not forge: exact (rc %d/%d, %d then %d runs), its stub holds no userfaultfd", rc, rc2,
-	      n, n2);
+	int held = stub_uffds(um_skas_as_pid(as));
+	if (!have_wp_async())
+		CHECK(rc == -EOPNOTSUPP && rc2 == -EOPNOTSUPP && held == 0, "[uffd] a task that does not forge: not exact (rc %d/%d), "
+		      "its stub holds no userfaultfd", rc, rc2);
+	else
+		CHECK(rc == 0 && n == 1 && rc2 == 0 && n2 == 0 && held == 0,
+		      "[uffd] a task that does not forge: exact (rc %d/%d, %d then %d runs), its stub holds no userfaultfd", rc, rc2,
+		      n, n2);
 	ops.uthread_destroy(t);
 	ops.as_destroy(as);
 }

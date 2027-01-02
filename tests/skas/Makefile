@@ -56,7 +56,7 @@ $(BUILD)/iso_blob.bin: iso_blob_x86_64.S
 	@mkdir -p $(BUILD)
 	$(CC) -c $< -o $(BUILD)/iso_blob.o
 	objcopy -O binary -j .text $(BUILD)/iso_blob.o $@
-$(BUILD)/iso_test: iso_test.c $(BUILD)/iso_blob.bin $(LIB)
+$(BUILD)/iso_test: iso_test.c wp_async.h $(BUILD)/iso_blob.bin $(LIB)
 	$(CC) $(CFLAGS) -DISOBLOB_PATH='"$(BUILD)/iso_blob.bin"' $< $(LIB) -o $@
 # RS_MMD test: TEST ONLY hooks, like skas_test; built on request (make mmd), not part of all/check
 $(BUILD)/mmd_blob.bin: mmd_blob_x86_64.S
@@ -84,7 +84,7 @@ $(BUILD)/gpu_test: gpu_test.c $(LIB)
 	$(CC) $(CFLAGS) $< $(LIB) -o $@
 $(BUILD)/nat_test: nat_test.c $(LIB)
 	$(CC) $(CFLAGS) $< $(LIB) -o $@
-$(BUILD)/track_test: track_test.c $(LIB)
+$(BUILD)/track_test: track_test.c wp_async.h $(LIB)
 	$(CC) $(CFLAGS) $< $(LIB) -o $@
 $(BUILD)/fault_blob.bin: fault_blob_x86_64.S
 	@mkdir -p $(BUILD)
