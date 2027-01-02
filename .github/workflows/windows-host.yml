@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# What there is of a native Windows host, compiled and tested on Windows: host/os/windows/build.sh. Experimental, so
+# only on its own branch and apart from the unit tests: its result says nothing about the Linux host.
+name: windows-host
+
+on:
+  push:
+    branches: [windows]
+    paths:
+      - host/os/**
+      - host/loader/**
+      - host/tests/test_os.c
+      - include/**
+      - '!host/os/windows/probes/**'
+      - .github/workflows/windows-host.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compile, and run test-os
+        timeout-minutes: 12
+        run: bash host/os/windows/build.sh build/windows-host
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat build/windows-host/report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # The summary needs a login to be read; notes on the run do not.
+      - name: Report as notes
+        if: always()
+        run: |
+          awk '
+            function out() { if (name != "") printf "::notice title=%s::%s\n", name, text }
+            /^## / { out(); name = substr($0, 4); text = ""; next }
+            { gsub(/%/, "%25"); text = text $0 "%0A" }
+            END { out() }' build/windows-host/report.txt

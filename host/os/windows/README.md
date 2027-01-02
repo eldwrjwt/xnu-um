@@ -1,10 +1,27 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # Windows host
 
-**Experimental. It does not boot yet.** There is no Windows host program, only probes: small programs that find out what
-Windows does in the places a host program would depend on. On Windows, use xnu-um in WSL2.
+**Experimental. It does not boot yet.** There is no Windows host program yet. There is `host/os/os.h` for Windows, which
+a host program will stand on, and probes: small programs that find out what Windows does in the places it would depend
+on. On Windows, use xnu-um in WSL2.
 
 All code for Windows belongs into this folder. Nothing outside it knows about Windows.
+
+## os.h on Windows
+
+| file | what |
+|---|---|
+| `memory.c` | areas as placeholders, guest RAM as a section, files as views |
+| `system.c` | plain files, the console, parking, time |
+| `errno.c` | Windows' error numbers as Darwin's; takes the place of `core/errno.c` |
+| `test_sys.h` | what `tests/test_os.c` needs of the system |
+
+`build.sh OUT` compiles them and the loader in Git's bash on Windows, with the gcc of mingw-w64, and runs test-os.
+`.github/workflows/windows-host.yml` does the same on GitHub's machines. `mem/mem.c`, the processors, the kernel and any
+engine for user programs are missing.
+
+When a part of a shown range is replaced, its rest is gone for a moment, and a thread that uses it then faults. Kernel
+memory is therefore shown page by page (`os_ram_show_pages`). What that costs is not measured yet.
 
 ## Probes
 
@@ -24,4 +41,7 @@ does the same on GitHub's machines. They report and judge nothing, use no networ
 - **Guest RAM only grows.** Windows does not take single pages back from memory that is mapped at several addresses,
   which guest RAM must be. Until another way is found, memory that macOS has used once stays with the host program
   until it ends. On Linux it goes back.
+- **All of guest RAM counts as promised memory** from the start, though pages take memory only when they are used. So
+  RAM and page file together must have room for it.
+- A wait has the grain of Windows' clock, not of nanoseconds.
 - Interrupting a thread that computes in the kernel takes much longer than a signal on Linux.
