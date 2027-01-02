@@ -103,6 +103,14 @@ void um_where_sig(const void *ucv)
 		pc = *(const uint64_t *)(uintptr_t)sp;
 	}
 #endif
+#ifdef __aarch64__
+	/* The same here: the caller is only in the link register */
+	const uint32_t *c = (const uint32_t *)(uintptr_t)pc;
+	if (c[-1] == 0xd4000001 || c[0] == 0xd4000001) {
+		atomic_store_explicit(&w->pc[n++], pc, memory_order_relaxed);
+		pc = m->regs[30];
+	}
+#endif
 	while (n < UM_WHERE_PC) {
 		atomic_store_explicit(&w->pc[n++], pc, memory_order_relaxed);
 		if ((fp & 7) || !((fp >= hlo && fp + 16 <= htop) || (fp >= lo && fp + 16 <= hi)))

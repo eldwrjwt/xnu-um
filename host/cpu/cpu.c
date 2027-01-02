@@ -1154,6 +1154,7 @@ static void slot_stress_start(void)
 
 
 static _Atomic uint64_t g_host_yields;
+#ifdef UM_SKAS_HOSTED
 static void op_thread_use(uint64_t u[4])
 {
 	struct rusage r;
@@ -1165,6 +1166,7 @@ static void op_thread_use(uint64_t u[4])
 	u[2] = (uint64_t)r.ru_nivcsw;
 	u[3] = (uint64_t)r.ru_majflt;
 }
+#endif
 static void op_host_yield(void)
 {
 	atomic_fetch_add_explicit(&g_host_yields, 1, memory_order_relaxed);
