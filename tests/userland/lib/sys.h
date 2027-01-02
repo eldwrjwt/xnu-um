@@ -37,6 +37,7 @@ enum {
 	MACH_port_allocate_trap = 16, MACH_port_deallocate_trap = 18, MACH_port_insert_right_trap = 21,
 	MACH_reply_port = 26, MACH_thread_self_trap = 27, MACH_task_self_trap = 28, MACH_host_self_trap = 29,
 	MACH_semaphore_signal_trap = 33, MACH_semaphore_wait_trap = 36, MACH_semaphore_timedwait_trap = 38,
+	MACH_macx_triggers = 51,
 };
 
 /* errno (bsd/sys/errno.h) */
