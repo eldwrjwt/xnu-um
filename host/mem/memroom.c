@@ -98,18 +98,25 @@ static int64_t test_less(int64_t room, const char *meminfo)
 }
 #endif
 
-/* hostops_b.h mem_room: one caller at a time */
-int64_t um_mem_room(void)
+/* the same with the caller's buffers: callers with buffers of their own may run at once */
+int64_t um_mem_room_buf(struct um_mem_room_buf *b)
 {
-	static char st[8192], mi[4096], n[4][32];
 #define CG "/sys/fs/cgroup/memory."
-	const int64_t r = um_mem_room_eval(slurp(CG "max", n[0], sizeof(n[0])), slurp(CG "current", n[1], sizeof(n[1])),
-	                                   slurp(CG "stat", st, sizeof(st)), slurp(CG "swap.max", n[2], sizeof(n[2])),
-	                                   slurp(CG "swap.current", n[3], sizeof(n[3])),
-	                                   slurp("/proc/meminfo", mi, sizeof(mi)));
+	const int64_t r = um_mem_room_eval(slurp(CG "max", b->n[0], sizeof(b->n[0])),
+	                                   slurp(CG "current", b->n[1], sizeof(b->n[1])), slurp(CG "stat", b->st, sizeof(b->st)),
+	                                   slurp(CG "swap.max", b->n[2], sizeof(b->n[2])),
+	                                   slurp(CG "swap.current", b->n[3], sizeof(b->n[3])),
+	                                   slurp("/proc/meminfo", b->mi, sizeof(b->mi)));
 #if XNU_UM_TESTS
-	return test_less(r, mi);
+	return test_less(r, b->mi);
 #else
 	return r;
 #endif
+}
+
+/* hostops_b.h mem_room: one caller at a time (its buffers are these) */
+int64_t um_mem_room(void)
+{
+	static struct um_mem_room_buf b;
+	return um_mem_room_buf(&b);
 }
