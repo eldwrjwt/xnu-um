@@ -63,7 +63,6 @@ void um_arch_redirect_irq(void *uc)
 	atomic_fetch_add(&g_runs, 1);
 }
 int um_arch_iret(void *uc) { (void)uc; return -1; }
-uint32_t um_arch_fault_access(void *uc, void *si) { (void)uc; (void)si; return 0; }
 void um_arch_ktrap_from_uregs(uint64_t *save, const struct um_uregs *r) { (void)save; (void)r; }
 void um_arch_ktrap_to_uregs(const uint64_t *save, struct um_uregs *r) { (void)save; (void)r; }
 uint64_t um_arch_ktrap_pc(const uint64_t *save, uint32_t trapno) { (void)save; (void)trapno; return 0; }

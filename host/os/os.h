@@ -1,7 +1,8 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * What the host program needs of the operating system it runs on. The Makefile picks the folder with the code,
  * host/os/linux. Functions marked OS_HERE are in its os_inline.h. The kernel never sees this: include/um/hostops.h
- * stays its only interface. Behind this file so far: memory, plain files, the console, parking and time.
+ * stays its only interface. Behind this file so far: memory, plain files, the console, parking, time, faults and
+ * kicks.
  * Not meant to be: user/skas and user/fast, engines made of Linux processes, and dev/hostfs, whose rules are not those
  * of plain files.
  *
@@ -95,6 +96,40 @@ OS_HERE uint64_t os_thread_cpu_ns(void);   /* what this thread has used */
 OS_HERE void os_park_exact(uint64_t ns);   /* this thread's os_park may be late by about ns, not by the usual more */
 OS_HERE void os_sleep_ns(uint64_t ns);     /* [ANY] the whole time, also when signals come */
 OS_HERE void os_yield(void);               /* others first */
+
+/* ---------------- interrupted threads ----------------
+ * A fault or a kick stops a thread between two instructions and calls a function on it, which may change the registers
+ * the thread goes on with. Thread-local variables are the thread's own. The function may use what is [ANY]. */
+typedef struct os_context os_context;      /* such a thread, until the function returns */
+#if defined(__x86_64__)                    /* arm64 follows: its host still reads Linux' own record */
+struct os_regs {                           /* sse and wider registers stay as they are */
+	uint64_t r8, r9, r10, r11, r12, r13, r14, r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, rflags;
+};
+OS_HERE void os_context_get(const os_context *c, struct os_regs *r);       /* [ANY] */
+OS_HERE void os_context_set(os_context *c, const struct os_regs *r);       /* [ANY] */
+#endif
+
+enum os_fault_kind {
+	OS_FAULT_MEMORY,        /* no page there, or not for this access */
+	OS_FAULT_ILLEGAL,       /* not an instruction */
+	OS_FAULT_BREAK,         /* x86_64: int3; rip is behind it */
+	OS_FAULT_DIVIDE,        /* and other faults of arithmetic */
+};
+struct os_fault {
+	enum os_fault_kind kind;
+	int access;             /* of OS_FAULT_MEMORY: OS_READ, OS_WRITE or OS_EXEC */
+	uint64_t addr;          /* likewise; ~0: the processor does not say */
+};
+/* fn for each fault in this process. true: go on. false: it was not meant to happen, the process ends. Once. */
+OS_HERE int os_on_fault(bool (*fn)(os_context *c, const struct os_fault *f));
+
+typedef int os_thread_t;                   /* 0: none. On Linux its thread number */
+OS_HERE os_thread_t os_thread_self(void);  /* a name for the calling thread, good until it ends. Once a thread */
+/* fn on each thread that is kicked. A kick during fn comes after it. Once, and before the first kick */
+OS_HERE int os_on_kick(void (*fn)(os_context *c));
+/* [ANY] soon, also when it computes; when it sleeps in the system perhaps only after that. EAGAIN: too many are on
+ * their way, one of them will come */
+OS_HERE int os_kick(os_thread_t t);
 
 #include <os_inline.h>
 #endif

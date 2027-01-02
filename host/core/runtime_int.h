@@ -6,6 +6,7 @@
 #define UM_RUNTIME_INT_H
 #include "runtime.h"
 #include <um/hostops_d.h>   /* struct um_hostops_d_ops / um_hostops_x */
+#include <stdbool.h>
 #include <stdint.h>
 
 struct um_runtime_cfg {
@@ -121,7 +122,10 @@ int      um_arch_iret(void *uc);             /* arm64: restore the frame saved b
 int      um_arch_trap_ret(void *uc);         /* arm64: SIGTRAP is the return from a kernel fault or trap: 1 = done */
 void     um_arch_dump(void *uc);             /* register dump to stderr (async-signal context) */
 /* kernel page-fault upcall */
-int      um_kfault_try(int sig, void *si, void *uc);   /* fault handler: 1 = context redirected into kfault */
+/* a fault or trap of kernel code goes to the kernel, through a trampoline: true. false: crash report */
+struct os_context;
+struct os_fault;             /* os.h */
+bool     um_kernel_fault(struct os_context *c, const struct os_fault *f);
 int      UM_HCALL um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *save); /* called by um_kfault_tramp */
 int      um_arch_redirect_kfault(void *uc, uint64_t addr, uint32_t access, uint64_t pc); /* 0 = redirected */
 /* the trampoline's frame <-> the general-register part of struct um_uregs */
@@ -129,7 +133,6 @@ struct um_uregs;
 void     um_arch_kfault_to_uregs(const uint64_t *save, struct um_uregs *r);
 int      um_arch_kfault_from_uregs(uint64_t *save, const struct um_uregs *r); /* -1 = a change it cannot resume */
 /* ktrap (v5) */
-int      um_ktrap_try(int sig, void *si, void *uc);    /* fault handler: 1 = context redirected into ktrap */
 void     UM_HCALL um_ktrap_dispatch(uint32_t trapno, uint64_t *save); /* called by um_ktrap_tramp */
 int      um_arch_redirect_ktrap(void *uc, uint32_t trapno);  /* 0 = redirected; -1 = not supported / no stack */
 struct um_uregs;
@@ -137,7 +140,7 @@ void     um_arch_ktrap_to_uregs(const uint64_t *save, struct um_uregs *r);
 void     um_arch_ktrap_from_uregs(uint64_t *save, const struct um_uregs *r);
 uint64_t um_arch_ktrap_pc(const uint64_t *save, uint32_t trapno); /* pc of the trapping instruction */
 void     um_arch_ktrap_refault(uint64_t *save, uint32_t trapno);  /* resume so that the instruction traps again */
-uint32_t um_arch_fault_access(void *uc, void *si);     /* UM_PROT_* from the #PF error code / ESR */
+uint32_t um_arch_fault_access(void *uc, void *si);     /* arm64: UM_PROT_* from the ESR */
 int      um_kva_is_kernel(uint64_t va);                /* x86_64: in the window; arm64: in a kmem_reserve range */
 int      um_safe_write(uint64_t addr, const void *buf, size_t len); /* process_vm_writev; 0 = ok */
 void     um_exit_reports_run(void);         /* (exitrep.c): once, by um_host_exit */

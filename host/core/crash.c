@@ -5,6 +5,7 @@
  */
 #define _GNU_SOURCE
 #include "loader.h"
+#include "os.h"
 #include "runtime_int.h"
 #include <dlfcn.h>
 #include <elf.h>
@@ -211,12 +212,18 @@ static void fault_handler_body(int sig, siginfo_t *si, void *uc)
 	if (sig == SIGTRAP && um_arch_trap_ret(uc))
 		return;
 #endif
-	/* kernel page fault on kernel VA -> kfault upcall on the interrupted kernel stack */
-	if (um_kfault_try(sig, si, uc))
-		return;
-	/* kernel-mode #UD/#BP/#DE -> ktrap upcall on the interrupted kernel stack */
-	if (um_ktrap_try(sig, si, uc))
-		return;
+	/* of kernel code: on the interrupted kernel stack to the kernel's kfault (a page of kernel VA) or ktrap (#UD, #BP,
+	   #DE) */
+	struct os_fault f;
+	if (os_fault_of(sig, si, uc, &f)) {
+#if defined(__aarch64__)
+		const uint64_t pc = um_arch_uc_pc(uc);   /* it may read the instruction, so only where there is one */
+		if (f.kind == OS_FAULT_MEMORY && !um_addr_is_host_text(pc) && (um_image_for_addr(pc) || um_kva_is_kernel(pc)))
+			f.access = (int)um_arch_fault_access(uc, si);
+#endif
+		if (um_kernel_fault(uc, &f))
+			return;
+	}
 	int claim = um_crash_claim();
 	if (claim == 2) {
 		static const char m[] = "xnu-um: fault while dumping a fault\n";

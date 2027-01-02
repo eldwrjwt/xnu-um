@@ -5,14 +5,18 @@
 #include <linux/futex.h>
 #include <malloc.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/ucontext.h>
 #include <time.h>
 #include <unistd.h>
 /* For um_ip_on alone, and nothing else of an engine: in fast mode the words lie in memory that several processes share,
@@ -240,4 +244,108 @@ OS_HERE void os_sleep_ns(uint64_t ns)
 	struct timespec ts = { (time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull) };
 	while (nanosleep(&ts, &ts))
 		;
+}
+
+/* ---------------- interrupted threads: a signal handler's ucontext_t ---------------- */
+#if defined(__x86_64__)
+/* os_regs has the order of Linux' own record, so that it is one copy */
+_Static_assert(sizeof(struct os_regs) == 18 * sizeof(greg_t) && REG_R8 == 0 && REG_RDI == 8 && REG_RBP == 10 &&
+               REG_RDX == 12 && REG_RCX == 14 && REG_RSP == 15 && REG_RIP == 16 && REG_EFL == 17, "one copy");
+OS_HERE void os_context_get(const os_context *c, struct os_regs *r)
+{
+	memcpy(r, ((const ucontext_t *)(const void *)c)->uc_mcontext.gregs, sizeof(*r));
+}
+OS_HERE void os_context_set(os_context *c, const struct os_regs *r)
+{
+	memcpy(((ucontext_t *)(void *)c)->uc_mcontext.gregs, r, sizeof(*r));
+}
+#endif
+
+/* For core/crash.c too, which has the signals in the host program. false: a signal that is none of the four kinds.
+   arm64: access stays OS_READ, arch.c knows more. */
+OS_HERE bool os_fault_of(int sig, const siginfo_t *si, const void *uc, struct os_fault *f)
+{
+	*f = (struct os_fault){ .access = OS_READ, .addr = ~0ull };
+	switch (sig) {
+	case SIGSEGV:
+	case SIGBUS:
+		f->kind = OS_FAULT_MEMORY;
+		if (si->si_code != SI_KERNEL)
+			f->addr = (uint64_t)(uintptr_t)si->si_addr;
+#if defined(__x86_64__)
+		/* the page fault's error code: bit 1 a write, bit 4 an instruction fetch */
+		const uint64_t err = (uint64_t)((const ucontext_t *)uc)->uc_mcontext.gregs[REG_ERR];
+		f->access = err & 0x10 ? OS_EXEC : err & 2 ? OS_WRITE : OS_READ;
+#else
+		(void)uc;
+#endif
+		return true;
+	case SIGILL:
+		f->kind = OS_FAULT_ILLEGAL;
+		return true;
+	case SIGTRAP:
+		f->kind = OS_FAULT_BREAK;
+		return si->si_code == SI_KERNEL || si->si_code == TRAP_BRKPT;
+	case SIGFPE:
+		f->kind = OS_FAULT_DIVIDE;
+		return true;
+	}
+	return false;
+}
+static __attribute__((unused)) bool (*os_fault_fn)(os_context *, const struct os_fault *);
+OS_HERE void os_fault_signal(int sig, siginfo_t *si, void *uc)
+{
+	const int e = errno;
+	struct os_fault f;
+	if (!os_fault_of(sig, si, uc, &f) || !os_fault_fn(uc, &f))
+		signal(sig, SIG_DFL);              /* the instruction faults once more */
+	errno = e;
+}
+OS_HERE int os_on_fault(bool (*fn)(os_context *, const struct os_fault *))
+{
+	static const int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE };
+	struct sigaction sa = { .sa_sigaction = os_fault_signal, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER };
+	os_fault_fn = fn;
+	for (unsigned i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++)
+		if (sigaction(sigs[i], &sa, NULL))
+			return errno;
+	return 0;
+}
+
+/* Kicks: a realtime signal. core/runtime.h um_sig_irq names it for the thread setup, which blocks it where no kick may
+   come, and for the arm64 engine. */
+#define OS_KICK_SIGNAL (SIGRTMIN + 2)
+static __attribute__((unused)) void (*os_kick_fn)(os_context *);
+static __attribute__((unused)) int os_pid;     /* glibc asks the kernel for it each time */
+OS_HERE void os_pid_now(void) { __atomic_store_n(&os_pid, (int)getpid(), __ATOMIC_RELAXED); }
+OS_HERE void os_kick_signal(int sig, siginfo_t *si, void *uc)
+{
+	(void)sig; (void)si;
+	const int e = errno;
+	os_kick_fn(uc);
+	errno = e;
+}
+OS_HERE int os_on_kick(void (*fn)(os_context *))
+{
+	/* SA_RESTART: system calls that a kick interrupts start again. No SA_NODEFER: kicks must not nest on the signal
+	   stack */
+	struct sigaction sa = { .sa_sigaction = os_kick_signal, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART };
+	static bool once;
+#if defined(__aarch64__)
+	/* The trampoline of a kick ends by raising the next signal. If another kick is pending too, Linux builds the kick's
+	   frame first and, were that signal not blocked in it, its frame on top. It would then resume the interrupted code
+	   straight from there: the kick's handler never runs, and the thread goes on with kicks blocked for good. */
+	sigaddset(&sa.sa_mask, OS_KICK_SIGNAL + 1);
+#endif
+	os_pid_now();
+	if (!once && pthread_atfork(NULL, NULL, os_pid_now))
+		return ENOMEM;
+	once = true;
+	os_kick_fn = fn;
+	return sigaction(OS_KICK_SIGNAL, &sa, NULL) ? errno : 0;
+}
+OS_HERE os_thread_t os_thread_self(void) { return (os_thread_t)syscall(SYS_gettid); }
+OS_HERE int os_kick(os_thread_t t)
+{
+	return syscall(SYS_tgkill, __atomic_load_n(&os_pid, __ATOMIC_RELAXED), t, OS_KICK_SIGNAL) ? errno : 0;
 }

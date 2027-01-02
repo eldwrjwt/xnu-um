@@ -4,11 +4,9 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
+#include "os.h"
 #include "runtime_int.h"
 #include <cpuid.h>
-#include <signal.h>
-#include <string.h>
-#include <sys/ucontext.h>
 
 extern void um_irq_tramp(void);
 extern void um_kfault_tramp(void);
@@ -41,50 +39,52 @@ void um_arch_init(void)
 	um_use_xsave = 1;
 }
 
-uint64_t um_arch_uc_pc(void *uc) { return (uint64_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP]; }
-uint64_t um_arch_uc_sp(void *uc) { return (uint64_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RSP]; }
-
-void um_arch_redirect_irq(void *vuc)
+uint64_t um_arch_uc_pc(void *uc)
 {
-	ucontext_t *uc = vuc;
-	greg_t *g = uc->uc_mcontext.gregs;
+	struct os_regs r;
+	os_context_get(uc, &r);
+	return r.rip;
+}
+uint64_t um_arch_uc_sp(void *uc)
+{
+	struct os_regs r;
+	os_context_get(uc, &r);
+	return r.rsp;
+}
+
+void um_arch_redirect_irq(void *uc)
+{
+	struct os_regs r;
+	os_context_get(uc, &r);
 	/* emulate "call um_irq_tramp" below the 128-byte red zone; the trampoline returns with ret $128 */
-	uint64_t sp = (uint64_t)g[REG_RSP] - 128 - 8;
-	*(uint64_t *)sp = (uint64_t)g[REG_RIP];
-	g[REG_RSP] = (greg_t)sp;
-	g[REG_RIP] = (greg_t)(uintptr_t)um_irq_tramp;
+	r.rsp -= 128 + 8;
+	*(uint64_t *)r.rsp = r.rip;
+	r.rip = (uintptr_t)um_irq_tramp;
+	os_context_set(uc, &r);
 }
 
 int um_arch_iret(void *uc) { (void)uc; return -1; } /* not used on x86_64 */
 
-/* emulate "call um_kfault_tramp" 128 bytes below the interrupted rsp, with the three arguments
-   stored above the return slot: [sp] = interrupted rip, [sp+8] addr, [sp+16] access, [sp+24] pc.
-   The trampoline returns with "ret $152", i.e. to the faulting instruction with rsp as interrupted. */
-int um_arch_redirect_kfault(void *vuc, uint64_t addr, uint32_t access, uint64_t pc)
+/* emulate "call tramp" 128 bytes below the interrupted rsp, with three values above the return slot: [sp] =
+   interrupted rip, [sp+8] to [sp+24] a, b, c. The trampoline returns with "ret $152", i.e. to the interrupted rip (or
+   the one that was put there) with rsp as interrupted. */
+static int redirect(os_context *uc, void (*tramp)(void), uint64_t a, uint64_t b, uint64_t c)
 {
-	greg_t *g = ((ucontext_t *)vuc)->uc_mcontext.gregs;
-	uint64_t sp = (uint64_t)g[REG_RSP] - 128 - 32;
-	uint64_t fr[4] = { (uint64_t)g[REG_RIP], addr, access, pc };
-	if (um_safe_write(sp, fr, sizeof(fr))) /* unmapped kernel stack: no upcall possible */
+	struct os_regs r;
+	os_context_get(uc, &r);
+	const uint64_t fr[4] = { r.rip, a, b, c };
+	r.rsp -= 128 + sizeof(fr);
+	if (um_safe_write(r.rsp, fr, sizeof(fr))) /* unmapped kernel stack: no upcall possible */
 		return -1;
-	g[REG_RSP] = (greg_t)sp;
-	g[REG_RIP] = (greg_t)(uintptr_t)um_kfault_tramp;
+	r.rip = (uintptr_t)tramp;
+	os_context_set(uc, &r);
 	return 0;
 }
-
-/* same frame shape as kfault: [sp] = interrupted rip, [sp+8] = trapno; um_ktrap_tramp returns with
-   "ret $152" to the (possibly updated) rip with rsp as interrupted. */
-int um_arch_redirect_ktrap(void *vuc, uint32_t trapno)
+int um_arch_redirect_kfault(void *uc, uint64_t addr, uint32_t access, uint64_t pc)
 {
-	greg_t *g = ((ucontext_t *)vuc)->uc_mcontext.gregs;
-	uint64_t sp = (uint64_t)g[REG_RSP] - 128 - 32;
-	uint64_t fr[4] = { (uint64_t)g[REG_RIP], trapno, 0, 0 };
-	if (um_safe_write(sp, fr, sizeof(fr)))
-		return -1;
-	g[REG_RSP] = (greg_t)sp;
-	g[REG_RIP] = (greg_t)(uintptr_t)um_ktrap_tramp;
-	return 0;
+	return redirect(uc, um_kfault_tramp, addr, access, pc);
 }
+int um_arch_redirect_ktrap(void *uc, uint32_t trapno) { return redirect(uc, um_ktrap_tramp, trapno, 0, 0); }
 
 /* SAVE_ALL frame (irq.S): 0 r15, 1 r14, 2 r13, 3 r12, 4 r11, 5 r10, 6 r9, 7 r8, 8 rdi, 9 rsi, 10 rbp, 11 rbx,
    12 rdx, 13 rcx, 14 rax, 15 rflags, 16 return rip; interrupted rsp = &save[16] + 160 */
@@ -137,14 +137,4 @@ void um_arch_ktrap_refault(uint64_t *save, uint32_t trapno)
 {
 	if (trapno == 3)
 		save[16] -= 1;       /* back onto the int3 so it traps again */
-}
-
-/* #PF error code: bit 1 = write, bit 4 = instruction fetch */
-uint32_t um_arch_fault_access(void *vuc, void *si)
-{
-	(void)si;
-	uint64_t err = (uint64_t)((ucontext_t *)vuc)->uc_mcontext.gregs[REG_ERR];
-	if (err & 0x10)
-		return UM_PROT_EXEC;
-	return (err & 0x2) ? UM_PROT_WRITE : UM_PROT_READ;
 }

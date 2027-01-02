@@ -1,8 +1,10 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
- * What host/os/os.h promises of memory, plain files and the console, on the system this is built for. */
+ * What host/os/os.h promises of memory, plain files, the console, faults and kicks, on the system this is built for. */
 #define _GNU_SOURCE
 #include "os.h"
 #include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <test_sys.h>                     /* of the system: can_read, can_write, pipe */
@@ -87,6 +89,94 @@ static void console(void)
 	close(in[1]);
 	CHECK(!os_console_ready() || os_console_read(b, sizeof b) == 0);     /* the end of the input is not an error */
 }
+#if defined(__x86_64__)
+static struct os_fault g_fault;
+static uint64_t g_goes_on, g_rip;          /* where the thread goes on; 0: where it is */
+static bool faulted(os_context *c, const struct os_fault *f)
+{
+	struct os_regs r;
+	os_context_get(c, &r);
+	g_fault = *f;
+	g_rip = r.rip;
+	if (g_goes_on)
+		r.rip = g_goes_on;
+	r.rax += 100;
+	r.r15 ^= 0xff;
+	r.rflags |= 1;                     /* carry */
+	os_context_set(c, &r);
+	return true;
+}
+static uint64_t g_from, g_to;
+/* code with one instruction at 1: that faults; the thread goes on at 2:. What the handler did to rax, r15 and carry */
+#define FAULT(code, ...) do { \
+	uint64_t at, end, a = 1, k = 0xf0; uint8_t carry; \
+	__asm__ volatile("lea 1f(%%rip), %0\n\tlea 2f(%%rip), %1\n\tmov %1, %5\n\tmov %3, %%r15\n\tclc\n1:\t" code \
+	    "\n2:\tsetc %4\n\tmov %%r15, %3" \
+	    : "=&r"(at), "=&r"(end), "+a"(a), "+&r"(k), "=&q"(carry), "=m"(g_goes_on) \
+	    : __VA_ARGS__ : "r15", "rdx", "cc", "memory"); \
+	CHECK(a == 101 && k == 0x0f && carry == 1); \
+	g_from = at; g_to = end; \
+} while (0)
+
+static _Atomic int g_kicked, g_ready;
+static __thread int t_mine;
+static _Atomic os_thread_t g_thread;
+static void kicked(os_context *c)
+{
+	struct os_regs r;
+	os_context_get(c, &r);
+	r.rbx = 77;                        /* what the loop waits for */
+	os_context_set(c, &r);
+	atomic_fetch_add(&g_kicked, t_mine);
+}
+static void *computes(void *arg)
+{
+	uint64_t b = 0;
+	(void)arg;
+	t_mine = 1;
+	atomic_store(&g_thread, os_thread_self());
+	__asm__ volatile("movl $1, %1\n1:\tpause\n\tcmp $77, %0\n\tjne 1b" : "+b"(b), "=m"(g_ready) :: "cc");
+	return NULL;
+}
+
+static void interrupted(void)
+{
+	const uint64_t pg = os_page_size();
+	void *v = NULL;
+	CHECK(!os_on_fault(faulted) && !os_area_take(NULL, 2 * pg, 0, false, &v));
+	uint8_t *const p = v;
+	CHECK(!os_zeros(p, pg, OS_READ));
+
+	FAULT("mov (%6), %%edx", "r"(p + pg + 8));
+	CHECK(g_fault.kind == OS_FAULT_MEMORY && g_fault.access == OS_READ && g_fault.addr == (uintptr_t)p + pg + 8);
+	CHECK(g_rip == g_from);
+	FAULT("movb $1, (%6)", "r"(p + 16));
+	CHECK(g_fault.kind == OS_FAULT_MEMORY && g_fault.access == OS_WRITE && g_fault.addr == (uintptr_t)p + 16);
+	FAULT("jmp *%6", "r"(p + 32));
+	CHECK(g_fault.kind == OS_FAULT_MEMORY && g_fault.access == OS_EXEC && g_fault.addr == (uintptr_t)p + 32);
+	CHECK(g_rip == (uintptr_t)p + 32);
+	FAULT("mov (%6), %%edx", "r"(0x1234567800000000ull));
+	CHECK(g_fault.kind == OS_FAULT_MEMORY && g_fault.addr == ~0ull && g_rip == g_from);
+	FAULT("ud2", "r"(p));
+	CHECK(g_fault.kind == OS_FAULT_ILLEGAL && g_rip == g_from);
+	FAULT("int3", "r"(p));
+	CHECK(g_fault.kind == OS_FAULT_BREAK && g_rip == g_to);
+	FAULT("xor %%edx, %%edx\n1:\tdiv %b6", "q"(0));
+	CHECK(g_fault.kind == OS_FAULT_DIVIDE);
+	os_area_drop(v, 2 * pg);
+
+	pthread_t t;
+	CHECK(!os_on_kick(kicked));
+	for (int i = 1; i <= 100; i++) {
+		atomic_store(&g_ready, 0);
+		CHECK(!pthread_create(&t, NULL, computes, NULL));
+		while (!atomic_load(&g_ready))
+			os_yield();
+		CHECK(!os_kick(atomic_load(&g_thread)) && !pthread_join(t, NULL));
+		CHECK(atomic_load(&g_kicked) == i);
+	}
+}
+#endif
 
 int main(void)
 {
@@ -164,6 +254,9 @@ int main(void)
 	os_ram_drop(ram);
 	files();
 	console();
+#if defined(__x86_64__)
+	interrupted();
+#endif
 	printf("test-os: %s\n", g_fail ? "FAIL" : "PASS");
 	return g_fail;
 }

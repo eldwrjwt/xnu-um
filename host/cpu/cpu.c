@@ -179,19 +179,6 @@ static void futex_wake_all(_Atomic uint32_t *a)
 	os_wake((volatile uint32_t *)a, OS_ALL);
 }
 
-/* the process id, cached (glibc has not cached getpid since 2.25: one syscall per kick). Set in
-   um_cpu_init and refreshed in a fork child (pthread_atfork). Raw clone() children (SKAS stubs, the zygote) skip
-   atfork handlers, but they never run this code. */
-static _Atomic int g_pid;
-static void pid_refresh(void) { atomic_store_explicit(&g_pid, (int)getpid(), memory_order_relaxed); }
-static int tgkill_(int tid, int sig)
-{
-	int p = atomic_load_explicit(&g_pid, memory_order_relaxed);
-	if (!p)
-		p = (int)getpid();
-	return (int)syscall(SYS_tgkill, p, tid, sig);
-}
-
 /* UM_SIG_IRQ is a realtime signal, so every tgkill queues one more instance. A vCPU thread that the host
    does not schedule for a while (busy host) then gets all of them at once, each frame (3.3 KiB with xsave) nested on
    the last; 39-40 of them filled the 128 KiB altstack and the kernel killed the process with a silent SIGSEGV
@@ -221,8 +208,9 @@ static void wake_cpu(uint32_t cpu)
 		atomic_fetch_add_explicit(&v->kicks, 1, memory_order_relaxed);
 		if (um_ip_on)
 			atomic_store_explicit(&v->kick_t, um_now_ns(), memory_order_relaxed);
-		if (tgkill_(tid, g_sig_irq) && errno != EAGAIN)
-			atomic_store(&v->kicked, 0);  /* not sent (EAGAIN: the queue is full, so one is on its way) */
+		const int e = os_kick(tid);
+		if (e && e != EAGAIN)
+			atomic_store(&v->kicked, 0);  /* not sent */
 	}
 }
 
@@ -290,10 +278,8 @@ int UM_HCALL um_irq_dispatch(void)
 #endif
 }
 
-static void irq_signal(int sig, siginfo_t *si, void *uc)
+static void irq_kick(os_context *uc)
 {
-	(void)sig; (void)si;
-	int saved = errno;
 	uint32_t cpu = t_cpu;
 	if (cpu >= g_ncpus)
 		goto out;
@@ -324,7 +310,6 @@ static void irq_signal(int sig, siginfo_t *si, void *uc)
 out:
 	if (cpu < g_ncpus)
 		atomic_store(&g_vcpu[cpu].in_handler, 0);
-	errno = saved;
 }
 
 /* ---------------- kernel page-fault upcall ---------------- */
@@ -362,30 +347,31 @@ _Static_assert(offsetof(struct um_uregs, xsave) == 192 && offsetof(struct um_ure
 _Static_assert(offsetof(struct um_uregs, v) == 288 && offsetof(struct um_uregs, cpsr) < 288, "kfault register part");
 #endif
 
-/* fault handler (signal context, sigaltstack). Conditions (hostops.h): vCPU thread, kfault set,
-   interrupted pc is kernel code (a loaded image or kernel VA, never host text), fault address is kernel VA. */
-int um_kfault_try(int sig, void *vsi, void *uc)
+/* pc is kernel code: a loaded image or kernel VA, never host text */
+static bool kernel_code(uint64_t pc)
 {
-	siginfo_t *si = vsi;
-	if (sig != SIGSEGV && sig != SIGBUS)
-		return 0;
-	if ((!atomic_load(&g_kfault) && !atomic_load(&g_kfault_regs)) || t_cpu >= g_nslots)   /* slot-bound threads too (off: g_ncpus) */
-		return 0;
-	uint64_t pc = um_arch_uc_pc(uc), addr = (uint64_t)(uintptr_t)si->si_addr;
-	if (um_addr_is_host_text(pc) || !um_kva_is_kernel(addr))
-		return 0;
-	if (!um_image_for_addr(pc) && !um_kva_is_kernel(pc))
-		return 0;
+	return !um_addr_is_host_text(pc) && (um_image_for_addr(pc) || um_kva_is_kernel(pc));
+}
+
+/* In the fault handler. Conditions (hostops.h): vCPU thread or slot-bound one, kfault set, the pc is kernel code, the
+   address is kernel VA. */
+static bool kernel_page_fault(os_context *uc, const struct os_fault *f)
+{
+	if ((!atomic_load(&g_kfault) && !atomic_load(&g_kfault_regs)) || t_cpu >= g_nslots)   /* slots off: g_ncpus */
+		return false;
+	const uint64_t pc = um_arch_uc_pc(uc), addr = f->addr;
+	if (!um_kva_is_kernel(addr) || !kernel_code(pc))
+		return false;
 	if (t_kf_fatal_pc == pc && t_kf_fatal_addr == addr) {
 		t_kf_fatal_pc = t_kf_fatal_addr = 0;
 		static const char m[] = "xnu-um: kfault returned nonzero (unresolved kernel page fault)\n";
-		write(2, m, sizeof(m) - 1);
-		return 0;
+		os_say(m, sizeof(m) - 1);
+		return false;
 	}
-	if (um_arch_redirect_kfault(uc, addr, um_arch_fault_access(uc, si), pc))
-		return 0; /* interrupted stack not writable: crash dump */
+	if (um_arch_redirect_kfault(uc, addr, (uint32_t)f->access, pc))
+		return false; /* interrupted stack not writable: crash dump */
 	g_vcpu[t_cpu].kfaults++;
-	return 1;
+	return true;
 }
 
 /* see cpu_now */
@@ -435,25 +421,22 @@ static void UM_HCALL op_set_ktrap_entry(int (UM_HCALL *fn)(uint32_t, uint32_t, v
 	atomic_store(&g_ktrap, kernel_fn(fn));
 }
 
-/* fault handler (signal context). Same conditions as kfault: vCPU thread, ktrap set, pc is kernel code. */
-int um_ktrap_try(int sig, void *vsi, void *uc)
+/* In the fault handler. Same conditions as kfault. */
+bool um_kernel_fault(os_context *uc, const struct os_fault *f)
 {
-	siginfo_t *si = vsi;
-	uint32_t trapno;
-	if (sig == SIGILL) trapno = 6;                                            /* #UD: ud2, ud1 */
-	else if (sig == SIGTRAP && (si->si_code == SI_KERNEL || si->si_code == TRAP_BRKPT)) trapno = 3; /* #BP: int3 */
-	else if (sig == SIGFPE) trapno = 0;                                       /* #DE */
-	else return 0;
-	if (!atomic_load(&g_ktrap) || t_cpu >= g_nslots)   /* slot-bound threads too (off: g_ncpus) */
-		return 0;
-	uint64_t pc = um_arch_uc_pc(uc);
-	if (um_addr_is_host_text(pc) || (!um_image_for_addr(pc) && !um_kva_is_kernel(pc)))
-		return 0;
+	if (f->kind == OS_FAULT_MEMORY)
+		return kernel_page_fault(uc, f);
+	const uint32_t trapno = f->kind == OS_FAULT_ILLEGAL ? 6 /* #UD: ud2, ud1 */ : f->kind == OS_FAULT_BREAK ? 3 : 0;
+	if (!atomic_load(&g_ktrap) || t_cpu >= g_nslots)
+		return false;
+	const uint64_t pc = um_arch_uc_pc(uc);
+	if (!kernel_code(pc))
+		return false;
 	if (t_kt_fatal_pc == pc) {
 		t_kt_fatal_pc = 0;
 		static const char m[] = "xnu-um: ktrap returned nonzero (unhandled kernel exception)\n";
-		write(2, m, sizeof(m) - 1);
-		return 0;
+		os_say(m, sizeof(m) - 1);
+		return false;
 	}
 	return um_arch_redirect_ktrap(uc, trapno) == 0;
 }
@@ -1600,11 +1583,7 @@ int um_cpus_init(uint32_t ncpus, uint64_t stack)
 			fprintf(stderr, "xnu-um: halt-polling in cpu_idle, adaptive window up to %llu ns\n", n);
 		}
 	}
-	pid_refresh();
-	static int atf;
-	if (!atf++)
-		pthread_atfork(NULL, NULL, pid_refresh);
-	g_sig_irq = SIGRTMIN + 2;
+	g_sig_irq = OS_KICK_SIGNAL;
 	g_sig_iret = SIGRTMIN + 3;
 	/* only vCPU threads take these signals */
 	sigset_t s;
@@ -1612,27 +1591,12 @@ int um_cpus_init(uint32_t ncpus, uint64_t stack)
 	sigaddset(&s, g_sig_irq);
 	sigaddset(&s, g_sig_iret);
 	pthread_sigmask(SIG_BLOCK, &s, NULL);
+	if (os_on_kick(irq_kick))              /* pending is re-checked by the trampoline, should a kick come during it */
+		return -1;
 	struct sigaction sa;
 	memset(&sa, 0, sizeof(sa));
-	sa.sa_sigaction = irq_signal;
-	/* SA_RESTART: host syscalls in backends are restarted. No SA_NODEFER: queued kicks must not nest on
-	   the altstack; a kick during the (short) handler stays pending and comes right after its sigreturn, and
-	   pending is re-checked by the trampoline anyway. */
-	sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
-	sigemptyset(&sa.sa_mask);
-#if defined(__aarch64__)
-	/* The trampoline ends by raising g_sig_iret. If a kick is pending too, Linux builds the kick's frame first and, were
-	   g_sig_iret not blocked in it, the iret frame on top. iret would then resume the interrupted code straight from
-	   there: the kick's handler never runs, and the thread goes on with kicks blocked for good. */
-	sigaddset(&sa.sa_mask, g_sig_iret);
-#endif
-	if (sigaction(g_sig_irq, &sa, NULL))
-		return -1;
 	sa.sa_sigaction = iret_signal;
 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-#if defined(__aarch64__)
-	sigemptyset(&sa.sa_mask);
-#endif
 	if (sigaction(g_sig_iret, &sa, NULL) || um_where_init())
 		return -1;
 	pthread_t t;
