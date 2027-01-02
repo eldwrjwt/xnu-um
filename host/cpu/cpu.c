@@ -1336,10 +1336,10 @@ int um_cpus_init(uint32_t ncpus, uint64_t stack)
 	if (stack)
 		g_vcpu_stack = stack;
 	size_t sz = sizeof(struct um_cpu_shared) * g_nslots;
-	g_shared = aligned_alloc(64, (sz + 63) & ~(size_t)63);
-	if (!g_shared)
+	void *const m = calloc(1, sz + 63);    /* for good */
+	if (!m)
 		return -1;
-	memset(g_shared, 0, sz);
+	g_shared = (struct um_cpu_shared *)(((uintptr_t)m + 63) & ~(uintptr_t)63);
 	for (uint32_t i = 0; i < UM_MAX_CPUS; i++)
 		atomic_store(&g_vcpu[i].deadline, UINT64_MAX);
 	const char *hp = getenv("XNU_UM_CPU_HALTPOLL_NS");

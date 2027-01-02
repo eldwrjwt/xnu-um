@@ -136,6 +136,8 @@ OS_HERE int os_kick(os_thread_t t);
 OS_HERE int os_fault_stack(void);
 /* Whether the calling thread takes kicks; the threads it starts begin like it. One that does not must not be kicked */
 OS_HERE void os_take_kicks(bool yes);
+/* two thread-local variables that assembler code of the calling thread will use: hstack.S */
+OS_HERE void os_thread_words(void *a, void *b);
 OS_HERE uint32_t os_thread_id(void);       /* [ANY] tells the threads of the process apart; never 0 */
 
 OS_HERE uint32_t os_cpus(void);            /* how many this process may keep busy, its container's limit too; >= 1 */

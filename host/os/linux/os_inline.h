@@ -363,6 +363,7 @@ OS_HERE void os_take_kicks(bool yes)
 	sigaddset(&s, OS_KICK_SIGNAL + 1);         /* by which arm64 returns from one */
 	pthread_sigmask(yes ? SIG_UNBLOCK : SIG_BLOCK, &s, NULL);
 }
+OS_HERE void os_thread_words(void *a, void *b) { (void)a; (void)b; }   /* it reads them itself, through fs */
 OS_HERE uint32_t os_thread_id(void) { return (uint32_t)syscall(SYS_gettid); }
 
 OS_HERE uint32_t os_cpus(void)             /* the affinity, and at most ceil(cgroup v2 cpu.max) */

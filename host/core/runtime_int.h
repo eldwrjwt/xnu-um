@@ -58,7 +58,7 @@ void um_memlog_start(void);                 /* per-memfd memory log, XNU_UM_MEML
 void um_memlog_sample(const char *tag);     /* one line now (tag e.g. "exit"; NULL = periodic) */
 /* memroom.c: bytes that Linux can still give, or a negative errno; the pure part, on the text of the files (NULL: not
    there) */
-int64_t um_mem_room(void);
+int64_t UM_HCALL um_mem_room(void);
 /* the same with buffers of the caller's own, for a second kind of caller beside the hostops one */
 struct um_mem_room_buf {
 	char st[8192], mi[4096], n[4][32];

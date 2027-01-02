@@ -8,9 +8,6 @@
 #include "runtime_int.h"
 #include <cpuid.h>
 
-extern void um_irq_tramp(void);
-extern void um_kfault_tramp(void);
-extern void um_ktrap_tramp(void);
 /* read by irq.S */
 uint64_t um_xsave_size = 512;
 uint64_t um_xsave_mask_lo = 0, um_xsave_mask_hi = 0;
@@ -52,39 +49,7 @@ uint64_t um_arch_uc_sp(void *uc)
 	return r.rsp;
 }
 
-void um_arch_redirect_irq(void *uc)
-{
-	struct os_regs r;
-	os_context_get(uc, &r);
-	/* emulate "call um_irq_tramp" below the 128-byte red zone; the trampoline returns with ret $128 */
-	r.rsp -= 128 + 8;
-	*(uint64_t *)r.rsp = r.rip;
-	r.rip = (uintptr_t)um_irq_tramp;
-	os_context_set(uc, &r);
-}
-
 int um_arch_iret(void *uc) { (void)uc; return -1; } /* not used on x86_64 */
-
-/* emulate "call tramp" 128 bytes below the interrupted rsp, with three values above the return slot: [sp] =
-   interrupted rip, [sp+8] to [sp+24] a, b, c. The trampoline returns with "ret $152", i.e. to the interrupted rip (or
-   the one that was put there) with rsp as interrupted. */
-static int redirect(os_context *uc, void (*tramp)(void), uint64_t a, uint64_t b, uint64_t c)
-{
-	struct os_regs r;
-	os_context_get(uc, &r);
-	const uint64_t fr[4] = { r.rip, a, b, c };
-	r.rsp -= 128 + sizeof(fr);
-	if (um_safe_write(r.rsp, fr, sizeof(fr))) /* unmapped kernel stack: no upcall possible */
-		return -1;
-	r.rip = (uintptr_t)tramp;
-	os_context_set(uc, &r);
-	return 0;
-}
-int um_arch_redirect_kfault(void *uc, uint64_t addr, uint32_t access, uint64_t pc)
-{
-	return redirect(uc, um_kfault_tramp, addr, access, pc);
-}
-int um_arch_redirect_ktrap(void *uc, uint32_t trapno) { return redirect(uc, um_ktrap_tramp, trapno, 0, 0); }
 
 /* SAVE_ALL frame (irq.S): 0 r15, 1 r14, 2 r13, 3 r12, 4 r11, 5 r10, 6 r9, 7 r8, 8 rdi, 9 rsi, 10 rbp, 11 rbx,
    12 rdx, 13 rcx, 14 rax, 15 rflags, 16 return rip; interrupted rsp = &save[16] + 160 */

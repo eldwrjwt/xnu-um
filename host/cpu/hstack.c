@@ -78,6 +78,7 @@ void um_hstack_thread_init(void)
 	t_hst_end = t_hst_lo + size + rs;
 	um_ktrap_regs = (struct um_uregs *)(uintptr_t)(t_hst_lo + size);
 	um_hst_top = g_hst_on ? (t_hst_lo + size) & ~15ull : 0;
+	os_thread_words(&um_hst_top, &um_hst_depth);
 }
 
 /* inproc: a thread that brings its own host stack (t_hst_end stays 0: fini leaves it alone). Its top pages become
@@ -89,6 +90,7 @@ void um_hstack_thread_set(uint64_t lo, uint64_t top)
 	um_ktrap_regs = (struct um_uregs *)(uintptr_t)top;
 	t_hst_guard = t_hst_lo = lo;
 	um_hst_top = g_hst_on ? top : 0;
+	os_thread_words(&um_hst_top, &um_hst_depth);
 }
 
 /* the calling thread's host stack [lo, top), 0 / 0 if none (shape B half memory accounting) */

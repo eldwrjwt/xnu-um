@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
- * x86_64, what goes another way on each system: the gs base and the register dump. */
+ * x86_64, what goes another way on each system: the gs base, entering the trampolines of irq.S, and the register dump. */
 #define _GNU_SOURCE
+#include "os.h"
 #include "runtime_int.h"
 #include <asm/prctl.h>
 #include <signal.h>
@@ -27,6 +28,42 @@ int64_t um_arch_set_cpu_base(uint64_t base)
 	}
 	return syscall(SYS_arch_prctl, ARCH_SET_GS, base) ? -UM_DARWIN_EINVAL : 0;
 }
+
+extern void um_irq_tramp(void);
+extern void um_kfault_tramp(void);
+extern void um_ktrap_tramp(void);
+
+void um_arch_redirect_irq(void *uc)
+{
+	struct os_regs r;
+	os_context_get(uc, &r);
+	/* emulate "call um_irq_tramp" below the 128-byte red zone; the trampoline returns with ret $128 */
+	r.rsp -= 128 + 8;
+	*(uint64_t *)r.rsp = r.rip;
+	r.rip = (uintptr_t)um_irq_tramp;
+	os_context_set(uc, &r);
+}
+
+/* emulate "call tramp" 128 bytes below the interrupted rsp, with three values above the return slot: [sp] =
+   interrupted rip, [sp+8] to [sp+24] a, b, c. The trampoline returns with "ret $152", i.e. to the interrupted rip (or
+   the one that was put there) with rsp as interrupted. */
+static int redirect(os_context *uc, void (*tramp)(void), uint64_t a, uint64_t b, uint64_t c)
+{
+	struct os_regs r;
+	os_context_get(uc, &r);
+	const uint64_t fr[4] = { r.rip, a, b, c };
+	r.rsp -= 128 + sizeof(fr);
+	if (um_safe_write(r.rsp, fr, sizeof(fr))) /* unmapped kernel stack: no upcall possible */
+		return -1;
+	r.rip = (uintptr_t)tramp;
+	os_context_set(uc, &r);
+	return 0;
+}
+int um_arch_redirect_kfault(void *uc, uint64_t addr, uint32_t access, uint64_t pc)
+{
+	return redirect(uc, um_kfault_tramp, addr, access, pc);
+}
+int um_arch_redirect_ktrap(void *uc, uint32_t trapno) { return redirect(uc, um_ktrap_tramp, trapno, 0, 0); }
 
 void um_arch_dump(void *vuc)
 {

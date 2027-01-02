@@ -15,6 +15,7 @@
  * (rbp) is the register file: GPRs, rflags and rip written there are what POP_GPRS / ret restore.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
+#include "os_asm.h"
 	.macro SAVE_ALL
 	pushfq
 	pushq %rax
@@ -86,7 +87,7 @@
 
 	.text
 	.globl um_irq_tramp
-	.type um_irq_tramp, @function
+	FUNC um_irq_tramp
 um_irq_tramp:
 	SAVE_ALL
 	call um_irq_dispatch
@@ -102,10 +103,10 @@ um_irq_tramp:
 	movq %rax, 128(%rbp)
 	POP_GPRS
 	ret $120
-	.size um_irq_tramp, .-um_irq_tramp
+	END um_irq_tramp
 
 	.globl um_kfault_tramp
-	.type um_kfault_tramp, @function
+	FUNC um_kfault_tramp
 um_kfault_tramp:
 	SAVE_ALL
 	movq 136(%rbp), %rdi        /* addr */
@@ -116,11 +117,11 @@ um_kfault_tramp:
 	RESTORE_FP
 	POP_GPRS
 	ret $152
-	.size um_kfault_tramp, .-um_kfault_tramp
+	END um_kfault_tramp
 
 	/* um_ktrap_dispatch(trapno, frame); the frame is written back (rip may advance) */
 	.globl um_ktrap_tramp
-	.type um_ktrap_tramp, @function
+	FUNC um_ktrap_tramp
 um_ktrap_tramp:
 	SAVE_ALL
 	movl 136(%rbp), %edi        /* trapno */
@@ -129,5 +130,5 @@ um_ktrap_tramp:
 	RESTORE_FP
 	POP_GPRS
 	ret $152
-	.size um_ktrap_tramp, .-um_ktrap_tramp
-	.section .note.GNU-stack,"",@progbits
+	END um_ktrap_tramp
+	NO_EXEC_STACK

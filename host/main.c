@@ -244,7 +244,9 @@ int main(int argc, char **argv)
 		else if (!strncmp(a, "--", 2) && a[2]) {
 			const char *eq = strchr(a, '=');
 			if (eq) {
-				um_opts_add(strndup(a + 2, (size_t)(eq - a - 2)), eq + 1);
+				char *const name = calloc(1, (size_t)(eq - a) - 1);
+				memcpy(name, a + 2, (size_t)(eq - a) - 2);
+				um_opts_add(name, eq + 1);
 			} else {
 				TAKE();
 				um_opts_add(a + 2, v);
