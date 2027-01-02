@@ -507,6 +507,33 @@ static int cmp_u64(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
+/* the host's grid, watched for ms: the median time from one vblank to the next, in ms (-1: fewer than 3). A rate
+   is not the grid: a vblank that wakes half a period late leaves out the ones it missed, so a busy CPU lowers the
+   rate while the grid stays */
+static double vbl_spacing(const struct umdisp_shm *s, int ms)
+{
+	uint64_t gap[256];
+	int n = 0;
+	uint64_t c = __atomic_load_n(&s->vblank_count, __ATOMIC_ACQUIRE), tc = 0;
+	const uint64_t t0 = now_ns();
+	while (now_ns() - t0 < (uint64_t)ms * 1000000ull && n < 256) {
+		const uint64_t c2 = __atomic_load_n(&s->vblank_count, __ATOMIC_ACQUIRE);
+		if (c2 != c) {
+			const uint64_t t = now_ns();
+			if (tc && c2 == c + 1)
+				gap[n++] = t - tc;
+			c = c2;
+			tc = t;
+		}
+		struct timespec ts = { 0, 250000 };
+		nanosleep(&ts, NULL);
+	}
+	if (n < 3)
+		return -1;
+	qsort(gap, (size_t)n, sizeof(gap[0]), cmp_u64);
+	return (double)gap[n / 2] / 1e6;
+}
+
 /* frames for ms, the last one kept in *last: how many came */
 static int drain(int s, int ms, struct umshare_frame *last, int *nbad)
 {
@@ -1213,12 +1240,12 @@ int main(int argc, char **argv)
 		msleep(150);
 		umdisp_perf_get(d, &q0);
 		vt0 = now_ns();
-		msleep(500);
+		const double vsp = vbl_spacing(s, 500);
 		umdisp_perf_get(d, &q1);
 		vhz = (double)(q1.vblanks - q0.vblanks) * 1e9 / (double)(now_ns() - vt0);
-		CHECK(vhz > 50 && vhz < 70 && q1.ref_ticks == q0.ref_ticks, "vbphase, %s: %.1f vblanks a second (want the "
-		      "host's 60), %llu placed by the device's values", vbad[i].what, vhz,
-		      (unsigned long long)(q1.ref_ticks - q0.ref_ticks));
+		CHECK(vsp > 14 && vsp < 20 && q1.ref_ticks == q0.ref_ticks, "vbphase, %s: vblanks %.1f ms apart, %.1f a "
+		      "second (want the host's 16.7 ms apart, 60 Hz), %llu placed by the device's values", vbad[i].what, vsp,
+		      vhz, (unsigned long long)(q1.ref_ticks - q0.ref_ticks));
 	}
 	close(c1);
 	raw_unmap();
