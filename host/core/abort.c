@@ -49,8 +49,15 @@ int um_crash_hold_console(const char *buf, uint64_t len)
 	return 1;
 }
 
+#if defined(__aarch64__)
+extern void um_ip_last_line(void) __attribute__((weak));   /* the guest process layer, if it is built in */
+#endif
 void um_crash_flush_console(void)
 {
+#if defined(__aarch64__)
+	if (um_ip_last_line)
+		um_ip_last_line();
+#endif
 	static _Atomic int flushed;
 	if (atomic_exchange(&flushed, 1))
 		return;

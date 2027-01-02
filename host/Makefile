@@ -64,7 +64,7 @@ RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c cpu/where.c mem/mem.c mem/
 # it: UM_FAST makes um_ip_on a variable (user/fast/inproc.h) and adds user/fast/ipsync.c (shared locks and malloc). The
 # normal xnu-um has um_ip_on as the constant 0, so the compiler drops every fast-mode branch; it still links the
 # fast-mode sources for the skas in-process backend's entry points, which nothing reaches (um_ip_self stays NULL).
-# x86_64 only: arm64 links none.
+# The normal arm64 build has no process layer and links none of them.
 # `make fast` builds the fast-mode host (static-pie, own entry point) into $(B)/fast/xnu-um, where the launcher's FAST=1
 # looks for it. Plain `make` does it too on x86_64.
 IP_SRCS := user/fast/inproc.c user/fast/ipload.c arch/$(ADIR)/ipentry.S arch/$(ADIR)/inproc_arch.c
@@ -72,13 +72,13 @@ ifneq ($(UM_FAST),)
 IP_SRCS += user/fast/ipsync.c
 CFLAGS_COMMON += -DUM_FAST=1
 endif
-ifeq ($(ARCH),x86_64)
+ifneq ($(filter x86_64,$(ARCH))$(UM_FAST),)
 RUNTIME_SRCS += $(IP_SRCS)
 endif
 # arm64: the current-thread slot must be the first thread-local object, so its file is first on the link line
 ifeq ($(ARCH),aarch64)
 TLS_FIRST := arch/arm64/a64tls.c
-CFLAGS_COMMON += -I../xnu/machine/um/arm64/trap
+CFLAGS_COMMON += -I../xnu/machine/um/arm64/trap -Iuser/skas/arm64
 endif
 XNU_UM_SRCS := $(TLS_FIRST) main.c $(RUNTIME_SRCS) $(LOADER_SRCS) $(MODULE_SRCS)
 
@@ -297,15 +297,21 @@ FAST_ZLIB := $(filter /%,$(shell $(CC) -print-file-name=libz.a))
 FAST_ZDEF := $(if $(FAST_ZLIB),-DUM_ZLIB)
 # what the fast-mode objects (and zlib) call outside themselves
 FAST_NM = find $(B)/fast/obj $(FAST_ZLIB) -name '*.[oa]' -exec nm -u {} +
+ifeq ($(ARCH),aarch64)
+FAST_SKAS := $(addprefix user/skas/arm64/,skas_arm64.c a64inproc.c a64text.c a64entry.S)
+else
+FAST_SKAS := user/skas/x86_64/skas_x86_64.c user/skas/x86_64/stub.S user/skas/skas_module.c
+endif
 FAST_MODULES := dev/pci/pcislot_module.c dev/pci/pcislot_host.c dev/hostfs/hostfs.c dev/hostfs/hostfs_util.c dev/hostfs/hostfs_module.c dev/smc/smc.c \
-	dev/smc/smc_module.c user/skas/x86_64/skas_x86_64.c user/skas/x86_64/stub.S user/skas/skas_module.c \
+	dev/smc/smc_module.c $(FAST_SKAS) \
 	dev/display/display.c \
 	dev/display/input.c dev/display/png.c dev/display/edid.c dev/display/inscript.c \
 	dev/display/sdl.c dev/display/share.c dev/display/vnc.c dev/display/display_module.c
 fast:
 	$(MAKE) B=$(B)/fast UM_FAST=1 "MODULE_SRCS=$(FAST_MODULES)" "MODULE_LDLIBS=$(FAST_ZLIB) -pthread" \
 	  MODULE_CFLAGS='-fPIC -include user/fast/ipsync.h $(FAST_ZDEF)' INTERPOSE_CFLAGS= \
-	  INTERPOSE_LDFLAGS='-Wl,-e,um_ip_start,-z,norelro,-z,noexecstack' STATIC=-static-pie HOSTTHREAD_TEST= $(B)/fast/xnu-um
+	  INTERPOSE_LDFLAGS='-Wl,-e,um_ip_start,-z,norelro,-z,noexecstack' STATIC=-static-pie HOSTTHREAD_TEST= \
+	  $(B)/fast/xnu-um $(FAST_EXTRA)
 	@# guest processes share these locks: no fast-mode object may call the C library's own (process-private) ones
 	@if $(FAST_NM) | grep -E ' U (pthread_(cond|mutex|rwlock|once)|sem_)'; then \
 	  echo "fast: the objects above call the C library's locks, not user/fast/ipsync.c's" >&2; exit 1; fi
@@ -315,3 +321,21 @@ fast:
 	  echo "fast: the calls above load shared libraries" >&2; exit 1; fi
 	@echo "fast: no shared libraries ok; ZRLE $(if $(FAST_ZLIB),with $(FAST_ZLIB),off (no static libz.a))"
 .PHONY: fast
+
+# arm64 tests of the guest-process engine: make a64-tests, then run $(B)/fast/a64-* (see each file's head).
+# space, text: each takes the place of main.c in the fast-mode host, because the engine needs that program's entry
+# point. ret, inproc: ordinary programs with the real arch.c.
+ifeq ($(ARCH),aarch64)
+A64_TESTS := space text ret inproc
+a64-tests:
+	$(MAKE) fast FAST_EXTRA="$(A64_TESTS:%=$(B)/fast/a64-%)"
+.PHONY: a64-tests
+A64_HOST := $(filter-out main.c $(TLS_FIRST),$(XNU_UM_SRCS))
+$(B)/a64-space $(B)/a64-text: $(B)/a64-%: $(call obj,$(TLS_FIRST) tests/arm64/%.c $(A64_HOST))
+	$(CC) $(STATIC) $(INTERPOSE_LDFLAGS) -o $@.tmp $^ -lpthread $(MODULE_LDLIBS) && mv -f $@.tmp $@
+$(B)/a64-ret: $(TLS_FIRST) tests/arm64/ret.c arch/arm64/arch.c arch/arm64/irq.S tests/arm64/ret_regs.S
+	$(CC) $(CFLAGS_COMMON) -static -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
+$(B)/a64-inproc: $(TLS_FIRST) tests/arm64/inproc.c \
+  $(filter-out %/skas_arm64.c,$(FAST_SKAS)) arch/arm64/arch.c core/errno.c
+	$(CC) $(CFLAGS_COMMON) -static -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
+endif

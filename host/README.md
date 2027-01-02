@@ -9,6 +9,7 @@ make                          # build/x86_64/{xnu-um,fast/xnu-um,umld-inspect,um
 make test                     # unit tests
 make fast                     # only the host half of the fast mode: build/x86_64/fast/xnu-um
 make ARCH=aarch64 [test]      # static build for arm64, tests under qemu
+make a64-tests                # on arm64: fast/xnu-um and the tests of its user processes, fast/a64-*
 ```
 
 Run `xnu-um` without arguments for its options. Normally `tools/run-macos.sh` starts it.

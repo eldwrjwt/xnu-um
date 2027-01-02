@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # User processes on arm64: design notes
 
-Not implemented and not tested. The notes are about Linux 6.12.
+For the normal mode, where a user process has nothing of the kernel mapped: not implemented and not tested. The notes
+are about Linux 6.12. The files beside this one belong to the fast mode, see [docs/arm64.md](../../../../docs/arm64.md).
 
 - **System calls:** do not use `PTRACE_SYSEMU`. Linux overwrites x7 during the stop, and macOS passes an eighth
   argument there. Use a seccomp filter that answers with SIGSYS: the signal frame has all registers, and `si_call_addr`

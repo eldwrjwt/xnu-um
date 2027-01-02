@@ -28,12 +28,13 @@
 
 /* first thing in main: data and bss become shared memory; argv and the environment are copied to the shared heap */
 void um_ip_share_self(int argc, char ***argv);
-#if defined(__x86_64__) && defined(UM_FAST)
+#if defined(UM_FAST)
 extern int um_ip_on;                 /* XNU_UM_INPROC=1 */
 #else
-/* Fast mode exists only in the `make fast` build (UM_FAST, x86_64 only). Everywhere else every
+/* Fast mode exists only in the `make fast` build (UM_FAST). Everywhere else every
    um_ip_on branch is dead code the compiler drops. The normal x86_64 build still links inproc.c, ipload.c,
-   ipentry.S and inproc_arch.c, dormant (skas calls into them, um_ip_self stays NULL); arm64 links none of them. */
+   ipentry.S and inproc_arch.c, dormant (skas calls into them, um_ip_self stays NULL);
+   the normal arm64 build links none of them. */
 #define um_ip_on 0
 #endif
 

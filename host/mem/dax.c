@@ -85,6 +85,9 @@ static uint8_t *g_va;
 static uint64_t g_pa, g_size, g_hpage, g_next_id;
 static _Atomic uint64_t g_maps, g_unmaps, g_sigbus, g_bytes, g_refused;
 static int g_giveback;                  /* XNU_UM_DAX_GIVEBACK */
+#if defined(__aarch64__)
+void (*um_dax_gone)(uint64_t pa, uint64_t size);     /* the changed copies of an extent's pages go too (g_lk held) */
+#endif
 static uint64_t g_dead, g_back_fail;    /* slots whose put-back failed: now, ever (under g_lk) */
 static uint64_t g_ext_n, g_map_limit, g_vmas, g_vmas_at;   /* under g_lk */
 static uint64_t g_ip_kept;              /* inproc: released extents whose unmap failed, kept out of use for good (g_lk) */
@@ -210,6 +213,10 @@ static void ext_free(struct dax_ext *x)
 		g_ext = x->next;
 	if (x->next)
 		x->next->prev = x->prev;
+#if defined(__aarch64__)
+	if (um_dax_gone)
+		um_dax_gone(x->pa, x->size);
+#endif
 	slots_set(x, NULL);
 	g_alloc_sum -= x->alloc;
 	free(x);

@@ -159,4 +159,7 @@ void     um_hstack_wrap_d(struct um_hostops_d_ops *d); /* the same for the shape
 extern struct um_hostops_d_ops *um_hostops_d_area;
 int      um_hstack_describe(uint64_t addr, char *buf, size_t len); /* 1 = addr is the host-stack guard */
 
+#if defined(__aarch64__)
+extern void (*um_dax_gone)(uint64_t pa, uint64_t size);  /* an extent is given back: called under dax.c's lock */
+#endif
 #endif
