@@ -18,10 +18,11 @@
  *                      fills: the child only reads it and makes no charge of its own. Fatal: it must be ended within 3 s.
  *                      Not fatal: within 3 s the callback of the limit must come for it (what puts it first among the
  *                      programs macOS ends when memory runs short, as in stock); when it unmaps the memory its
- *                      footprint must fall below the limit, and a second crossing must bring a second callback. Many:
- *                      20 children over a soft limit of theirs through such memory sleep in the kernel, so the callback
- *                      stays owed to all of them; one more child then crosses a fatal limit as above and must be ended
- *                      within 3 s all the same. Needs root and a test kernel (machdep.um.hosted_cb).
+ *                      footprint must fall below the limit (within 10 s: the time until the child's munmap begins
+ *                      and the munmap itself are shown apart), and a second crossing must bring a second callback.
+ *                      Many: 20 children over a soft limit of theirs through such memory sleep in the kernel, so the
+ *                      callback stays owed to all of them; one more child then crosses a fatal limit as above and must
+ *                      be ended within 3 s all the same. Needs root and a test kernel (machdep.um.hosted_cb).
  *   steps FILE_MB ROUNDS     XNU acts before the last resort (um_room=1): a file of FILE_MB is read through a mapping, then
  *                      a child takes memory until 560 MiB are left. Its unused pages must go (not with um_fs=1, where
  *                      XNU has none) and macOS must report the critical
@@ -45,6 +46,7 @@ struct shared {
 	volatile uint64_t go;                                   /* twice: the other child starts */
 	volatile uint64_t ready;                                /* twice: the third program has its memory */
 	volatile uint64_t step;                                 /* told: what the child has done of go */
+	volatile uint64_t u0, u1;                               /* told: the child's munmap began and ended, us */
 };
 static struct shared *g;
 
@@ -408,8 +410,11 @@ static void __attribute__((noreturn)) reader(uint64_t *s1, uint64_t *s2, size_t 
 		if (go == 2 || go == 4)
 			for (size_t k = 0; k < sz / 8; k += PG)
 				sum += (go == 2 ? s1 : s2)[k];
-		else if (go == 3)
+		else if (go == 3) {
+			g->u0 = now_us();
 			(void)munmap(s1, sz);
+			g->u1 = now_us();
+		}
 		else if (go == 5)
 			_exit(0);
 		done = go;
@@ -523,7 +528,7 @@ static int told(long mb, long rounds)
 		}
 		const int fatal = r % 3 == 0;
 		int st = -1, f = 0;
-		long ms = -1, c1 = -1, c2 = -1, cu = -1, low = -1, fp = -1;
+		long ms = -1, c1 = -1, c2 = -1, cu = -1, low = -1, fp = -1, left = -1, unmap = -1;
 		int back = -1;                  /* 0: the child did not unmap, or did not read s2, in time */
 
 		g->go = 1;
@@ -559,7 +564,14 @@ static int told(long mb, long rounds)
 				usleep(10000);
 			ms = (long)((now_us() - t0) / 1000);
 			f |= c1 != 1;
-			back = await(3, 1000);          /* the way back: no more callbacks, and the footprint falls */
+			/* the way back: no more callbacks, and the footprint falls. The child may still be in the
+			   kernel after the callback (on the first crossing of a soft limit stock makes a corpse copy of
+			   the task there), so the time until its munmap begins is shown apart from the munmap itself */
+			g->u0 = g->u1 = 0;
+			const uint64_t t3 = now_us();
+			back = await(3, 10000);
+			left = g->u0 != 0 ? (long)((g->u0 - t3) / 1000) : -1;
+			unmap = g->u1 != 0 ? (long)(g->u1 - g->u0) : -1;
 			for (int i = 0; i < 300 && (low = footprint_mb(c)) >= mb; i++)
 				usleep(10000);
 			cu = critical(c) - c0;
@@ -580,8 +592,9 @@ static int told(long mb, long rounds)
 		(void)munmap(s1, sz);
 		(void)munmap(s2, sz);
 		dprintf(1, "@@ML told round %ld %s limit %ld MiB: status %d, %ld ms, callbacks %ld, after unmap %ld, then %ld, "
-		    "footprint after unmap %ld MiB, at the second %ld MiB, child's steps %s: %s\n", r, fatal ? "fatal" : "soft", mb,
-		    st, ms, c1, cu, c2, low, fp, back < 0 ? "-" : back ? "in time" : "LATE", f ? "FAIL" : "ok");
+		    "footprint after unmap %ld MiB, at the second %ld MiB, child's steps %s; it left the callback "
+		    "after %ld ms, its unmap took %ld us: %s\n", r, fatal ? "fatal" : "soft", mb, st, ms, c1, cu, c2,
+		    low, fp, back < 0 ? "-" : back ? "in time" : "LATE", left, unmap, f ? "FAIL" : "ok");
 		bad += f;
 	}
 	return bad;
