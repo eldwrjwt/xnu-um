@@ -7,7 +7,9 @@
 #   userland        the real kernel starts that root: launchd runs its tests and turns the machine off
 #   userland-fast   the same in the fast mode
 #   swap            a guest of 512 MiB writes 768 MiB and compares what comes back from its swap file; takes minutes and
-#                   1 GB of disk. So small because each page that XNU compresses is a mapping of the host program
+#                   1 GB of disk. So small because each page that XNU compresses is a mapping of the host program. Not in the
+#                   fast mode: there Linux owns the memory of programs, and XNU does not swap it
+# No network boot: UMNet.kext is linked at load against Apple's binary IONetworkingFamily from macOS's boot collection.
 set -uo pipefail
 export LC_ALL=C
 R=$(cd "$(dirname "$0")/../../.." && pwd)
