@@ -10,6 +10,18 @@
  * argument is the object; the names are from nm of the kext, the 32-bit returns as another
  * project's guest notes give them (facts only; no code of theirs). The object is never touched otherwise.
  *
+ * A swapped surface is shown once the GPU's writes to it are done. The compositor swaps a surface as soon as it
+ * has committed the command buffer that draws it, and the GPU may still be drawing it for seconds (a shader's
+ * first compile, say); shown then, the picture lacks what is not drawn yet. So the present first takes a
+ * read-only CPU lock of the surface (IOSurface::lockSurface), which a GPU driver makes wait for the GPU's
+ * pending writes of the surface and, where the GPU keeps its own copy, for that copy to reach the pages, as any
+ * CPU reader's lock does; only then is it converted or handed to the scanout, and the lock is let go. The wait
+ * has no time limit, as a CPU reader's has none; SwapEnd returns once the frame is on screen. That includes a GPU
+ * device whose process has died: the GPU driver is not told, so the wait ends only when the swapping thread is
+ * aborted (its process killed), as every other CPU lock of a surface with pending GPU writes. The waits of two
+ * swaps may end in another order than the swaps began, so each swap takes a ticket as it begins, and one that ends
+ * after a newer swap is on screen is not shown (it answers success): an older picture never replaces a newer one.
+ *
  * A swap's surface is retained and its memory prepared (wired) while the scanout may read it: until
  * the swap after the next one has latched, so that the host never reads a page that was let go.
  * What is refused, with a line naming it: a swap without a desktop surface, an id the client cannot
@@ -25,7 +37,6 @@
 #include <IOKit/IOService.h>
 #include <libkern/c++/OSDictionary.h>
 #include <kern/clock.h>
-#include <kern/thread_call.h>
 #include <sys/proc.h>
 
 #include <um/dev_display.h>
@@ -50,17 +61,26 @@ uint32_t umiomfb_ios_plane_offset(const OSObject *surface, uint32_t plane)
     __asm__("__ZNK9IOSurface14getPlaneOffsetEj");
 uint32_t umiomfb_ios_alloc(const OSObject *surface) __asm__("__ZNK9IOSurface12getAllocSizeEv");
 uint32_t umiomfb_ios_base(const OSObject *surface) __asm__("__ZNK9IOSurface13getBaseOffsetEv");
+/* A CPU lock of the surface and its unlock, with IOSurface's lock options, the seed after it in *seed where not
+ * NULL: the lock a process's IOSurfaceLock takes. */
+IOReturn umiomfb_ios_lock(OSObject *surface, uint32_t options, uint32_t *seed)
+    __asm__("__ZN9IOSurface11lockSurfaceEjPj");
+IOReturn umiomfb_ios_unlock(OSObject *surface, uint32_t options, uint32_t *seed)
+    __asm__("__ZN9IOSurface13unlockSurfaceEjPj");
 }
 
 namespace {
 
 constexpr uint32_t kMaxRuns = 8192;   /* 32 MiB of scattered 4 KiB pages */
+constexpr uint32_t kLockReadOnly = 1;   /* IOSurface's kIOSurfaceLockReadOnly */
 
 IOService *gFramebuffer;
 void *gSurfaceRoot;
 IOLock *gShowLock;
 struct umiomfb_kinds gKinds;
 struct umiomfb_seen gRefusalSeen;
+uint64_t gSwapTickets;          /* atomic: the last ticket a swap took (the head of this file); the first is 1 */
+uint64_t gShownTicket;          /* under gShowLock: the ticket of the swap last put on screen */
 
 /* What the scanout may still read: the surface shown (cur) and the one before it (old). */
 struct Shown {
@@ -106,6 +126,20 @@ refuse(uint32_t why, const char *what)
 	if (umiomfb_first(&gRefusalSeen, why)) {
 		IOLog("UMIOMFB: present refused: %s (logged once)\n", what);
 	}
+}
+
+/* With gShowLock held: true when a swap that began after the one with `ticket` is already on screen, so this one
+ * is not shown (the head of this file). One line the first time. */
+bool
+stale(uint32_t swap_id, uint64_t ticket)
+{
+	if (ticket > gShownTicket) {
+		return false;
+	}
+	if (umiomfb_first(&gRefusalSeen, 14)) {
+		IOLog("UMIOMFB: swap %u ended after a newer swap was shown: it is not shown (logged once)\n", swap_id);
+	}
+	return true;
 }
 
 /* One line for each of the first 20 swaps put on screen, with the swapping program (a test boot waits
@@ -222,26 +256,22 @@ showPages(const struct umiomfb_surface &s, OSObject *surf, IOMemoryDescriptor *m
 /* ---- half-float 'RGhA' (umiomfb_half.h) ---------------------------------------------------------------
  * The swapped RGhA surface is converted, with integers only, into a kext buffer of 8-bit BGRX, and that
  * buffer's pages are what the scanout shows. A later RGhA swap of the same size converts into the same buffer
- * while it is on screen (the host may read a row half old: no tearing guard). The GPU may write the surface's
- * pages after the swap (an external GPU device writes them back once its command buffer completes), so the
- * newest RGhA surface is converted again 30, 100, 300 and 1000 ms after its swap, unless a newer swap came. */
+ * while it is on screen (the host may read a row half old: no tearing guard). It is converted once, after the
+ * GPU's writes to it are done (the head of this file), and let go right after: the buffer holds the picture. */
 struct Half {
-	OSObject *surface;              /* the newest RGhA surface, retained */
+	OSObject *surface;              /* the RGhA surface being converted, retained; only while gShowLock is held */
 	IOMemoryDescriptor *memory;     /* its memory, retained and prepared */
 	IOMemoryMap *map;               /* a read-only kernel view of that memory */
 	struct umiomfb_surface s;       /* its facts, checked */
 	IOBufferMemoryDescriptor *buf;  /* the BGRX buffer made for its size (our reference) */
 	uint32_t bw, bh;                /* the size the scanout was given for buf */
-	uint32_t seq, step;
 	uint32_t swap_id;               /* the swap that made it the newest (log lines only) */
 	uint64_t swap_at;               /* that swap's mach_absolute_time (log lines only) */
 };
 Half gHalf;
 uint8_t *gHalfTable;            /* 65536 bytes, made once */
-thread_call_t gHalfCall;
 uint64_t gHalfConversions;
 uint32_t gHalfCountLogged;      /* conversion count lines written (the first kHalfCountLines) */
-const uint32_t kHalfAgainMs[] = { 30, 100, 300, 1000 };
 const uint32_t kHalfCountLines = 40;
 
 /* Print only: for each of the first kHalfCountLines conversions, its swap, the ms since that swap and how many
@@ -281,10 +311,9 @@ halfSourceLetGo()
 	gHalf.map = nullptr;
 	gHalf.memory = nullptr;
 	gHalf.surface = nullptr;
-	gHalf.seq++;                /* a conversion still asked for finds nothing to do */
 }
 
-/* Converts the newest RGhA source into the buffer on screen; with gShowLock held. */
+/* Converts the RGhA source into the buffer on screen; with gShowLock held. */
 bool
 halfConvert()
 {
@@ -307,43 +336,14 @@ halfConvert()
 	return true;
 }
 
-void
-halfArm(uint32_t seq, uint32_t step)
-{
-	if (gHalfCall == nullptr || step >= sizeof(kHalfAgainMs) / sizeof(kHalfAgainMs[0])) {
-		return;
-	}
-	uint64_t deadline = 0;
-	clock_interval_to_deadline(kHalfAgainMs[step], kMillisecondScale, &deadline);
-	thread_call_enter1_delayed(gHalfCall, (thread_call_param_t)(uintptr_t)seq, deadline);
-}
-
-void
-halfAgain(thread_call_param_t p0, thread_call_param_t p1)
-{
-	(void)p0;
-	const uint32_t seq = (uint32_t)(uintptr_t)p1;
-	IOLockLock(gShowLock);
-	if (seq == gHalf.seq && halfConvert()) {
-		halfArm(seq, ++gHalf.step);
-	}
-	IOLockUnlock(gShowLock);
-}
-
-/* An RGhA swap; takes the caller's reference to surf. */
+/* An RGhA swap whose GPU writes are done (presentPages); takes the caller's reference to surf. */
 IOReturn
-presentHalf(const struct umiomfb_swap *swap, uint32_t id, OSObject *surf, const struct umiomfb_surface &s)
+presentHalf(const struct umiomfb_swap *swap, uint64_t ticket, uint32_t id, OSObject *surf,
+    const struct umiomfb_surface &s)
 {
 	if (gHalfTable == nullptr) {
 		uint8_t *t = (uint8_t *)IOMallocData(UMIOMFB_HALF_TABLE);
-		thread_call_t call = thread_call_allocate(halfAgain, nullptr);
-		if (t == nullptr || call == nullptr) {
-			if (t != nullptr) {
-				IOFreeData(t, UMIOMFB_HALF_TABLE);
-			}
-			if (call != nullptr) {
-				thread_call_free(call);
-			}
+		if (t == nullptr) {
 			refuse(12, "an RGhA surface, but the conversion table could not be made");
 			surf->release();
 			return kIOReturnNoMemory;
@@ -352,16 +352,11 @@ presentHalf(const struct umiomfb_swap *swap, uint32_t id, OSObject *surf, const 
 		IOLockLock(gShowLock);
 		if (gHalfTable == nullptr) {
 			gHalfTable = t;
-			gHalfCall = call;
 			t = nullptr;
-			call = nullptr;
 		}
 		IOLockUnlock(gShowLock);
 		if (t != nullptr) {
 			IOFreeData(t, UMIOMFB_HALF_TABLE);
-		}
-		if (call != nullptr) {
-			thread_call_free(call);
 		}
 	}
 	/* the plane, the allocation and what the kext can read are checked before any read */
@@ -396,13 +391,18 @@ presentHalf(const struct umiomfb_swap *swap, uint32_t id, OSObject *surf, const 
 	}
 	const uint64_t want = ((uint64_t)s.width * 4u * s.height + PAGE_SIZE - 1) & ~(uint64_t)PAGE_MASK;
 	IOLockLock(gShowLock);
-	/* the source becomes the newest; a conversion asked for an older one does nothing */
-	halfSourceLetGo();
+	if (stale(swap->swap_id, ticket)) {
+		IOLockUnlock(gShowLock);
+		map->release();
+		md->complete();
+		md->release();
+		surf->release();
+		return kIOReturnSuccess;
+	}
 	gHalf.surface = surf;
 	gHalf.memory = md;
 	gHalf.map = map;
 	gHalf.s = s;
-	gHalf.step = 0;
 	gHalf.swap_id = swap->swap_id;
 	clock_get_uptime(&gHalf.swap_at);
 	const bool same = gHalf.buf != nullptr && gCur.memory == gHalf.buf && gHalf.bw == s.width && gHalf.bh == s.height &&
@@ -411,7 +411,6 @@ presentHalf(const struct umiomfb_swap *swap, uint32_t id, OSObject *surf, const 
 	if (same) {
 		if (!halfConvert()) {
 			refuse(11, "an RGhA surface without a buffer of its size for the conversion");
-			halfSourceLetGo();
 			ret = kIOReturnUnsupported;
 		}
 	} else {
@@ -451,17 +450,43 @@ presentHalf(const struct umiomfb_swap *swap, uint32_t id, OSObject *surf, const 
 			gHalf.bh = s.height;
 		} else {
 			buf->release();
-			halfSourceLetGo();
 		}
 	}
 	if (ret == kIOReturnSuccess) {
-		halfArm(gHalf.seq, 0);
+		gShownTicket = ticket;
 	}
+	halfSourceLetGo();                      /* converted: the buffer holds the picture */
 	IOLockUnlock(gShowLock);
 	if (ret == kIOReturnSuccess) {
 		shownLog(swap, id, s, " (converted to 8-bit BGRX)");
 	}
 	return ret;
+}
+
+IOReturn presentInPlace(const struct umiomfb_swap *swap, uint64_t ticket, uint32_t id, OSObject *surf,
+    const struct umiomfb_surface &s);
+
+/* Print only: the wait for the GPU's writes of swap `swap_id`'s surface `id`, `took` absolute time units, whose
+ * lock answered `locked`. One line for each of the first kLongWaitLines waits of kLongWaitMs or more, and the first
+ * time a lock answers anything but success (the surface is then shown without a wait). */
+const uint32_t kLongWaitMs = 100, kLongWaitLines = 40;
+uint32_t gLongWaitLogged;
+
+void
+lockLog(uint32_t swap_id, uint32_t id, IOReturn locked, uint64_t took)
+{
+	if (locked != kIOReturnSuccess && umiomfb_first(&gRefusalSeen, 13)) {
+		IOLog("UMIOMFB: the CPU lock of swapped surface %u answered 0x%x: it is shown without waiting for the "
+		    "GPU's writes (logged once)\n", id, locked);
+	}
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(took, &ns);
+	const uint64_t ms = ns / 1000000;
+	if (ms < kLongWaitMs || __atomic_fetch_add(&gLongWaitLogged, 1, __ATOMIC_RELAXED) >= kLongWaitLines) {
+		return;
+	}
+	IOLog("UMIOMFB: swap %u waited %llu ms for the GPU's writes of surface %u\n", swap_id, (unsigned long long)ms,
+	    id);
 }
 
 IOReturn
@@ -470,6 +495,7 @@ presentPages(const struct umiomfb_swap *swap, task_t task)
 	if (!umiomfb_swap_changes(swap, UMIOMFB_LAYER_DESKTOP)) {
 		return kIOReturnSuccess;   /* the picture stays (a cursor-only swap) */
 	}
+	const uint64_t ticket = __atomic_add_fetch(&gSwapTickets, 1, __ATOMIC_RELAXED);   /* the order swaps began */
 	const uint32_t id = swap->surface[UMIOMFB_LAYER_DESKTOP];
 	if (id == 0) {
 		refuse(0, "a swap without a desktop surface (layer 0 id 0)");
@@ -510,9 +536,28 @@ presentPages(const struct umiomfb_swap *swap, task_t task)
 	    swap->src[0].x != 0 || swap->src[0].y != 0)) {
 		refuse(2, "a source rectangle other than the whole surface (the whole surface is shown)");
 	}
-	if (half) {
-		return presentHalf(swap, id, surf, s);
+	/* the GPU's pending writes of the surface first (the head of this file); the present takes surf's
+	 * reference, so the lock keeps one of its own until the unlock */
+	surf->retain();
+	uint64_t t0 = 0, t1 = 0;
+	clock_get_uptime(&t0);
+	const IOReturn locked = umiomfb_ios_lock(surf, kLockReadOnly, nullptr);
+	clock_get_uptime(&t1);
+	lockLog(swap->swap_id, id, locked, t1 - t0);
+	const IOReturn ret = half ? presentHalf(swap, ticket, id, surf, s) : presentInPlace(swap, ticket, id, surf, s);
+	if (locked == kIOReturnSuccess) {
+		umiomfb_ios_unlock(surf, kLockReadOnly, nullptr);
 	}
+	surf->release();
+	return ret;
+}
+
+/* A surface of a kind the scanout shows, whose GPU writes are done (presentPages), shown zero-copy; takes the
+ * caller's reference to surf. */
+IOReturn
+presentInPlace(const struct umiomfb_swap *swap, uint64_t ticket, uint32_t id, OSObject *surf,
+    const struct umiomfb_surface &s)
+{
 	if (umiomfb_scanout_check(&s) != UMIOMFB_SO_OK || (s.base_offset & PAGE_MASK) != 0) {
 		refuse(3, "a surface whose plane does not start on a page or does not fit its allocation");
 		surf->release();
@@ -532,11 +577,19 @@ presentPages(const struct umiomfb_swap *swap, task_t task)
 		return kIOReturnNoResources;
 	}
 	IOLockLock(gShowLock);
+	if (stale(swap->swap_id, ticket)) {
+		IOLockUnlock(gShowLock);
+		md->complete();
+		md->release();
+		surf->release();
+		return kIOReturnSuccess;
+	}
 	const IOReturn ret = showPages(s, surf, md);
+	if (ret == kIOReturnSuccess) {
+		gShownTicket = ticket;
+	}
 	if (ret == kIOReturnSuccess && gHalf.buf != nullptr) {
-		/* a zero-copy surface replaced the converted one: no more conversions */
-		halfSourceLetGo();
-		gHalf.buf->release();
+		gHalf.buf->release();           /* a zero-copy surface replaced the converted one */
 		gHalf.buf = nullptr;
 	}
 	IOLockUnlock(gShowLock);

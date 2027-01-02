@@ -35,15 +35,19 @@
  *     kIOReturnUnsupported; the report list answers count 0;
  *   - SwapBegin: a swap id from the client's own counter;
  *   - SwapWait: success once this client's swaps are on screen. SwapEnd shows its frame before it
- *     returns, so SwapWait waits only while a SwapEnd of the same client runs on another thread (bounded,
- *     250 ms, on the client's lock, which is dropped while sleeping; woken by each SwapEnd's end; clientClose
- *     cannot run while a SwapWait is in its call, as IOKit's write lock waits for the call's read lock), then
- *     answers the last SwapEnd's own result. Its three scalars are not read;
+ *     returns, once the GPU's writes of its surface are done (umiomfb_surface.cpp), so SwapWait waits only
+ *     while a SwapEnd of the same client runs on another thread, as long as that SwapEnd takes (on the
+ *     client's lock, which is dropped while sleeping; woken by each SwapEnd's end; interrupted, it answers
+ *     kIOReturnAborted; clientClose cannot run while a SwapWait is in its call, as IOKit's write lock waits
+ *     for the call's read lock), then answers the last SwapEnd's own result. Its three scalars are not read;
  *   - SwapSetColorMatrix: accepted and NOT applied (the surface is shown as it is); its 136 bytes
  *     are logged as hex at first use and when they change (at most 4 lines);
  *   - SwapEnd: the record is read (umiomfb_swap.h) and its fields logged for the first swaps, then
- *     the present op is asked (umiomfb_present.h): "pages" (umiomfb_surface.cpp)
- *     shows layer 0's IOSurface zero-copy, and refuses by name a kind it cannot show; "none", if
+ *     the present op is asked (umiomfb_present.h): "pages" (umiomfb_surface.cpp) waits for the GPU's
+ *     writes of layer 0's IOSurface with no time limit (a dead GPU device process included: only the
+ *     caller's abort ends that), then shows it zero-copy (or converted, for half-float) unless a newer swap
+ *     is on screen already, and refuses by name a kind it cannot show. While it waits, IOKit's read lock
+ *     of this client is held, so a close or notification-port call of the same client waits too; "none", if
  *     IOSurfaceRoot is missing, answers kIOReturnUnsupported;
  *   - every other selector, every call of another shape, and every memory type: an honest
  *     kIOReturnUnsupported or kIOReturnBadArgument, and the first use of each is logged.
@@ -1190,12 +1194,9 @@ UMMobileFramebufferUserClient::swapEnd(IOExternalMethodArguments *args)
 IOReturn
 UMMobileFramebufferUserClient::swapWait(void)
 {
-	uint64_t deadline = 0;
-	clock_interval_to_deadline(250, kMillisecondScale, &deadline);
 	IOLockLock(lock);
 	while (swapsRunning != 0 && !refuseCalls) {
-		const int w = IOLockSleepDeadline(lock, &swapsRunning, deadline, THREAD_INTERRUPTIBLE);
-		if (w == THREAD_TIMED_OUT || w == THREAD_INTERRUPTED) {
+		if (IOLockSleep(lock, &swapsRunning, THREAD_INTERRUPTIBLE) == THREAD_INTERRUPTED) {
 			break;
 		}
 	}
@@ -1203,7 +1204,7 @@ UMMobileFramebufferUserClient::swapWait(void)
 	if (refuseCalls) {
 		ret = kIOReturnNotOpen;
 	} else if (swapsRunning != 0) {
-		ret = kIOReturnTimeout;
+		ret = kIOReturnAborted;
 	} else {
 		ret = swapEnded ? lastSwap : kIOReturnSuccess;
 	}
