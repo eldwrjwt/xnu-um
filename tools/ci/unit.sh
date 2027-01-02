@@ -87,13 +87,20 @@ timed() { "$@" 2>&1 | while IFS= read -r l; do echo "$l"; [[ $l != /*/test-* ]] 
 # OOMPolicy: by default systemd ends everything in the scope (SIGTERM) after an OOM kill in it; then nothing tells which.
 limited() { sudo -n systemd-run --quiet --scope --collect --unit="unit-$$-$1" -p OOMPolicy=continue -p MemoryMax=512M -p MemorySwapMax=0 --uid="$(id -u)" --gid="$(id -g)" "${@:2}"; }
 cg='/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)'
+# what the kernel says of the last OOM kill: who asked for memory, who was killed, what filled the cgroup (in MiB)
+oomlines() {
+	awk '/invoked oom-killer/ { who = $0 } /Killed process/ { kill = $0 } /^memory: usage/ { use = $0 }
+		/^(anon|kernel|shmem|file|file_mapped|file_dirty|file_writeback|inactive_file|active_file|slab_reclaimable) [0-9]+$/ { v[$1] = $2 }
+		END { if (who) print "journal: " substr(who, 1, 150); if (kill) print "journal: " substr(kill, 1, 150)
+			if (use) print "journal: " use; for (k in v) s = s " " k " " int(v[k] / 1048576); if (s) print "journal: MiB:" s
+			if (!who && !kill) print "journal: no OOM kill" }'
+}
 linuxmem() {
 	local r
 	limited test timeout -k 10 "$LIMIT" sh -c "\"\$1\" \"\$2\"; r=\$?; echo \"memory.events:\" \$(cat $cg/memory.events); exit \$r" sh \
 		"$OUT/host/test-linuxmem" "$OUT/host"
 	r=$?
-	[ $r = 0 ] || sudo -n journalctl --no-pager -q -o cat -n 400 _TRANSPORT=kernel + UNIT="unit-$$-test.scope" |
-		grep -iE 'oom|memory cgroup|killed|scope' | tail -n 8 | cut -c1-160 | sed 's/^/journal: /'
+	[ $r = 0 ] || sudo -n journalctl --no-pager -q -o cat -n 400 _TRANSPORT=kernel + UNIT="unit-$$-test.scope" | oomlines
 	return $r
 }
 

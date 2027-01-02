@@ -179,7 +179,10 @@ static void shared(int fd, uint64_t limit, const char *dir)
 		int ok = big >= 0;
 		if (!ok)
 			printf("FAIL shared, under the cgroup limit: no second file: %s\n", strerror(errno));
-		for (int round = 0; ok && round < 2; round++)
+		for (int round = 0; ok && round < 2; round++) {
+			/* said before it: a process that is killed says nothing */
+			printf("shared, under the cgroup limit: %s %lu MiB\n", round == 0 ? "writing" : "reading",
+			    (unsigned long)(more >> 20));
 			for (uint64_t off = 0; ok && off < more; off += sizeof(buf)) {
 				if (round == 0)
 					fill(buf, sizeof(buf), off, 3);
@@ -194,6 +197,7 @@ static void shared(int fd, uint64_t limit, const char *dir)
 				else if (round == 1)
 					wrong += buf[0] != pat(off, 3);
 			}
+		}
 		if (big >= 0)
 			close(big);
 		if (ok)
