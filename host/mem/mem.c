@@ -375,6 +375,7 @@ static uint8_t *g_nat_va;
 static uint64_t g_nat_pa, g_nat_size;
 static struct { uint64_t lo, hi; } g_nx[NAT_MAX_EXTENTS];   /* free extents, sorted, disjoint, not adjacent */
 static unsigned g_nnx;
+static pthread_mutex_t g_nat_lock = PTHREAD_MUTEX_INITIALIZER;   /* the extents, and a punch of freed ones */
 static _Atomic uint64_t g_nat_allocs, g_nat_frees, g_nat_bytes, g_nat_live, g_nat_discards;
 #if defined(__aarch64__)
 #define NAT_KPAGE 16384u   /* arm64 XNU kernel pages */
@@ -423,7 +424,7 @@ int64_t um_nat_alloc(uint64_t size, uint64_t *pa)
 {
 	if (!pa || !size || (size & (NAT_KPAGE - 1)) || !g_nat_size)
 		return -UM_DARWIN_EINVAL;
-	pthread_mutex_lock(&g_lock);
+	pthread_mutex_lock(&g_nat_lock);
 	for (unsigned i = 0; i < g_nnx; i++) {
 		if (g_nx[i].hi - g_nx[i].lo < size)
 			continue;
@@ -433,13 +434,13 @@ int64_t um_nat_alloc(uint64_t size, uint64_t *pa)
 			memmove(&g_nx[i], &g_nx[i + 1], (g_nnx - i - 1) * sizeof(g_nx[0]));
 			g_nnx--;
 		}
-		pthread_mutex_unlock(&g_lock);
+		pthread_mutex_unlock(&g_nat_lock);
 		*pa = g_nat_pa + off;
 		atomic_fetch_add(&g_nat_allocs, 1);
 		atomic_fetch_add(&g_nat_live, size);
 		return 0;   /* the range is a hole: it was never touched, or nat_free punched it */
 	}
-	pthread_mutex_unlock(&g_lock);
+	pthread_mutex_unlock(&g_nat_lock);
 	return -UM_DARWIN_ENOMEM;
 }
 
@@ -455,13 +456,13 @@ int64_t um_nat_free(uint64_t pa, uint64_t size)
 	if (!nat_args_ok(pa, size))
 		return -UM_DARWIN_EINVAL;
 	const uint64_t lo = pa - g_nat_pa, hi = lo + size;
-	pthread_mutex_lock(&g_lock);
+	pthread_mutex_lock(&g_nat_lock);
 	unsigned i = 0;
 	while (i < g_nnx && g_nx[i].hi <= lo)
 		i++;
 	/* the range must not overlap a free extent (double free) */
 	if (i < g_nnx && g_nx[i].lo < hi) {
-		pthread_mutex_unlock(&g_lock);
+		pthread_mutex_unlock(&g_nat_lock);
 		return -UM_DARWIN_EINVAL;
 	}
 	int join_prev = i > 0 && g_nx[i - 1].hi == lo, join_next = i < g_nnx && g_nx[i].lo == hi;
@@ -475,7 +476,7 @@ int64_t um_nat_free(uint64_t pa, uint64_t size)
 		g_nx[i].lo = lo;
 	} else {
 		if (g_nnx == NAT_MAX_EXTENTS) {
-			pthread_mutex_unlock(&g_lock);
+			pthread_mutex_unlock(&g_nat_lock);
 			return -UM_DARWIN_ENOMEM;   /* the range stays allocated (leaked to the window, not to the host) */
 		}
 		memmove(&g_nx[i + 1], &g_nx[i], (g_nnx - i) * sizeof(g_nx[0]));
@@ -485,7 +486,7 @@ int64_t um_nat_free(uint64_t pa, uint64_t size)
 	}
 	/* punch under the lock: a concurrent nat_alloc must not hand the range out before its pages are gone */
 	int64_t r = nat_punch(pa, size);
-	pthread_mutex_unlock(&g_lock);
+	pthread_mutex_unlock(&g_nat_lock);
 	atomic_fetch_add(&g_nat_frees, 1);
 	atomic_fetch_sub(&g_nat_live, size);
 	return r;

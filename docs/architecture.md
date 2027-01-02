@@ -210,6 +210,7 @@ A thread that waits for a mutex spins first, as long as the holder runs, and the
 | `um_pmap_lock` (kernel) | all physical maps | one reader-writer spin lock for the machine, held with interrupts off; a watchdog reports holds over 20 s |
 | address space lock (host, per process) | order of mapping work in one process | batches of one process run one after another |
 | `g_lock` in `host/mem/mem.c` | kernel mappings and physical ranges | taken inside `kmem_*` calls, which the kernel makes under its pmap lock |
+| `g_nat_lock` in `host/mem/mem.c` | free ranges of the native window | taken inside `nat_alloc` and `nat_free` |
 | `g_lk` in `host/mem/dax.c` | file window | taken for file mappings, also from below the pmap lock |
 
 A host function must never call back into the kernel while it holds one of its locks.
