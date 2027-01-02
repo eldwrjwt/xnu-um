@@ -463,6 +463,19 @@ test_this_cpu(void)
 	    H.off[5], H.off[6], H.off[7]);
 }
 
+/* boot-arg avx512=0 is read by the first CPU and holds for all. Last: init_fpu keeps it */
+static void
+test_bootarg(void)
+{
+	what = "avx512=0";
+	intel(); H.bootarg = 0;
+	CHECK(init_ok() && fpu_capability == AVX && fpu_default == AVX);
+	CHECK(strstr(kline, "CPU0: AVX,"));
+	H.cpu = 1;
+	CHECK(init_ok() && fpu_capability == AVX && fpu_default == AVX);
+	CHECK(strstr(kline, "CPU1: AVX,"));
+}
+
 int
 main(void)
 {
@@ -474,6 +487,7 @@ main(void)
 	CHECK(um_fpu_xsave_host == 2696);
 	test_refused();
 	test_this_cpu();
+	test_bootarg();
 	printf("test_fpu_state: %d checks, %d failures\n", checks, failures);
 	return failures != 0;
 }

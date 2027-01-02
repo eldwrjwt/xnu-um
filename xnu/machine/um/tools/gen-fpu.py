@@ -129,7 +129,7 @@ body('init_fpu(void)', 'abbc7e755760d093', '''
 	 * (unprivileged when CR4.OSXSAVE). No CR0/CR4 writes, no fninit, no xsetbv.
 	 * Every thread gets the widest enabled state: fpu_default = fpu_capability.
 	 */
-	boolean_t is_avx512_enabled = TRUE;
+	static boolean_t is_avx512_enabled = TRUE;      /* read by the first CPU, for all of them */
 	uint32_t off[32], sz[32], r[4];
 	int have_xsave = (cpuid_features() & CPUID_FEATURE_XSAVE) != 0;
 	int xs;
@@ -169,11 +169,10 @@ body('init_fpu(void)', 'abbc7e755760d093', '''
 	if (um_fpu_area > UM_XSAVE_MAX || um_fpu_area > sizeof(um_fpu_default_img)) {
 		panic("xnu-um: host XSAVE image of %u bytes exceeds UM_XSAVE_MAX", um_fpu_area);
 	}
-	if (cpu_number() == boot_cpu_id) {
-		kprintf("fpu_state: %s, state_size: %d (xnu-um: host xcr0 0x%llx, xsave image %u bytes, avx-512 parts @%u/%u/%u)\\n",
-		    xstate_name[fpu_capability], fp_state_size(fpu_capability), um_fpu_xcr0, um_fpu_xsave_host,
-		    um_fpu_avx512.opmask, um_fpu_avx512.zmm_hi256, um_fpu_avx512.hi16_zmm);
-	}
+	/* from every CPU: each one sets the kernel-wide values above, and they must be the first one's */
+	kprintf("fpu_state: CPU%d: %s, state_size: %d (xnu-um: host xcr0 0x%llx, xsave image %u bytes, avx-512 parts @%u/%u/%u)\\n",
+	    cpu_number(), xstate_name[fpu_capability], fp_state_size(fpu_capability), um_fpu_xcr0, um_fpu_xsave_host,
+	    um_fpu_avx512.opmask, um_fpu_avx512.zmm_hi256, um_fpu_avx512.hi16_zmm);
 	current_cpu_datap()->cpu_xstate = fpu_default;
 }''')
 
