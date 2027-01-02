@@ -30,7 +30,9 @@
  *                      XNU has none) and macOS must report the critical
  *                      level (kern.memorystatus_vm_pressure_level 4); the child must live. Once it has ended, the level
  *                      must be 1 again, and the file must read back right.
- * In endless and twice the room at the host must never fall below half of the margin at which XNU acts.
+ * In endless and twice the room at the host must never fall below half of the margin at which XNU acts: by the
+ * kernel's least room, or, when an earlier case left that at 0, by the room of XNU's looks (now_mb, um_room=1)
+ * sampled while the child lives.
  * Run it in a container whose limit is above MB plus what the guest needs, and below what the machine has free.
  * Lines: "@@ML ..."; the last one of a case has PASS, FAIL or "not judged". Needs a test kernel for "used"
  * (machdep.um.hosted).
@@ -258,19 +260,29 @@ static int endless(long threads, long rounds, int twice)
 			usleep(1000);
 		usleep(200000);
 		const long e0 = figure("machdep.um.hosted_room", " ended:");
+		/* the room as XNU's last look saw it (now_mb, kept with um_room=1 only), sampled until the child is
+		   gone: the kernel's least since the start tells nothing once an earlier case brought it to 0 */
+		long seen = figure("machdep.um.hosted_room", " now_mb:");
+		const int sample = seen > 0;
 		const uint64_t t0 = now_us();
 		const pid_t c = fork();
 		if (c == 0)
 			take(threads);
 		if (b < 0 || c < 0 || d < 0)
 			return bad + 1;
-		while (figure("machdep.um.hosted_room", " ended:") <= e0 && (w = waitpid(c, &st, WNOHANG)) == 0)
+		while (figure("machdep.um.hosted_room", " ended:") <= e0 && (w = waitpid(c, &st, WNOHANG)) == 0) {
+			const long v = sample ? figure("machdep.um.hosted_room", " now_mb:") : -1;
+			seen = v >= 0 && v < seen ? v : seen;
 			usleep(200);
+		}
 		const uint64_t p0 = g->pages;
 		tg = now_us();
 		g->go = 1;
-		if (w == 0)
-			w = waitpid(c, &st, 0);
+		while (w == 0 && (w = waitpid(c, &st, WNOHANG)) == 0) {
+			const long v = sample ? figure("machdep.um.hosted_room", " now_mb:") : -1;
+			seen = v >= 0 && v < seen ? v : seen;
+			usleep(200);
+		}
 		const uint64_t t1 = now_us();
 		if (w != c || (twice && waitpid(d, &s3, 0) != d))
 			return bad + 1;
@@ -284,9 +296,13 @@ static int endless(long threads, long rounds, int twice)
 		const long u1 = used_mb(), e1 = figure("machdep.um.hosted_room", " ended:");
 		const long least = figure("machdep.um.hosted_room", " shortlow_mb:");
 		const long most = base >= 0 ? base + 32 : rounds == 1 ? u0 + 32 : __LONG_MAX__;
+		/* the kernel's least counts when it is this round's; after a round or case that left it at 0, the
+		   samples */
+		const int short_k = least >= 0 && least < LEAST_MB && low > 0 && least < low;
+		const int short_s = sample && low <= 0 && seen < LEAST_MB;
 		const int f = (st & 0177) != 9 || (s3 & 0177) != 9 || s2 != 0 || g->bad != 0 || before == 0 ||
-		    after == before || u1 > most || (e0 >= 0 && e1 - e0 != 1 + twice) || s4 != 0 ||
-		    (least >= 0 && least < LEAST_MB && (low <= 0 || least < low));
+		    after == before || u1 > most || (e0 >= 0 && e1 - e0 != 1 + twice) || s4 != 0 || short_k ||
+		    short_s || (!sample && low <= 0 && least >= 0 && least < LEAST_MB);
 
 		if (twice)
 			dprintf(1, "@@ML twice round %ld: the other one started %ld us before the first had gone, status %d, "
@@ -297,9 +313,9 @@ static int endless(long threads, long rounds, int twice)
 			    (g->pages - p0) / 256, t1 - tg);
 		dprintf(1, "@@ML endless round %ld threads %ld: status %d after %lu ms, %lu MiB in all, ended %ld; second "
 		    "program: status %d, turns %lu then %lu, wrong %lu, longest turn %lu us; "
-		    "used_mb %ld then %ld, least room %ld: %s\n",
+		    "used_mb %ld then %ld, least room %ld, sampled %ld: %s\n",
 		    r, threads, st, (t1 - t0) / 1000, g->pages / 256, e1 - e0, s2, before, after - before, g->bad,
-		    g->late, u0, u1, least, f ? "FAIL" : "ok");
+		    g->late, u0, u1, least, sample ? seen : -1, f ? "FAIL" : "ok");
 		base = base >= 0 ? base : u1;
 		low = least;
 		bad += f;
