@@ -13,6 +13,7 @@ All code for Windows belongs into this folder. Nothing outside it knows about Wi
 |---|---|
 | `memory.c` | areas as placeholders, guest RAM as a section, files as views |
 | `system.c` | plain files, the console, parking, time |
+| `context.c` | faults as vectored exceptions, kicks as special user APCs |
 | `errno.c` | Windows' error numbers as Darwin's; takes the place of `core/errno.c` |
 | `none.c` | says "not there" for the parts of guest memory that only Linux has |
 | `test_mem.c` | `mem/mem.c` on Windows: guest RAM, and kernel memory in the kernel window |
