@@ -282,24 +282,31 @@ void um_ip_heap_stats(void)
 
 /* ---- this program's data becomes shared memory ---- */
 int um_ip_on;
-static void shift_ptrs(uint64_t a, uint64_t b, uint64_t lo, uint64_t hi, int64_t d)
+/*
+ * Pointers into [lo, hi) in [a, b), which memfd fd maps from base at offset 0, move by d. Only pages that exist:
+ * reading a hole of a shared file allocates it, and nearly all of our bss is holes. The memfd says which exist
+ * (SEEK_DATA counts resident and swapped-out pages; mincore would call a swapped-out page absent and leave its
+ * pointers unchanged).
+ */
+static void shift_ptrs(int fd, uint64_t base, uint64_t a, uint64_t b, uint64_t lo, uint64_t hi, int64_t d)
 {
-	/* only pages that exist: reading a hole of a shared file allocates it, and nearly all of our bss is holes */
-	unsigned char v[1024];
-	for (uint64_t p = a & ~4095ull; p < b; p += sizeof(v) * 4096) {
-		const uint64_t n = b - p < sizeof(v) * 4096 ? b - p : sizeof(v) * 4096;
-		if (mincore((void *)(uintptr_t)p, n, v))
-			die("mincore on the host's data failed");
-		for (uint64_t k = 0; k * 4096 < n; k++) {
-			const uint64_t x = p + k * 4096, s = x < a ? a : x, e = x + 4096 < b ? x + 4096 : b;
-			if (v[k] & 1)
-				for (uint64_t *q = (uint64_t *)(uintptr_t)((s + 7) & ~7ull); (uint64_t)(uintptr_t)(q + 1) <= e; q++)
-					if (*q >= lo && *q < hi)
-						*q += (uint64_t)d;
-		}
+	for (uint64_t at = a; at < b;) {
+		const off_t s = lseek(fd, (off_t)(at - base), SEEK_DATA);
+		if (s < 0 && errno == ENXIO)
+			return;
+		const off_t h = s < 0 ? -1 : lseek(fd, s, SEEK_HOLE);
+		if (s < 0 || h < 0)
+			die("seek on the host's data failed");
+		if (base + (uint64_t)s >= b)
+			return;
+		const uint64_t ds = base + (uint64_t)s, dh = base + (uint64_t)h, x = ds > at ? ds : at, e = dh < b ? dh : b;
+		for (uint64_t *q = (uint64_t *)(uintptr_t)((x + 7) & ~7ull); (uint64_t)(uintptr_t)(q + 1) <= e; q++)
+			if (*q >= lo && *q < hi)
+				*q += (uint64_t)d;
+		at = e > at ? e : b;
 	}
 }
-static void move_vdso(void)
+static void move_vdso(const int *dfd)
 {
 	FILE *f = fopen("/proc/self/maps", "r");
 	char l[512];
@@ -330,8 +337,9 @@ static void move_vdso(void)
 	const Elf64_Phdr *ph = (const Elf64_Phdr *)getauxval(AT_PHDR);
 	for (unsigned i = 0; i < (unsigned)getauxval(AT_PHNUM); i++)
 		if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_W))
-			shift_ptrs(IP_HOST + ph[i].p_vaddr, IP_HOST + ph[i].p_vaddr + ph[i].p_memsz, lo, hi, d);
-	shift_ptrs(IP_HEAP, H.next, lo, hi, d);
+			shift_ptrs(dfd[i], (IP_HOST + ph[i].p_vaddr) & ~4095ull, IP_HOST + ph[i].p_vaddr,
+			           IP_HOST + ph[i].p_vaddr + ph[i].p_memsz, lo, hi, d);
+	shift_ptrs(H.fd, IP_HEAP, IP_HEAP, H.next, lo, hi, d);
 	char **e = environ;
 	while (*e)
 		e++;
@@ -369,7 +377,11 @@ void um_ip_share_self(int argc, char ***argvp)
 	const unsigned n = (unsigned)getauxval(AT_PHNUM);
 	const char *e = getenv("XNU_UM_INPROC");
 	um_ip_on = e && *e == '1';
+	int dfd[64];   /* the memfd of each writable segment, until move_vdso has looked at it */
+	if (n > 64)
+		die("the host program has too many segments");
 	for (unsigned i = 0; i < n; i++) {
+		dfd[i] = -1;
 		if (ph[i].p_type != PT_LOAD || !(ph[i].p_flags & PF_W))
 			continue;
 		const uint64_t v = IP_HOST + ph[i].p_vaddr, a = v & ~4095ull, b = (v + ph[i].p_memsz + 4095) & ~4095ull;
@@ -389,9 +401,12 @@ void um_ip_share_self(int argc, char ***argvp)
 		}
 		if (mmap((void *)a, b - a, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) != (void *)a)
 			die("mapping data failed");
-		close(fd);
+		dfd[i] = fd;
 	}
-	move_vdso();
+	move_vdso(dfd);
+	for (unsigned i = 0; i < n; i++)
+		if (dfd[i] >= 0)
+			close(dfd[i]);
 	char **av = malloc(sizeof(char *) * ((size_t)argc + 1));
 	for (int i = 0; i < argc; i++)
 		av[i] = strdup((*argvp)[i]);

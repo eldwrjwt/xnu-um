@@ -94,6 +94,13 @@ Where Linux does not offer the memory controller for cgroups, Docker drops `--me
 builds then have no cap, and `tools/bootslot.sh` cannot count how much running guests will still grow. It also counts
 that only where Docker uses the systemd cgroup driver. How to check: [QUICKSTART.md](../QUICKSTART.md), section 1.
 
+## Large writes under a memory limit
+
+Linux can end a program that writes a large file faster than the disk takes it, in a cgroup with a memory limit: nearly
+all of the limit is then file data that is not on the disk yet, and the OOM killer runs. Seen on Linux 7.0 with a small
+test program under 512 MiB without swap, on x86_64 and arm64, not each time (`host/tests/test_linuxmem.c` shows it). A
+guest writes its files from the same cgroup as its memory, so it could be ended the same way; that has not been seen.
+
 ## Memory growth
 
 These rise during use, and it is not known whether they level off. Restart the guest if it needs too much memory.
@@ -109,11 +116,15 @@ These rise during use, and it is not known whether they level off. Restart the g
 - With native threads (`um_kb_user`, fast mode) a thread that computes without a pause keeps its old priority until it
   next waits or yields.
 - The first login of a new root is slow; on a loaded host the Dock takes minutes to appear. A `warm` layer avoids it.
+- When the host swaps, part of the screen can come late: a written screen page that Linux swaps out before the
+  display asks for written pages is not reported as written. The display's slow safety pass then finds it, within one
+  round over the screen (16 bands, one every half second).
 - With `um_fs` (off by default): a file that programs read, write and map at the same time changes between XNU and Linux
   again and again, and a copy between the kernel and such a mapping takes the page map's lock once for each page.
 - With `um_shm` (off by default): a task's memory figures (footprint, resident and internal memory) count what Linux
   has made for its shared memory as of the last pass, up to about a second ago. Peaks of programs that live less than
-  a second are too low, and a task over its limit only through such memory is noticed at its next charge or check.
+  a second are too low. A limit crossed only through such memory acts up to about a second late; through purgeable or
+  tagged memory charged to its owner, at the owner's next charge of its own.
 
 See [performance.md](performance.md).
 

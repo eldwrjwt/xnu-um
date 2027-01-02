@@ -60,6 +60,8 @@ extern int64_t um_native_alloc(uint64_t size, uint64_t *pa);
 extern void um_native_free(uint64_t pa, uint64_t size);
 extern int64_t um_native_resident(uint64_t pa, uint64_t size, uint8_t *vec);
 extern bool um_pmap_dying(pmap_t pmap);
+extern uint32_t um_pmap_ho_owner(pmap_t pmap, int *pid, int missed);
+extern task_t um_hosted_task_of_pid(int pid);
 
 /* what one ledger was charged for one thing: bytes in each entry that is not 0 */
 struct um_shm_chg {
@@ -85,6 +87,7 @@ struct um_shm_map {
 	                                 * not: the host can drop its page table entries later. Stays as long as the record. NULL: none */
 	uint64_t           held;        /* what of this object is in um_shm_held of pmap */
 	bool               alt;
+	bool               tell;        /* um_shm_ask: its task is owed a footprint callback; um_shm_tell tells it */
 	int64_t            asked;       /* um_shm_ask only: the answer, -1: none, SHM_NOT_ASKED: not a question of this one */
 	uint32_t           nrun;
 	int                nback;        /* um_shm_take only: the places that have the page */
@@ -128,11 +131,11 @@ static const char *const um_shm_wn[UW_N] = { "file", "private", "zone", "cow", "
 static uint64_t um_shm_why[UW_N];
 enum { US_ADOPT, US_MOVED, US_KEPT, US_GRANT, US_AGAIN, US_PULL, US_PULLZERO, US_SHORT, US_CLOSE, US_PURGE, US_PURGED, US_DISCARD, US_DROP, US_PARK,
        US_UNPARK, US_BAD, US_PASS, US_CNTFAIL, US_SIGNED, US_HOME, US_LATE, US_SWEEP, US_SWEPT, US_FLAT, US_SWAP,
-           US_UNOWED, US_BACK, US_UNBACK, US_LETGO, US_LETWAIT, US_ENDWAIT, US_DYING, US_OPEN, US_MADE, US_PASSNS, US_PASSMAX, US_N };
+           US_UNOWED, US_BACK, US_UNBACK, US_LETGO, US_LETWAIT, US_ENDWAIT, US_DYING, US_OPEN, US_MADE, US_TOLD, US_PASSNS, US_PASSMAX, US_N };
 static const char *const um_shm_sn[US_N] = { "adopt", "moved", "kept", "grant", "again", "pull", "pullzero", "short", "close", "purge", "purged",
 	"discard", "drop", "park", "unpark", "bad", "pass", "cntfail", "signedobj", "home", "late", "sweep", "swept",
 	    "flat", "swap", "unowed", "back", "unback", "letgo", "letwait", "endwait", "dying", "open", "made",
-	    "pass_ns", "passmax_ns" };
+	    "told", "pass_ns", "passmax_ns" };
 static uint64_t um_shm_st[US_N];
 static uint64_t um_shm_live[2];         /* slots, their bytes: back to where it was when all objects are gone */
 #define ST(i) os_atomic_inc(&um_shm_st[i], relaxed)
@@ -433,6 +436,73 @@ um_shm_settle(struct um_shm *r)
 	um_shm_held_all(r);
 }
 
+/*
+ * The tasks that a pass charged over a footprint limit or its warning level. Stock's check sets the AST of the thread
+ * that charges (le_check_callback), here the pass's own, so the task would learn of it only at a charge of its own,
+ * which a task that uses only this memory may never make. The pass tells it: its threads run ledger_ast on their way
+ * to user mode, and the callback of the limit decides as for any other charge. A task is found by the pid its page map
+ * has noted (um_hosted_owner), without a walk over all tasks, and told with no lock held. A charge to an owner
+ * (purgeable and tagged memory) has no page map to find the task by: that task learns of it at its own next charge.
+ */
+#define SHM_TELL 16             /* tasks told with one hold of a record's lock */
+static uint32_t um_shm_pass_n;          /* the pass's number; the pass thread's alone */
+
+/* no lock held. A pid whose process has made a new map since, or is another process now, gets an AST it does not
+   need: ledger_ast finds nothing owed */
+static void
+um_shm_tell_pids(const int *pid, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		const task_t task = um_hosted_task_of_pid(pid[i]);
+		if (task != TASK_NULL) {
+			um_task_check_ledger(task);
+			task_deallocate(task);
+			ST(US_TOLD);
+		}
+	}
+}
+
+/*
+ * The pass, no lock held, r a record it uses: tells the tasks of r's page maps that um_shm_ask marked, SHM_TELL at a
+ * time, until a walk finds none. Each walk starts from the first, as a page map record can go meanwhile. A page map
+ * told in this pass already is passed over, so that a task with many records is told once.
+ */
+static void
+um_shm_tell(struct um_shm *r, uint32_t pass)
+{
+	for (;;) {
+		int pid[SHM_TELL];
+		uint32_t n = 0;
+		bool more = false;
+
+		SHM_LOCK(r);
+		for (struct um_shm_map *m = r->maps; m != NULL; m = m->next) {
+			if (!m->tell) {
+				continue;
+			}
+			if (n == SHM_TELL) {
+				more = true;
+				break;
+			}
+			m->tell = false;
+			uint32_t *const told = um_pmap_shm_told(m->pmap);
+			if (*told != pass) {
+				int p;
+				(void)um_pmap_ho_owner(m->pmap, &p, 0);
+				if (p > 0) {            /* not noted yet: its first thread notes it, and a later pass tells it */
+					*told = pass;
+					pid[n++] = p;
+				}
+			}
+		}
+		SHM_UNLOCK(r);
+		um_shm_tell_pids(pid, n);
+		if (!more) {
+			return;
+		}
+	}
+}
+
 /* r locked, and let go while somebody asks for it. The caller is a user of r, or has its object locked */
 static void
 um_shm_asked_wait(struct um_shm *r)
@@ -448,10 +518,12 @@ um_shm_asked_wait(struct um_shm *r)
  * (um_shm_drop, um_shm_pmap_gone) waits. New records are put in front of those asked about. A page that was taken away meanwhile has had its charge
  * taken off already: an answer from before may not bring it back, so then a charge only goes down; the next look sets it right.
  * who: only what is charged to this ledger (a reader of one task's figures); LEDGER_NULL: everything.
+ * tell: mark the page map records whose task is owed a footprint callback now, for um_shm_tell; true: one is marked.
  */
-static void
-um_shm_ask(struct um_shm *r, ledger_t who)
+static bool
+um_shm_ask(struct um_shm *r, ledger_t who, bool tell)
 {
+	bool owed = false;
 	const uint32_t less = r->less;
 	const bool own = r->own.l != LEDGER_NULL && (who == LEDGER_NULL || r->own.l == who);
 	struct um_shm_map *const first = r->maps;
@@ -493,6 +565,10 @@ um_shm_ask(struct um_shm *r, ledger_t who)
 			ST(um_pmap_dying(m->pmap) ? US_DYING : US_CNTFAIL);      /* dying: um_shm_pmap_gone takes the charge off */
 		} else if (m->c.l != LEDGER_NULL) {
 			um_shm_charge(&m->c, m->c.l, m->c.id, cap ? MIN((uint64_t)m->asked, m->c.bytes) : (uint64_t)m->asked);
+			if (tell && um_ledger_callback_owed(m->c.l)) {
+				m->tell = true;
+				owed = true;
+			}
 		}
 	}
 	um_shm_held_all(r);
@@ -501,6 +577,7 @@ um_shm_ask(struct um_shm *r, ledger_t who)
 		r->waiting = false;
 		thread_wakeup((event_t)&r->asking);
 	}
+	return owed;
 }
 
 /*
@@ -508,7 +585,7 @@ um_shm_ask(struct um_shm *r, ledger_t who)
  * or waits in a read. Readers hold locks of their own (task_info the task's lock, memorystatus its list's), and a
  * question to the host for every record could keep them for seconds. No reader needs a newer figure: task_info,
  * rusage, memorystatus, coalitions and the figures at exit all take a snapshot. Peaks that come and go between two
- * passes are not seen, and a task over its limit only through this memory is noticed at its own next charge or check.
+ * passes are not seen. A task that the pass charges over a footprint limit is told by the pass (um_shm_tell).
  */
 
 static void
@@ -518,12 +595,22 @@ um_shm_thread(__unused void *arg, __unused wait_result_t wr)
 		const uint64_t t0 = um_ops->now_ns();
 		bool any;
 
+		if (++um_shm_pass_n == 0) {
+			um_shm_pass_n = 1;      /* 0: never told */
+		}
+		const uint32_t pass = um_shm_pass_n;
+
 		for (struct um_shm *r = NULL; (r = um_shm_step(r, LEDGER_NULL, UINT64_MAX, &any)) != NULL;) {
+			bool owed = false;
+
 			SHM_LOCK(r);
 			if (!r->dead && !r->asking && r->ending == 0) {
-				um_shm_ask(r, LEDGER_NULL);
+				owed = um_shm_ask(r, LEDGER_NULL, true);
 			}
 			SHM_UNLOCK(r);
+			if (owed) {
+				um_shm_tell(r, pass);
+			}
 		}
 		const uint64_t d = um_ops->now_ns() - t0;
 		ST(US_PASS);
@@ -879,7 +966,8 @@ um_native_purge(vm_object_t object)
 	return (unsigned int)(b >> PAGE_SHIFT);
 }
 
-/* pages of [start, start + size) that are present in the window: present memory of the object, though not resident in it. Object locked */
+/* pages of [start, start + size) that hold data in the window (resident or swapped out on the host): present memory of
+   the object, though not resident in it. Object locked */
 uint64_t um_native_pages(vm_object_t object, vm_object_offset_t start, vm_object_size_t size);
 uint64_t
 um_native_pages(vm_object_t object, vm_object_offset_t start, vm_object_size_t size)
@@ -890,8 +978,9 @@ um_native_pages(vm_object_t object, vm_object_offset_t start, vm_object_size_t s
 	if (r == NULL || start >= r->n.size || size == 0) {
 		return 0;
 	}
-	const int64_t n = um_native_resident(r->n.pa + start, MIN(round_page_64(size), r->n.size - start), NULL);
-	return n > 0 ? (uint64_t)n : 0;
+	const uint64_t len = MIN(round_page_64(size), r->n.size - start);
+	const int64_t n = um_native_resident(r->n.pa + start, len, NULL);
+	return n >= 0 ? (uint64_t)n : len >> PAGE_SHIFT;   /* no answer: all there, so no caller takes a page for empty */
 }
 
 /* a page of the object is about to be mapped executable, or signed: is there still something to bring back? Object locked, shared is enough */
@@ -1487,7 +1576,7 @@ um_shm_fault(vm_map_t map, uint64_t va, uint32_t access)
 					if (had) {      /* what moved just left the ledgers; the object is locked: r stays */
 						SHM_LOCK(r);
 						if (!r->asking && r->ending == 0) {
-							um_shm_ask(r, LEDGER_NULL);
+							(void)um_shm_ask(r, LEDGER_NULL, false);        /* the next pass tells */
 						}
 						SHM_UNLOCK(r);
 					}

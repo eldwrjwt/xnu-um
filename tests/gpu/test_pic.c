@@ -1156,8 +1156,11 @@ int main(int argc, char **argv)
 				break;
 			}
 	}
+	char vall[8 * 8 + 1] = "";
+	for (int i = 0; i < vn; i++)
+		snprintf(vall + strlen(vall), sizeof(vall) - strlen(vall), " %.1f", vph[i]);
 	CHECK(vn == 8 && vin >= 7, "vbphase: %d of 8 writes shown, %d of them 10..20 ms after a guest vblank (want >= 7;"
-	      " first %.1f, last %.1f ms)", vn, vin, vn ? vph[0] : -1, vn ? vph[vn - 1] : -1);
+	      " ms after it:%s)", vn, vin, vall);
 	printf("vbphase=10 at a guest's 20 Hz: %.1f vblanks a second; %d of %d writes shown 10..20 ms after a guest "
 	       "vblank\n", vhz, vin, vn);
 	static const struct { uint32_t on; uint64_t p; const char *what; } vbad[] = {

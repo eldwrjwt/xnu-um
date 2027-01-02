@@ -91,6 +91,7 @@ bool um_hosted_limit_set(task_t task);
 kern_return_t um_ledger_balance_raw(ledger_t l, ledger_entry_id_t entry, bool settle, ledger_amount_t *v);
 ledger_amount_t um_ledger_max_raw(ledger_t l, ledger_entry_id_t entry, bool interval);
 void um_ledger_callback_again(ledger_t l);
+bool um_ledger_callback_owed(ledger_t l);        /* a footprint callback is due and its task was not told */
 #define UM_FP_EV 128
 extern struct um_fp_ev { int pid; char what; int64_t bytes, limit; uint64_t ns; } um_fp_ev[UM_FP_EV];  /* the last callbacks and limits set, a ring */
 extern uint32_t um_fp_ev_n;

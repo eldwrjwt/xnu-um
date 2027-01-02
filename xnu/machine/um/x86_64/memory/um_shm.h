@@ -41,6 +41,7 @@ struct um_shm_leaf { pmap_t pmap; uint64_t va; bool alt, free; };        /* free
 int um_pmap_shm_leaves(ppnum_t pn, struct um_shm_leaf *v, int max);
 void um_pmap_shm_leaves_done(const struct um_shm_leaf *v, int n);
 struct um_shm_map **um_pmap_shm_maps(pmap_t pmap);      /* where um_shm.c keeps the records of pmap */
+uint32_t *um_pmap_shm_told(pmap_t pmap);                /* and the last pass that told its task */
 /* a page goes back to XNU. lower: [pa, pa + size) is read only from now on in pmap, and no write is under way. held: where pmap shows the page at pa and
  * counts as having it (owed, or present), up to max places; -1: not known. back: at those places page pn takes over, to read, and the task is charged
  * as for any page; at others the page goes. In one step: only where pmap still shows it. How many places */

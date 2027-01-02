@@ -8,7 +8,7 @@
  *   um_pcitest_bar0: map BAR0's first page into the kernel (cache inhibited, as a driver does) and read the magic
  *                    and the version on the calling thread: the loads fault into um_pcislot_kfault (the register path).
  *   um_pcitest_map:  map a page range of the memory BAR into a task, read-write, no X (a physical descriptor: a
- *                    device pager, so vm_fault takes its contiguous path, pmap_map_block, pmap_enter per page, and
+ *                    device pager, so vm_fault takes its contiguous path, pmap_map_block, and
  *                    um_pmap.c's memory-BAR rules apply). The IOMemoryMap is kept in a table of
  *                    UM_PCITEST_MAPS; um_pcitest_release drops them all (each unmaps its range; a dead task's map
  *                    goes with it).

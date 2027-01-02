@@ -212,6 +212,7 @@ struct um_pmap_ext {
 	uint32_t              ho_out;
 	uint64_t              shm_held;            /* bytes of window memory its program has (um_shm_held) */
 	struct um_shm_map    *shm_maps;            /* its records of shared objects, um_shm.c's alone */
+	uint32_t              shm_told;            /* the last pass of um_shm that told its task, um_shm.c's alone */
 	/* file mappings that belong to Linux (um_fs_pmap.h) */
 	_Atomic uint32_t      fs_around;           /* fault-arounds under way (um_pmap_fs_around) */
 	uint64_t              fs_gen;              /* file ranges ever made here, for the checker (pmap lock) */
@@ -3489,6 +3490,12 @@ um_pmap_shm_maps(pmap_t pmap)
 	return &um_ext(pmap)->shm_maps;
 }
 
+uint32_t *
+um_pmap_shm_told(pmap_t pmap)
+{
+	return &um_ext(pmap)->shm_told;
+}
+
 void
 um_pmap_shm_count(pmap_t pmap, int64_t bytes)
 {
@@ -6142,6 +6149,36 @@ extern bool um_os27;                     /* the same */
 extern uint64_t um_a64sr_rw;
 #include "um_a64exec_k.h"
 
+/* an enter's cache attribute (umpt_make), from VM_WIMG_* */
+static uint32_t
+um_enter_cache(unsigned int flags)
+{
+	switch (flags & VM_WIMG_MASK) {
+	case VM_WIMG_IO:
+		return 1;
+	case VM_WIMG_WTHRU:
+		return 2;
+	case VM_WIMG_WCOMB:
+		return 3;
+	default:
+		return 0;
+	}
+}
+
+static uint32_t
+um_enter_prot(pmap_t pmap, vm_prot_t prot)
+{
+	uint32_t uprot = um_vmprot_to_ump(prot);
+
+	(void)pmap;
+#if DEVELOPMENT || DEBUG
+	if (!pmap->nx_enabled && (uprot & UMP_R)) {
+		uprot |= UMP_X;
+	}
+#endif
+	return uprot;
+}
+
 kern_return_t
 pmap_enter_options(
 	pmap_t                  pmap,
@@ -6159,7 +6196,6 @@ pmap_enter_options(
 	bool superpage = (flags & VM_MEM_SUPERPAGE) != 0;
 	uint32_t npages = superpage ? (uint32_t)(I386_LPGBYTES >> PAGE_SHIFT) : 1;
 	bool canwait = !(options & PMAP_OPTIONS_NOWAIT);
-	uint32_t cache;
 
 	(void)arg;
 	(void)mapping_type;
@@ -6183,27 +6219,7 @@ pmap_enter_options(
 		return um_reserve(4, npages, canwait) ? KERN_SUCCESS : KERN_RESOURCE_SHORTAGE;
 	}
 
-	switch (flags & VM_WIMG_MASK) {
-	case VM_WIMG_IO:
-		cache = 1;
-		break;
-	case VM_WIMG_WTHRU:
-		cache = 2;
-		break;
-	case VM_WIMG_WCOMB:
-		cache = 3;
-		break;
-	default:
-		cache = 0;
-		break;
-	}
-
-	uint32_t uprot = um_vmprot_to_ump(prot);
-#if DEVELOPMENT || DEBUG
-	if (!pmap->nx_enabled && (uprot & UMP_R)) {
-		uprot |= UMP_X;
-	}
-#endif
+	uint32_t cache = um_enter_cache(flags), uprot = um_enter_prot(pmap, prot);
 	uint32_t ufault = um_vmprot_to_ump(fault_type);
 	uint64_t pa = ptoa_64(pn);
 
@@ -6315,6 +6331,55 @@ pmap_map_block_addr(
 	return pmap_map_block(pmap, va, (ppnum_t)atop_64(pa), size, prot, attr, flags);
 }
 
+/*
+ * How many of the next left pages of a block mapping go in as one piece: up to the next 2 MiB of addresses, so that a
+ * piece fills one page table and the lock is held for a bounded time. All of it is in one mirrorable window: there
+ * the host can map a run at once. 1: pmap_enter does it, page by page (register BARs, the end of a window, heap file
+ * pages, which um_hf_fill makes exist first, code of a program, which may have to be rewritten, and the time before
+ * the pools can grow).
+ */
+#define UM_BLOCK_PIECE (2ull << 20)
+static uint32_t
+um_block_pages(pmap_t pmap, uint64_t va, uint64_t pa, uint32_t left, uint32_t uprot)
+{
+	const uint64_t to_end = (UM_BLOCK_PIECE - (va & (UM_BLOCK_PIECE - 1))) >> PAGE_SHIFT;
+	const uint32_t n = (uint32_t)MIN(to_end, (uint64_t)left);
+
+	if (!um_vm_ready || ((uprot & UMP_X) && pmap != kernel_pmap) || um_hf_is_pa(pa) ||
+	    !um_pa_range_one_win(pa, ptoa_64(n))) {
+		return 1;
+	}
+	return n;
+}
+
+/* one piece (um_block_pages), wired: what pmap_enter does for each page, with one reserve, one lock and one host map.
+   Waits for memory; a try that ran out of table pages is done again from the start, over the same entries */
+static void
+um_enter_block(struct um_pmap_ext *x, uint64_t va, uint64_t pa, uint32_t uprot, uint32_t npages, uint32_t cache)
+{
+	const uint64_t len = ptoa_64(npages);
+	bool ok = false;
+
+	if (__improbable(um_ip_map_wait != NULL) && x->is_kernel) {
+		um_ip_map_wait(va, len);        /* sleeps for other processes: not under UM_LOCK */
+	}
+	while (!ok) {
+		if (!um_reserve(4, npages, true)) {
+			panic("xnu-um pmap_map_block: out of page-table memory");
+		}
+		if (__improbable(x->nr.n != 0)) {
+			(void)um_nr_room(x, true);
+		}
+		UM_LOCK();
+		if (__improbable(x->nr.n != 0)) {
+			um_nr_enter_locked(x, va, va + len);
+		}
+		ok = um_enter_locked(x, va, pa, uprot, 0, true, PMAP_EXPAND_OPTIONS_NONE, npages, cache);
+		UM_UNLOCK();
+	}
+}
+
+/* physically contiguous, wired. Each page ends up as pmap_enter would leave it */
 kern_return_t
 pmap_map_block(
 	pmap_t          pmap,
@@ -6325,9 +6390,23 @@ pmap_map_block(
 	int             attr,
 	__unused unsigned int   flags)
 {
-	uint32_t step = (attr & VM_MEM_SUPERPAGE) ? (uint32_t)(I386_LPGBYTES / PAGE_SIZE) : 1;
+	const bool superpage = (attr & VM_MEM_SUPERPAGE) != 0;
+	uint32_t step = superpage ? (uint32_t)(I386_LPGBYTES / PAGE_SIZE) : 1;
 
 	for (uint32_t page = 0; page < size; page += step) {
+		if (!superpage && pmap != PMAP_NULL) {
+			const uint32_t uprot = um_enter_prot(pmap, prot);
+
+			va &= ~(addr64_t)PAGE_MASK;
+			step = um_block_pages(pmap, va, ptoa_64(pa), size - page, uprot);
+			if (step > 1) {
+				um_enter_block(um_ext(pmap), va, ptoa_64(pa), uprot, step,
+				    um_enter_cache((unsigned int)attr));
+				va += ptoa_64(step);
+				pa += step;
+				continue;
+			}
+		}
 		kern_return_t kr = pmap_enter(pmap, va, pa, prot, VM_PROT_NONE, (unsigned int)attr, TRUE,
 		    PMAP_MAPPING_TYPE_INFER);
 		if (kr != KERN_SUCCESS) {
