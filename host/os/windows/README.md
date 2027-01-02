@@ -18,6 +18,7 @@ All code for Windows belongs into this folder. Nothing outside it knows about Wi
 | `none.c` | says "not there" for the parts of guest memory that only Linux has |
 | `test_mem.c` | `mem/mem.c` on Windows: guest RAM, and kernel memory in the kernel window |
 | `test_window.c` | is the kernel window free at the start; if not, what lies there |
+| `test_cost.c`, `test_calls.c` | what the kernel mappings of a boot cost, and the Windows calls behind them |
 | `test_abi.c` | compiled only: does the compiler find a function with the wrong calling convention |
 | `test_sys.h` | what `tests/test_os.c` needs of the system |
 

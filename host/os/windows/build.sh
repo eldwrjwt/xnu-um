@@ -19,7 +19,7 @@ flags=(-std=gnu11 -O2 -g -Wall -Wextra -fno-strict-aliasing -D_WIN32_WINNT=0x0A0
 say "# $(gcc --version | head -n 1)"
 say "## compile"
 for f in loader/{apply,fixups,pac,plist,load,macho_parse,kext,kc}.c mem/mem.c arch/x86_64/arch.c \
-	os/windows/{errno,memory,system,context,none,test_mem,test_window}.c tests/test_os.c; do
+	os/windows/{errno,memory,system,context,none,test_mem,test_window,test_cost,test_calls}.c tests/test_os.c; do
 	o=$out/$(echo "$f" | tr / _).o
 	# a warning counts as a failure, but does not keep the tests from running
 	if gcc "${flags[@]}" -c "$f" -o "$o" > "$o.log" 2>&1 && [ ! -s "$o.log" ]; then
@@ -88,4 +88,7 @@ window window-low $low 200 || bad=1
 
 run test-os "$out"/tests_test_os.c.o "$out"/os_windows_{memory,system,context}.c.o
 run test-mem "$out"/os_windows_{test_mem,memory,system,none,errno}.c.o "$out"/mem_mem.c.o
+# what it costs; no limit is checked, only that no call fails
+run test-calls "$out"/os_windows_{test_calls,memory,system,errno}.c.o
+run test-cost "$out"/os_windows_{test_cost,memory,system,none,errno}.c.o "$out"/mem_mem.c.o
 exit $bad
