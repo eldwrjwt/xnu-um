@@ -281,6 +281,9 @@
 #            the UMNet kext (drivers/UMNet) as a KEXT_BUNDLES entry and com.apple.iokit.IONetworkingFamily from the
 #            boot KC (with KC=0: --kc-boot for the families only).
 #     NET_OPTS=k=v,...  extra --net options: pcap=FILE (container path, e.g. /k/scratch/...), deny=CIDR[:CIDR], mac=02:..
+#     NET_NETWORK=NAME  the container's docker network [bridge]; an existing network made with
+#                       `docker network create --internal` keeps the guest off the Internet (tests: a server in the
+#                       same container or on that network). host and container:... are refused
 #     NET_SEED=0        do not seed the default network set into a run that has none; configd then writes it
 #                       once IOKit is quiet (or after its 240 s WaitQuietTimeout)
 #     UMNET_KEXT=DIR    the UMNet.kext bundle [$R/build/kexts/UMNet.kext, the shared copy that tools/kext-publish.sh
@@ -967,6 +970,9 @@ KCD=System/Library/KernelCollections
 NETO=
 SEEDA=()     # mkcmd.py --put/--seed SRC REL: files installed through the run root (LEAN)
 if [ "${NET:-0}" = 1 ]; then
+	case "${NET_NETWORK:-bridge}" in
+	host|container:*|*[!A-Za-z0-9_.-]*|"") echo "run-macos: NET_NETWORK=$NET_NETWORK: a docker network name, not host or container:..."; exit 1 ;;
+	esac
 	UMNET_KEXT=${UMNET_KEXT:-$R/build/kexts/UMNet.kext}
 	[ -f "$UMNET_KEXT/Contents/Info.plist" ] ||
 		{ echo "run-macos: NET=1: no $UMNET_KEXT (drivers/UMNet/build-kext.sh, then tools/kext-publish.sh)"; exit 1; }
@@ -1579,7 +1585,7 @@ fi ;; esac
 # the default, and it saves the shape-D stub re-creations
 run() {
 	# no container network unless the guest has one (NET=1)
-	local cnet=--network=none; [ "${NET:-0}" = 1 ] && cnet=--network=bridge
+	local cnet=--network=none; [ "${NET:-0}" = 1 ] && cnet=--network=${NET_NETWORK:-bridge}
 	case " ${DXA[*]:-} " in *" --network=none "*) cnet= ;; esac    # the options file already says it
 	docker run --rm $cnet --memory=${CAPMB}m --memory-swap=$SWAPMB --ulimit nice=20:20 --ulimit nofile=262144:262144 --ulimit core=$COREUL $CSA "${DXA[@]}" --name "${CNAME:-xnu-um-run-$RNAME-$$}" "${DI[@]}" -u "$(id -u):$(id -g)" \
 	    -e HOME=/tmp -e XNU_UM_JOB_MB="$CAPMB" "${DOTE[@]}" -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" "${PCIE[@]}" "${FASTE[@]}" \
