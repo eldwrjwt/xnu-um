@@ -80,9 +80,9 @@ With macOS 26.6.2 (25G83):
 | 🚧 | **Fast mode:** programs and kernel in one address space. Boots to a shell and runs programs; [`FAST=1`](#fast-mode), off by default, isolation is weak |
 | 🚧 | **Memory owned by Linux:** in fast mode Linux keeps the programs' private memory itself, and with more [switches](docs/architecture.md#memory-that-linux-owns), off by default, also shared memory and file mappings |
 | 🚧 | **arm64 programs** on an x86_64 host through a [translator](translator/README.md). In the tree, for test guests only |
-| 🚧 | **macOS 27.** The [kernel's part](docs/macos27.md), the launcher's (`OS27=1`) and a [display driver](docs/iomfb.md) are in this tree, off by default. The root and the graphics driver it needs are not; no desktop yet |
-| 🚧 | **PCI slot:** a device program that you name can show the guest [one PCI device](docs/pci-slot.md). Off by default, x86_64 only; no device program is included |
-| ❌ | GPU and Metal: macOS draws in software, and programs that need Metal fail |
+| 🚧 | **macOS 27** on an x86_64 host, for test guests, off by default ([`OS27=1`](docs/macos27.md)). In the fast mode its arm64 programs run through the translator, and the desktop comes up complete: login, menu bar, Dock, Finder, mouse and keyboard. It is drawn in software: WindowServer's Metal device is [ReimsGraphics](contrib/reims/README.md) on a software Vulkan driver. You bring the root and Apple's part of the layers (no script makes them yet) and a build of `contrib/reims`. Not working: the disk's icon, the search index, extensions |
+| 🚧 | **PCI slot:** a device program that you name can show the guest [one PCI device](docs/pci-slot.md). Off by default, x86_64 only. [contrib/reims](contrib/reims/README.md) has one, `reims-shell`: you build it yourself, and it runs as a separate process |
+| 🚧 | **GPU and Metal:** by default macOS draws in software, and programs that need Metal fail. With the PCI slot and [contrib/reims](contrib/reims/README.md) the guest has a Metal device; experimental, off by default |
 | ❌ | Audio, camera, Bluetooth, USB, sleep; iMessage, FaceTime and phone features |
 
 Known bugs and weak points: [docs/known-issues.md](docs/known-issues.md).

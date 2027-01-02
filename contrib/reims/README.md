@@ -3,7 +3,7 @@
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) is an open-source virtual GPU for macOS guests: a device
 library on the host that runs Metal's work on Vulkan (through metal2vulkan), a kext in the guest, and a Metal
 bundle in the guest. This folder runs it in xnu-um's PCI slot ([docs/pci-slot.md](../../docs/pci-slot.md)), with
-macOS 26 in the fast mode:
+macOS 26 in the fast mode (and macOS 27 test guests, see Known limits):
 
 | here | what |
 |---|---|
@@ -255,11 +255,13 @@ the one of `PR_SET_MDWE` needs Linux 6.3 or later.
 
 ## Known limits
 
-- x86_64 hosts and macOS 26 guests only (the slot is x86_64 only). Run by us in the fast mode only.
+- x86_64 hosts only (the slot is x86_64 only): macOS 26 guests, and macOS 27 test guests, whose arm64 programs run
+  through the translator ([docs/macos27.md](../../docs/macos27.md)). Run by us in the fast mode only; macOS 27 only
+  with a software Vulkan driver.
 - The launcher's container has no GPU node, except with `wsl=1`: in a boot elsewhere, only a software Vulkan driver
   runs.
 - No Shared pool, no scanout BARs, no window of the library's own: the device is headless. Its screen reaches the
   viewers through the slot's `pic=1`: the scanout read in place in the memory BAR, a copy of each presented frame.
 - The display's size is fixed by `arg=WxH` for the whole boot.
 - Run by a user, not by us: a hardware GPU on WSL2 through Microsoft's Direct3D 12 driver (dzn).
-- Not run by us: any hardware Vulkan driver in the slot outside WSL2, NVIDIA's driver, arm64 guests, macOS 27.
+- Not run by us: any hardware Vulkan driver in the slot outside WSL2, NVIDIA's driver, arm64 hosts.

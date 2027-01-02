@@ -6,14 +6,21 @@ kernel's part. **It is for test guests only.** Everything is off by default. A m
 
 ## State
 
-- **No desktop.** Test guests in fast mode reach `launchd`, its services and WindowServer, but the screen stays black.
-  They had further test answers that are not in this tree. How far a guest gets with this tree alone is not known.
+- **The desktop comes up complete** on an x86_64 host in the fast mode: the test user logs in, and the menu bar, the
+  Dock and Finder appear and take the mouse and the keyboard. It is drawn in software. WindowServer's Metal device is
+  ReimsGraphics ([contrib/reims](../contrib/reims/README.md)), whose device program runs in the
+  [PCI slot](pci-slot.md) on a software Vulkan driver, so the host needs no GPU. The display goes through UMIOMFB
+  ([iomfb.md](iomfb.md)).
 - Without the fast mode it is not tested.
-- `OS27=1 tools/run-macos.sh` starts such a guest.
-- For the desktop this tree has the [PCI slot](pci-slot.md), the kext UMPCIBridge and the display driver
-  [UMIOMFB](iomfb.md).
-- Not in this tree: the graphics driver (ReimsGraphics) with its device program, and a script that makes the root and
-  Apple's part of the layers.
+- `OS27=1 tools/run-macos.sh` starts such a guest. The SMC key file is not used: `OS27=1` refuses `OSK=1`.
+- You bring:
+  - the root and Apple's part of the layers, which no script in this tree makes yet;
+  - a build of `contrib/reims`;
+  - the first-start layers, made with `firstlayer.py` from a seed run of your own (below).
+- Not working yet:
+  - the startup disk's icon on the desktop stays empty;
+  - Spotlight finds nothing: no search index is made;
+  - extensions do not run.
 
 ## How a program starts
 
