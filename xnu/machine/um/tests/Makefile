@@ -53,10 +53,16 @@ test_pmap_x86: test_pmap_x86.c um_pmap_x86.h
 TESTS += test_slide_key
 test_slide_key: test_slide_key.c um_slide_key.h ../../../../host/tools/slidegen/sha256.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I../../../../host/tools/slidegen -o $@ test_slide_key.c ../../../../host/tools/slidegen/sha256.c
+# pmap_map_block over a range, old against new; the functions are cut out of x86_64/um_pmap.c
+TESTS += test_map_block
+UM_PMAP_X86 := $(shell find .. -name um_pmap.c -path '*x86_64*')
+test_map_block: test_map_block.c cut_src.py $(PMAP_CORE) um_pmap_core.h um_pmap_x86.h $(UM_PMAP_X86)
+	python3 -I cut_src.py $(UM_PMAP_X86) test_map_block.c test_map_block.inc
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_map_block.c $(PMAP_CORE)
 all-tests: $(TESTS)
 run: $(TESTS)
 	@bad=0; for t in $(TESTS); do ./$$t || { echo "FAIL $$t"; bad=1; }; done; exit $$bad
 	@for t in $(LEFT_OUT); do echo "$$t: SKIP, x86_64 only"; done
 clean:
-	rm -f $(TESTS) um_fpu_cut.inc um_fpu_cut.inc.new
+	rm -f $(TESTS) um_fpu_cut.inc um_fpu_cut.inc.new test_map_block.inc
 .PHONY: all all-tests run clean
