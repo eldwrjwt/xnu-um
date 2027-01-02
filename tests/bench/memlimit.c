@@ -14,6 +14,8 @@
  *   shared MB ROUNDS   (um_shm=1) each round a child takes shared memory, at most MB, 64 MiB every 100 ms, while the
  *                      second program has 128 MiB of private memory, more than the child has of that kind. XNU must end
  *                      the child and not the second program. MB: more than the container has left, less than the guest.
+ *                      With um_shm=0 XNU does not count shared memory as the child's, so the rounds still run (they
+ *                      leave the freed pages behind for a case that follows) but are not judged: exit 77.
  *   told MB ROUNDS     (um_shm=1) a limit of MB that a child crosses only through shared memory which the parent
  *                      fills: the child only reads it and makes no charge of its own. Fatal: it must be ended within 3 s.
  *                      Not fatal: within 3 s the callback of the limit must come for it (what puts it first among the
@@ -30,7 +32,8 @@
  *                      must be 1 again, and the file must read back right.
  * In endless and twice the room at the host must never fall below half of the margin at which XNU acts.
  * Run it in a container whose limit is above MB plus what the guest needs, and below what the machine has free.
- * Lines: "@@ML ..."; the last one of a case has PASS or FAIL. Needs a test kernel for "used" (machdep.um.hosted).
+ * Lines: "@@ML ..."; the last one of a case has PASS, FAIL or "not judged". Needs a test kernel for "used"
+ * (machdep.um.hosted).
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #include "darwin.h"
@@ -304,7 +307,17 @@ static int endless(long threads, long rounds, int twice)
 	return bad;
 }
 
-static int shared(long mb, long rounds)
+/* 1: um_shm is on, 0: off, -1: no answer (machdep.um.shm begins with "on" or "off") */
+static int shm_on(void)
+{
+	size_t n = sizeof(g_buf) - 1;
+
+	if (sysctlbyname("machdep.um.shm", g_buf, &n, NULL, 0) != 0 || n < 2)
+		return -1;
+	return g_buf[0] == 'o' && g_buf[1] == 'n' ? 1 : g_buf[0] == 'o' && g_buf[1] == 'f' ? 0 : -1;
+}
+
+static int shared(long mb, long rounds, int judged)
 {
 	const size_t step = 64u << 20;
 	int bad = 0;
@@ -346,7 +359,7 @@ static int shared(long mb, long rounds)
 
 		dprintf(1, "@@ML shared round %ld: status %d, %lu MiB in all, ended %ld; second program: status %d, "
 		    "turns %lu then %lu, wrong %lu: %s\n", r, st, g->pages / 256, e1 - e0, s2, before, after - before,
-		    g->bad, f ? "FAIL" : "ok");
+		    g->bad, !judged ? "not judged" : f ? "FAIL" : "ok");
 		bad += f;
 	}
 	return bad;
@@ -751,8 +764,14 @@ int main(int argc, char **argv)
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
 	if (g == MAP_FAILED)
 		return 3;
-	const int bad = sp ? steps(a, n) : to ? told(a, n) : ov ? over(a, n) : sh ? shared(a, n) : endless(a, n, tw);
+	const int judged = !sh || shm_on() != 0;
+	const int bad = sp ? steps(a, n) : to ? told(a, n) : ov ? over(a, n) : sh ? shared(a, n, judged) :
+	    endless(a, n, tw);
 	room();
+	if (!judged) {
+		dprintf(1, "@@ML %s %ld %ld: not judged, needs um_shm=1\n", argv[1], a, n);
+		return 77;
+	}
 	dprintf(1, "@@ML %s %ld %ld: %s\n", argv[1], a, n, bad ? "FAIL" : "PASS");
 	return bad != 0;
 }
