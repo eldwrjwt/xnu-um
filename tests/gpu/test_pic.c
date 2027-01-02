@@ -1113,9 +1113,11 @@ int main(int argc, char **argv)
 	umdisp_destroy(d);
 
 	/* vbphase=10: the device publishes the guest's vblanks, 20 Hz here against the host's 60 Hz mode. The host's
-	   vblank then comes 10 ms after each of the guest's, at the guest's rate, so a write is shown 10 ms and a little
-	   after a guest vblank, not elsewhere in its 50 ms. Values a device must not give (ref_on 0, a 1 ms period)
-	   leave the host at its own 60 Hz. */
+	   vblank then comes 10 ms after each of the guest's, at the guest's rate, so a write is latched 10 ms and a little
+	   after a guest vblank, not elsewhere in its 50 ms. Each write is judged by the frame that carries it: the first
+	   with damage sent after the write, by its own vblank time. Not by when it arrives: the pixels are read in place,
+	   so an older frame still queued (sent before the write, not read yet) shows the new colour too.
+	   Values a device must not give (ref_on 0, a 1 ms period) leave the host at its own 60 Hz. */
 	char sock4[320];
 	snprintf(sock4, sizeof(sock4), "%s/v.sock", run);
 	dc.share_path = sock4;
@@ -1148,10 +1150,11 @@ int main(int argc, char **argv)
 	for (int i = 0; i < 8; i++) {
 		msleep(37);                              /* each write at another point of the guest's period */
 		const uint32_t want = 0x00600000u + (uint32_t)i;
+		const uint64_t tw = now_ns();
 		fill_region(bar + REG_OFF, RW, RH, RST, want);
 		for (int k = 0; k < 20; k++)
-			if (raw_frame(c1, &f, 200, &bad, &col) == 0 && col == want && !bad) {
-				const double ph = (double)((now_ns() - VT) % VP) / 1e6;
+			if (raw_frame(c1, &f, 200, &bad, &col) == 0 && f.ndamage && f.send_ns >= tw && col == want && !bad) {
+				const double ph = (double)((f.vblank_ns - VT) % VP) / 1e6;
 				vph[vn++] = ph;
 				vin += ph >= 9.5 && ph < 20;
 				break;
@@ -1160,9 +1163,9 @@ int main(int argc, char **argv)
 	char vall[8 * 8 + 1] = "";
 	for (int i = 0; i < vn; i++)
 		snprintf(vall + strlen(vall), sizeof(vall) - strlen(vall), " %.1f", vph[i]);
-	CHECK(vn == 8 && vin >= 7, "vbphase: %d of 8 writes shown, %d of them 10..20 ms after a guest vblank (want >= 7;"
-	      " ms after it:%s)", vn, vin, vall);
-	printf("vbphase=10 at a guest's 20 Hz: %.1f vblanks a second; %d of %d writes shown 10..20 ms after a guest "
+	CHECK(vn == 8 && vin >= 7, "vbphase: %d of 8 writes shown, %d of them latched 10..20 ms after a guest vblank "
+	      "(want >= 7; ms after it:%s)", vn, vin, vall);
+	printf("vbphase=10 at a guest's 20 Hz: %.1f vblanks a second; %d of %d writes latched 10..20 ms after a guest "
 	       "vblank\n", vhz, vin, vn);
 	/* a write, then at once a message of the viewer, after the device published a buffer that is not the picture:
 	   the scanout still waits for the vblank vbphase places, not for the message */
