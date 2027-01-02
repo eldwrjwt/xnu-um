@@ -267,7 +267,7 @@ GENI=()
 [ -n "${UM_LINK_WORK:-}" ] && { GD=$W/generated; PS=$W/privscan.txt; GENI=(-I"$X/stubs/generated/$UM_ARCH" -I"$X/stubs"); }
 mkdir -p "$GD"
 GEN=$GD/um_stubs_auto.c
-UM_ALIAS_LISTS="$B/all-alias.exp:$X/config/um-alias.exp" python3 "$X/build/gen-stubs.py" "$UM_ARCH" "$W/pre.objs" "$W/excluded.objs" "$GEN" "$GD/um_stubs_auto.json" | tee -a "$LOG"
+UM_ALIAS_LISTS="$B/all-alias.exp:$X/config/um-alias.exp" python3 "$X/build/gen-stubs.py" "$UM_ARCH" "$W/pre.objs" "$W/excluded.objs" "$GEN" "$GD/um_stubs_auto.json" ${CC_DRV:+corecrypto} | tee -a "$LOG"
 python3 "$X/build/um-cc.py" "$B" "$GEN" "$W/um/um_stubs_auto.o" "${GENI[@]}" >> "$LOG" 2>&1 || { say "generated stubs failed to compile"; tail -20 "$LOG"; exit 1; }
 cat "$W/pre.objs" > "$W/final.objs"; echo "$W/um/um_stubs_auto.o" >> "$W/final.objs"
 dup=$(sort "$W/final.objs" | uniq -d)

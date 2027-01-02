@@ -1,13 +1,14 @@
 # Allowed auto-stub symbols (Mach-O names) for x86_64. gen-stubs.py fails the link when its missing set differs.
 # Change only with review: a new name here means a referenced symbol is silently stubbed.
+# SYMBOL corecrypto: only corecrypto refers to it, so it is missing only when link.sh links corecrypto.
 ___llvm_profile_get_size_for_buffer_internal
 ___llvm_profile_write_buffer_internal
 _acpi_sleep_cpu
 _acpi_wake_prot
 _acpi_wake_prot_entry
 _hibernate_machine_entrypoint
-_pmap_claim_reserved_ppl_page
-_pmap_free_reserved_ppl_page
+_pmap_claim_reserved_ppl_page corecrypto
+_pmap_free_reserved_ppl_page corecrypto
 _real_mode_bootstrap_base
 _real_mode_bootstrap_end
 _slave_pstart
