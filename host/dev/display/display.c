@@ -2290,7 +2290,10 @@ static void wake_now(struct umdisp_dev *d)
 	if (d->pic) {
 		uint64_t t = now_ns();
 		pic_tick(d, t);
-		if ((d->pic_dirty || d->pic_src_new) && pic_have(d) && d->pic_w == d->fw && d->pic_h == d->fh &&
+		/* a buffer taken is news only when a buffer is the picture: the scanout in the memory BAR is read at the
+		   vblank (vbphase places it) or by a look, never because the viewer or the device sent something */
+		const int taken = d->pic_dirty && d->pic_src.src != UMPIC_SRC_REGION;
+		if ((taken || d->pic_src_new) && pic_have(d) && d->pic_w == d->fw && d->pic_h == d->fh &&
 		    (d->share_live || d->sdl)) {
 			const int vr = d->vnc_ready;
 			d->vnc_ready = 0;               /* VNC keeps its own rate */

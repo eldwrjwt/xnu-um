@@ -1,12 +1,14 @@
 /*
  * The return from a kernel fault (um_kfault_tramp) and a kernel trap (um_ktrap_tramp) with the real arch.c, irq.S and
  * a64tls.c: every register comes back, on a thread where all asynchronous signals are blocked (guest process, kernel
- * half) and where none is, with a fault inside the fault's own handling, and with a signal that arrives all the time.
+ * half) and where none is, with a fault inside the fault's own handling, on a stack whose next page is not mapped, and
+ * with a signal that arrives all the time.
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
 #include "runtime_int.h"
 #include "loader.h"
+#include "inproc.h"
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -32,6 +34,12 @@ int um_safe_write(uint64_t a, const void *b, size_t n)
 {
 	struct iovec l = { (void *)(uintptr_t)b, n }, r = { (void *)(uintptr_t)a, n };
 	return process_vm_writev(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n ? 0 : -1;
+}
+int um_ip_on = 1;
+void um_ip_kpages(uint64_t va, uint64_t size)
+{
+	const uint64_t a = va & ~4095ull;
+	(void)mprotect((void *)(uintptr_t)a, (va + size - a + 4095) & ~4095ull, PROT_READ | PROT_WRITE);
 }
 void um_log(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); printf("\n"); }
 int um_irq_dispatch(void) { abort(); }
@@ -105,7 +113,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
 }
 static void on_async(int sig) { (void)sig; atomic_fetch_add(&g_nasync, 1); }
 
-static _Atomic int g_bad, g_checks, g_stop;
+static _Atomic int g_bad, g_checks, g_stop, g_low;
 static void one(int trap, unsigned seed)
 {
 	struct regs in, out;
@@ -118,6 +126,14 @@ static void one(int trap, unsigned seed)
 	memset(&out, 0, sizeof(out));
 	mprotect(t_page, 4096, PROT_NONE);
 	mprotect(t_inner, 4096, PROT_NONE);
+	/* below the stack pointer, where the frame of the fault goes: at some depths another page */
+	volatile char *const room = __builtin_alloca(16 + (seed * 16u & 4095u));
+	room[0] = 1;
+	const uint64_t sp = (uint64_t)(uintptr_t)__builtin_alloca(16), low = (sp - 1100) & ~4095ull;
+	if (low != (sp & ~4095ull)) {
+		atomic_fetch_add(&g_low, 1);
+		mprotect((void *)(uintptr_t)low, 4096, PROT_NONE);
+	}
 	(trap ? run_trap : run_fault)(&in, &out, t_page);
 	in.x[30] = (uint64_t)(uintptr_t)t_page;
 	const int ok = !memcmp(&in, &out, sizeof(in)) && (trap || *(uint64_t *)(void *)t_page == in.x[7]);
@@ -188,9 +204,9 @@ int main(void)
 	atomic_store(&g_stop, 1);
 	pthread_join(p, NULL);
 	const int f = atomic_load(&g_nfault), t = atomic_load(&g_ntrap), r = atomic_load(&g_nret);
-	if (f + t != r || t != 40000 || f <= 40000) { printf("BAD counts\n"); g_bad++; }
-	printf("trapret: %d checks, %d bad; faults %d, traps %d, returns %d, other signals taken %d\n", atomic_load(&g_checks),
-	    atomic_load(&g_bad), f, t, r,
+	if (f + t != r || t != 40000 || f <= 40000 || g_low < 1000) { printf("BAD counts\n"); g_bad++; }
+	printf("trapret: %d checks, %d bad; faults %d, traps %d, returns %d, stacks at a page's end %d, "
+	       "other signals taken %d\n", atomic_load(&g_checks), atomic_load(&g_bad), f, t, r, atomic_load(&g_low),
 	       atomic_load(&g_nasync));
 	return atomic_load(&g_bad) != 0;
 }

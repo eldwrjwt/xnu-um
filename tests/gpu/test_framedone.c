@@ -39,10 +39,11 @@ static int fails;
 #define RAM_BASE 0x80000000ull
 #define RAM_SIZE (64ull << 20)
 #define SHM_OFF  (40ull << 20)
-#define PERIOD_NS 100000000ull             /* the mode's 10 Hz */
 enum { W = 640, H = 400 };
 static uint8_t *ram;
+static struct umdisp_shm *S;
 static uint64_t nirq;
+static uint32_t irq_flags, irq_st;         /* host_flags and irq_status as the last interrupt found them */
 
 static void *p2h(void *ctx, uint64_t pa, uint64_t len)
 {
@@ -50,10 +51,13 @@ static void *p2h(void *ctx, uint64_t pa, uint64_t len)
 	return pa >= RAM_BASE && len <= RAM_SIZE && pa - RAM_BASE <= RAM_SIZE - len ? ram + (pa - RAM_BASE) : NULL;
 }
 
+/* the guest's interrupt handler: it reads the state when the interrupt comes, then counts it */
 static void irq(void *ctx)
 {
 	(void)ctx;
-	__atomic_fetch_add(&nirq, 1, __ATOMIC_RELAXED);
+	__atomic_store_n(&irq_flags, __atomic_load_n(&S->host_flags, __ATOMIC_ACQUIRE), __ATOMIC_RELAXED);
+	__atomic_store_n(&irq_st, __atomic_load_n(&S->irq_status, __ATOMIC_ACQUIRE), __ATOMIC_RELAXED);
+	__atomic_fetch_add(&nirq, 1, __ATOMIC_RELEASE);
 }
 
 static uint64_t now_ns(void)
@@ -145,8 +149,6 @@ static int drain(int s, int ms)
 	return n;
 }
 
-static struct umdisp_shm *S;
-
 /* until the next vblank: its time (the host's vblank_ns) */
 static uint64_t after_vblank(void)
 {
@@ -161,6 +163,34 @@ static int flags_become(uint32_t bit, int set, int ms)
 	for (int t = 0; t < ms; t += 5) {
 		if (!!(__atomic_load_n(&S->host_flags, __ATOMIC_ACQUIRE) & bit) == set)
 			return 1;
+		msleep(5);
+	}
+	return 0;
+}
+
+/* 1 when the host's vblank count passes vc within ms. A vblank counts itself just after it sends its frame; a frame
+   sent between vblanks is followed by no count until the next one, a period later */
+static int count_passes(uint64_t vc, int ms)
+{
+	for (int t = 0; t < ms * 4; t++) {
+		if (__atomic_load_n(&S->vblank_count, __ATOMIC_ACQUIRE) > vc)
+			return 1;
+		usleep_ns(250000ull);
+	}
+	return 0;
+}
+
+/* a new interrupt (more than n0 so far) within ms: 1, with host_flags and irq_status as it found them. The host sets
+   the bit at the vblank, sends that vblank's frame, then adds to irq_status and raises the interrupt: the guest
+   reads the state in its handler, so that is where the state is judged */
+static int irq_after(uint64_t n0, int ms, uint32_t *flags, uint32_t *st)
+{
+	for (int t = 0; t < ms; t += 5) {
+		if (__atomic_load_n(&nirq, __ATOMIC_ACQUIRE) > n0) {
+			*flags = __atomic_load_n(&irq_flags, __ATOMIC_RELAXED);
+			*st = __atomic_load_n(&irq_st, __ATOMIC_RELAXED);
+			return 1;
+		}
 		msleep(5);
 	}
 	return 0;
@@ -237,10 +267,11 @@ int main(int argc, char **argv)
 	if (c1 < 0)
 		return 1;
 	CHECK(raw_frame(c1, 3000, NULL) == 0, "the first frame");
-	CHECK(flags_become(UMDISP_HOST_VIEWER, 1, 1000) && (S->irq_status & UMDISP_IRQ_FLAGS) &&
-	      __atomic_load_n(&nirq, __ATOMIC_RELAXED) > irq0, "a viewer: host_flags %#x irq_status %#x, %llu irqs "
-	      "(want the viewer bit, UMDISP_IRQ_FLAGS and an irq)", S->host_flags, S->irq_status,
-	      (unsigned long long)(__atomic_load_n(&nirq, __ATOMIC_RELAXED) - irq0));
+	uint32_t ihf = 0, ist = 0;
+	const int iok = irq_after(irq0, 1000, &ihf, &ist);
+	CHECK(iok && (ihf & UMDISP_HOST_VIEWER) && (ist & UMDISP_IRQ_FLAGS), "a viewer: %s, host_flags %#x irq_status "
+	      "%#x at it (want an interrupt, the viewer bit and UMDISP_IRQ_FLAGS)", iok ? "an interrupt" : "none", ihf,
+	      ist);
 	drain(c1, 250);
 
 	/* ---- a ring in mid-period: the change at the viewer within a few ms, long before the next vblank ---- */
@@ -248,15 +279,16 @@ int main(int argc, char **argv)
 	uint64_t lat[10];
 	int nlat = 0, ring_late = 0;
 	for (int i = 0; i < 10; i++) {
-		const uint64_t vb = after_vblank();
+		after_vblank();
 		usleep_ns(30000000ull);
 		fill(fb, spx, 100, 100, 64, 64, ++col);
+		const uint64_t vc = __atomic_load_n(&S->vblank_count, __ATOMIC_ACQUIRE);
 		const uint64_t t0 = now_ns();
 		umdisp_notify(d, UMDISP_QUEUE_FRAMEDONE);
 		uint64_t tf = 0;
 		if (raw_frame(c1, 200, &tf) == 0) {
 			lat[nlat++] = tf - t0;
-			ring_late += tf >= vb + PERIOD_NS - 15000000ull;   /* the next vblank's frame, not the look's */
+			ring_late += count_passes(vc, 40);   /* the next vblank's frame, not the look's */
 		}
 		drain(c1, 20);
 	}
@@ -274,13 +306,13 @@ int main(int argc, char **argv)
 	umdisp_perf_get(d, &p0);
 	int early = 0, nnr = 0;
 	for (int i = 0; i < 5; i++) {
-		const uint64_t vb = after_vblank();
+		after_vblank();
 		usleep_ns(30000000ull);
 		fill(fb, spx, 100, 100, 64, 64, ++col);
-		uint64_t tf = 0;
-		if (raw_frame(c1, 1000, &tf) == 0) {
+		const uint64_t vc = __atomic_load_n(&S->vblank_count, __ATOMIC_ACQUIRE);
+		if (raw_frame(c1, 1000, NULL) == 0) {
 			nnr++;
-			early += tf < vb + PERIOD_NS - 15000000ull;
+			early += !count_passes(vc, 40);
 		}
 		drain(c1, 20);
 	}
@@ -355,9 +387,12 @@ int main(int argc, char **argv)
 
 	/* ---- the viewer leaves: the bit clear, UMDISP_IRQ_FLAGS raised, rings only counted ---- */
 	__atomic_store_n(&S->irq_status, 0, __ATOMIC_RELEASE);
+	const uint64_t irq1 = __atomic_load_n(&nirq, __ATOMIC_ACQUIRE);
 	close(c1);
-	CHECK(flags_become(UMDISP_HOST_VIEWER, 0, 1000) && (S->irq_status & UMDISP_IRQ_FLAGS), "the viewer left: "
-	      "host_flags %#x irq_status %#x (want the bit clear, UMDISP_IRQ_FLAGS)", S->host_flags, S->irq_status);
+	const int lok = irq_after(irq1, 1000, &ihf, &ist);
+	CHECK(lok && !(ihf & UMDISP_HOST_VIEWER) && (ist & UMDISP_IRQ_FLAGS), "the viewer left: %s, host_flags %#x "
+	      "irq_status %#x at it (want an interrupt, the bit clear and UMDISP_IRQ_FLAGS)", lok ? "an interrupt" : "none",
+	      ihf, ist);
 	msleep(150);
 	umdisp_perf_get(d, &p0);
 	for (int i = 0; i < 10; i++) {
@@ -381,12 +416,17 @@ int main(int argc, char **argv)
 	after_vblank();
 	usleep_ns(30000000ull);
 	fill(fb, spx, 100, 100, 64, 64, ++col);
+	const uint64_t vcb = __atomic_load_n(&S->vblank_count, __ATOMIC_ACQUIRE);
 	const uint64_t tb = now_ns();
+	umdisp_perf_get(d, &p0);
 	umdisp_notify(d, UMDISP_QUEUE_FRAMEDONE);
 	uint64_t tbf = 0;
-	CHECK(raw_frame(c1, 200, &tbf) == 0 && tbf - tb < 20000000ull, "a viewer again: the ring's frame after %.2f ms "
-	      "(want < 20)", tbf ? (double)(tbf - tb) / 1e6 : -1.0);
+	const int bgot = raw_frame(c1, 200, &tbf) == 0, bvbl = bgot && count_passes(vcb, 40);
 	umdisp_perf_get(d, &p1);
+	/* what the look is for: the ring's frame before the next vblank, sent by the look */
+	CHECK(bgot && !bvbl && p1.fd_sent > p0.fd_sent, "a viewer again: the ring's frame after %.2f ms, %s, %llu sent "
+	      "by a look (want it before the next vblank, sent by a look)", bgot ? (double)(tbf - tb) / 1e6 : -1.0,
+	      bvbl ? "with a vblank" : "between vblanks", (unsigned long long)(p1.fd_sent - p0.fd_sent));
 	CHECK(p1.fd_flips == 3, "%llu viewer bit changes (want 3: on, off, on)", (unsigned long long)p1.fd_flips);
 	close(c1);
 	umdisp_destroy(d);

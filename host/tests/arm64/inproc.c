@@ -112,6 +112,7 @@ static void put(unsigned off, uint32_t a, uint32_t b)
 }
 
 int um_ip_on;
+void um_ip_kpages(uint64_t va, uint64_t size) { (void)va; (void)size; }
 static struct um_hostops O;
 static um_as_t g_as;
 static um_uthread_t g_u;

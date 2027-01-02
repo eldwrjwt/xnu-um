@@ -1916,6 +1916,17 @@ static int hole_fault(uint64_t a, uint64_t err)
 		atomic_fetch_add(&st_hole_f, 1);
 	return r;
 }
+#if defined(__aarch64__)
+/* in the fault handler, before it writes to the interrupted kernel stack with a system call: nobody maps a page for
+   that. What is not kernel memory stays as it is, and the write fails */
+void um_ip_kpages(uint64_t va, uint64_t size)
+{
+	unsigned char mc;
+	for (uint64_t a = va & ~(IP_PG - 1); a < va + size; a += IP_PG)
+		if (syscall(SYS_mincore, a, IP_PG, &mc) && !um_ip_kfault(a, IA_WRITE))
+			(void)hole_fault(a, IA_WRITE);
+}
+#endif
 static int ip_hook(int sig, void *vsi, void *ucv)
 {
 	const siginfo_t *si = vsi;

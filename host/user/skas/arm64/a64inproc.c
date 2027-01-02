@@ -34,6 +34,7 @@
 #include <signal.h>
 #include <stdatomic.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -136,6 +137,27 @@ static int in_dax(uint64_t pa, uint64_t size)
 	return um_dax_window(&base, &len) && pa >= base && pa - base <= len && size <= len - (pa - base);
 }
 
+/* a change of the mappings has begun and did not get to its end: the table and the process no longer agree, and the
+   program may still see a page that the kernel gives to somebody else */
+static void must(int64_t r, const char *what)
+{
+	char m[120];
+	if (!r)
+		return;
+	snprintf(m, sizeof(m), "a64 user runs: %s failed: %lld", what, (long long)r);
+	um_host_abort(m);
+}
+
+/* every page of [pa, pa + size) of the file window has a file */
+static int file_there(uint64_t pa, uint64_t size)
+{
+	struct um_dax_ref x;
+	for (uint64_t o = 0; o < size; o += x.len)
+		if (um_dax_lookup_range(pa + o, size - o, &x, 1) == -1 || !x.len)
+			return 0;
+	return 1;
+}
+
 /* pages of the file window (mem/dax.c): the host file itself, one mapping per extent; never writable. With execute, a
    page that has a changed copy (a64text.c) shows the copy: every way to an executable mapping comes through here. */
 static int64_t map_file(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
@@ -210,13 +232,16 @@ static int64_t as_map(struct as *a, uint64_t va, uint64_t pa, uint64_t size, uin
 		return -UM_DARWIN_EINVAL;
 	if ((prot & UM_PROT_WRITE) && !in_ram(pa, size))        /* now, not at the next change to this address space */
 		return um_err(EACCES);
+	if (in_dax(pa, size) && !file_there(pa, size))
+		return -UM_DARWIN_EINVAL;
 	for (uint64_t o = 0; o < size; o += GSIZE)
 		if (!ent_of(a, va + o, 1))
 			return -UM_DARWIN_ENOMEM;
-	const int64_t r = a == g_cur ? map_pages(va, pa, size, prot) : 0;
-	for (uint64_t o = 0; r == 0 && o < size; o += GSIZE)
+	if (a == g_cur)
+		must(map_pages(va, pa, size, prot), "a map");
+	for (uint64_t o = 0; o < size; o += GSIZE)
 		*ent_of(a, va + o, 0) = (struct ent){ (pa + o) | (prot & 7), a == g_cur ? g_epoch : g_epoch - 1 };
-	return r;
+	return 0;
 }
 
 static int64_t as_unmap(struct as *a, uint64_t va, uint64_t size)
@@ -227,30 +252,35 @@ static int64_t as_unmap(struct as *a, uint64_t va, uint64_t size)
 			e->epoch = 0;
 		v = e ? v + GSIZE : uva_skip(a->tab, v);
 	}
-	return a == g_cur ? map_none(va, size) : 0;
+	if (a == g_cur)
+		must(map_none(va, size), "an unmap");
+	return 0;
 }
 
 /* pages that are not there stay so */
 static int64_t as_protect(struct as *a, uint64_t va, uint64_t size, uint32_t prot)
 {
-	int64_t r = 0;
-	for (uint64_t v = va; v < va + size && r == 0;) {
+	for (uint64_t v = va; v < va + size;) {
 		struct ent *e = ent_of(a, v, 0);
 		if (e && e->epoch) {
 			const int file = !in_ram(E_PA(e), GSIZE);
 			if (file && (prot & UM_PROT_WRITE))
 				return um_err(EACCES);
 			if (a == g_cur && e->epoch == g_epoch) {
-				if (((E_PROT(e) ^ prot) & UM_PROT_EXEC) && (file || um_a64_text_has(E_PA(e))))  /* original <-> changed copy */
-					r = map_pages(v, E_PA(e), GSIZE, prot);
-				else if (mprotect((void *)(uintptr_t)v, GSIZE, prot_of(prot)))
-					r = um_err(errno);
+				if (((E_PROT(e) ^ prot) & UM_PROT_EXEC) && (file || um_a64_text_has(E_PA(e)))) {
+					/* original <-> changed copy */
+					if (in_dax(E_PA(e), GSIZE) && !file_there(E_PA(e), GSIZE))
+						return um_err(EACCES);
+					must(map_pages(v, E_PA(e), GSIZE, prot), "a protect");
+				} else if (mprotect((void *)(uintptr_t)v, GSIZE, prot_of(prot))) {
+					must(um_err(errno), "a protect");
+				}
 			}
 			e->pap = E_PA(e) | (prot & 7);
 		}
 		v = e ? v + GSIZE : uva_skip(a->tab, v);
 	}
-	return r;
+	return 0;
 }
 
 static int64_t as_op(um_as_t as, const struct um_as_op *o)
@@ -320,10 +350,9 @@ static void turn_wait_runs(void)
 }
 
 /* wait until the address space of u may be the mapped one, make it that, and count u as running */
-static int64_t turn_take(struct ut *u)
+static void turn_take(struct ut *u)
 {
 	struct as *a = u->as;
-	int64_t r = 0;
 	pthread_mutex_lock(&g_lock);
 	if (g_cur != a || g_head != g_tail) {
 		const uint64_t t = g_tail++;
@@ -333,7 +362,8 @@ static int64_t turn_take(struct ut *u)
 			else
 				turn_wait_runs();
 		}
-		if (g_cur != a && (r = map_none_all()) == 0) {
+		if (g_cur != a) {
+			must(map_none_all(), "a change of the address space");
 			g_cur = a;
 			g_epoch++;
 			g_until = mono_ns() + TURN_NS;
@@ -341,13 +371,10 @@ static int64_t turn_take(struct ut *u)
 		g_head++;
 		pthread_cond_broadcast(&g_turn);
 	}
-	if (r == 0) {
-		g_nuser++;
-		u->next = g_runs;
-		g_runs = u;
-	}
+	g_nuser++;
+	u->next = g_runs;
+	g_runs = u;
 	pthread_mutex_unlock(&g_lock);
-	return r;
 }
 
 static void turn_end(struct ut *u)
@@ -473,7 +500,7 @@ static int64_t as_destroy(um_as_t as)
 		r = -DARWIN_EBUSY;
 	else {
 		if (a == g_cur) {
-			r = map_none_all();
+			must(map_none_all(), "the end of an address space");
 			g_cur = NULL;
 			g_epoch++;
 		}
@@ -621,11 +648,7 @@ static int64_t uthread_run(um_uthread_t h, struct um_uregs *regs, struct um_ueve
 		return -UM_DARWIN_ENOMEM;
 	if (!atomic_compare_exchange_strong(&u->tid, &none, (int)syscall(SYS_gettid)))
 		return -DARWIN_EBUSY;
-	const int64_t e = turn_take(u);
-	if (e) {
-		atomic_store(&u->tid, 0);
-		return e;
-	}
+	turn_take(u);
 	sigset_t old;
 	pthread_sigmask(SIG_BLOCK, &g_async, &old);
 	if (atomic_exchange(&u->kick, 0) || __atomic_load_n(&um_cpu_shared(um_cpu_self())->pending, __ATOMIC_SEQ_CST)) {
@@ -683,11 +706,9 @@ int um_a64_user_signal(int sig, siginfo_t *si, ucontext_t *uc, struct a64_rec *r
 		ev->kind = UM_UEV_INTERRUPT;
 	} else if (sig == SIGSYS) {
 		const uint32_t d = (uint32_t)si->si_errno & 0xffff, up = d & 0x7fff;    /* install_filter */
-		uint32_t insn;
 		if (d != X0_KEPT && d != X0_LOST)
 			m->regs[0] = (uint64_t)(up == X0_ONES ? 0xffffffffu : up) << 32 | (uint32_t)(d & 0x8000 ? -516 : -514);
 		m->pc = (uint64_t)(uintptr_t)si->si_call_addr;
-		memcpy(&insn, (const void *)(uintptr_t)(m->pc - 4), 4);
 		ev->kind = UM_UEV_SYSCALL;
 		if (d == X0_LOST) {
 			um_log("a64 user runs: Linux overwrote x0 of a system call at %#llx and its value cannot be told: "
@@ -695,7 +716,7 @@ int um_a64_user_signal(int sig, siginfo_t *si, ucontext_t *uc, struct a64_rec *r
 			       (unsigned long long)m->pc - 4);
 			ev->kind = UM_UEV_DEAD;
 		}
-		ev->imm16 = insn >> 5 & 0xffff;
+		ev->imm16 = 0x80;       /* not read: another thread may take the page away; Darwin uses no other */
 	} else {
 		const uint64_t *esr = um_arch_uc_rec(uc, 0x45535201u);  /* ESR_MAGIC */
 		ev->esr = esr ? esr[1] : 0;
@@ -711,11 +732,8 @@ int um_a64_user_signal(int sig, siginfo_t *si, ucontext_t *uc, struct a64_rec *r
 				ev->esr = (ev->esr & ~0x3full) | 0x07;
 		} else {
 			ev->kind = UM_UEV_EXCEPTION;
-			if (sig == SIGTRAP) {
-				uint32_t insn;
-				memcpy(&insn, (const void *)(uintptr_t)m->pc, 4);
-				ev->imm16 = insn >> 5 & 0xffff;
-			}
+			if (sig == SIGTRAP)
+				ev->imm16 = a64_brk_number(m->pc);
 		}
 	}
 	memcpy(g->x, m->regs, sizeof(g->x));
