@@ -1,9 +1,11 @@
 /*
  * Swapped-out pages of a memory file, as the native window and um_shm have them: does mincore say "absent" for a page
  * that holds data, and does SEEK_DATA still find it? The file is the native window of the real mem.c, of 2 x MIB. Its
- * first quarter is written whole, the rest every other page, more in all than the memory limit of the test's cgroup,
- * so that Linux swaps by itself: the first half through this process's mapping (the one um_nat_mincore asks), the
- * second through a child's, as hosted processes do. Then nothing is touched: mincore and SEEK_DATA are asked about each
+ * first quarter is written whole, the rest every other page, more in all than the memory limit of the test's cgroup, so
+ * that Linux swaps by itself: the first half through this process's mapping (the one um_nat_mincore asks), the second
+ * through a child's, as hosted processes do. Linux swaps out first what was used longest ago, so the child writes its
+ * half right after the first quarter and before the rest of the first half: pages written through another mapping are
+ * swapped out too, after the long extent of the first quarter. Then nothing is touched: mincore and SEEK_DATA are asked about each
  * page, then um_nat_mincore (timed: swapped-out pages inside a long extent of data must not cost a walk to its end),
  * mincore once more, and only then is the contents read. The counts of mincore and SEEK_DATA are reported;
  * um_nat_mincore must call every written page there, and the contents must be right.
@@ -137,7 +139,7 @@ int main(int argc, char **argv)
 	const uint64_t half = n / 4 * 2;
 	int cs = -1;
 	g_full = n / 4;   /* one long extent of data: swapped-out pages inside it must not cost a walk to its end */
-	fill(p, 0, half, words);
+	fill(p, 0, g_full, words);
 	const pid_t child = fork();
 	if (child == 0) {
 		fill(p, half, n, words);
@@ -147,6 +149,7 @@ int main(int argc, char **argv)
 		printf("test-swapseek: the child that writes the second half: status 0x%x\n", (unsigned)cs);
 		return 2;
 	}
+	fill(p, g_full, half, words);
 
 	const long swapped = cg_mib("memory.swap.current");
 	(void)fstat(fd, &st);
