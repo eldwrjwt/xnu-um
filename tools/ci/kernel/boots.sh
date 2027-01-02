@@ -72,5 +72,5 @@ tell userland-fast "$story"
 suite swap           swapped
 tell swap "${story/|AVX/}"
 say "boots: $nok ok, $nfail failed, $nskip skipped"
-[ -z "${GITHUB_ACTIONS:-}" ] || note notice "kernel boots" < "$OUT/summary.txt"
+[ -z "${GITHUB_ACTIONS:-}" ] || notes "kernel boots"
 [ $nfail = 0 ] && [ $nok != 0 ]

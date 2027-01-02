@@ -113,6 +113,7 @@ else
 	lacks hostfs-copyup "no mounts in a user namespace here"
 fi
 suite net         mk tests/net all test OUT="$OUT/net"
+tell net '^DONE pass='
 suite smc         mk host/dev/smc "$OUT/smc/test-smc" test B="$OUT/smc" TMPROOT="$OUT/smc/run"
 for t in vnc iomfb pic framedone window; do
 	suite "display-$t" mk tests/gpu all "check-$t" OUT="$OUT/gpu"
@@ -136,5 +137,5 @@ suite py-tree       py run_macos_tree "$(dir py)"
 suite py-seeddeny   py seeddeny "$R/tools/macos-root" "$(dir py)"
 
 say "unit: $ARCH: $nok ok, $nfail failed, $nskip skipped"
-[ -z "${GITHUB_ACTIONS:-}" ] || note notice "unit tests on $ARCH" < "$OUT/summary.txt"
+[ -z "${GITHUB_ACTIONS:-}" ] || notes "unit tests on $ARCH"
 [ $nfail = 0 ] && [ $((nok + nskip)) != 0 ]

@@ -22,6 +22,14 @@ note() {   # note KIND TITLE < TEXT
 	t=${t//'%'/%25}; t=${t//$'\n'/%0A}
 	echo "::$1 title=$2::${t:0:3500}"
 }
+notes() {   # notes TITLE: the whole summary as notices, each of less than the 3000 bytes that note keeps
+	local l part= i=1
+	while IFS= read -r l; do
+		[ $((${#part} + ${#l})) -lt 2900 ] || { note notice "$1, part $i" <<< "$part"; i=$((i + 1)) part=; }
+		part+=$l$'\n'
+	done < "$OUT/summary.txt"
+	note notice "$1$([ $i = 1 ] || echo ", part $i")" <<< "$part"
+}
 # the lines of a log that say what failed: "file:line: error:", FAIL..., make's failed commands, each with what came before
 matter() {
 	grep -nE -B "$2" '^make.*(\(ignored\)|Error [0-9]+)$|(^|[^A-Za-z])(FAIL|FAILED|MISMATCH)([^A-Za-z]|$)|error:|undefined reference|[Ss]egmentation|Sanitizer|^(unit|kernel|boots)\.sh:' "$1" | cut -c1-300
