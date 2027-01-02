@@ -5,6 +5,7 @@
 <p><strong>Run Apple's real XNU kernel and unmodified macOS as ordinary Linux processes.</strong></p>
 
 <p>
+  <a href="https://github.com/eldwrjwt/xnu-um/actions/workflows/unit.yml"><img alt="Unit tests" src="https://github.com/eldwrjwt/xnu-um/actions/workflows/unit.yml/badge.svg?branch=main" /></a>
   <img alt="XNU 12377.121.6" src="https://img.shields.io/badge/XNU-12377.121.6-111827?style=flat-square" />
   <img alt="macOS 26" src="https://img.shields.io/badge/macOS-26%20(x86__64)-6b7280?style=flat-square&logo=macos" />
   <img alt="Host Linux x86_64" src="https://img.shields.io/badge/Host-Linux%20x86__64-2563eb?style=flat-square&logo=linux&logoColor=white" />
@@ -141,6 +142,11 @@ tests/        tests of the loader, processes, file system, network, display and 
 docker/       recipe of the development image
 docs/         the documents below
 ```
+
+## Tests
+
+`tools/ci/unit.sh` runs the unit tests that need only a plain Linux host, without macOS files and without a guest. GitHub
+runs the same script on x86_64 and arm64 for every change. Which test covers what: [AGENTS.md](AGENTS.md#test).
 
 ## Documentation
 

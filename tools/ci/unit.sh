@@ -1,0 +1,112 @@
+#!/bin/bash
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# unit.sh [OUT] [SUITE...]: the unit tests that need only a plain Linux host: no macOS file, no kernel image, no Apple
+# toolchain, no guest, no key, no GPU and no network. The same script runs on a developer's machine and in
+# .github/workflows/unit.yml. OUT [$WORK/scratch/unit] gets the build output and log/SUITE.log; nothing is deleted.
+# SUITE: run only these (names as printed). JOBS [4]: compiler jobs. LIMIT [900]: seconds for one step of a suite.
+#
+# Goes on after a failure. One line per suite: ok, FAILED or skipped; what a suite itself left out (a test says SKIP or
+# "skipped", or exits with 77) is listed under its line. Exit status 1 if anything failed.
+#
+# Packages on Ubuntu 24.04: gcc make python3 zlib1g-dev libslirp-dev tcpdump liblzfse1 libvulkan-dev
+# mesa-vulkan-drivers libsdl2-2.0-0. In a container: --cap-add SYS_PTRACE --security-opt seccomp=unconfined.
+#
+# Not here: tests/kernel-smoke, tests/userland, tests/tty and xnu/machine/um/tests/*/ (Apple-target toolchain, most also
+# a guest), translator/tests (the same, and the engine's sources), contrib/reims/device (the library's header),
+# tests/*/guest (a guest), tests/bench and the skas programs that are built on request (not tests with a verdict).
+set -uo pipefail
+export LC_ALL=C
+R=$(cd "$(dirname "$0")/../.." && pwd)
+OUT=$(realpath -m "${1:-$R/../scratch/unit}"); [ $# -gt 0 ] && shift
+only=" $* "
+J=${JOBS:-4} LIMIT=${LIMIT:-900} ARCH=$(uname -m)
+L=$OUT/log
+mkdir -p "$L" || exit 2
+: > "$OUT/summary.txt"
+cd "$R" || exit 2
+nfail=0 nok=0 nskip=0
+
+say() { echo "$*" | tee -a "$OUT/summary.txt"; }
+wanted() { [ "$only" = "  " ] || [[ $only == *" $1 "* ]]; }
+step() { echo "+ $*"; timeout -k 10 "$LIMIT" "$@"; local r=$?; [ $r != 124 ] || echo "unit.sh: stopped after $LIMIT s"; return $r; }
+
+# build, then run each line of the test recipe (-i: also after a failing one; "(ignored)" below counts them)
+mk() {   # mk DIR BUILD-TARGET TEST-TARGET [VAR=...]
+	local d=$1 b=$2 t=$3; shift 3
+	step make -k -j"$J" -C "$d" "$@" "$b" || return 1
+	[ "$t" = - ] || step make -i -C "$d" "$@" "$t"
+}
+
+skip() {   # skip SUITE REASON
+	wanted "$1" || return 0
+	nskip=$((nskip + 1)); say "$(printf '%-18s skipped: %s' "$1" "$2")"
+}
+
+suite() {   # suite NAME COMMAND...
+	local n=$1 f=$L/$1.log r bad left s=$SECONDS; shift
+	wanted "$n" || return 0
+	"$@" < /dev/null > "$f" 2>&1; r=$?
+	bad=$(grep -E '^make(\[[0-9]+\])?: .*\(ignored\)$' "$f" | grep -vc 'Error 77 (ignored)$')
+	left=$(grep -E '(^|[^A-Za-z_])(SKIP|SKIPPED|[Ss]kipped|skipping|not run)([^A-Za-z_=]|$)|Error 77 \(ignored\)$' "$f" |
+		grep -vE '^#|^\+|^(g?cc|make -) |skipped while|eviction skipped|not run by Linux' | sort -u)
+	if [ $r = 77 ]; then
+		nskip=$((nskip + 1)); say "$(printf '%-18s skipped' "$n")"
+	elif [ $r != 0 ] || [ "$bad" != 0 ]; then
+		nfail=$((nfail + 1)); say "$(printf '%-18s FAILED (exit %s, %s failed commands, %s s), see %s' "$n" $r "$bad" $((SECONDS - s)) "log/$n.log")"
+		[ -z "${GITHUB_ACTIONS:-}" ] || echo "::group::$n: log"
+		grep -nE '^make.*(\(ignored\)|Error [0-9]+)$|(^|[^A-Za-z])(FAIL|FAILED|MISMATCH)([^A-Za-z]|$)|error:|undefined reference' "$f" | cut -c1-400 | head -n 80
+		echo "--- last lines"; tail -n "$([ -n "${GITHUB_ACTIONS:-}" ] && echo 300 || echo 30)" "$f" | cut -c1-400
+		[ -z "${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"
+	else
+		nok=$((nok + 1)); say "$(printf '%-18s ok (%s s)%s' "$n" $((SECONDS - s)) "${left:+, but left out:}")"
+	fi
+	[ -z "$left" ] || say "$(cut -c1-200 <<< "$left" | sed 's/^/    /')"
+}
+
+# the folder for run-time files of a suite
+dir() { mkdir -p "$OUT/$1" && echo "$OUT/$1"; }
+py() { local t=$1; shift; step python3 -I -B "tools/macos-root/test_$t.py" "$@"; }
+
+{	echo "$ARCH, $(uname -sr), $(nproc) CPUs, $(${CC:-cc} --version | head -n 1)"
+	for k in vm/unprivileged_userfaultfd kernel/apparmor_restrict_unprivileged_userns kernel/yama/ptrace_scope \
+	    kernel/io_uring_disabled; do
+		echo "$k: $(cat /proc/sys/$k 2> /dev/null || echo none)"
+	done
+	echo "cpu: $(grep -m1 -E '^(flags|Features)' /proc/cpuinfo | grep -owE 'pku|ospke|avx2|avx512f|amx_tile|erms|fsgsbase|paca|bti|sve|lse|atomics' | tr '\n' ' ')"
+	echo "mounts in a user namespace: $(unshare -Urm sh -c 'mount -t tmpfs none /tmp' 2>&1 && echo yes)"
+} | sed 's/^/# /'
+
+suite host-build  mk host all - B="$OUT/host"
+suite host        mk host all test B="$OUT/host"
+suite machine     mk xnu/machine/um/tests all-tests run
+suite hostfs      mk tests/hostfs native run B="$OUT/hostfs" TESTDIR="$(dir hostfs-run)"
+if unshare -Urm sh -c 'mount -t tmpfs none /tmp' 2> /dev/null; then
+	suite hostfs-copyup step sh tests/hostfs/cpup.sh "$(mktemp -u -p "$(dir hostfs-run)" cpup.XXXXXX)" 8
+else
+	skip hostfs-copyup "no mounts in a user namespace here"
+fi
+suite net         mk tests/net all test OUT="$OUT/net" OFFLINE=1
+suite smc         mk host/dev/smc "$OUT/smc/test-smc" test B="$OUT/smc" TMPROOT="$OUT/smc/run"
+for t in vnc iomfb pic framedone window; do
+	suite "display-$t" mk tests/gpu all "check-$t" OUT="$OUT/gpu"
+done
+icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' 2> /dev/null | head -n 1)
+if [ -n "$icd" ]; then
+	suite display-share mk tests/gpu all check-share OUT="$OUT/gpu" VK_ICD_FILENAMES="$icd"
+else
+	skip display-share "no software Vulkan driver (lavapipe) here"
+fi
+if [ "$ARCH" = x86_64 ]; then
+	suite skas mk tests/skas all check
+else
+	skip skas "the ptrace engine is x86_64 only"
+fi
+suite py-firstlayer py firstlayer "$(dir py)"
+suite py-mkcmd      py mkcmd "$(dir py)"
+suite py-layers     py run_macos_layers "$(dir py)"
+suite py-os27       py run_macos_os27 "$(dir py)"
+suite py-tree       py run_macos_tree "$(dir py)"
+suite py-seeddeny   py seeddeny "$R/tools/macos-root" "$(dir py)"
+
+say "unit: $ARCH: $nok ok, $nfail failed, $nskip skipped"
+[ $nfail = 0 ] && [ $((nok + nskip)) != 0 ]

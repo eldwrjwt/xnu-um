@@ -49,7 +49,8 @@ interface headers change: rebuild both.
 
 ## Test
 
-Run the smallest test that covers your change first, then one boot.
+Run the smallest test that covers your change first, then one boot. `tools/ci/unit.sh` runs all unit tests that need only
+a plain Linux host; its first lines name the packages. `.github/workflows/unit.yml` runs it on x86_64 and arm64.
 
 | change | test |
 |---|---|
