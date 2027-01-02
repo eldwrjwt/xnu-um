@@ -61,6 +61,9 @@ MEM := mem/mem.c mem/memlazy.c mem/memnat.c
 RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c cpu/where.c $(MEM) mem/swapstate.c mem/memroom.c mem/dax.c core/dev.c core/stubs.c core/errno.c \
                 core/crash.c cpu/hstack.c core/helper.c core/bootext.c mem/slideshare.c core/opsize.c mem/memlog.c core/hostthread.c core/exitrep.c arch/$(ADIR)/arch.c arch/$(ADIR)/irq.S \
                 arch/$(ADIR)/hstack.S
+ifeq ($(ADIR),x86_64)
+RUNTIME_SRCS += arch/x86_64/linux.c
+endif
 # Fast mode (inproc's in-process mode). The in-process sources, per architecture: IP_SRCS. Only `make fast` can run
 # it: UM_FAST makes um_ip_on a variable (user/fast/inproc.h) and adds user/fast/ipsync.c (shared locks and malloc). The
 # normal xnu-um has um_ip_on as the constant 0, so the compiler drops every fast-mode branch; it still links the
