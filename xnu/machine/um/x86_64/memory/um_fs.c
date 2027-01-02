@@ -295,6 +295,7 @@ struct um_fs_job {
 	struct um_fs_job *next;
 	vm_map_t         *maps;         /* NULL: a file */
 	uint32_t          n, size;
+	struct um_tasks   ts;           /* with maps: task references to give back */
 	struct vnode     *vp;           /* with a hold while queued or at work */
 	uint32_t          vid;
 	uint8_t           state;        /* um_fs_jobs_lock, a file's job: UM_FJ_* */
@@ -327,13 +328,15 @@ um_fs_jobs_arm(uint32_t ms)
 }
 
 void
-um_fs_maps_put(vm_map_t *maps, uint32_t n, uint32_t size)
+um_fs_refs_put(vm_map_t *maps, uint32_t n, uint32_t size, struct um_tasks *ts)
 {
 	struct um_fs_job *j = kalloc_type(struct um_fs_job, Z_WAITOK | Z_ZERO | Z_NOFAIL);
 
 	j->maps = maps;
 	j->n = n;
 	j->size = size;
+	j->ts = *ts;
+	*ts = (struct um_tasks){ 0 };
 	lck_mtx_lock(&um_fs_jobs_lock);
 	um_fs_job_push_locked(j);
 	lck_mtx_unlock(&um_fs_jobs_lock);
@@ -404,6 +407,9 @@ um_fs_jobs_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 				vm_map_deallocate(j->maps[i]);
 			}
 			kfree_type(vm_map_t, j->size, j->maps);
+			if (j->ts.t != NULL) {
+				um_tasks_put(&j->ts);
+			}
 			kfree_type(struct um_fs_job, j);
 			continue;
 		}
@@ -1299,7 +1305,10 @@ um_fs_check_run(char *buf, size_t len)
 		n = scnprintf(buf, len, "no host op");
 		goto out;
 	}
-	nm = um_fs_maps(maps, UM_FS_MAPS);
+	struct um_tasks ts;
+	um_tasks_take(&ts, "um_fs_check_run");
+	nm = um_fs_maps(&ts, maps, UM_FS_MAPS);
+	um_tasks_put(&ts);                      /* no lock held here */
 	for (uint32_t i = 0; i < nm; i++) {
 		const pmap_t p = vm_map_pmap(maps[i]);
 		bool same = false;

@@ -100,27 +100,19 @@ um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa, struct um_nob
 }
 
 uint32_t
-um_fs_maps(vm_map_t *maps, uint32_t max)
+um_fs_maps(const struct um_tasks *ts, vm_map_t *maps, uint32_t max)
 {
 	uint32_t n = 0;
-	task_t t;
 
-	lck_mtx_lock(&tasks_threads_lock);
-	queue_iterate(&tasks, t, task_t, tasks) {
-		if (t == kernel_task) {
-			continue;
-		}
-		if (n == max) {
-			break;
-		}
-		task_lock(t);                   /* its map stays while it is looked at */
+	for (uint32_t i = 0; i < ts->n && n < max; i++) {
+		const task_t t = ts->t[i];
+		task_lock(t);                   /* its map stays while it is looked at; also one that is ending has its ranges still */
 		if (t->map != VM_MAP_NULL && t->map != kernel_map) {
 			vm_map_reference(t->map);
 			maps[n++] = t->map;
 		}
 		task_unlock(t);
 	}
-	lck_mtx_unlock(&tasks_threads_lock);
 	return n;
 }
 
@@ -142,22 +134,20 @@ um_fs_private_of(pmap_t pmap, const struct vnode *vp, uint64_t *va, uint64_t *en
 	return h != NULL;
 }
 
-extern int tasks_count;
-
+/*
+ * A task made after the list was taken has no private range of vp: such a range is made in its own task at a fault, which counts it (privs), so the
+ * caller asks again; and a fork converts them (UM_HO_FORK) or, by clone, gives the child plain ones
+ */
 uint32_t
 um_fs_take_back(struct vnode *vp)
 {
-	vm_map_t *maps;
-	uint32_t n, left = 0, size = (uint32_t)MAX(os_atomic_load(&tasks_count, relaxed), 0) + 32;
+	struct um_tasks ts;
+	uint32_t n, left = 0;
 
-	for (;; size *= 2) {                    /* room for every program, also for those that start meanwhile */
-		maps = kalloc_type(vm_map_t, size, Z_WAITOK | Z_NOFAIL);
-		n = um_fs_maps(maps, size);
-		if (n < size) {
-			break;
-		}
-		um_fs_maps_put(maps, n, size);
-	}
+	um_tasks_take(&ts, "um_fs_take_back");
+	vm_map_t *const maps = kalloc_type(vm_map_t, ts.size, Z_WAITOK | Z_NOFAIL);
+	const uint32_t size = ts.size;
+	n = um_fs_maps(&ts, maps, size);
 
 	for (uint32_t i = 0; i < n; i++) {
 		uint64_t va, end, last = 0;
@@ -173,6 +163,6 @@ um_fs_take_back(struct vnode *vp)
 			um_hosted_end(um_hosted_begin(maps[i], va, end, UM_HO_SHARED, 0), maps[i]);
 		}
 	}
-	um_fs_maps_put(maps, n, size);
+	um_fs_refs_put(maps, n, size, &ts);
 	return left;
 }

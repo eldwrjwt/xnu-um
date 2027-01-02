@@ -1083,25 +1083,95 @@ um_ho_late_note(pmap_t pmap, bool open)
 	}
 }
 
+extern int tasks_count;
+/* who of ours holds tasks_threads_lock, and since when (um_stall.c prints it); only written with the lock held */
+struct um_tasks_note um_tasks_note;
+
+/* first: room for so many at the first try; returns the number of tries */
+static uint32_t
+um_tasks_take_sized(struct um_tasks *ts, const char *who, uint32_t first)
+{
+	task_t t;
+
+	ts->size = MAX(first, 1);
+	for (uint32_t tries = 1;; tries++) {
+		bool full = false;
+		ts->t = kalloc_type(task_t, ts->size, Z_WAITOK | Z_NOFAIL);
+		ts->n = 0;
+		lck_mtx_lock(&tasks_threads_lock);
+		os_atomic_store(&um_tasks_note.since, mach_absolute_time(), relaxed);
+		os_atomic_store(&um_tasks_note.th, current_thread(), relaxed);
+		os_atomic_store(&um_tasks_note.who, who, release);
+		queue_iterate(&tasks, t, task_t, tasks) {
+			if (t == kernel_task) {
+				continue;
+			}
+			if (ts->n == ts->size) {
+				full = true;
+				break;
+			}
+			task_reference(t);      /* no wait: a task on the list has one already */
+			ts->t[ts->n++] = t;
+		}
+		os_atomic_store(&um_tasks_note.who, NULL, release);
+		lck_mtx_unlock(&tasks_threads_lock);
+		if (!full) {
+			return tries;
+		}
+		const uint32_t size = ts->size;
+		um_tasks_put(ts);               /* started meanwhile: room for twice as many */
+		ts->size = size * 2;
+	}
+}
+
+void
+um_tasks_take(struct um_tasks *ts, const char *who)
+{
+	(void)um_tasks_take_sized(ts, who, (uint32_t)MAX(os_atomic_load(&tasks_count, relaxed), 0) + 32);
+}
+
+/* for um_stall.c: which of ours has tasks_threads_lock, since *since, in thread *th (compared only); NULL: none */
+const char *um_tasks_holder(uint64_t *since, const void **th);
+const char *
+um_tasks_holder(uint64_t *since, const void **th)
+{
+	const char *const who = os_atomic_load(&um_tasks_note.who, acquire);
+
+	*since = os_atomic_load(&um_tasks_note.since, relaxed);
+	*th = os_atomic_load(&um_tasks_note.th, relaxed);
+	return who;
+}
+
+void
+um_tasks_put(struct um_tasks *ts)
+{
+	for (uint32_t i = 0; i < ts->n; i++) {
+		task_deallocate(ts->t[i]);
+	}
+	kfree_type(task_t, ts->size, ts->t);
+	ts->t = NULL;
+	ts->n = ts->size = 0;
+}
+
+
 /* the task whose map has this page map now, with a reference (no locks held); TASK_NULL: none any more */
 static task_t
 um_ho_task_of(pmap_t pmap)
 {
-	task_t t, found = TASK_NULL;
+	struct um_tasks ts;
+	task_t found = TASK_NULL;
 
-	lck_mtx_lock(&tasks_threads_lock);
-	queue_iterate(&tasks, t, task_t, tasks) {
+	um_tasks_take(&ts, "um_ho_task_of");
+	for (uint32_t i = 0; i < ts.n && found == TASK_NULL; i++) {
+		const task_t t = ts.t[i];
 		task_lock(t);                   /* its map stays while it is looked at */
 		if (t->active && t->map != VM_MAP_NULL && vm_map_pmap(t->map) == pmap) {
 			task_reference(t);
 			found = t;
 		}
 		task_unlock(t);
-		if (found != TASK_NULL) {
-			break;
-		}
 	}
-	lck_mtx_unlock(&tasks_threads_lock);
+	um_tasks_put(&ts);
 	return found;
 }
 
@@ -3077,14 +3147,12 @@ static void
 um_ho_due_look(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	bool any = false;
-	task_t t;
+	struct um_tasks ts;
 
 	os_atomic_store(&um_ho_due_run, 0, release);
-	lck_mtx_lock(&tasks_threads_lock);
-	queue_iterate(&tasks, t, task_t, tasks) {
-		if (t == kernel_task) {
-			continue;
-		}
+	um_tasks_take(&ts, "um_ho_due_look");
+	for (uint32_t i = 0; i < ts.n; i++) {
+		const task_t t = ts.t[i];
 		task_lock(t);
 		const bool due = t->active && t->map != VM_MAP_NULL && um_pmap_ho_due(vm_map_pmap(t->map), false) != 0;
 		task_unlock(t);
@@ -3093,7 +3161,7 @@ um_ho_due_look(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 			any = true;
 		}
 	}
-	lck_mtx_unlock(&tasks_threads_lock);
+	um_tasks_put(&ts);                      /* a task made meanwhile has its mark set after this look began: it arms the next */
 	if (any) {
 		um_ho_due_arm();
 	}

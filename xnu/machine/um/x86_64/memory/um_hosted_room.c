@@ -167,11 +167,12 @@ um_hr_walk(bool grown, bool again, uint64_t skip, const struct um_hr_pick *ended
 	const uint64_t t0 = mach_absolute_time();
 	struct um_hr_pick r = { 0 };
 	uint64_t best = UM_HR_LEAST - 1;
-	task_t t;
+	struct um_tasks ts;
 
-	lck_mtx_lock(&tasks_threads_lock);
-	queue_iterate(&tasks, t, task_t, tasks) {
-		if (t == kernel_task || !t->active || get_task_uniqueid(t) == skip) {
+	um_tasks_take(&ts, "um_hr_walk");
+	for (uint32_t i = 0; i < ts.n; i++) {
+		const task_t t = ts.t[i];
+		if (!t->active || get_task_uniqueid(t) == skip) {
 			continue;
 		}
 		task_lock(t);                   /* its map and its process stay while it is looked at */
@@ -195,7 +196,7 @@ um_hr_walk(bool grown, bool again, uint64_t skip, const struct um_hr_pick *ended
 		}
 		task_unlock(t);
 	}
-	lck_mtx_unlock(&tasks_threads_lock);
+	um_tasks_put(&ts);
 	um_hr_st[6] = MAX(um_hr_st[6], um_hr_ns(t0));
 	return r;
 }
@@ -211,11 +212,12 @@ um_hm_end(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 		uint64_t uid = 0;
 		uint32_t n = 0;
 		int pid = 0;
-		task_t t;
+		struct um_tasks ts;
 
-		lck_mtx_lock(&tasks_threads_lock);
-		queue_iterate(&tasks, t, task_t, tasks) {
-			if (t == kernel_task || !t->active) {
+		um_tasks_take(&ts, "um_hm_end");
+		for (uint32_t i = 0; i < ts.n; i++) {
+			const task_t t = ts.t[i];
+			if (!t->active) {
 				continue;
 			}
 			task_lock(t);
@@ -229,7 +231,7 @@ um_hm_end(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 				break;
 			}
 		}
-		lck_mtx_unlock(&tasks_threads_lock);
+		um_tasks_put(&ts);
 		void *const p = uid != 0 ? um_hosted_find(pid, uid) : NULL;
 		if (p != NULL) {
 			um_hosted_end_pieces(p, n);

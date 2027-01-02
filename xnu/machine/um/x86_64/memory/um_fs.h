@@ -94,11 +94,12 @@ bool um_fs_adopt(vm_map_t map, const struct um_fs_ent *e, uint64_t fpa, struct u
 extern uint64_t um_fs_ref[UM_FS_REF_N];         /* why not, by number */
 /* all private mappings of vp are taken back; how many could not be. The caller may hold n_rwlock, and nothing else */
 uint32_t um_fs_take_back(struct vnode *vp);
-/* the maps of all programs, at most max, each with a reference; how many */
+/* the maps of the tasks of ts (um_tasks_take), at most max, each with a reference; how many. No lock is held meanwhile */
 #define UM_FS_MAPS 1024
-uint32_t um_fs_maps(vm_map_t *maps, uint32_t max);
-/* the references go later, in a thread without locks, and the array with them: the last one can end the map */
-void um_fs_maps_put(vm_map_t *maps, uint32_t n, uint32_t size);
+struct um_tasks;
+uint32_t um_fs_maps(const struct um_tasks *ts, vm_map_t *maps, uint32_t max);
+/* the references go later, in a thread without locks, and the arrays with them: a last one can end a task or a map */
+void um_fs_refs_put(vm_map_t *maps, uint32_t n, uint32_t size, struct um_tasks *ts);
 
 /* um_fs.c */
 struct um_slot_ops_b1;

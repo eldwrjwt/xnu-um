@@ -28,6 +28,24 @@ void um_hosted_enable(const struct um_slot_ops_b1 *ops);   /* um_kb_enable, in-p
 void um_hosted_room_start(const struct um_slot_ops_b1 *ops);
 int um_hosted_room_report(char *buf, size_t len);
 void *um_hosted_find(int pid, uint64_t uid);    /* um_hosted_bsd.c */
+/*
+ * Every task but the kernel's, each with a reference (um_tasks_take, um_hosted.c). tasks_threads_lock is held only to
+ * take the references; the caller locks each task after that. A task's own lock may be held for seconds (while its
+ * threads stop), and whoever waits for it with tasks_threads_lock held stops every fork, exec, exit and new thread.
+ * um_tasks_put gives them back with no lock held: a last reference ends the task, and its map with it.
+ */
+struct um_tasks {
+	task_t  *t;
+	uint32_t n, size;
+};
+struct um_tasks_note {
+	const char *who;                /* NULL: none of ours has the lock */
+	uint64_t    since;              /* mach_absolute_time */
+	thread_t    th;                 /* compared only */
+};
+extern struct um_tasks_note um_tasks_note;
+void um_tasks_take(struct um_tasks *ts, const char *who);
+void um_tasks_put(struct um_tasks *ts);
 void um_hosted_end_proc(void *proc, uint64_t size, uint64_t room);
 void um_hosted_end_pieces(void *proc, uint32_t n);
 void um_hosted_many(void);              /* a program has too many pieces: ends it. Any context */
