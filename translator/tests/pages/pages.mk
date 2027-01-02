@@ -1,7 +1,6 @@
 # Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
-# The engine of ../../Makefile (T=linux) without a64run around it, and host.c instead. DYN=/dynp and PAGES=1: with the table; else the engine as it is.
+# The engine of ../../Makefile (T=linux) without a64run around it, and host.c instead. DYN=/dynp and PAGES=1 or same: with the table; else the engine as it is.
 include /Makefile
-override DEF += $(if $(PAGES),-DA64_PAGES)
 eng := $(addprefix o/dyn/,$(addsuffix .o,$(dyn))) $(addprefix o/ext/,$(addsuffix .o,$(zyd) mcl/src/assert fmt/src/format)) $(addprefix o/our/,engine_dyn.o soft.o guard.o call.o) $(if $(PAGES),o/our/pages.o)
 host: $(eng) o/host.o
 	clang++-19 -pthread -o $@ $^

@@ -9,6 +9,8 @@
 #             WORKER=0u       the helper's worker keeps root's number: the static program can not ask whether another number is free.
 #   SAVED=    1: with saved translations and their helper (default for linux and with TEST=1). 0: without, src/nosave.c takes the place of save.c and help.c (default for
 #             the product, which does not link with 1: docs/AOT.md, last section)
+#   PAGES=    empty: guest addresses are host addresses, the product. 1: a64_config can name a table (src/pages.h; the engine with engine/pages.patch), for tests/pages.
+#             same: every access goes through a table that changes no address, to measure what the lookup costs. No store of saved translations fits it.
 #   ND=       with the engine's own assertions (default for linux); static is built with -DNDEBUG
 # The compiler puts paths into assertions and file names into objects, so the folders keep these names in every build:
 DYN ?= /dyn
@@ -74,6 +76,11 @@ own := $(addprefix o/as/,st.o slibc.o ssave.o shost.o entry.o scxx.o) $(addprefi
 LINK = $(LD64) -arch x86_64 -platform_version macos 26.0 26.0 -static -pie -e start -pagezero_size 0x100000000 -image_base 0x100000000 -dead_strip -map map -o $@ $^
 else
 $(error T is static or linux)
+endif
+
+ifneq ($(PAGES),)
+ours_c += pages
+OPT += -DA64_PAGES $(if $(filter same,$(PAGES)),-DA64_PAGES_SAME)
 endif
 
 obj := $(addprefix o/dyn/,$(addsuffix .o,$(dyn))) $(addprefix o/ext/,$(addsuffix .o,$(zyd) mcl/src/assert fmt/src/format)) \

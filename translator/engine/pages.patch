@@ -16,12 +16,12 @@
  }
  
 +// xnu-um: FastmemBase, or by the table. spare: a register for the lookup alone.
-+Xbyak::RegExp AtomicAddress(BlockOfCode& code, A64EmitContext& ctx, const SharedLabel& abort, size_t log2, Xbyak::Reg64 addr, std::optional<Xbyak::Reg64> spare = std::nullopt) {
++Xbyak::RegExp AtomicAddress(BlockOfCode& code, A64EmitContext& ctx, const SharedLabel& abort, const IR::Inst* inst, size_t log2, Xbyak::Reg64 addr, std::optional<Xbyak::Reg64> spare = std::nullopt) {
 +    if (!UsesTable(ctx)) {
 +        return FastmemBase(ctx.conf, addr);
 +    }
 +    const Xbyak::Reg64 page = ctx.reg_alloc.ScratchGpr();
-+    return EmitTableVAddr(code, ctx, *abort, size_t{8} << log2, true, addr, page, spare ? *spare : ctx.reg_alloc.ScratchGpr());
++    return EmitTableVAddr(code, ctx, *abort, inst, size_t{8} << log2, true, addr, page, spare ? *spare : ctx.reg_alloc.ScratchGpr());
 +}
 +
  }  // namespace
@@ -40,7 +40,7 @@
          }
          StripTag(code, addr);
 -        const auto mem = SizedPtr(code, log2, FastmemBase(conf, addr));
-+        const auto mem = SizedPtr(code, log2, AtomicAddress(code, ctx, abort, log2, addr));
++        const auto mem = SizedPtr(code, log2, AtomicAddress(code, ctx, abort, inst, log2, addr));
          site.push_back(code.getCurr<u64>());
          if (op == 0) {
              code.lock();
@@ -58,7 +58,7 @@
      }
  
 -    const auto mem = SizedPtr(code, log2, FastmemBase(conf, addr));
-+    const auto mem = SizedPtr(code, log2, AtomicAddress(code, ctx, abort, log2, addr, tmp));
++    const auto mem = SizedPtr(code, log2, AtomicAddress(code, ctx, abort, inst, log2, addr, tmp));
      site.push_back(code.getCurr<u64>());
      switch (log2) {
      case 0: code.movzx(eax, mem); break;
@@ -93,7 +93,7 @@
      }
      StripTag(code, addr);
 +    const SharedLabel abort = GenSharedLabel();
-+    const auto mem = SizedPtr(code, log2, AtomicAddress(code, ctx, abort, log2, addr));
++    const auto mem = SizedPtr(code, log2, AtomicAddress(code, ctx, abort, inst, log2, addr));
      const u64 site = code.getCurr<u64>();
      code.lock();
 -    code.cmpxchg(SizedPtr(code, log2, FastmemBase(conf, addr)), SizedReg(desired, log2));
@@ -105,6 +105,48 @@
      }
      Extend(code, rax, rax, log2, false);
      ctx.reg_alloc.DefineValue(inst, rax);
+--- a/src/dynarmic/backend/x64/a64_interface.cpp
++++ b/src/dynarmic/backend/x64/a64_interface.cpp
+@@ -689,6 +689,12 @@
+         HaltExecution(HaltReason::CacheInvalidation);
+     }
+ 
++    void ForgetPages() {
++        ASSERT(!is_executing);
++        jit_state.last_load.fill({});
++        jit_state.last_store.fill({});
++    }
++
+     void ForgetReturns() {
+         ASSERT(!is_executing);
+         jit_state.ResetRSB();
+@@ -1414,6 +1420,10 @@
+     impl->InvalidateCacheRange(start_address, length);
+ }
+ 
++void Jit::ForgetPages() {
++    impl->ForgetPages();
++}
++
+ void Jit::ForgetReturns() {
+     impl->ForgetReturns();
+ }
+--- a/src/dynarmic/backend/x64/a64_jitstate.h
++++ b/src/dynarmic/backend/x64/a64_jitstate.h
+@@ -138,6 +138,13 @@
+     // The operands of an LSE atomic whose inline lock op faulted, for its fallback thunk
+     // (A64EmitX64::atomic_rmw_fallbacks / atomic_cas_fallbacks): address, operand or expected, imm or desired
+     std::array<u64, 3> atomic_arg{};
++
++    // xnu-um, UserConfig::fastmem_table (EmitTableVAddr): the number of the page used last and its word from the table
++    struct LastPage {
++        u64 number = ~u64(0);  // no address has this one
++        u64 away = 0;
++    };
++    std::array<LastPage, 32> last_load, last_store;
+ };
+ 
+ #ifdef _MSC_VER
 --- a/src/dynarmic/backend/x64/emit_x64_memory.cpp.inc
 +++ b/src/dynarmic/backend/x64/emit_x64_memory.cpp.inc
 @@ -167,7 +167,7 @@
@@ -112,7 +154,7 @@
          // Use fastmem
          bool require_abort_handling = false;
 -        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
-+        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, bitsize, ordered && bitsize == 128 /* cmpxchg16b */, vaddr, require_abort_handling);
++        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, inst, bitsize, ordered && bitsize == 128 /* cmpxchg16b */, vaddr, require_abort_handling);
          ASSERT((disp == 0 && !sum) || (!require_abort_handling && !ordered));
  
          const auto location = EmitReadMemoryMov<bitsize>(code, value_idx, sum ? sum->address : src_ptr + disp, ordered);
@@ -121,7 +163,7 @@
          // Use fastmem
          bool require_abort_handling = false;
 -        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
-+        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, bitsize, true, vaddr, require_abort_handling);
++        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, inst, bitsize, true, vaddr, require_abort_handling);
          ASSERT((disp == 0 && !sum) || (!require_abort_handling && !ordered));
  
          const auto location = EmitWriteMemoryMov<bitsize>(code, sum ? sum->address : dest_ptr + disp, value_idx, ordered);
@@ -130,7 +172,7 @@
          bool require_abort_handling = false;
  
 -        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
-+        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, bitsize, bitsize == 128, vaddr, require_abort_handling);
++        const auto src_ptr = EmitFastmemVAddr(code, ctx, *abort, inst, bitsize, bitsize == 128, vaddr, require_abort_handling);
  
          const auto location = EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, ordered);
  
@@ -147,18 +189,18 @@
          bool require_abort_handling = false;
  
 -        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling, address_tmp);
-+        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, bitsize, true, vaddr, require_abort_handling, address_tmp, address_tmp2);
++        const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, inst, bitsize, true, vaddr, require_abort_handling, address_tmp, address_tmp2);
  
          const auto location = code.getCurr();
  
 --- a/src/dynarmic/backend/x64/emit_x64_memory.h
 +++ b/src/dynarmic/backend/x64/emit_x64_memory.h
-@@ -154,16 +154,53 @@
+@@ -154,16 +154,73 @@
      return page + tmp;
  }
  
 +// xnu-um: the host address of vaddr by the table of UserConfig::fastmem_table, whose root is in r13. The root has one pointer for each 2^29
-+// bytes, null for none; what it points to has two words for each 4 KiB page, for loads and for stores: host address minus guest address, or 0 for
++// bytes, null for none; what it points to has two words for each 4 KiB page, for loads and for stores: host address minus guest address plus 1, or 0 for
 +// "call the callback". The caller binds `abort` in the very next deferred emit: the test for a page boundary falls through into it.
  template<typename EmitContext>
 -Xbyak::RegExp EmitFastmemVAddr(BlockOfCode& code, EmitContext& ctx, Xbyak::Label& abort, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp = std::nullopt);
@@ -170,46 +212,77 @@
 +    }
 +}
 +
++// A thread keeps the last page it used, for loads and for stores and for each base register of the instruction (A64JitState::last_load, last_store), and
++// walks the table out of line when it meets another one. It forgets them all whenever it goes into translated code (Jit::ForgetPages). Which of them an
++// access uses decides nothing but speed.
 +template<typename EmitContext>
-+Xbyak::RegExp EmitTableVAddr(BlockOfCode& code, EmitContext& ctx, Xbyak::Label& abort, size_t bitsize, bool write, Xbyak::Reg64 vaddr, Xbyak::Reg64 page, Xbyak::Reg64 tmp) {
++Xbyak::RegExp EmitTableVAddr(BlockOfCode& code, EmitContext& ctx, Xbyak::Label& abort, const IR::Inst* inst, size_t bitsize, bool write, Xbyak::Reg64 vaddr, Xbyak::Reg64 page, Xbyak::Reg64 tmp) {
 +    constexpr int leaf_bits = 29;
-+    EmitDetectMisalignedVAddr(code, ctx, bitsize, abort, vaddr, tmp);
-+    code.mov(page, vaddr);
-+    code.shr(page, leaf_bits);
-+    code.cmp(page, (1 << (47 - leaf_bits)) - 1);
-+    code.ja(abort, code.T_NEAR);
-+    code.mov(page, qword[r13 + page * 8]);
-+    code.test(page, page);
-+    code.jz(abort, code.T_NEAR);
-+    code.mov(tmp.cvt32(), vaddr.cvt32());
-+    code.shr(tmp.cvt32(), page_bits - 4);
-+    code.and_(tmp.cvt32(), ((1 << (leaf_bits - page_bits)) - 1) << 4);
-+    code.mov(page, qword[page + tmp + (write ? 8 : 0)]);
-+    code.test(page, page);
-+    code.jz(abort, code.T_NEAR);
-+    return page + vaddr;
++    const auto word = ctx.conf.callbacks->MemoryReadCode(A64::LocationDescriptor{IR::LocationDescriptor{inst->GetArg(0).GetU64()}}.PC());
++    const auto last = r15 + ((write ? JSO(last_store) : JSO(last_load)) + static_cast<std::ptrdiff_t>(sizeof(A64JitState::LastPage) * (word.value_or(0) >> 5 & 31)));
++    SharedLabel other = GenSharedLabel(), found = GenSharedLabel();
++    ctx.deferred_emits.emplace_back([=, &code, &abort] {
++        code.L(*other);
++        code.mov(page, vaddr);
++        code.shr(page, leaf_bits);
++        code.cmp(page, (1 << (47 - leaf_bits)) - 1);
++        code.ja(abort, code.T_NEAR);
++        code.mov(page, qword[r13 + page * 8]);
++        code.test(page, page);
++        code.jz(abort, code.T_NEAR);
++        code.mov(tmp.cvt32(), vaddr.cvt32());
++        code.shr(tmp.cvt32(), page_bits - 4);
++        code.and_(tmp.cvt32(), ((1 << (leaf_bits - page_bits)) - 1) << 4);
++        code.mov(page, qword[page + tmp + (write ? 8 : 0)]);
++        code.test(page, page);
++        code.jz(abort, code.T_NEAR);
++        code.mov(tmp, vaddr);
++        code.shr(tmp, page_bits);
++        code.mov(qword[last], tmp);
++        code.mov(qword[last + 8], page);
++        code.jmp(*found, code.T_NEAR);
++    });
++    EmitDetectMisalignedVAddr(code, ctx, bitsize, abort, vaddr, tmp);  // after the emit above: its own falls through into `abort`
++    code.mov(tmp, vaddr);
++    code.shr(tmp, page_bits);
++    code.cmp(tmp, qword[last]);
++    code.jne(*other, code.T_NEAR);
++    code.mov(page, qword[last + 8]);
++    code.L(*found);
++    return page + vaddr - 1;
 +}
 +
 +template<typename EmitContext>
-+Xbyak::RegExp EmitFastmemVAddr(BlockOfCode& code, EmitContext& ctx, Xbyak::Label& abort, size_t bitsize, bool write, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp = std::nullopt, std::optional<Xbyak::Reg64> tmp2 = std::nullopt);
++Xbyak::RegExp EmitFastmemVAddr(BlockOfCode& code, EmitContext& ctx, Xbyak::Label& abort, const IR::Inst* inst, size_t bitsize, bool write, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp = std::nullopt, std::optional<Xbyak::Reg64> tmp2 = std::nullopt);
  
  template<>
 -[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A32EmitContext>(BlockOfCode&, A32EmitContext&, Xbyak::Label&, Xbyak::Reg64 vaddr, bool&, std::optional<Xbyak::Reg64>) {
-+[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A32EmitContext>(BlockOfCode&, A32EmitContext&, Xbyak::Label&, size_t, bool, Xbyak::Reg64 vaddr, bool&, std::optional<Xbyak::Reg64>, std::optional<Xbyak::Reg64>) {
++[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A32EmitContext>(BlockOfCode&, A32EmitContext&, Xbyak::Label&, const IR::Inst*, size_t, bool, Xbyak::Reg64 vaddr, bool&, std::optional<Xbyak::Reg64>, std::optional<Xbyak::Reg64>) {
      return r13 + vaddr;
  }
  
  template<>
 -[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A64EmitContext>(BlockOfCode& code, A64EmitContext& ctx, Xbyak::Label& abort, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp) {
-+[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A64EmitContext>(BlockOfCode& code, A64EmitContext& ctx, Xbyak::Label& abort, size_t bitsize, bool write, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp, std::optional<Xbyak::Reg64> tmp2) {
++[[maybe_unused]] Xbyak::RegExp EmitFastmemVAddr<A64EmitContext>(BlockOfCode& code, A64EmitContext& ctx, Xbyak::Label& abort, const IR::Inst* inst, size_t bitsize, bool write, Xbyak::Reg64 vaddr, bool& require_abort_handling, std::optional<Xbyak::Reg64> tmp, std::optional<Xbyak::Reg64> tmp2) {
 +    if (UsesTable(ctx)) {
 +        require_abort_handling = true;
 +        const Xbyak::Reg64 page = tmp ? *tmp : ctx.reg_alloc.ScratchGpr();
-+        return EmitTableVAddr(code, ctx, abort, bitsize, write, vaddr, page, tmp2 ? *tmp2 : ctx.reg_alloc.ScratchGpr());
++        return EmitTableVAddr(code, ctx, abort, inst, bitsize, write, vaddr, page, tmp2 ? *tmp2 : ctx.reg_alloc.ScratchGpr());
 +    }
      const size_t unused_top_bits = 64 - ctx.conf.fastmem_address_space_bits;
  
      if (FastmemUnchecked(ctx.conf)) {
+--- a/src/dynarmic/interface/A64/a64.h
++++ b/src/dynarmic/interface/A64/a64.h
+@@ -179,6 +179,8 @@
+     /// ForgetReturns must follow for each Jit of the shared code.
+     static void ClearSharedCode(SharedCode& shared);
+     void ForgetReturns();
++    /// xnu-um, UserConfig::fastmem_table: this thread looks every page up again. Before each Run
++    void ForgetPages();
+     /// x86Sim Speed 31: descriptors of the blocks this process translated itself (not the image's), persistable ones
+     /// with a guest PC in [lo, hi) (training feedback from processes that run on the AOT image).
+     static std::vector<std::uint64_t> GetDynamicDescriptors(SharedCode& shared, std::uint64_t lo, std::uint64_t hi);
 --- a/src/dynarmic/interface/A64/config.h
 +++ b/src/dynarmic/interface/A64/config.h
 @@ -359,6 +359,10 @@

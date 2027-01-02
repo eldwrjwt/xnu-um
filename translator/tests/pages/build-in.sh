@@ -1,5 +1,5 @@
 # Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
-# Inside the container of run.sh: the programs, and host three times: today (the engine as it is), pages (with the table), pagesck (that with the engine's assertions).
+# Inside the container of run.sh: the programs, and host four times: today (the engine as it is), pages (with the table), pagesck (that with the engine's assertions), same (PAGES=same).
 set -euo pipefail
 trap 'echo "peak $(cat /sys/fs/cgroup/memory.peak)"' EXIT
 LL=/opt/unixnu-linux/llvm/bin/clang LD="/opt/unixnu-linux/CommandLineTools/usr/bin/ld -arch arm64 -platform_version macos 26.0 26.0 -static -e _start -adhoc_codesign"
@@ -15,4 +15,5 @@ b() { mkdir -p /o/$1; cd /o/$1; make -j"$JOBS" -f /m/pages/pages.mk T=linux DYN=
 b today /dyn -DNDEBUG ''
 b pages /dynp -DNDEBUG 1
 b pagesck /dynp '' 1
+b same /dynp '' same
 echo "BUILD OK"

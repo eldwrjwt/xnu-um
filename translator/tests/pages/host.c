@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -28,11 +29,12 @@
 #define STACK_SIZE 0x800000ull
 #define MAX_AREAS 64
 
-struct area { uint64_t at, len; char *host; bool code; };
+struct area { uint64_t at, len; char *host; bool code; uint64_t moved; };
 static struct area g_area[MAX_AREAS];
 static _Atomic int g_areas;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static bool g_table, g_figures;
+static const char *g_code;	/* -c: the translated code goes there at the end */
 #ifdef A64_PAGES
 static struct a64_pages *g_pages;
 #endif
@@ -65,7 +67,7 @@ static char *host_of(uint64_t a)
 	struct area *r = area_of(a);
 	if (!r)
 		quit("nothing at %#llx", (unsigned long long)a);
-	return g_table ? r->host + ((a - r->at) ^ A64_PAGE) : (char *)a;
+	return g_table ? r->host + ((a - r->at) ^ A64_PAGE ^ r->moved) : (char *)a;
 }
 
 static void right(uint64_t a, uint64_t len, int what)
@@ -92,10 +94,78 @@ static void memory(uint64_t a, uint64_t len, int what, bool code)
 	void *m = mmap(g_table ? NULL : (void *)a, (len + A64_PAGE) & ~(2 * A64_PAGE - 1), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | (g_table ? 0 : MAP_FIXED_NOREPLACE), -1, 0);
 	if (m == MAP_FAILED)
 		quit("no memory at %#llx: %s", (unsigned long long)a, strerror(errno));
-	*r = (struct area){ a, len, m, code };
+	*r = (struct area){ a, len, m, code, 0 };
 	g_areas++;
 	right(a, len, what);
 	pthread_mutex_unlock(&g_mu);
+}
+
+static void nothing(uint64_t *pc) { (void)pc; }
+
+/* Other host memory for the one page of an area, as pages.h says it. The old memory is spoilt: who still reads it is seen. */
+static void move(uint64_t a)
+{
+	if (!g_table)
+		return;
+	pthread_mutex_lock(&g_mu);
+	struct area *r = area_of(a);
+	if (!r || r->len != A64_PAGE)
+		quit("not one page of memory: %#llx", (unsigned long long)a);
+	char *old = host_of(r->at);
+#ifdef A64_PAGES
+	a64_pages_change(g_pages);
+#endif
+	right(r->at, A64_PAGE, RIGHT_NONE);
+	a64_visit(nothing);
+	r->moved ^= A64_PAGE;
+	memcpy(host_of(r->at), old, A64_PAGE);
+	memset(old, 0xee, A64_PAGE);
+	right(r->at, A64_PAGE, RIGHT_WRITE);
+#ifdef A64_PAGES
+	a64_pages_changed(g_pages);
+#endif
+	pthread_mutex_unlock(&g_mu);
+}
+
+/* Was the access refused only because its page was being moved? */
+static bool again(uint64_t a, bool write)
+{
+	bool yes = false;
+#ifdef A64_PAGES
+	pthread_mutex_lock(&g_mu);
+	yes = g_table && a64_pages_at(g_pages, a, write);
+	pthread_mutex_unlock(&g_mu);
+#endif
+	(void)a, (void)write;
+	return yes;
+}
+
+/* The page may be in use by copies and moves of other threads at this moment; the child has only this thread. */
+static bool forked(uint64_t a)
+{
+	pthread_mutex_lock(&g_mu);
+	a64_fork_before();
+	const pid_t p = fork();
+	if (p >= 0)
+		a64_fork_after(!p);
+	else
+		quit("no child: %s", strerror(errno));
+	pthread_mutex_unlock(&g_mu);
+	if (!p) {
+		uint64_t v[2] = { 0, 0 }, w[2] = { 0, 0 };
+		alarm(20);	/* a lock that nobody gives back must not hang the test */
+		bool ok = a64_copy_in(v, a + 2048, sizeof v);
+		v[0] += 5;
+		v[1] = ~v[0];
+		ok = ok && a64_copy_out(a + 2048, v, sizeof v);
+		move(a);
+		ok = ok && a64_copy_in(w, a + 2048, sizeof w) && !memcmp(v, w, sizeof v);
+		_exit(ok ? 0 : 1);
+	}
+	int s = 0;
+	while (waitpid(p, &s, 0) < 0 && errno == EINTR)
+		;
+	return s == 0;
 }
 
 /* ---- the program: LC_SEGMENT_64 and LC_UNIXTHREAD ---- */
@@ -143,7 +213,6 @@ static uint64_t counter(void)
 	return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 static void stuck(unsigned s, uint64_t who) { (void)who; fprintf(stderr, "host: a thread stays in translated code, %u s\n", s); }
-static void nothing(uint64_t *pc) { (void)pc; }
 
 static void on_signal(int sig, siginfo_t *si, void *uc)
 {
@@ -168,6 +237,20 @@ static void own_stack(void)
 		quit("no signal stack");
 }
 
+/* What the engine has made, for a disassembler: all memory of this process that may be run and belongs to no file on disk. */
+static void code_to(const char *file)
+{
+	FILE *maps = fopen("/proc/self/maps", "r"), *out = fopen(file, "w");
+	char line[512], right[5];
+	unsigned long long from, to, inode;
+	while (maps && out && fgets(line, sizeof line, maps))
+		if (sscanf(line, "%llx-%llx %4s %*s %*s %llu", &from, &to, right, &inode) == 4 && right[0] == 'r' && right[2] == 'x' && (!inode || strstr(line, "(deleted)")) &&
+		    !strstr(line, "[v"))
+			fwrite((void *)from, 1, to - from, out);
+	if (!maps || !out || fclose(out))
+		quit("no %s", file);
+}
+
 static void leave(int code)
 {
 	if (g_figures) {
@@ -180,6 +263,8 @@ static void leave(int code)
 #endif
 		fprintf(stderr, "\n");
 	}
+	if (g_code)
+		code_to(g_code);
 	_exit(code);
 }
 
@@ -213,6 +298,8 @@ static void *run(void *v)
 			*a64_pc(c) += 4;
 			continue;
 		}
+		if (ev.why == A64_FAULT && again(ev.addr, ev.arg))
+			continue;
 		if (ev.why != A64_SVC)
 			quit("stopped: reason %d, argument %#x, address %#llx, pc %#llx", ev.why, ev.arg, (unsigned long long)ev.addr, (unsigned long long)*a64_pc(c));
 		a64_set_carry(c, false);
@@ -244,8 +331,31 @@ static void *run(void *v)
 			memory(x[0], x[1], (int)x[2], false);
 			break;
 		case SERV_RIGHT:
+			pthread_mutex_lock(&g_mu);
+#ifdef A64_PAGES
+			if (g_table)
+				a64_pages_change(g_pages);
+#endif
 			right(x[0], x[1], (int)x[2]);
 			a64_visit(nothing);
+#ifdef A64_PAGES
+			if (g_table)
+				a64_pages_changed(g_pages);
+#endif
+			pthread_mutex_unlock(&g_mu);
+			break;
+		case SERV_COPY: {
+			char b[256];
+			if (x[2] > sizeof b)
+				quit("too much to copy");
+			x[0] = a64_copy_in(b, x[1], x[2]) && a64_copy_out(x[0], b, x[2]);
+			break;
+		}
+		case SERV_FORK:
+			x[0] = forked(x[0]);
+			break;
+		case SERV_MOVE:
+			move(x[0]);
 			break;
 		case SERV_FAULT:
 			note = x[0];
@@ -264,9 +374,10 @@ static void *run(void *v)
 int main(int argc, char **argv)
 {
 	if (argc < 3 || (strcmp(argv[1], "direct") && strcmp(argv[1], "table")))
-		quit("usage: host direct|table PROGRAM [-s]");
+		quit("usage: host direct|table PROGRAM [-s | -c FILE]");
 	g_table = argv[1][0] == 't';
 	g_figures = argc > 3 && !strcmp(argv[3], "-s");
+	g_code = argc > 4 && !strcmp(argv[3], "-c") ? argv[4] : NULL;
 	struct a64_config cfg = { .may_exec = may_exec, .counter = counter, .stuck = stuck, .counter_hz = 1000000000, .code_cache_bytes = 128 << 20,
 		.keys = { .k = { { 1, 2 }, { 3, 4 }, { 5, 6 }, { 7, 8 }, { 0, 0 } } } };	/* pointers are signed, as insn.c checks; PACGA with the key 0, as in ref/insn.txt */
 #ifdef A64_PAGES

@@ -8,6 +8,7 @@
 #define PAGE 4096ull
 #define LINE 0x600000000ull	/* a 512 MiB line: two pieces of the table meet */
 #define ROOM 0x200000000ull	/* eight pages with changing rights */
+#define MOVED 0x210000000ull	/* one page that gets other host memory */
 static int bad;
 static struct fault f;
 
@@ -124,6 +125,73 @@ static void atomics(uint64_t a, const char *what)
 /* The same translated block before and after the change of a page's right. */
 __attribute__((noinline)) static uint64_t sum(volatile uint64_t *p, int n) { uint64_t s = 0; for (int i = 0; i < n; i++) s += p[i]; return s; }
 
+/* One thread counts in a page, each time through two base registers, while the other gives the page other host memory. */
+static volatile uint64_t g_stop, g_counted, g_wrong;
+static uint8_t g_stack[65536] __attribute__((aligned(16)));
+static void counter(uint64_t at)
+{
+	register uint64_t x1 __asm__("x1") = at;
+	register uint64_t x2 __asm__("x2") = at;
+	uint64_t n = 0, wrong = 0;
+	while (!g_stop) {
+		uint64_t a, b, c;
+		__asm__ volatile("ldr %0, [%3]\n\tldr %1, [%4]\n\tadd %1, %1, #1\n\tstr %1, [%3]\n\tldr %1, [%4]\n\tldr %2, [%3]" : "=&r"(a), "=&r"(b), "=&r"(c) : "r"(x1), "r"(x2) : "memory");
+		wrong += a != n || b != n + 1 || c != n + 1;
+		n++;
+		g_counted = n;
+	}
+	g_wrong = wrong;
+}
+
+/* The same with copies made by the host, in and out, as system calls make them. */
+static void copier(uint64_t at)
+{
+	static volatile uint64_t from[32], to[32];
+	uint64_t n = 0, wrong = 0;
+	while (!g_stop) {
+		for (int i = 0; i < 32; i++)
+			from[i] = n + 1;
+		wrong += sys3(SERV_COPY, (long)(at + 64), (long)from, sizeof from) != 1;
+		wrong += sys3(SERV_COPY, (long)to, (long)(at + 64), sizeof to) != 1;
+		for (int i = 0; i < 32; i++)
+			wrong += to[i] != n + 1;
+		n++;
+		*(volatile uint64_t *)at = n;
+		g_counted = n;
+	}
+	g_wrong = wrong;
+}
+
+static uint8_t g_stack2[65536] __attribute__((aligned(16)));
+static volatile uint64_t g_forks, g_bad_forks;
+static void forker(uint64_t at)
+{
+	for (int i = 0; i < 200; i++) {
+		g_bad_forks += sys3(SERV_FORK, (long)at, 0, 0) != 1;
+		g_forks = g_forks + 1;
+	}
+}
+
+static void moves(const char *what, void (*fn)(uint64_t at), int forks)
+{
+	g_stop = g_counted = 0;
+	*(volatile uint64_t *)MOVED = 0;
+	sys3(SERV_THREAD, (long)fn, MOVED, (long)(g_stack + sizeof g_stack));
+	while (!g_counted)
+		;
+	if (forks)
+		sys3(SERV_THREAD, (long)forker, MOVED, (long)(g_stack2 + sizeof g_stack2));
+	for (int i = 0; i < 2000 || (forks && g_forks < 200); i++) {
+		const uint64_t n = g_counted;
+		sys3(SERV_MOVE, MOVED, 0, 0);
+		while (g_counted == n)
+			;
+	}
+	g_stop = 1;
+	sys3(SERV_JOIN, 0, 0, 0);
+	check(what, !g_wrong && !g_bad_forks && *(volatile uint64_t *)MOVED == g_counted);
+}
+
 __attribute__((noreturn, used)) void cmain(uint64_t *sp)
 {
 	(void)sp;
@@ -200,6 +268,10 @@ __attribute__((noreturn, used)) void cmain(uint64_t *sp)
 	right(ROOM + 5 * PAGE, RIGHT_READ);
 	ok &= sum(w, 2) == 3;
 	check("a page goes and comes back", ok);
+	sys3(SERV_MEMORY, MOVED, PAGE, RIGHT_WRITE);
+	moves("a page moves under a thread", counter, 0);
+	moves("a page moves under copies of the host", copier, 0);
+	moves("a page moves under copies and forks", copier, 1);
 	rt_puts(bad ? "CHECK FAIL\n" : "CHECK PASS\n");
 	rt_exit(bad);
 }

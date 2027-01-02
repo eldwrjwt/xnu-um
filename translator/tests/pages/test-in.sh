@@ -3,8 +3,8 @@
 mkdir -p /o/test; cd /o/test; r=0
 one() { local n=$1 h=$2 m=$3 p=$4 c; timeout -s KILL 300 /o/$h/host "$m" /o/prog/$p -s > "$n.txt" 2> "$n.err"; c=$?; echo "$n rc $c: $(tail -n 1 "$n.txt") $(tail -n 1 "$n.err")"; [ $c = 0 ] || r=1; }
 for p in check insn frt oldval; do
-	one $p-today today direct $p; one $p-pdirect pages direct $p; one $p-table pages table $p; one $p-tableck pagesck table $p
-	for k in pdirect table tableck; do cmp <(grep -v '^mode: ' $p-today.txt) <(grep -v '^mode: ' $p-$k.txt) || { r=1; echo "$p: $k answers differently"; }; done
+	one $p-today today direct $p; one $p-pdirect pages direct $p; one $p-table pages table $p; one $p-tableck pagesck table $p; one $p-same same direct $p
+	for k in pdirect table tableck same; do cmp <(grep -v '^mode: ' $p-today.txt) <(grep -v '^mode: ' $p-$k.txt) || { r=1; echo "$p: $k answers differently"; }; done
 done
 grep -h ' BAD' ./*.txt | sort | uniq -c
 grep -q '^mode: table' check-table.txt && grep -q '^CHECK PASS' check-table.txt && grep -q '^FRT PASS' frt-table.txt && grep -q '^OLDVAL PASS' oldval-table.txt && grep -q '^SELFCHECK PASS' insn-table.txt || r=1

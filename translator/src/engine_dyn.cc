@@ -120,7 +120,7 @@ static void refused(u64 addr, bool write, bool tried, size_t size)
 	c->jit->HaltExecution(HaltReason::MemoryAbort);
 }
 
-#ifdef A64_PAGES
+#if defined(A64_PAGES) && !defined(A64_PAGES_SAME)
 static constexpr u64 kPage = A64_PAGE;
 
 static int missing(u64 a)	/* as guard.S reports a refused access; no signal stands behind it */
@@ -150,7 +150,7 @@ static int across(u64 a, size_t n, bool write, void *v)
 /* One of guard.S's functions at a guest address of n bytes. */
 template<auto fn, typename... P> static int guest(u64 a, [[maybe_unused]] size_t n, [[maybe_unused]] bool write, P... p)
 {
-#ifdef A64_PAGES
+#if defined(A64_PAGES) && !defined(A64_PAGES_SAME)
 	if (g_conf.pages) {
 		if ((a & (kPage - 1)) + n > kPage) {
 			if constexpr (sizeof...(P) == 1)
@@ -480,7 +480,18 @@ const char *a64_refused = "mmap";
 
 int a64_engine_init(const a64_config *cfg)
 {
+#if defined(A64_PAGES) && !defined(A64_PAGES_SAME)
+	if (cfg->pages && (cfg->keep || cfg->saved_wanted || cfg->saved_space)) {	/* their code is read inside a64_run and at host addresses */
+		a64_refused = "saved translations with a table of pages";
+		return EINVAL;
+	}
+#endif
 	g_conf = *cfg;
+#ifdef A64_PAGES_SAME
+	if (!(g_conf.pages = a64_pages_same()))
+		return ENOMEM;
+	cfg = &g_conf;
+#endif
 	A::UserConfig &u = g_uc;
 	u.callbacks = &g_cb;
 	u.global_monitor = new Dynarmic::ExclusiveMonitor(kMaxCpus);
@@ -588,6 +599,10 @@ void a64_run(a64_cpu *c, a64_event *ev)
 	c->ev_has_pc = false;
 	for (;;) {
 		go_in(c);
+#ifdef A64_PAGES
+		if (g_conf.pages)
+			c->jit->ForgetPages();
+#endif
 		HaltReason hr = c->jit->Run();
 		const bool event = c->ev.why != A64_NONE;
 		if (event && c->ev_has_pc)
@@ -880,6 +895,10 @@ bool a64_code_at(uint64_t host, uint64_t *pc)
 
 void a64_fork_before(void)
 {
+#if defined(A64_PAGES) && !defined(A64_PAGES_SAME)
+	if (g_conf.pages)
+		a64_pages_change(g_conf.pages);	/* no page is half moved in the child, and no copy of another thread holds the lock there */
+#endif
 	g_clear_mu.lock();		/* not while another thread clears */
 	g_slots_mu.lock();
 	A::Jit::LockShared(*g_shared);
@@ -901,6 +920,10 @@ void a64_fork_after(bool child)
 		g_slots_mu.unlock();
 		g_clear_mu.unlock();
 	}
+#if defined(A64_PAGES) && !defined(A64_PAGES_SAME)
+	if (g_conf.pages)
+		(child ? a64_pages_forked : a64_pages_changed)(g_conf.pages);
+#endif
 }
 
 bool a64_host_fault(int sig, int code, uint64_t addr, void *uc)
@@ -923,8 +946,19 @@ bool a64_host_fault(int sig, int code, uint64_t addr, void *uc)
 	return true;
 }
 
+/* While one of the three functions below uses the table, no page is moved or taken away. */
+struct Copy {
+#if defined(A64_PAGES) && !defined(A64_PAGES_SAME)
+	Copy() { if (g_conf.pages) a64_pages_use(g_conf.pages); }
+	~Copy() { if (g_conf.pages) a64_pages_used(g_conf.pages); }
+#else
+	Copy() {}
+#endif
+};
+
 bool a64_copy_in(void *to, uint64_t a, size_t n)
 {
+	const Copy c;
 	char *p = static_cast<char *>(to);
 	if (!data_address(a) || (a + n) >> 47)
 		return false;
@@ -945,11 +979,13 @@ void a64_refused_event(struct a64_event *ev, uint64_t a, bool write)
 
 int a64_cas4(uint64_t a, uint32_t expected, uint32_t desired)
 {
+	const Copy c;
 	return data_address(a) && !(a & 3) ? guest<a64g_cas4>(a, 4, true, &expected, &desired) : 1;
 }
 
 bool a64_copy_out(uint64_t a, const void *from, size_t n)
 {
+	const Copy c;
 	const char *p = static_cast<const char *>(from);
 	if (!data_address(a) || (a + n) >> 47)
 		return false;
