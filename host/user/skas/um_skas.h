@@ -278,25 +278,25 @@ int um_skas_sysrw_build(uint8_t *out, size_t len, uint64_t lo, const uint64_t *s
 			const uint8_t *r10set, uint32_t n);
 
 /* inproc (user/fast/inproc.c) */
-int64_t um_skas_ip_as_create(um_as_t *out);
-int64_t um_skas_ip_as_create2(um_as_t *out, uint32_t flags);
-int64_t um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], uint32_t n);
-int64_t um_skas_hosted_unshared(um_as_t h, const uint64_t (*r)[2], uint32_t n);
-int64_t um_skas_hosted_give(um_as_t as, uint64_t va, uint64_t size, uint32_t prot, const uint64_t *pa);   /* hostops_b.h */
-int64_t um_skas_hosted_take(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present);   /* hostops_b.h */
-int64_t um_skas_hand_give(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa);                        /* hostops_b.h */
-int um_skas_ip_self(um_as_t as);
-int um_skas_ip_as_own(um_as_t as);
-int64_t um_skas_hosted_advise(um_as_t as, uint64_t va, uint64_t size, uint32_t how);
-int64_t um_skas_hosted_lazy(um_as_t as);
-int64_t um_skas_hosted_present(um_as_t as, const uint64_t (*r)[2], uint32_t n);
-int64_t um_skas_hosted_fold(um_as_t as, uint64_t va, uint64_t size, uint32_t prot, uint64_t *bits);
-int64_t um_skas_mapped_present(um_as_t as, const uint64_t (*r)[2], uint32_t n);
-int64_t um_skas_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied);
-int64_t um_skas_fs_close(uint32_t slot);
+int64_t UM_HCALL um_skas_ip_as_create(um_as_t *out);
+int64_t UM_HCALL um_skas_ip_as_create2(um_as_t *out, uint32_t flags);
+int64_t UM_HCALL um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], uint32_t n);
+int64_t UM_HCALL um_skas_hosted_unshared(um_as_t h, const uint64_t (*r)[2], uint32_t n);
+int64_t UM_HCALL um_skas_hosted_give(um_as_t as, uint64_t va, uint64_t size, uint32_t prot, const uint64_t *pa);   /* hostops_b.h */
+int64_t UM_HCALL um_skas_hosted_take(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present);   /* hostops_b.h */
+int64_t UM_HCALL um_skas_hand_give(um_as_t as, uint64_t va, uint64_t size, const uint64_t *pa);                        /* hostops_b.h */
+int UM_HCALL um_skas_ip_self(um_as_t as);
+int UM_HCALL um_skas_ip_as_own(um_as_t as);
+int64_t UM_HCALL um_skas_hosted_advise(um_as_t as, uint64_t va, uint64_t size, uint32_t how);
+int64_t UM_HCALL um_skas_hosted_lazy(um_as_t as);
+int64_t UM_HCALL um_skas_hosted_present(um_as_t as, const uint64_t (*r)[2], uint32_t n);
+int64_t UM_HCALL um_skas_hosted_fold(um_as_t as, uint64_t va, uint64_t size, uint32_t prot, uint64_t *bits);
+int64_t UM_HCALL um_skas_mapped_present(um_as_t as, const uint64_t (*r)[2], uint32_t n);
+int64_t UM_HCALL um_skas_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied);
+int64_t UM_HCALL um_skas_fs_close(uint32_t slot);
 struct um_fs_map;
 int64_t um_skas_fs_maps(um_as_t as, struct um_fs_map *out, uint32_t max);
-int64_t um_skas_hosted_pages(um_as_t as, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits);
-int64_t um_skas_hosted_anon(um_as_t as);
-int     um_skas_ip_thread(um_as_t h, void (*fn)(void *), void *arg);   /* 0 or a Linux errno */
+int64_t UM_HCALL um_skas_hosted_pages(um_as_t as, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits);
+int64_t UM_HCALL um_skas_hosted_anon(um_as_t as);
+int     um_skas_ip_thread(um_as_t h, void (UM_HCALL *fn)(void *), void *arg);   /* 0 or a Linux errno */
 #endif

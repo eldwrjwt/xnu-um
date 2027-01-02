@@ -159,7 +159,10 @@ These follow from the code. How much they cost in practice is not known.
 
 ## When you change it
 
-1. Append the entry, with its context tag, its rules and a size check. Add it to the table above.
+1. Append the entry, with its context tag, its rules and a size check. Add it to the table above. Write `UM_HCALL` on
+   the pointer, on each function pointer among its arguments, and on the host's function. It is empty on Linux; a host
+   whose compiler calls functions in another way needs it. A forgotten one is a compile error there, and here with
+   `make -C host CC='gcc -DUM_HCALL="__attribute__((ms_abi))"'` on x86_64.
 2. Regenerate `xnu/machine/um/arm64/generated/um_hostops_fields.h` with `xnu/machine/um/tools/gen-hostops-fields.py`
    (its header says how). The arm64 kernel signs every pointer again and needs the full list; its build stops when the
    list is too short.

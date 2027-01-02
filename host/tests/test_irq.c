@@ -145,7 +145,7 @@ static _Atomic uint64_t g_idle_ns, g_idle_dl_ns;
 static _Atomic uint64_t g_idle_end, g_wake_at;
 static _Atomic int g_park, g_park_rc;   /* 1 = the next request parks in lock_park, masked, with a line pending */
 
-static void vcpu_entry(uint32_t cpu, void *arg)
+static void UM_HCALL vcpu_entry(uint32_t cpu, void *arg)
 {
 	(void)arg;
 	um_cpu_shared(cpu)->irq_enabled = 1;
@@ -426,7 +426,7 @@ static void park_phase(struct um_hostops *ops)
 /* ---- which kfault entry runs, and what comes back ---- */
 static int g_kf_old, g_kf_new, g_kf_mode, g_kf_rest_zero;
 static uint64_t g_kf_pc_seen, g_kf_g0_seen;
-static int kf_old(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc)
+static int UM_HCALL kf_old(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc)
 {
 	(void)cpu; (void)addr; (void)access;
 	g_kf_old++;
@@ -434,7 +434,7 @@ static int kf_old(uint32_t cpu, uint64_t addr, uint32_t access, uint64_t pc)
 	return 0;
 }
 #ifdef UM_HOSTOPS_KFAULT_REGS
-static int kf_new(uint32_t cpu, uint64_t addr, uint32_t access, struct um_uregs *r)
+static int UM_HCALL kf_new(uint32_t cpu, uint64_t addr, uint32_t access, struct um_uregs *r)
 {
 	(void)cpu; (void)addr; (void)access;
 	g_kf_new++;

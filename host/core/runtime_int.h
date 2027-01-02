@@ -41,7 +41,7 @@ extern const int um_alloc_exact;     /* pass &um_alloc_exact as alloc_ctx: place
 int  um_kwin_init(void);             /* x86_64: reserve [UM_KWIN_BASE, UM_KWIN_END); no-op elsewhere */
 int  um_kwin_enabled(void);
 /* start vCPU 0 running fn(arg) and wait forever */
-void um_run_boot_cpu(void (*fn)(uint32_t, void *), void *arg) __attribute__((noreturn));
+void um_run_boot_cpu(void (UM_HCALL *fn)(uint32_t, void *), void *arg) __attribute__((noreturn));
 void um_opts_add(const char *name, const char *value);
 const char *um_boot_args_build(const char *user_args);
 const void *um_boot_dt(uint64_t *size);
@@ -62,7 +62,7 @@ struct um_mem_room_buf {
 	char st[8192], mi[4096], n[4][32];
 };
 int64_t um_mem_room_buf(struct um_mem_room_buf *b);
-uint64_t um_map_limit(void);                /* dax.c: vm.max_map_count */
+uint64_t UM_HCALL um_map_limit(void);                /* dax.c: vm.max_map_count */
 int64_t um_mem_room_eval(const char *max, const char *cur, const char *stat, const char *swmax, const char *swcur,
                          const char *meminfo);
 /* (mem.c): fit slide + GPU window (kernel part, host part) under container memory.max - 512 MiB - RAM; 1 = changed */
@@ -122,7 +122,7 @@ int      um_arch_trap_ret(void *uc);         /* arm64: SIGTRAP is the return fro
 void     um_arch_dump(void *uc);             /* register dump to stderr (async-signal context) */
 /* kernel page-fault upcall */
 int      um_kfault_try(int sig, void *si, void *uc);   /* fault handler: 1 = context redirected into kfault */
-int      um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *save); /* called by um_kfault_tramp */
+int      UM_HCALL um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *save); /* called by um_kfault_tramp */
 int      um_arch_redirect_kfault(void *uc, uint64_t addr, uint32_t access, uint64_t pc); /* 0 = redirected */
 /* the trampoline's frame <-> the general-register part of struct um_uregs */
 struct um_uregs;
@@ -130,7 +130,7 @@ void     um_arch_kfault_to_uregs(const uint64_t *save, struct um_uregs *r);
 int      um_arch_kfault_from_uregs(uint64_t *save, const struct um_uregs *r); /* -1 = a change it cannot resume */
 /* ktrap (v5) */
 int      um_ktrap_try(int sig, void *si, void *uc);    /* fault handler: 1 = context redirected into ktrap */
-void     um_ktrap_dispatch(uint32_t trapno, uint64_t *save); /* called by um_ktrap_tramp */
+void     UM_HCALL um_ktrap_dispatch(uint32_t trapno, uint64_t *save); /* called by um_ktrap_tramp */
 int      um_arch_redirect_ktrap(void *uc, uint32_t trapno);  /* 0 = redirected; -1 = not supported / no stack */
 struct um_uregs;
 void     um_arch_ktrap_to_uregs(const uint64_t *save, struct um_uregs *r);
@@ -141,7 +141,7 @@ uint32_t um_arch_fault_access(void *uc, void *si);     /* UM_PROT_* from the #PF
 int      um_kva_is_kernel(uint64_t va);                /* x86_64: in the window; arm64: in a kmem_reserve range */
 int      um_safe_write(uint64_t addr, const void *buf, size_t len); /* process_vm_writev; 0 = ok */
 void     um_exit_reports_run(void);         /* (exitrep.c): once, by um_host_exit */
-int      um_irq_dispatch(void);              /* called by the trampoline on the interrupted kernel stack;
+int      UM_HCALL um_irq_dispatch(void);              /* called by the trampoline on the interrupted kernel stack;
                                                 1 = x86_64: leave through um_preempt_fn */
 int64_t  um_arch_set_cpu_base(uint64_t base);/* x86_64: gs base of the calling thread */
 /* hostops host stacks (hstack.c) */

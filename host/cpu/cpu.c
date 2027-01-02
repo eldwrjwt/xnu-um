@@ -50,6 +50,9 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+/* a function the kernel gave us, without its pointer signature (arm64e); the type stays, with UM_HCALL */
+#define kernel_fn(fn) ((__typeof__(fn))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)(fn)))
+
 #define RETRY_NS 1000000ull
 #define ALTSTACK_SIZE (128 * 1024)
 
@@ -62,7 +65,7 @@ struct vcpu {
 	_Atomic uint64_t retry_at;   /* deferred-IRQ retry, 0 = none */
 	_Atomic int kicked;          /* a UM_SIG_IRQ is on its way (at most one queued per vCPU) */
 	pthread_t th;
-	void (*entry)(uint32_t, void *);
+	void (UM_HCALL *entry)(uint32_t, void *);
 	void *arg;
 	uint64_t irqs, deferred, preempts, kfaults; /* statistics */
 	_Atomic uint64_t kicks, coalesced;          /* signals sent / raises that found one on its way */
@@ -90,7 +93,7 @@ static _Atomic uint64_t g_slot_free;   /* bit per free slot */
 static uint64_t g_slot_resmask;
 static _Atomic uint32_t g_slot_gen[2];
 static _Atomic uint32_t g_slot_waiters[2];
-static void (*_Atomic g_slot_entry)(uint32_t, uint32_t);
+static void (UM_HCALL *_Atomic g_slot_entry)(uint32_t, uint32_t);
 static _Atomic uint64_t g_slot_claims, g_slot_none, g_slot_calls;
 static _Atomic uint64_t g_slot_waits[2], g_slot_sleeps[2], g_slot_maxwait[2], g_slot_sumwait[2];
 #define UM_WHIST 26
@@ -101,8 +104,8 @@ static _Atomic uint64_t g_stress_calls;
 static _Atomic uint64_t g_stress_cpu_ns, g_stress_t0_ns, g_stress_t1_ns;   /* stress threads: CPU sum, first start, last end */
 #define SLOT_PROBE_NS 10000000ull      /* the timer thread's slot callout period */
 static uint64_t g_vcpu_stack = 8u << 20;
-static int (*_Atomic g_irq_entry)(uint32_t, uint64_t);
-void (*_Atomic um_preempt_fn)(void); /* read by x86_64/irq.S */
+static int (UM_HCALL *_Atomic g_irq_entry)(uint32_t, uint64_t);
+void (UM_HCALL *_Atomic um_preempt_fn)(void); /* read by x86_64/irq.S */
 static void (*_Atomic g_kick_hook)(uint32_t);
 static _Atomic uint32_t g_tseq;
 /* the time the timer thread sleeps until; UINT64_MAX while it scans the deadlines (and before its first scan)
@@ -239,7 +242,7 @@ void um_irq_raise(uint32_t cpu, uint32_t line)
 /* returns the OR of irq_entry results (1 = kernel asks for preemption) */
 static int drain(uint32_t cpu)
 {
-	int (*entry)(uint32_t, uint64_t) = atomic_load(&g_irq_entry);
+	int (UM_HCALL *entry)(uint32_t, uint64_t) = atomic_load(&g_irq_entry);
 	struct um_cpu_shared *c = &g_shared[cpu];
 	uint64_t lines;
 	int rc = 0;
@@ -256,7 +259,7 @@ static int drain(uint32_t cpu)
 
 /* trampoline target: we are on the interrupted kernel thread's stack, interrupts were enabled.
    Returns 1 if the trampoline must leave through um_preempt_fn (x86_64). */
-int um_irq_dispatch(void)
+int UM_HCALL um_irq_dispatch(void)
 {
 	uint32_t cpu = t_cpu;
 	struct um_cpu_shared *c = &g_shared[cpu];
@@ -275,7 +278,7 @@ int um_irq_dispatch(void)
 			break;
 		c->irq_enabled = 0;
 	}
-	void (*fn)(void) = atomic_load(&um_preempt_fn);
+	void (UM_HCALL *fn)(void) = atomic_load(&um_preempt_fn);
 	if (!preempt || !fn)
 		return 0;
 	g_vcpu[cpu_now()].preempts++;
@@ -326,24 +329,24 @@ out:
 
 /* ---------------- kernel page-fault upcall ---------------- */
 
-static int (*_Atomic g_kfault)(uint32_t, uint64_t, uint32_t, uint64_t);
+static int (UM_HCALL *_Atomic g_kfault)(uint32_t, uint64_t, uint32_t, uint64_t);
 /* set when kfault returned nonzero: the retried instruction faults again and takes the crash dump */
 static __thread uint64_t t_kf_fatal_pc, t_kf_fatal_addr;
 
-static void op_set_kfault_entry(int (*fn)(uint32_t, uint64_t, uint32_t, uint64_t))
+static void UM_HCALL op_set_kfault_entry(int (UM_HCALL *fn)(uint32_t, uint64_t, uint32_t, uint64_t))
 {
-	atomic_store(&g_kfault, (int (*)(uint32_t, uint64_t, uint32_t, uint64_t))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn));
+	atomic_store(&g_kfault, kernel_fn(fn));
 }
 
 /* the same upcall with the faulting registers. When it is registered it is the only one called; a kernel that
    registers only set_kfault_entry (or a header without the op) gets exactly that one. */
-typedef int (*um_kfault_regs_fn)(uint32_t, uint64_t, uint32_t, struct um_uregs *);
+typedef int (UM_HCALL *um_kfault_regs_fn)(uint32_t, uint64_t, uint32_t, struct um_uregs *);
 static um_kfault_regs_fn _Atomic g_kfault_regs;
 
 #ifdef UM_HOSTOPS_KFAULT_REGS
-static void op_set_kfault_entry_regs(um_kfault_regs_fn fn)
+static void UM_HCALL op_set_kfault_entry_regs(um_kfault_regs_fn fn)
 {
-	atomic_store(&g_kfault_regs, (um_kfault_regs_fn)(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn));
+	atomic_store(&g_kfault_regs, kernel_fn(fn));
 	um_log("kfault: the kernel registered set_kfault_entry_regs: kernel faults get the register file");
 }
 #endif
@@ -395,7 +398,7 @@ static AFTER_SWITCH void kf_fatal(uint64_t pc, uint64_t addr)
 
 /* trampoline target, on the interrupted kernel stack in normal context; irq_enabled untouched. save = the
    trampoline's saved frame (x86_64: the SAVE_ALL frame, as for ktrap; arm64: struct a64_frame) */
-int um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *save)
+int UM_HCALL um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *save)
 {
 	um_kfault_regs_fn fr = atomic_load(&g_kfault_regs);
 	int rc;
@@ -412,7 +415,7 @@ int um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *sa
 			rc = 1;
 		}
 	} else {
-		int (*fn)(uint32_t, uint64_t, uint32_t, uint64_t) = atomic_load(&g_kfault);
+		int (UM_HCALL *fn)(uint32_t, uint64_t, uint32_t, uint64_t) = atomic_load(&g_kfault);
 		rc = fn ? fn(t_cpu, addr, access, pc) : -1;
 	}
 	/* fn may have switched kernel threads: t_ variables are those of the host thread that resumes. On rc != 0
@@ -424,12 +427,12 @@ int um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *sa
 
 /* ---------------- kernel-mode exception upcall (v5) ---------------- */
 
-static int (*_Atomic g_ktrap)(uint32_t, uint32_t, void *);
+static int (UM_HCALL *_Atomic g_ktrap)(uint32_t, uint32_t, void *);
 static __thread uint64_t t_kt_fatal_pc; /* ktrap returned nonzero for this pc: next trap there takes the crash path */
 
-static void op_set_ktrap_entry(int (*fn)(uint32_t, uint32_t, void *))
+static void UM_HCALL op_set_ktrap_entry(int (UM_HCALL *fn)(uint32_t, uint32_t, void *))
 {
-	atomic_store(&g_ktrap, (int (*)(uint32_t, uint32_t, void *))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn));
+	atomic_store(&g_ktrap, kernel_fn(fn));
 }
 
 /* fault handler (signal context). Same conditions as kfault: vCPU thread, ktrap set, pc is kernel code. */
@@ -457,13 +460,13 @@ int um_ktrap_try(int sig, void *vsi, void *uc)
 
 /* trampoline target, on the interrupted kernel stack in normal context. save = the SAVE_ALL frame
    (x86_64: r15..rax at 0..112, rflags 120, return rip 128; interrupted rsp = save + 288). */
-void um_ktrap_dispatch(uint32_t trapno, uint64_t *save)
+void UM_HCALL um_ktrap_dispatch(uint32_t trapno, uint64_t *save)
 {
 	/* no host allocation here: this runs on a small kernel stack. ktrap may not block, so one per-thread
 	   register file suffices (above the host stack, hstack.c: untouched pages until a trap comes); a trap inside ktrap
 	   itself, or one on a thread without the area, takes the crash path. */
 	static __thread int t_kt_busy;
-	int (*fn)(uint32_t, uint32_t, void *) = atomic_load(&g_ktrap);
+	int (UM_HCALL *fn)(uint32_t, uint32_t, void *) = atomic_load(&g_ktrap);
 	struct um_uregs *r = um_ktrap_regs;
 	if (!fn || t_kt_busy || !r) {
 		t_kt_fatal_pc = um_arch_ktrap_pc(save, trapno);
@@ -517,8 +520,8 @@ void um_cpu_set_timerslack(unsigned long ns)
 	futex_wake_all(&g_tseq);                      /* the timer thread re-reads its state */
 }
 
-static uint32_t op_slot_claim(uint32_t flags);
-static void op_slot_release(uint32_t slot);
+static uint32_t UM_HCALL op_slot_claim(uint32_t flags);
+static void UM_HCALL op_slot_release(uint32_t slot);
 
 static void slot_stress_start(void);
 
@@ -533,7 +536,7 @@ static uint64_t slot_probe(uint64_t now, uint64_t at)
 	}
 	if (!on)
 		return UINT64_MAX;
-	void (*fn)(uint32_t, uint32_t) = atomic_load(&g_slot_entry);
+	void (UM_HCALL *fn)(uint32_t, uint32_t) = atomic_load(&g_slot_entry);
 	if (!fn)
 		return now + SLOT_PROBE_NS;   /* not registered yet: look again next period */
 	if (g_stress_threads && !atomic_exchange(&g_stress_started, 1))
@@ -631,7 +634,7 @@ static void ttrace(const char *what, uint32_t cpu, uint64_t deadline)
 	write(2, buf, (size_t)k);
 }
 
-static void op_timer_arm(uint32_t cpu, uint64_t deadline)
+static void UM_HCALL op_timer_arm(uint32_t cpu, uint64_t deadline)
 {
 	ttrace("timer_arm", cpu, deadline);
 	if (cpu >= g_ncpus)
@@ -695,7 +698,7 @@ static void *vcpu_main(void *a)
 	um_host_abort(m);
 }
 
-static int start_thread(uint32_t cpu, void (*entry)(uint32_t, void *), void *arg)
+static int start_thread(uint32_t cpu, void (UM_HCALL *entry)(uint32_t, void *), void *arg)
 {
 	struct vcpu *v = &g_vcpu[cpu];
 	int exp = 0;
@@ -718,18 +721,18 @@ static int start_thread(uint32_t cpu, void (*entry)(uint32_t, void *), void *arg
 	return 0;
 }
 
-static int64_t op_cpu_start(uint32_t cpu, void (*entry)(uint32_t, void *), void *arg)
+static int64_t UM_HCALL op_cpu_start(uint32_t cpu, void (UM_HCALL *entry)(uint32_t, void *), void *arg)
 {
 	if (um_ip_on)
 		um_ip_guest_op(2);   /* counts only */
 	if (cpu == 0 || cpu >= g_ncpus || !entry)
 		return -UM_DARWIN_EINVAL;
 	/* arm64e kernels pass IA-signed function pointers; host code is built without PAC */
-	entry = (void (*)(uint32_t, void *))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)entry);
+	entry = kernel_fn(entry);
 	return start_thread(cpu, entry, arg);
 }
 
-void um_run_boot_cpu(void (*fn)(uint32_t, void *), void *arg)
+void um_run_boot_cpu(void (UM_HCALL *fn)(uint32_t, void *), void *arg)
 {
 	if (start_thread(0, fn, arg))
 		um_host_abort("cannot start vCPU 0");
@@ -737,11 +740,11 @@ void um_run_boot_cpu(void (*fn)(uint32_t, void *), void *arg)
 		pause();
 }
 
-static uint32_t op_cpu_self(void) { return t_cpu; }
+static uint32_t UM_HCALL op_cpu_self(void) { return t_cpu; }
 
-static void op_cpu_kick(uint32_t cpu, uint32_t line) { um_irq_raise(cpu, line); }
+static void UM_HCALL op_cpu_kick(uint32_t cpu, uint32_t line) { um_irq_raise(cpu, line); }
 
-static void op_cpu_idle(uint32_t cpu, uint64_t deadline)
+static void UM_HCALL op_cpu_idle(uint32_t cpu, uint64_t deadline)
 {
 	/* shape B: a borrowed slot [g_ncpus, g_nslots) parks here too (the PV ticket wait of its claimant);
 	   g_vcpu[] / g_shared[] have g_nslots entries, pending stays 0 for a borrowed slot. Off: g_nslots == g_ncpus. */
@@ -807,7 +810,7 @@ static void op_cpu_idle(uint32_t cpu, uint64_t deadline)
 
 /* End the target's cpu_idle (or its next one) without an IRQ: no pending bit, no signal. The kernel's PV
    lock kick uses it for a waiter that parked in cpu_idle with a deadline. */
-static void op_cpu_wake(uint32_t cpu)
+static void UM_HCALL op_cpu_wake(uint32_t cpu)
 {
 	if (cpu >= g_nslots)
 		return;
@@ -823,7 +826,7 @@ static void op_cpu_wake(uint32_t cpu)
 }
 
 /* lock_park (hostops.h). A signal (IRQ kick) only restarts the futex wait: the soft mask is off, the line stays pending. */
-static uint32_t op_lock_park(uint32_t cpu, uint64_t deadline)
+static uint32_t UM_HCALL op_lock_park(uint32_t cpu, uint64_t deadline)
 {
 	if (cpu >= g_ncpus)
 		return 0;
@@ -843,7 +846,7 @@ static uint32_t op_lock_park(uint32_t cpu, uint64_t deadline)
 	return atomic_exchange(w, 0) == 1;
 }
 
-static void op_irq_poll(uint32_t cpu)
+static void UM_HCALL op_irq_poll(uint32_t cpu)
 {
 	if (cpu >= g_ncpus || cpu != t_cpu)
 		return;
@@ -857,14 +860,14 @@ static void op_irq_poll(uint32_t cpu)
 	c->irq_enabled = was;
 }
 
-static void op_set_irq_entry(int (*e)(uint32_t, uint64_t))
+static void UM_HCALL op_set_irq_entry(int (UM_HCALL *e)(uint32_t, uint64_t))
 {
-	atomic_store(&g_irq_entry, (int (*)(uint32_t, uint64_t))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)e));
+	atomic_store(&g_irq_entry, kernel_fn(e));
 }
 
-static void op_set_preempt_trampoline(void (*fn)(void))
+static void UM_HCALL op_set_preempt_trampoline(void (UM_HCALL *fn)(void))
 {
-	atomic_store(&um_preempt_fn, (void (*)(void))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn));
+	atomic_store(&um_preempt_fn, kernel_fn(fn));
 }
 
 /* ---------------- init ---------------- */
@@ -975,7 +978,7 @@ static void slot_sleep(int c, uint32_t gen, uint64_t use)
 			atomic_fetch_add_explicit(&g_slot_late, 1, memory_order_relaxed);
 	}
 }
-static uint32_t op_slot_claim(uint32_t flags)
+static uint32_t UM_HCALL op_slot_claim(uint32_t flags)
 {
 	const int c = (flags & UM_SLOT_LOCKED) ? 1 : 0;
 	const uint64_t use = c ? ~0ull : ~g_slot_resmask;
@@ -1041,7 +1044,7 @@ static uint32_t op_slot_claim(uint32_t flags)
 }
 
 /* see hostops_b.h slot_keep / slot_reclaim */
-static void op_slot_keep(uint32_t slot)
+static void UM_HCALL op_slot_keep(uint32_t slot)
 {
 	if (slot < g_ncpus || slot >= g_nslots || slot >= 64 || t_cpu != slot || t_kept != UINT32_MAX)
 		um_host_abort("slot_keep: not this thread's slot");
@@ -1063,7 +1066,7 @@ static void op_slot_keep(uint32_t slot)
 	}
 }
 
-static int op_slot_reclaim(uint32_t slot)
+static int UM_HCALL op_slot_reclaim(uint32_t slot)
 {
 	if (t_kept != slot || (t_cpu != UINT32_MAX && t_cpu >= g_ncpus))
 		um_host_abort("slot_reclaim: not this thread's kept slot");
@@ -1079,7 +1082,7 @@ static int op_slot_reclaim(uint32_t slot)
 	return 1;
 }
 
-static void op_slot_release(uint32_t slot)
+static void UM_HCALL op_slot_release(uint32_t slot)
 {
 	if (slot < g_ncpus || slot >= g_nslots || t_cpu != slot)
 		um_host_abort("slot_release: not this thread's slot");
@@ -1108,7 +1111,7 @@ static void *slot_stress_thread(void *a)
 	ss.ss_flags = 0;
 	if (ss.ss_sp == MAP_FAILED || sigaltstack(&ss, NULL))
 		um_host_abort("slot stress: sigaltstack failed");
-	void (*fn)(uint32_t, uint32_t) = atomic_load(&g_slot_entry);
+	void (UM_HCALL *fn)(uint32_t, uint32_t) = atomic_load(&g_slot_entry);
 	uint64_t z = 0, now = os_now_ns();
 	atomic_compare_exchange_strong(&g_stress_t0_ns, &z, now);
 	for (uint32_t i = 0; i < g_stress_iters; i++) {
@@ -1144,7 +1147,7 @@ static void slot_stress_start(void)
 
 static _Atomic uint64_t g_host_yields;
 #ifdef UM_SKAS_HOSTED
-static void op_thread_use(uint64_t u[4])
+static void UM_HCALL op_thread_use(uint64_t u[4])
 {
 	struct rusage r;
 	memset(&r, 0, sizeof(r));
@@ -1156,7 +1159,7 @@ static void op_thread_use(uint64_t u[4])
 	u[3] = (uint64_t)r.ru_majflt;
 }
 #endif
-static void op_host_yield(void)
+static void UM_HCALL op_host_yield(void)
 {
 	atomic_fetch_add_explicit(&g_host_yields, 1, memory_order_relaxed);
 	os_yield();
@@ -1246,7 +1249,7 @@ void um_kb_mem_stats(void)
 	       (unsigned long long)(atomic_load(&g_kbm_ex_res[2]) >> 10), (unsigned long long)(atomic_load(&g_kbm_ex_res[3]) >> 10),
 	       (unsigned long long)(atomic_load(&g_kbm_ex_max) >> 10), (unsigned long long)atomic_load(&g_kbm_ovf));
 }
-struct kb_start { void (*fn)(void *); void *arg; };
+struct kb_start { void (UM_HCALL *fn)(void *); void *arg; };
 
 static void *kb_thread_main(void *a)
 {
@@ -1292,12 +1295,12 @@ static void *kb_thread_main(void *a)
 	return NULL;
 }
 
-static int op_kb_thread_create(void (*fn)(void *), void *arg)
+static int UM_HCALL op_kb_thread_create(void (UM_HCALL *fn)(void *), void *arg)
 {
 	struct kb_start *st = malloc(sizeof(*st));
 	if (!st)
 		return ENOMEM;
-	st->fn = (void (*)(void *))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn);
+	st->fn = kernel_fn(fn);
 	st->arg = arg;
 	pthread_t t;
 	pthread_attr_t at;
@@ -1316,16 +1319,16 @@ static int op_kb_thread_create(void (*fn)(void *), void *arg)
 }
 
 /* inproc: the half of a thread whose address space as is a guest process: its host thread is made there */
-static int op_kb_thread_create_as(void (*fn)(void *), void *arg, um_as_t as)
+static int UM_HCALL op_kb_thread_create_as(void (UM_HCALL *fn)(void *), void *arg, um_as_t as)
 {
-	const int rc = um_skas_ip_thread(as, (void (*)(void *))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn), arg);
+	const int rc = um_skas_ip_thread(as, kernel_fn(fn), arg);
 	if (!rc)
 		atomic_fetch_add_explicit(&g_kb_threads, 1, memory_order_relaxed);
 	return rc;
 }
 
 _Atomic uint64_t um_ip_late;                  /* wakes found by the re-check */
-static int op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t deadline)
+static int UM_HCALL op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t deadline)
 {
 	if (t_cpu != UINT32_MAX && t_cpu >= g_ncpus)
 		um_host_abort("kernel half: kb_futex_wait while holding a slot");
@@ -1359,12 +1362,12 @@ static int op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t dead
 }
 
 /* hostops_b.h lock_wait: as a spinning waiter the thread stays inside the kernel, so no um_ip_out / um_ip_in */
-static void op_lock_wait(volatile uint32_t *word, uint32_t val, uint64_t deadline)
+static void UM_HCALL op_lock_wait(volatile uint32_t *word, uint32_t val, uint64_t deadline)
 {
 	(void)os_park(word, val, deadline);
 }
 
-static void op_kb_futex_wake(volatile uint32_t *word, uint32_t n)
+static void UM_HCALL op_kb_futex_wake(volatile uint32_t *word, uint32_t n)
 {
 	atomic_fetch_add_explicit(&g_kb_wakes, 1, memory_order_relaxed);
 	(void)os_wake(word, n);
@@ -1382,7 +1385,7 @@ void um_slots_set_ucpu(uint64_t (*fn)(um_uthread_t t), void (*stats)(uint64_t ou
 	atomic_store(&g_ucpu, fn);
 }
 
-static int64_t op_uthread_run_b(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev, uint32_t flags)
+static int64_t UM_HCALL op_uthread_run_b(um_uthread_t t, struct um_uregs *regs, struct um_uevent *ev, uint32_t flags)
 {
 	(void)flags;
 	int64_t (*fn)(um_uthread_t, struct um_uregs *, struct um_uevent *) = atomic_load(&g_urun_b);
@@ -1395,15 +1398,15 @@ static int64_t op_uthread_run_b(um_uthread_t t, struct um_uregs *regs, struct um
 }
 
 /* A2 (hostops_b.h uthread_cpu_ns) */
-static uint64_t op_uthread_cpu_ns(um_uthread_t t)
+static uint64_t UM_HCALL op_uthread_cpu_ns(um_uthread_t t)
 {
 	uint64_t (*fn)(um_uthread_t) = atomic_load(&g_ucpu);
 	return fn ? fn(t) : UINT64_MAX;
 }
 
-static void op_set_slot_entry(void (*fn)(uint32_t, uint32_t))
+static void UM_HCALL op_set_slot_entry(void (UM_HCALL *fn)(uint32_t, uint32_t))
 {
-	atomic_store(&g_slot_entry, (void (*)(uint32_t, uint32_t))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)fn));
+	atomic_store(&g_slot_entry, kernel_fn(fn));
 }
 
 static struct um_slot_ops_b1 g_slot_ops = {   /* struct um_slot_ops, then the shape B fields (hostops_b.h) */

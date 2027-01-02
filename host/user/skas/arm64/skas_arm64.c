@@ -485,7 +485,7 @@ int um_skas_ip_self(um_as_t h)
 	struct as *a = as_get(h);
 	return a && um_ip_self == a->ip;
 }
-int um_skas_ip_thread(um_as_t h, void (*fn)(void *), void *arg)
+int um_skas_ip_thread(um_as_t h, void (UM_HCALL *fn)(void *), void *arg)
 {
 	struct as *a = as_get(h);
 	if (!a)

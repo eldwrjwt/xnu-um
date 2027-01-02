@@ -231,7 +231,7 @@ static void rwl_op(struct skas_as *as, struct rwl_out *o, const struct um_as_op 
 	rwl_put(o, op | fl, RX, b, p->pa + (b - p->va), end - b);
 }
 
-static int64_t skas_as_batch(um_as_t h, const struct um_as_op *ops, uint32_t n)
+static int64_t UM_HCALL skas_as_batch(um_as_t h, const struct um_as_op *ops, uint32_t n)
 {
 	if (!RL.on || !ops || !n || atomic_load_explicit(&RL.kok, memory_order_relaxed) <= 0)
 		return as_batch_host(h, ops, n);

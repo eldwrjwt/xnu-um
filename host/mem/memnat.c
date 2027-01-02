@@ -88,7 +88,7 @@ static int nat_args_ok(uint64_t pa, uint64_t size)
 	return size && !((pa | size) & (NAT_KPAGE - 1)) && um_nat_pa_in_window(pa, size);
 }
 
-int64_t um_nat_alloc(uint64_t size, uint64_t *pa)
+int64_t UM_HCALL um_nat_alloc(uint64_t size, uint64_t *pa)
 {
 	if (!pa || !size || (size & (NAT_KPAGE - 1)) || !g_nat_size)
 		return -UM_DARWIN_EINVAL;
@@ -119,7 +119,7 @@ static int64_t nat_punch(uint64_t pa, uint64_t size)
 	return e ? um_err(e) : 0;
 }
 
-int64_t um_nat_free(uint64_t pa, uint64_t size)
+int64_t UM_HCALL um_nat_free(uint64_t pa, uint64_t size)
 {
 	if (!nat_args_ok(pa, size))
 		return -UM_DARWIN_EINVAL;
@@ -206,7 +206,7 @@ static void nat_data_fill(uint64_t off, uint64_t nk, uint8_t *vec)
 	}
 }
 
-int64_t um_nat_mincore(uint64_t pa, uint64_t size, uint8_t *vec)
+int64_t UM_HCALL um_nat_mincore(uint64_t pa, uint64_t size, uint8_t *vec)
 {
 	if (!vec || !nat_args_ok(pa, size))
 		return -UM_DARWIN_EINVAL;
@@ -246,7 +246,7 @@ void um_nat_stats(uint64_t *allocs, uint64_t *frees, uint64_t *live, uint64_t *d
 /* nat_resident: the window memfd's allocated bytes (shmem i_blocks: resident and swapped-out pages; holes and
    punched pages are not counted). One fstat, no scan, never blocks on I/O. 0 with no window. */
 #define UM_DARWIN_EIO 5
-int64_t um_nat_resident(void)
+int64_t UM_HCALL um_nat_resident(void)
 {
 	uint64_t used;
 	if (g_nfd < 0)

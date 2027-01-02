@@ -469,7 +469,7 @@ hput(struct hnode *n)
 }
 
 int64_t
-hostfs_close(um_hfd_t h)
+UM_HCALL hostfs_close(um_hfd_t h)
 {
 	uint64_t v = (uint64_t)h;
 	uint32_t idx = (uint32_t)(v & 0xffffffffu), gen = (uint32_t)(v >> 32);
@@ -2110,7 +2110,7 @@ trace_err(const char *op, const struct hnode *n, int64_t r)
 	hput(n); return _r; } while (0)
 
 int64_t
-hostfs_root(uint32_t export_id, um_hfd_t *out)
+UM_HCALL hostfs_root(uint32_t export_id, um_hfd_t *out)
 {
 	int fd;
 	if (export_id >= HOSTFS_MAX_EXPORTS || !g_exp[export_id].used || !out) {
@@ -2192,7 +2192,7 @@ static int64_t hostfs_lookup_impl(um_hfd_t dir, const char *name, uint32_t flags
     uint64_t *tt);
 
 int64_t
-hostfs_lookup(um_hfd_t dir, const char *name, uint32_t flags, um_hfd_t *out, struct um_hfs_attr *attr)
+UM_HCALL hostfs_lookup(um_hfd_t dir, const char *name, uint32_t flags, um_hfd_t *out, struct um_hfs_attr *attr)
 {
 	uint64_t tt[4] = { 0, 0, 0, 0 };
 	int64_t r;
@@ -2314,7 +2314,7 @@ hostfs_lookup_impl(um_hfd_t dir, const char *name, uint32_t flags, um_hfd_t *out
 }
 
 int64_t
-hostfs_getattr(um_hfd_t f, struct um_hfs_attr *attr)
+UM_HCALL hostfs_getattr(um_hfd_t f, struct um_hfs_attr *attr)
 {
 	GET(n, f);
 	if (!attr) {
@@ -2324,7 +2324,7 @@ hostfs_getattr(um_hfd_t f, struct um_hfs_attr *attr)
 }
 
 int64_t
-hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
+UM_HCALL hostfs_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask)
 {
 	char pp[40];
 	int64_t r = 0;
@@ -2501,7 +2501,7 @@ hfs_test_pread(int fd, void *b, size_t n, off_t o)
 #endif
 
 int64_t
-hostfs_read(um_hfd_t f, uint64_t off, void *buf, uint64_t len)
+UM_HCALL hostfs_read(um_hfd_t f, uint64_t off, void *buf, uint64_t len)
 {
 	uint64_t done = 0;
 	int fd;
@@ -2540,7 +2540,7 @@ hostfs_read(um_hfd_t f, uint64_t off, void *buf, uint64_t len)
 }
 
 int64_t
-hostfs_write(um_hfd_t f, uint64_t off, const void *buf, uint64_t len)
+UM_HCALL hostfs_write(um_hfd_t f, uint64_t off, const void *buf, uint64_t len)
 {
 	uint64_t done = 0;
 	int fd;
@@ -2576,7 +2576,7 @@ hostfs_write(um_hfd_t f, uint64_t off, const void *buf, uint64_t len)
 }
 
 int64_t
-hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, const char *link_target,
+UM_HCALL hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, const char *link_target,
     um_hfd_t *out, struct um_hfs_attr *attr)
 {
 	struct hexport *e;
@@ -2709,7 +2709,7 @@ hostfs_create(um_hfd_t dir, const char *name, uint32_t mode, uint32_t type, cons
 }
 
 int64_t
-hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
+UM_HCALL hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
 {
 	struct hexport *e;
 	struct sclist sc;
@@ -2765,7 +2765,7 @@ hostfs_remove(um_hfd_t dir, const char *name, uint32_t is_dir)
 }
 
 int64_t
-hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to, uint32_t flags)
+UM_HCALL hostfs_rename(um_hfd_t fromdir, const char *from, um_hfd_t todir, const char *to, uint32_t flags)
 {
 	struct hexport *e;
 	struct hnode *t;
@@ -2896,7 +2896,7 @@ out:
 }
 
 int64_t
-hostfs_link(um_hfd_t fh, um_hfd_t todir, const char *to)
+UM_HCALL hostfs_link(um_hfd_t fh, um_hfd_t todir, const char *to)
 {
 	struct hexport *e;
 	struct hnode *t;
@@ -2963,7 +2963,7 @@ hostfs_link(um_hfd_t fh, um_hfd_t todir, const char *to)
 }
 
 int64_t
-hostfs_readlink(um_hfd_t f, char *buf, uint64_t len)
+UM_HCALL hostfs_readlink(um_hfd_t f, char *buf, uint64_t len)
 {
 	ssize_t r;
 	GET(n, f);
@@ -3341,14 +3341,14 @@ readdir_common(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len, int plus
 }
 
 int64_t
-hostfs_readdir(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len)
+UM_HCALL hostfs_readdir(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len)
 {
 	return readdir_common(dir, cookie, buf, len, 0);
 }
 
 #ifdef UM_HOSTOPS_HFS_READDIRPLUS
 int64_t
-hostfs_readdirplus(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len)
+UM_HCALL hostfs_readdirplus(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len)
 {
 	return readdir_common(dir, cookie, buf, len, 1);
 }
@@ -3357,7 +3357,7 @@ hostfs_readdirplus(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len)
 #ifdef UM_HOSTOPS_HFS_READDIRPLUSX
 /* hfs_readdirplus + each entry's FinderInfo, resource fork length and "has xattrs" (struct um_hfs_direntplusx) */
 int64_t
-hostfs_readdirplusx(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len)
+UM_HCALL hostfs_readdirplusx(um_hfd_t dir, uint64_t *cookie, void *buf, uint64_t len)
 {
 	return readdir_common(dir, cookie, buf, len, 2);
 }
@@ -3468,7 +3468,7 @@ xa_get_pp(struct hexport *e, const char *pp, const char *name, void *buf, uint64
 }
 
 int64_t
-hostfs_getxattr(um_hfd_t f, const char *name, void *buf, uint64_t len)
+UM_HCALL hostfs_getxattr(um_hfd_t f, const char *name, void *buf, uint64_t len)
 {
 	char pp[40];
 	GET(n, f);
@@ -3486,7 +3486,7 @@ hostfs_getxattr(um_hfd_t f, const char *name, void *buf, uint64_t len)
 }
 
 int64_t
-hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uint32_t flags)
+UM_HCALL hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uint32_t flags)
 {
 	struct hexport *e;
 	struct statx st;
@@ -3603,7 +3603,7 @@ hostfs_setxattr(um_hfd_t f, const char *name, const void *buf, uint64_t len, uin
 #define LX(n, pp, b, l) ((n)->fd_rd ? flistxattr((n)->fd, (b), (l)) : listxattr((pp), (b), (l)))
 
 int64_t
-hostfs_listxattr(um_hfd_t f, char *buf, uint64_t len)
+UM_HCALL hostfs_listxattr(um_hfd_t f, char *buf, uint64_t len)
 {
 	char pp[40];
 	char *names = NULL;
@@ -3670,7 +3670,7 @@ have:
 }
 
 int64_t
-hostfs_removexattr(um_hfd_t f, const char *name)
+UM_HCALL hostfs_removexattr(um_hfd_t f, const char *name)
 {
 	struct hexport *e;
 	struct statx st;
@@ -3709,7 +3709,7 @@ hostfs_removexattr(um_hfd_t f, const char *name)
 }
 
 int64_t
-hostfs_fsync(um_hfd_t f)
+UM_HCALL hostfs_fsync(um_hfd_t f)
 {
 	int fd;
 	GET(n, f);
@@ -3739,7 +3739,7 @@ hostfs_fsync(um_hfd_t f)
 static int fsync_data_mode = -1;   /* 0 start writeback, 1 wait for it, 2 fsync */
 
 int64_t
-hostfs_fsync2(um_hfd_t f, uint32_t how)
+UM_HCALL hostfs_fsync2(um_hfd_t f, uint32_t how)
 {
 	int fd, r, m = __atomic_load_n(&fsync_data_mode, __ATOMIC_RELAXED);
 	if (m < 0) {
@@ -3777,7 +3777,7 @@ hostfs_fsync2(um_hfd_t f, uint32_t how)
 #endif
 
 int64_t
-hostfs_statfs(um_hfd_t f, struct um_hfs_statfs *st)
+UM_HCALL hostfs_statfs(um_hfd_t f, struct um_hfs_statfs *st)
 {
 	struct statfs s;
 	GET(n, f);
@@ -3864,7 +3864,7 @@ hostfs_dup_rwfd(um_hfd_t f)
  * attributes could be read.
  */
 int64_t
-hostfs_setattr2(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask, struct um_hfs_attr *out)
+UM_HCALL hostfs_setattr2(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask, struct um_hfs_attr *out)
 {
 	int64_t r;
 	if (!out) {
@@ -3879,7 +3879,7 @@ hostfs_setattr2(um_hfd_t f, const struct um_hfs_attr *a, uint32_t mask, struct u
 }
 
 int64_t
-hostfs_write2(um_hfd_t f, uint64_t off, const void *buf, uint64_t len, struct um_hfs_attr *out)
+UM_HCALL hostfs_write2(um_hfd_t f, uint64_t off, const void *buf, uint64_t len, struct um_hfs_attr *out)
 {
 	int64_t r;
 	if (!out) {
@@ -3966,7 +3966,7 @@ os_end(int k, uint64_t w0, uint64_t c0, int64_t r, int io)
 	}
 }
 static int64_t
-os_root(uint32_t e, um_hfd_t *o)
+UM_HCALL os_root(uint32_t e, um_hfd_t *o)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_root(e, o);
@@ -3974,7 +3974,7 @@ os_root(uint32_t e, um_hfd_t *o)
 	return r;
 }
 static int64_t
-os_lookup(um_hfd_t d, const char *nm, uint32_t fl, um_hfd_t *o, struct um_hfs_attr *a)
+UM_HCALL os_lookup(um_hfd_t d, const char *nm, uint32_t fl, um_hfd_t *o, struct um_hfs_attr *a)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_lookup(d, nm, fl, o, a);
@@ -3982,7 +3982,7 @@ os_lookup(um_hfd_t d, const char *nm, uint32_t fl, um_hfd_t *o, struct um_hfs_at
 	return r;
 }
 static int64_t
-os_getattr(um_hfd_t f, struct um_hfs_attr *a)
+UM_HCALL os_getattr(um_hfd_t f, struct um_hfs_attr *a)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_getattr(f, a);
@@ -3990,7 +3990,7 @@ os_getattr(um_hfd_t f, struct um_hfs_attr *a)
 	return r;
 }
 static int64_t
-os_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t m)
+UM_HCALL os_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t m)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_setattr(f, a, m);
@@ -3998,7 +3998,7 @@ os_setattr(um_hfd_t f, const struct um_hfs_attr *a, uint32_t m)
 	return r;
 }
 static int64_t
-os_read(um_hfd_t f, uint64_t off, void *b, uint64_t l)
+UM_HCALL os_read(um_hfd_t f, uint64_t off, void *b, uint64_t l)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_read(f, off, b, l);
@@ -4006,7 +4006,7 @@ os_read(um_hfd_t f, uint64_t off, void *b, uint64_t l)
 	return r;
 }
 static int64_t
-os_write(um_hfd_t f, uint64_t off, const void *b, uint64_t l)
+UM_HCALL os_write(um_hfd_t f, uint64_t off, const void *b, uint64_t l)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_write(f, off, b, l);
@@ -4014,7 +4014,8 @@ os_write(um_hfd_t f, uint64_t off, const void *b, uint64_t l)
 	return r;
 }
 static int64_t
-os_create(um_hfd_t d, const char *nm, uint32_t mo, uint32_t ty, const char *lt, um_hfd_t *o, struct um_hfs_attr *a)
+UM_HCALL os_create(um_hfd_t d, const char *nm, uint32_t mo, uint32_t ty, const char *lt, um_hfd_t *o,
+	struct um_hfs_attr *a)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_create(d, nm, mo, ty, lt, o, a);
@@ -4022,7 +4023,7 @@ os_create(um_hfd_t d, const char *nm, uint32_t mo, uint32_t ty, const char *lt, 
 	return r;
 }
 static int64_t
-os_remove(um_hfd_t d, const char *nm, uint32_t isd)
+UM_HCALL os_remove(um_hfd_t d, const char *nm, uint32_t isd)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_remove(d, nm, isd);
@@ -4030,7 +4031,7 @@ os_remove(um_hfd_t d, const char *nm, uint32_t isd)
 	return r;
 }
 static int64_t
-os_rename(um_hfd_t fd_, const char *fr, um_hfd_t td, const char *to, uint32_t fl)
+UM_HCALL os_rename(um_hfd_t fd_, const char *fr, um_hfd_t td, const char *to, uint32_t fl)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_rename(fd_, fr, td, to, fl);
@@ -4038,7 +4039,7 @@ os_rename(um_hfd_t fd_, const char *fr, um_hfd_t td, const char *to, uint32_t fl
 	return r;
 }
 static int64_t
-os_link(um_hfd_t f, um_hfd_t td, const char *to)
+UM_HCALL os_link(um_hfd_t f, um_hfd_t td, const char *to)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_link(f, td, to);
@@ -4046,7 +4047,7 @@ os_link(um_hfd_t f, um_hfd_t td, const char *to)
 	return r;
 }
 static int64_t
-os_readlink(um_hfd_t f, char *b, uint64_t l)
+UM_HCALL os_readlink(um_hfd_t f, char *b, uint64_t l)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_readlink(f, b, l);
@@ -4054,7 +4055,7 @@ os_readlink(um_hfd_t f, char *b, uint64_t l)
 	return r;
 }
 static int64_t
-os_readdir(um_hfd_t d, uint64_t *c, void *b, uint64_t l)
+UM_HCALL os_readdir(um_hfd_t d, uint64_t *c, void *b, uint64_t l)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_readdir(d, c, b, l);
@@ -4063,7 +4064,7 @@ os_readdir(um_hfd_t d, uint64_t *c, void *b, uint64_t l)
 }
 #ifdef UM_HOSTOPS_HFS_READDIRPLUS
 static int64_t
-os_readdirplus(um_hfd_t d, uint64_t *c, void *b, uint64_t l)
+UM_HCALL os_readdirplus(um_hfd_t d, uint64_t *c, void *b, uint64_t l)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_readdirplus(d, c, b, l);
@@ -4073,7 +4074,7 @@ os_readdirplus(um_hfd_t d, uint64_t *c, void *b, uint64_t l)
 #endif
 #ifdef UM_HOSTOPS_HFS_ATTR2
 static int64_t
-os_setattr2(um_hfd_t f, const struct um_hfs_attr *a, uint32_t m, struct um_hfs_attr *o)
+UM_HCALL os_setattr2(um_hfd_t f, const struct um_hfs_attr *a, uint32_t m, struct um_hfs_attr *o)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_setattr2(f, a, m, o);
@@ -4083,7 +4084,7 @@ os_setattr2(um_hfd_t f, const struct um_hfs_attr *a, uint32_t m, struct um_hfs_a
 #endif
 #ifdef UM_HOSTOPS_HFS_ATTR2
 static int64_t
-os_write2(um_hfd_t f, uint64_t off, const void *b, uint64_t l, struct um_hfs_attr *o)
+UM_HCALL os_write2(um_hfd_t f, uint64_t off, const void *b, uint64_t l, struct um_hfs_attr *o)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_write2(f, off, b, l, o);
@@ -4093,7 +4094,7 @@ os_write2(um_hfd_t f, uint64_t off, const void *b, uint64_t l, struct um_hfs_att
 #endif
 #ifdef UM_HOSTOPS_HFS_READDIRPLUSX
 static int64_t
-os_readdirplusx(um_hfd_t d, uint64_t *c, void *b, uint64_t l)
+UM_HCALL os_readdirplusx(um_hfd_t d, uint64_t *c, void *b, uint64_t l)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_readdirplusx(d, c, b, l);
@@ -4102,7 +4103,7 @@ os_readdirplusx(um_hfd_t d, uint64_t *c, void *b, uint64_t l)
 }
 #endif
 static int64_t
-os_getxattr(um_hfd_t f, const char *nm, void *b, uint64_t l)
+UM_HCALL os_getxattr(um_hfd_t f, const char *nm, void *b, uint64_t l)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_getxattr(f, nm, b, l);
@@ -4110,7 +4111,7 @@ os_getxattr(um_hfd_t f, const char *nm, void *b, uint64_t l)
 	return r;
 }
 static int64_t
-os_setxattr(um_hfd_t f, const char *nm, const void *b, uint64_t l, uint32_t fl)
+UM_HCALL os_setxattr(um_hfd_t f, const char *nm, const void *b, uint64_t l, uint32_t fl)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_setxattr(f, nm, b, l, fl);
@@ -4118,7 +4119,7 @@ os_setxattr(um_hfd_t f, const char *nm, const void *b, uint64_t l, uint32_t fl)
 	return r;
 }
 static int64_t
-os_listxattr(um_hfd_t f, char *b, uint64_t l)
+UM_HCALL os_listxattr(um_hfd_t f, char *b, uint64_t l)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_listxattr(f, b, l);
@@ -4126,7 +4127,7 @@ os_listxattr(um_hfd_t f, char *b, uint64_t l)
 	return r;
 }
 static int64_t
-os_removexattr(um_hfd_t f, const char *nm)
+UM_HCALL os_removexattr(um_hfd_t f, const char *nm)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_removexattr(f, nm);
@@ -4134,7 +4135,7 @@ os_removexattr(um_hfd_t f, const char *nm)
 	return r;
 }
 static int64_t
-os_fsync(um_hfd_t f)
+UM_HCALL os_fsync(um_hfd_t f)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_fsync(f);
@@ -4143,7 +4144,7 @@ os_fsync(um_hfd_t f)
 }
 #ifdef UM_HOSTOPS_HFS_FSYNC2
 static int64_t
-os_fsync2(um_hfd_t f, uint32_t how)
+UM_HCALL os_fsync2(um_hfd_t f, uint32_t how)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_fsync2(f, how);
@@ -4152,7 +4153,7 @@ os_fsync2(um_hfd_t f, uint32_t how)
 }
 #endif
 static int64_t
-os_statfs(um_hfd_t f, struct um_hfs_statfs *st)
+UM_HCALL os_statfs(um_hfd_t f, struct um_hfs_statfs *st)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_statfs(f, st);
@@ -4160,7 +4161,7 @@ os_statfs(um_hfd_t f, struct um_hfs_statfs *st)
 	return r;
 }
 static int64_t
-os_close(um_hfd_t f)
+UM_HCALL os_close(um_hfd_t f)
 {
 	uint64_t w0 = os_now(CLOCK_MONOTONIC), c0 = os_now(CLOCK_THREAD_CPUTIME_ID);
 	int64_t r = hostfs_close(f);

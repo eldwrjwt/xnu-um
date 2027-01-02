@@ -16,9 +16,9 @@ static int g_checks, g_fail;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
 	printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-static int64_t f_share(const uint8_t key[32], uint64_t size, uint64_t *pa) { (void)key; (void)size; (void)pa; return 0; }
-static int64_t f_commit(const uint8_t key[32], uint64_t w, uint64_t size, uint64_t *pa) { (void)key; (void)w; (void)size; (void)pa; return 0; }
-static uint64_t f_now(void) { return 42; }
+static int64_t UM_HCALL f_share(const uint8_t key[32], uint64_t size, uint64_t *pa) { (void)key; (void)size; (void)pa; return 0; }
+static int64_t UM_HCALL f_commit(const uint8_t key[32], uint64_t w, uint64_t size, uint64_t *pa) { (void)key; (void)w; (void)size; (void)pa; return 0; }
+static uint64_t UM_HCALL f_now(void) { return 42; }
 
 /* the kernel-side minimum check of a kernel built before the appended ops (its sizeof = the prefix) */
 static int old_kernel_accepts(const struct um_hostops *o, uint32_t old_sizeof) { return o->size >= old_sizeof; }

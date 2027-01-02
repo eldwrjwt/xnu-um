@@ -182,7 +182,7 @@ static void where_look(uint64_t who, struct um_slot_where *w, uint64_t v[3])
 	}
 }
 
-int64_t um_where(struct um_slot_where *v, uint32_t n, uint32_t ask)
+int64_t UM_HCALL um_where(struct um_slot_where *v, uint32_t n, uint32_t ask)
 {
 	static const char *const nm[LK_N] = { "map kernel memory", "move kernel memory", "protect kernel memory",
 		"unmap kernel memory", "map user memory", "protect user memory", "unmap user memory",

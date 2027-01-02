@@ -1936,7 +1936,7 @@ fail:
 	return -skas_e2d(e);
 }
 
-static int64_t skas_uthread_destroy(um_uthread_t h);
+static int64_t UM_HCALL skas_uthread_destroy(um_uthread_t h);
 static void ring_wake_all(struct skas_as *as);
 struct skas_ut;
 static int64_t skas_uthread_destroy_ptr(struct skas_ut *t);
@@ -1972,7 +1972,7 @@ static void tdx_destroy(void)
 #define TDX_DESTROY() ((void)0)
 #endif
 
-static int64_t skas_as_destroy(um_as_t h)
+static int64_t UM_HCALL skas_as_destroy(um_as_t h)
 {
 	struct skas_as *as = as_get(h);
 	if (!as) {
@@ -3157,7 +3157,7 @@ void um_phys_track_stats(uint64_t out[8])
 	out[6] = atomic_load(&TK.errors); out[7] = atomic_load(&TK.overflows);
 }
 
-static int64_t skas_as_batch(um_as_t h, const struct um_as_op *ops, uint32_t n);   /* sysrw_liblink.h */
+static int64_t UM_HCALL skas_as_batch(um_as_t h, const struct um_as_op *ops, uint32_t n);   /* sysrw_liblink.h */
 static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 {
 	struct skas_as *as = as_get(h);
@@ -3478,19 +3478,19 @@ static int64_t as_batch_host(um_as_t h, const struct um_as_op *ops, uint32_t n)
 	return rc ? -skas_e2d(-rc) : 0;
 }
 
-static int64_t skas_as_map(um_as_t as, uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
+static int64_t UM_HCALL skas_as_map(um_as_t as, uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 {
 	struct um_as_op op = { 1, prot, va, pa, size };
 	return skas_as_batch(as, &op, 1);
 }
 
-static int64_t skas_as_unmap(um_as_t as, uint64_t va, uint64_t size)
+static int64_t UM_HCALL skas_as_unmap(um_as_t as, uint64_t va, uint64_t size)
 {
 	struct um_as_op op = { 2, 0, va, 0, size };
 	return skas_as_batch(as, &op, 1);
 }
 
-static int64_t skas_as_protect(um_as_t as, uint64_t va, uint64_t size, uint32_t prot)
+static int64_t UM_HCALL skas_as_protect(um_as_t as, uint64_t va, uint64_t size, uint32_t prot)
 {
 	struct um_as_op op = { 3, prot, va, 0, size };
 	return skas_as_batch(as, &op, 1);
@@ -5761,7 +5761,7 @@ static void *pool_main(void *arg)
 	return NULL;
 }
 
-static int64_t skas_as_create(um_as_t *out)
+static int64_t UM_HCALL skas_as_create(um_as_t *out)
 {
 	if (!G.inited || !out)
 		return -22;
@@ -5796,7 +5796,7 @@ static int64_t skas_as_create(um_as_t *out)
 	return r;
 }
 
-static int64_t skas_uthread_create(um_as_t h, um_uthread_t *out)
+static int64_t UM_HCALL skas_uthread_create(um_as_t h, um_uthread_t *out)
 {
 	struct skas_as *as = as_get(h);
 	if (as && out) {
@@ -5826,7 +5826,7 @@ static const char *const ph_name[PH_N] = { "hfs_root", "hfs_lookup", "hfs_getatt
 	"hfs_setattr2", "hfs_write2", "cpu_idle" };
 static _Atomic uint64_t ph_n[PH_N], ph_ns[PH_N], ph_bytes[PH_N];
 #define PW(idx, ret, name, params, args)                                                \
-	static ret pw_##name params                                                       \
+	static ret UM_HCALL pw_##name params                                              \
 	{                                                                                 \
 		uint64_t t0 = mono_ns();                                                  \
 		ret r = pw_orig.name args;                                                \
@@ -5866,7 +5866,7 @@ PW(PH_SETATTR2, int64_t, hfs_setattr2, (um_hfd_t f, const struct um_hfs_attr *a,
 PW(PH_WRITE2, int64_t, hfs_write2, (um_hfd_t f, uint64_t o, const void *b, uint64_t l, struct um_hfs_attr *a), (f, o, b, l, a))
 #endif
 #undef PW
-static void pw_cpu_idle(uint32_t cpu, uint64_t deadline)
+static void UM_HCALL pw_cpu_idle(uint32_t cpu, uint64_t deadline)
 {
 	uint64_t t0 = mono_ns();
 	pw_orig.cpu_idle(cpu, deadline);
@@ -6150,7 +6150,7 @@ static int64_t skas_uthread_destroy_ptr(struct skas_ut *t)
 	return 0;
 }
 
-static int64_t skas_uthread_destroy(um_uthread_t h)
+static int64_t UM_HCALL skas_uthread_destroy(um_uthread_t h)
 {
 	struct skas_ut *t = ut_get(h);
 	if (!t) {
@@ -6160,7 +6160,7 @@ static int64_t skas_uthread_destroy(um_uthread_t h)
 	return skas_uthread_destroy_ptr(t);
 }
 
-static int64_t skas_uthread_run(um_uthread_t h, struct um_uregs *regs, struct um_uevent *ev)
+static int64_t UM_HCALL skas_uthread_run(um_uthread_t h, struct um_uregs *regs, struct um_uevent *ev)
 {
 	struct skas_ut *t = ut_get(h);
 	if (!t)
@@ -6247,7 +6247,7 @@ int64_t um_skas_uthread_run_nospin(um_uthread_t h, struct um_uregs *regs, struct
 	return rc;
 }
 
-static void skas_uthread_kick(um_uthread_t h)
+static void UM_HCALL skas_uthread_kick(um_uthread_t h)
 {
 	struct skas_ut *t = ut_get(h);
 	if (!t)
@@ -6358,7 +6358,7 @@ int32_t um_skas_uthread_tid(um_uthread_t h)
    fresh zero page at the next touch). Installed when XNU_UM_PHYS_DISCARD is unset or nonzero. */
 static _Atomic uint64_t pd_calls, pd_bytes, pd_errors, pd_ns;
 
-static int64_t skas_phys_discard(uint64_t pa, uint64_t size)
+static int64_t UM_HCALL skas_phys_discard(uint64_t pa, uint64_t size)
 {
 	uint64_t pg = G.page_size, t0 = mono_ns();
 	if (size == 0 || (pa | size) & (pg - 1) || pa < G.phys_base || pa - G.phys_base > G.phys_size ||
@@ -6552,19 +6552,21 @@ static const char *const st_name[ST_N] = { "as_create", "as_destroy", "as_map", 
 static _Atomic uint64_t st_n[ST_N], st_ns[ST_N];
 #define ST_BEGIN uint64_t st_t0 = mono_ns()
 #define ST_END(i) do { atomic_fetch_add(&st_n[i], 1); atomic_fetch_add(&st_ns[i], mono_ns() - st_t0); } while (0)
-static int64_t st_as_create(um_as_t *o) { ST_BEGIN; int64_t r = skas_as_create(o); ST_END(ST_AS_CREATE); return r; }
-static int64_t st_as_destroy(um_as_t a) { ST_BEGIN; int64_t r = skas_as_destroy(a); ST_END(ST_AS_DESTROY); return r; }
-static int64_t st_as_map(um_as_t a, uint64_t va, uint64_t pa, uint64_t sz, uint32_t p)
+static int64_t UM_HCALL st_as_create(um_as_t *o) { ST_BEGIN; int64_t r = skas_as_create(o); ST_END(ST_AS_CREATE);
+	return r; }
+static int64_t UM_HCALL st_as_destroy(um_as_t a) { ST_BEGIN; int64_t r = skas_as_destroy(a); ST_END(ST_AS_DESTROY);
+	return r; }
+static int64_t UM_HCALL st_as_map(um_as_t a, uint64_t va, uint64_t pa, uint64_t sz, uint32_t p)
 { ST_BEGIN; int64_t r = skas_as_map(a, va, pa, sz, p); ST_END(ST_AS_MAP); return r; }
-static int64_t st_as_unmap(um_as_t a, uint64_t va, uint64_t sz) { ST_BEGIN; int64_t r = skas_as_unmap(a, va, sz); ST_END(ST_AS_UNMAP); return r; }
-static int64_t st_as_protect(um_as_t a, uint64_t va, uint64_t sz, uint32_t p)
+static int64_t UM_HCALL st_as_unmap(um_as_t a, uint64_t va, uint64_t sz) { ST_BEGIN; int64_t r = skas_as_unmap(a, va, sz); ST_END(ST_AS_UNMAP); return r; }
+static int64_t UM_HCALL st_as_protect(um_as_t a, uint64_t va, uint64_t sz, uint32_t p)
 { ST_BEGIN; int64_t r = skas_as_protect(a, va, sz, p); ST_END(ST_AS_PROTECT); return r; }
 /* (hostops as_batch2, filled only while is on): the entry barrier. batch_in++ comes first, then the kernel's
    entered word is cleared; from there on every resume of this AS (run_enter) waits for this call to finish, and the
    call then queues or applies its ops, so they are in place before any later resume's user code.
    XNU_UM_AS2_TEST_STALL_US: tests only, a stall between the barrier and the batch (the take-to-enter window). */
 static uint64_t as2_stall_ns;
-static int64_t skas_as_batch2(um_as_t h, const struct um_as_op *ops, uint32_t n, volatile uint32_t *entered)
+static int64_t UM_HCALL skas_as_batch2(um_as_t h, const struct um_as_op *ops, uint32_t n, volatile uint32_t *entered)
 {
 	struct skas_as *as = as_get(h);
 	if (as)
@@ -6584,13 +6586,13 @@ static int64_t skas_as_batch2(um_as_t h, const struct um_as_op *ops, uint32_t n,
 	return r;
 }
 
-static int64_t st_as_batch(um_as_t a, const struct um_as_op *op, uint32_t n)
+static int64_t UM_HCALL st_as_batch(um_as_t a, const struct um_as_op *op, uint32_t n)
 { ST_BEGIN; int64_t r = skas_as_batch(a, op, n); ST_END(ST_AS_BATCH); atomic_fetch_add(&st_n[ST_AS_BATCH_OPS], n); return r; }
-static int64_t st_as_batch2(um_as_t a, const struct um_as_op *op, uint32_t n, volatile uint32_t *e)
+static int64_t UM_HCALL st_as_batch2(um_as_t a, const struct um_as_op *op, uint32_t n, volatile uint32_t *e)
 { ST_BEGIN; int64_t r = skas_as_batch2(a, op, n, e); ST_END(ST_AS_BATCH); atomic_fetch_add(&st_n[ST_AS_BATCH_OPS], n); return r; }
-static int64_t st_ut_create(um_as_t a, um_uthread_t *o) { ST_BEGIN; int64_t r = skas_uthread_create(a, o); ST_END(ST_UT_CREATE); return r; }
-static int64_t st_ut_destroy(um_uthread_t t) { ST_BEGIN; int64_t r = skas_uthread_destroy(t); ST_END(ST_UT_DESTROY); return r; }
-static int64_t st_ut_run(um_uthread_t t, struct um_uregs *u, struct um_uevent *ev)
+static int64_t UM_HCALL st_ut_create(um_as_t a, um_uthread_t *o) { ST_BEGIN; int64_t r = skas_uthread_create(a, o); ST_END(ST_UT_CREATE); return r; }
+static int64_t UM_HCALL st_ut_destroy(um_uthread_t t) { ST_BEGIN; int64_t r = skas_uthread_destroy(t); ST_END(ST_UT_DESTROY); return r; }
+static int64_t UM_HCALL st_ut_run(um_uthread_t t, struct um_uregs *u, struct um_uevent *ev)
 {
 	ST_BEGIN;
 	int64_t r = skas_uthread_run(t, u, ev);
@@ -7148,8 +7150,8 @@ static void ip_helper(void *a)
 
 static long ip_spawn_here(struct skas_as *as) { return um_ip_spawn(as->ip, ip_helper, as); }
 
-int64_t um_skas_ip_as_create(um_as_t *out) { return um_skas_ip_as_create2(out, 0); }
-int64_t um_skas_ip_as_create2(um_as_t *out, uint32_t flags)
+int64_t UM_HCALL um_skas_ip_as_create(um_as_t *out) { return um_skas_ip_as_create2(out, 0); }
+int64_t UM_HCALL um_skas_ip_as_create2(um_as_t *out, uint32_t flags)
 {
 	um_ip_reuse_set((flags & UM_IP_AS_REUSE) != 0);
 	struct skas_as *as = calloc(1, sizeof(*as));
@@ -7187,7 +7189,7 @@ int64_t um_skas_ip_as_create2(um_as_t *out, uint32_t flags)
 }
 
 /* hostops_b.h ip_as_clone */
-int64_t um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], uint32_t n)
+int64_t UM_HCALL um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], uint32_t n)
 {
 	struct skas_as *z = as_get(from);
 	*out = 0;
@@ -7225,20 +7227,20 @@ int64_t um_skas_ip_as_clone(um_as_t *out, um_as_t from, const uint64_t (*r)[2], 
 }
 
 /* hostops_b.h ip_as_own */
-int um_skas_ip_as_own(um_as_t h)
+int UM_HCALL um_skas_ip_as_own(um_as_t h)
 {
 	struct skas_as *as = as_get(h);
 	return as && as->ip && um_ip_own(as->ip);
 }
 
-int um_skas_ip_self(um_as_t h)
+int UM_HCALL um_skas_ip_self(um_as_t h)
 {
 	struct skas_as *as = as_get(h);
 	return as && as->ip && um_ip_self == as->ip;
 }
 
 /* hostops_b.h hand_give: fresh memory at IP_HOA, the copies, then one move over va. A refusal leaves va as it was */
-int64_t um_skas_hand_give(um_as_t h, uint64_t va, uint64_t size, const uint64_t *pa)
+int64_t UM_HCALL um_skas_hand_give(um_as_t h, uint64_t va, uint64_t size, const uint64_t *pa)
 {
 	struct skas_as *as = as_get(h);
 	const uint32_t n = (uint32_t)(size >> 12);
@@ -7292,7 +7294,7 @@ static uint32_t ho_changed(const struct skas_as *as, uint32_t n)
 	return m;
 }
 
-int64_t um_skas_hosted_take(um_as_t h, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present)
+int64_t UM_HCALL um_skas_hosted_take(um_as_t h, uint64_t va, uint64_t size, const uint64_t *pa, uint32_t *present)
 {
 	const int file = *present == 1;
 	struct skas_as *as = as_get(h);
@@ -7351,7 +7353,7 @@ int64_t um_skas_hosted_take(um_as_t h, uint64_t va, uint64_t size, const uint64_
 }
 
 /* hostops_b.h hosted_give. As in hosted_take, an op that fails stops the VM */
-int64_t um_skas_hosted_give(um_as_t h, uint64_t va, uint64_t size, uint32_t prot, const uint64_t *pa)
+int64_t UM_HCALL um_skas_hosted_give(um_as_t h, uint64_t va, uint64_t size, uint32_t prot, const uint64_t *pa)
 {
 	struct skas_as *as = as_get(h);
 	uint64_t op[MB_MAXOPS][7];
@@ -7389,7 +7391,7 @@ int64_t um_skas_hosted_give(um_as_t h, uint64_t va, uint64_t size, uint32_t prot
 }
 
 /* hostops_b.h fs_open, fs_close, fs_maps */
-int64_t um_skas_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied)
+int64_t UM_HCALL um_skas_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied)
 {
 	const int64_t fd = um_hostfs_fs_open ? um_hostfs_fs_open(f, write, copied) : -78 /* Darwin ENOSYS */;
 	if (fd < 0)
@@ -7410,7 +7412,7 @@ int64_t um_skas_fs_open(um_hfd_t f, uint32_t write, uint32_t *copied)
 	return -24;                          /* Darwin EMFILE */
 }
 
-int64_t um_skas_fs_close(uint32_t s)
+int64_t UM_HCALL um_skas_fs_close(uint32_t s)
 {
 	if (s >= UM_FS_SLOTS)
 		return -EINVAL;
@@ -7512,7 +7514,7 @@ static int64_t ip_exec_lock(struct skas_as *as, const uint64_t op[7])
 
 /* hostops_b.h hosted_advise. Advice needs no lock of the host: the caller has the addresses for itself */
 #define HO_PIECE (2ull << 20)
-int64_t um_skas_hosted_advise(um_as_t h, uint64_t va, uint64_t size, uint32_t how)
+int64_t UM_HCALL um_skas_hosted_advise(um_as_t h, uint64_t va, uint64_t size, uint32_t how)
 {
 	static const int adv[] = { MADV_FREE, MADV_DONTNEED, 21 /* MADV_PAGEOUT */, 23 /* MADV_POPULATE_WRITE */ };
 	struct skas_as *as = as_get(h);
@@ -7551,21 +7553,21 @@ int64_t um_skas_hosted_advise(um_as_t h, uint64_t va, uint64_t size, uint32_t ho
 }
 
 /* hostops_b.h hosted_lazy */
-int64_t um_skas_hosted_lazy(um_as_t h)
+int64_t UM_HCALL um_skas_hosted_lazy(um_as_t h)
 {
 	struct skas_as *as = as_get(h);
 	return !as || !as->ip ? -EINVAL : um_ip_lazy_of((int)as->pid);
 }
 
 /* hostops_b.h hosted_anon */
-int64_t um_skas_hosted_anon(um_as_t h)
+int64_t UM_HCALL um_skas_hosted_anon(um_as_t h)
 {
 	struct skas_as *as = as_get(h);
 	return !as || !as->ip ? -EINVAL : um_ip_anon(as->ip);
 }
 
 /* hostops_b.h hosted_pages; bits NULL: hosted_present */
-int64_t um_skas_hosted_pages(um_as_t h, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits)
+int64_t UM_HCALL um_skas_hosted_pages(um_as_t h, const uint64_t (*r)[2], uint32_t n, uint64_t base, uint64_t *bits)
 {
 	struct skas_as *as = as_get(h);
 	char path[48];
@@ -7584,13 +7586,13 @@ int64_t um_skas_hosted_pages(um_as_t h, const uint64_t (*r)[2], uint32_t n, uint
 	return sum;
 }
 
-int64_t um_skas_hosted_present(um_as_t h, const uint64_t (*r)[2], uint32_t n)
+int64_t UM_HCALL um_skas_hosted_present(um_as_t h, const uint64_t (*r)[2], uint32_t n)
 {
 	return um_skas_hosted_pages(h, r, n, 0, NULL);
 }
 
 /* hostops_b.h hosted_fold. As in hosted_take, an op that fails after the first stops the VM */
-int64_t um_skas_hosted_fold(um_as_t h, uint64_t va, uint64_t size, uint32_t prot, uint64_t *bits)
+int64_t UM_HCALL um_skas_hosted_fold(um_as_t h, uint64_t va, uint64_t size, uint32_t prot, uint64_t *bits)
 {
 	struct skas_as *as = as_get(h);
 	const uint32_t n = (uint32_t)(size >> 12);
@@ -7629,7 +7631,7 @@ int64_t um_skas_hosted_fold(um_as_t h, uint64_t va, uint64_t size, uint32_t prot
 }
 
 /* hostops_b.h mapped_present */
-int64_t um_skas_mapped_present(um_as_t h, const uint64_t (*r)[2], uint32_t n)
+int64_t UM_HCALL um_skas_mapped_present(um_as_t h, const uint64_t (*r)[2], uint32_t n)
 {
 	struct skas_as *as = as_get(h);
 	char path[48];
@@ -7648,7 +7650,7 @@ int64_t um_skas_mapped_present(um_as_t h, const uint64_t (*r)[2], uint32_t n)
 	return sum;
 }
 
-int64_t um_skas_hosted_unshared(um_as_t h, const uint64_t (*r)[2], uint32_t n)
+int64_t UM_HCALL um_skas_hosted_unshared(um_as_t h, const uint64_t (*r)[2], uint32_t n)
 {
 	struct skas_as *as = as_get(h);
 	uint64_t v[512];
@@ -7678,7 +7680,7 @@ int64_t um_skas_hosted_unshared(um_as_t h, const uint64_t (*r)[2], uint32_t n)
 	return sum;
 }
 
-int um_skas_ip_thread(um_as_t h, void (*fn)(void *), void *arg)
+int um_skas_ip_thread(um_as_t h, void (UM_HCALL *fn)(void *), void *arg)
 {
 	struct skas_as *as = as_get(h);
 	if (!as || !as->ip)

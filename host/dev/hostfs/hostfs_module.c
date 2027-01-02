@@ -131,7 +131,7 @@ ovl_real_fd(int fd)
    host-side shrink is caught as SIGBUS (dax.c fault hook in the host, um_trap.c for stubs). The handle's current
    fd (after a copy-up the upper file) or, on an overlay root, the real layer file behind it (ovl_real_fd). */
 static int64_t
-hostfs_dax_map(um_hfd_t f, uint64_t off, uint64_t size, uint64_t *pa)
+UM_HCALL hostfs_dax_map(um_hfd_t f, uint64_t off, uint64_t size, uint64_t *pa)
 {
 	int64_t fd = hostfs_dup_rdfd(f);
 	if (fd < 0)

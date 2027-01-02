@@ -121,7 +121,7 @@ static int g_on;
 static uint32_t g_trace_left;    /* msi_trace: messages still to log */
 static uint64_t g_mmio_vcpu, g_mmio_slot, g_mmio_other;   /* pci_mmio calls on a vCPU / a borrowed slot / else */
 
-static int64_t op_pci_slot_info(uint32_t slot, struct um_pci_slot_info *out)
+static int64_t UM_HCALL op_pci_slot_info(uint32_t slot, struct um_pci_slot_info *out)
 {
 	if (!out)
 		return -UM_DARWIN_EINVAL;
@@ -132,7 +132,8 @@ static int64_t op_pci_slot_info(uint32_t slot, struct um_pci_slot_info *out)
 	return umpci_info_copy(&g_info, out);   /* -22 is EINVAL in Darwin and Linux */
 }
 
-static int64_t op_pci_mmio(uint32_t slot, uint32_t bar, uint64_t off, uint32_t size, uint64_t *val, uint32_t write)
+static int64_t UM_HCALL op_pci_mmio(uint32_t slot, uint32_t bar, uint64_t off, uint32_t size, uint64_t *val,
+	uint32_t write)
 {
 	if (slot != 0 || !g_on)
 		return -UMPCI_ENXIO;
@@ -147,7 +148,7 @@ static int64_t op_pci_mmio(uint32_t slot, uint32_t bar, uint64_t off, uint32_t s
 	return umpci_mmio(&g_slot, bar, off, size, val, write != 0);
 }
 
-static uint64_t op_pci_msi_take(uint32_t slot)
+static uint64_t UM_HCALL op_pci_msi_take(uint32_t slot)
 {
 	return slot == 0 && g_on ? umpci_msi_take(&g_slot) : 0;
 }

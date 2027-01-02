@@ -58,7 +58,7 @@ uint64_t um_dev_shm_need(void)
 	return need;
 }
 
-static int64_t op_dev_open(const char *name, struct um_dev_info *info)
+static int64_t UM_HCALL op_dev_open(const char *name, struct um_dev_info *info)
 {
 	if (um_ip_on)
 		um_ip_guest_op(0);   /* counts only */
@@ -130,13 +130,13 @@ uint32_t um_dev_reserve_line(void)
 	return line;
 }
 
-static void op_dev_notify(uint32_t id, uint32_t q)
+static void UM_HCALL op_dev_notify(uint32_t id, uint32_t q)
 {
 	if (id < MAX_OPEN && g_open[id].used && !g_open[id].reserved && g_be[g_open[id].be].notify)
 		g_be[g_open[id].be].notify(g_be[g_open[id].be].ctx, q);
 }
 
-static int64_t op_dev_close(uint32_t id)
+static int64_t UM_HCALL op_dev_close(uint32_t id)
 {
 	if (um_ip_on)
 		um_ip_guest_op(1);   /* counts only */

@@ -32,7 +32,7 @@ __thread struct ipp *um_ip_lk_for;
 extern uint64_t um_ip_rfbm;
 uint64_t um_ip_rfbm;
 
-uint64_t um_map_limit(void) { none(__func__); }
+uint64_t UM_HCALL um_map_limit(void) { none(__func__); }
 int64_t um_ip_anon(struct ipp *p) { (void)p; none(__func__); }
 int um_ip_asked(const struct ipp *p) { (void)p; none(__func__); }
 void um_ip_bell(struct ipp *p) { (void)p; none(__func__); }

@@ -70,7 +70,7 @@ void um_ip_lazy_mark(struct ipp *p);            /* it gave memory up with MADV_F
 double um_ip_lazy_mib(void);                    /* what all such processes have of it, or -1 */
 int64_t um_ip_lazy_of(int pid);                 /* bytes, or a negative errno */
 int64_t um_ip_anon(struct ipp *p);               /* private anonymous memory of its process, bytes, or a negative errno */
-void um_ip_ucopy_range(const void *lo, const void *hi, const void *fix);
+void UM_HCALL um_ip_ucopy_range(const void *lo, const void *hi, const void *fix);
 int um_ip_own(struct ipp *p);                  /* not used again; 1: nor before */
 struct ipp *um_ip_new_slot(void *as);         /* for um_ip_fork */
 /* the caller runs in the process that forks: p becomes a clone of it that has only the n ranges of its user memory. 0 or an errno;
@@ -84,12 +84,12 @@ uint64_t um_ip_kset(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot, int 
 int  um_ip_kreprot(uint64_t va, uint64_t size, uint32_t prot);     /* klk held; 1 = some page lost a right */
 int  um_ip_kmmap(uint64_t va, uint64_t size, int pr, int fd, uint64_t off);   /* klk held: 0 or errno */
 void um_ip_stray(uint64_t addr, uint64_t pc);
-void um_ip_map_wait(uint64_t va, uint64_t size);                   /* the wait of um_ip_premap, before the kernel's pmap lock */
+void UM_HCALL um_ip_map_wait(uint64_t va, uint64_t size);                   /* the wait of um_ip_premap, before the kernel's pmap lock */
 void um_ip_premap(uint64_t va, uint64_t size, int map);            /* before klk and any change of the window */
 void um_ip_lz_wake(uint64_t va, uint64_t size, uint64_t n);
 void um_ip_out(void);                          /* this thread leaves kernel code (user code, park) ... */
 void um_ip_in(void);                           /* ... and is back: serves pending kernel unmaps first */
-int64_t um_kmem_unmap_lazy(void *va, uint64_t size);              /* mem.c */
+int64_t UM_HCALL um_kmem_unmap_lazy(void *va, uint64_t size);              /* mem.c */
 int  um_dax_fault(uint64_t addr);              /* dax.c, klk held */
 void um_ip_hot(uint64_t addr);                 /* a guest process had to map this kernel address by a fault */
 void um_ip_klock(void);
@@ -124,7 +124,7 @@ static inline int um_ip_hf_at(uint64_t va)     /* 1 + the range's index, 0 = non
 }
 static inline int um_ip_hf(uint64_t va) { return um_ip_hf_at(va) != 0; }
 struct um_heap_region;
-int64_t um_ip_heap_region(struct um_heap_region *r);
+int64_t UM_HCALL um_ip_heap_region(struct um_heap_region *r);
 int64_t um_ip_heap_probe(const uint64_t *pa, uint32_t n);
 int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot);     /* make the pages exist: 0 or errno */
 int um_ip_hf_punch(uint64_t va, uint64_t size);

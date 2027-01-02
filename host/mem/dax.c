@@ -112,7 +112,7 @@ static uint64_t count_vmas(void)
 }
 
 /* how many mappings Linux allows a process (hostops_b.h map_limit) */
-uint64_t um_map_limit(void)
+uint64_t UM_HCALL um_map_limit(void)
 {
 	char b[32];
 	const int fd = open("/proc/sys/vm/max_map_count", O_RDONLY | O_CLOEXEC);
@@ -365,7 +365,7 @@ int64_t um_dax_map_fd(int fd, uint64_t off, uint64_t size, uint64_t *pa)
 	return 0;
 }
 
-int64_t um_dax_unmap(uint64_t pa, uint64_t size)
+int64_t UM_HCALL um_dax_unmap(uint64_t pa, uint64_t size)
 {
 	pthread_mutex_lock(&g_lk);
 	struct dax_ext *x = slot_ext(pa);
@@ -461,7 +461,7 @@ int um_dax_lookup(uint64_t pa, uint64_t len, struct um_dax_ref *r)
  * extent is not mapped (fast mode, before its first touch here) the reservation answers: nothing present. Linux says "present"
  * for every page of a file that the caller neither owns nor may write, so such a file gets an error instead.
  */
-int64_t um_dax_resident(uint64_t pa, uint32_t n, uint64_t *bits)
+int64_t UM_HCALL um_dax_resident(uint64_t pa, uint32_t n, uint64_t *bits)
 {
 	unsigned char v[64];
 	struct um_dax_ref r;

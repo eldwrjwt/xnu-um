@@ -63,7 +63,7 @@ uint64_t um_host_test_value = 0x5555aaaa1234ull;
  * the kernel copies them in readPrelinkedExtensions (IOKit start, before bsd_init). The first user address space
  * comes later (um_pmap_as on first activation), so the first as_create releases them. XNU_UM_KEEP_SOURCES=1 keeps
  * them (debug, before/after measurements). */
-static int64_t (*g_as_create)(um_as_t *out);
+static int64_t (UM_HCALL *g_as_create)(um_as_t *out);
 static atomic_int g_src_done;
 
 static void release_sources(const char *when)
@@ -79,7 +79,7 @@ static void release_sources(const char *when)
 	um_memstat_report(when);
 }
 
-static int64_t as_create_release(um_as_t *out)
+static int64_t UM_HCALL as_create_release(um_as_t *out)
 {
 	release_sources("the first as_create");
 	return g_as_create(out);
@@ -87,19 +87,19 @@ static int64_t as_create_release(um_as_t *out)
 
 #if UM_HOSTOPS_VERSION >= 6
 /* the kernel says when it has copied the boot kexts (kernels without it: the first as_create above) */
-static void op_boot_phase(uint32_t phase)
+static void UM_HCALL op_boot_phase(uint32_t phase)
 {
 	if (phase == UM_BOOT_KEXTS_COPIED)
 		release_sources("boot_phase(UM_BOOT_KEXTS_COPIED)");
 }
 
 /* filled (core/bootext.c) after the kexts are linked, before the kernel runs */
-static const struct um_boot_ext *op_boot_ext(void) { return um_boot_ext_get(); }
+static const struct um_boot_ext *UM_HCALL op_boot_ext(void) { return um_boot_ext_get(); }
 
 /* phys_discard on GPU-window pa punches the GPU memfd, on slide-window pa the RAM memfd past RAM; RAM
    pa go to the module's op (skas) */
-static int64_t (*g_pd_next)(uint64_t pa, uint64_t size);
-static int64_t op_phys_discard(uint64_t pa, uint64_t size)
+static int64_t (UM_HCALL *g_pd_next)(uint64_t pa, uint64_t size);
+static int64_t UM_HCALL op_phys_discard(uint64_t pa, uint64_t size)
 {
 	if (um_gpu_pa_in_window(pa, size))
 		return um_gpu_discard(pa, size);
@@ -203,7 +203,7 @@ static uint64_t parse_size(const char *s)
 	return v;
 }
 
-static void boot_cpu(uint32_t cpu, void *arg)
+static void UM_HCALL boot_cpu(uint32_t cpu, void *arg)
 {
 	(void)cpu; (void)arg;
 	g_bi.host_now_ns_at_boot = um_now_ns();

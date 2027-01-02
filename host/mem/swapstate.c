@@ -189,4 +189,4 @@ int64_t um_swap_state_init(const char **why)
 	return g_state;
 }
 
-int64_t um_nat_swap_state(void) { return g_state; }
+int64_t UM_HCALL um_nat_swap_state(void) { return g_state; }

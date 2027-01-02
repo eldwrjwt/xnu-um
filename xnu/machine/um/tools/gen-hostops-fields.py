@@ -25,7 +25,7 @@ for decl in body.split(';'):
     d = ' '.join(decl.split())
     if not d:
         continue
-    f = re.search(r'\(\s*\*\s*(\w+)\s*\)', d)
+    f = re.search(r'\(\s*(?:UM_HCALL\s*)?\*\s*(\w+)\s*\)', d)
     if f:
         items.append(('FN', f.group(1)))
         fns += 1

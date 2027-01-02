@@ -44,7 +44,7 @@ void um_log(const char *fmt, ...)
 
 /* ---------------- console ---------------- */
 
-static void op_console_write(const char *buf, uint64_t len)
+static void UM_HCALL op_console_write(const char *buf, uint64_t len)
 {
 	if (um_crash_hold_console(buf, len))   /* a crash report is being written; it prints this after */
 		return;
@@ -57,7 +57,7 @@ static void op_console_write(const char *buf, uint64_t len)
 	}
 }
 
-static int64_t op_console_read(char *buf, uint64_t len)
+static int64_t UM_HCALL op_console_read(char *buf, uint64_t len)
 {
 	if (!len || !os_console_ready())
 		return 0;
@@ -120,15 +120,15 @@ void um_host_exit(int32_t status)
 	_exit(status & 0xff);
 }
 
-static void __attribute__((noreturn)) op_host_abort(const char *msg) { um_host_abort(msg); }
-static void __attribute__((noreturn)) op_host_exit(int32_t status) { um_host_exit(status); }
-static int64_t op_cpu_set_base(uint64_t base) { return um_arch_set_cpu_base(base); }
+static void __attribute__((noreturn)) UM_HCALL op_host_abort(const char *msg) { um_host_abort(msg); }
+static void __attribute__((noreturn)) UM_HCALL op_host_exit(int32_t status) { um_host_exit(status); }
+static int64_t UM_HCALL op_cpu_set_base(uint64_t base) { return um_arch_set_cpu_base(base); }
 
 /* ---------------- time ---------------- */
 
-static uint64_t op_now_ns(void) { return um_now_ns(); }
+static uint64_t UM_HCALL op_now_ns(void) { return um_now_ns(); }
 
-static uint64_t op_wall_ns(void)
+static uint64_t UM_HCALL op_wall_ns(void)
 {
 	return os_wall_ns();
 }
@@ -275,7 +275,7 @@ int um_runtime_init(const struct um_runtime_cfg *cfg)
 
 #if UM_HOSTOPS_VERSION >= 6
 /* the system is asked at each call (the kernel polls a few times a second); no signal handler, no cache, no locks */
-static int64_t op_console_winsize(void)
+static int64_t UM_HCALL op_console_winsize(void)
 {
 	uint32_t columns, rows;
 	if (!os_console_size(&columns, &rows))

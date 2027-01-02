@@ -647,7 +647,7 @@ int um_phys_alias_file(int fd, uint64_t pa, uint64_t len, uint64_t fileoff)
 	return -um_ram_punch(pa - g_base, len);
 }
 
-static void *op_kmem_reserve(uint64_t size, uint64_t align)
+static void *UM_HCALL op_kmem_reserve(uint64_t size, uint64_t align)
 {
 	if (!size || (align & (align - 1)))
 		return NULL;
@@ -692,7 +692,7 @@ uint64_t um_ip_ram_va(uint64_t pa, uint64_t size)
 	return pa >= g_base && size <= g_size && pa - g_base <= g_size - size ? (uint64_t)(uintptr_t)g_map + (pa - g_base) : 0;
 }
 
-static int64_t op_kmem_map_phys(void *va, uint64_t pa, uint64_t size, uint32_t prot)
+static int64_t UM_HCALL op_kmem_map_phys(void *va, uint64_t pa, uint64_t size, uint32_t prot)
 {
 	uint64_t v = (uint64_t)(uintptr_t)va, off = 0;
 	int fd = -1, had = 0;
@@ -770,9 +770,9 @@ static int64_t kmem_unmap1(void *va, uint64_t size, int lazy)
 	return bad ? um_err(bad) : 0;
 }
 
-static int64_t op_kmem_unmap(void *va, uint64_t size) { return kmem_unmap1(va, size, 0); }
-int64_t um_kmem_unmap_lazy(void *va, uint64_t size) { return kmem_unmap1(va, size, 1); }
-static int64_t op_kmem_protect(void *va, uint64_t size, uint32_t prot)
+static int64_t UM_HCALL op_kmem_unmap(void *va, uint64_t size) { return kmem_unmap1(va, size, 0); }
+int64_t UM_HCALL um_kmem_unmap_lazy(void *va, uint64_t size) { return kmem_unmap1(va, size, 1); }
+static int64_t UM_HCALL op_kmem_protect(void *va, uint64_t size, uint32_t prot)
 {
 	uint64_t v = (uint64_t)(uintptr_t)va;
 	if ((v | size) & (g_hpage - 1) || !in_krange(v, size))
@@ -800,7 +800,7 @@ static int64_t op_kmem_protect(void *va, uint64_t size, uint32_t prot)
 	return 0;
 }
 
-static void op_icache_sync(void *va, uint64_t size)
+static void UM_HCALL op_icache_sync(void *va, uint64_t size)
 {
 	__builtin___clear_cache((char *)va, (char *)va + size);
 }

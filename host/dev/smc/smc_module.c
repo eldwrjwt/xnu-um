@@ -33,7 +33,7 @@ static void smc_exit_report(void)
 }
 
 #ifdef UM_HOSTOPS_SMC
-static int64_t op_smc_read_key(uint32_t key, void *buf, uint32_t len)
+static int64_t UM_HCALL op_smc_read_key(uint32_t key, void *buf, uint32_t len)
 {
 	int64_t r = umsmc_read_key(key, buf, len);
 	return r < 0 ? um_err((int)-r) : r;

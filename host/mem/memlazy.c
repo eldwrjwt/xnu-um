@@ -88,7 +88,7 @@ void um_kmem_lazy_log(void)
 	       (unsigned long long)atomic_load(&g_lz_zaps), (unsigned long long)atomic_load(&g_lz_zap_pages));
 }
 
-static int64_t op_kmem_map_lazy(void *va, uint64_t pa, uint64_t size, uint32_t prot)
+static int64_t UM_HCALL op_kmem_map_lazy(void *va, uint64_t pa, uint64_t size, uint32_t prot)
 {
 	uint64_t v = (uint64_t)(uintptr_t)va;
 	if (g_uffd < 0)
@@ -123,7 +123,7 @@ static int64_t op_kmem_map_lazy(void *va, uint64_t pa, uint64_t size, uint32_t p
 	return 0;
 }
 
-static int64_t op_kmem_pte_install(void *va, uint64_t size)
+static int64_t UM_HCALL op_kmem_pte_install(void *va, uint64_t size)
 {
 	uint64_t v = (uint64_t)(uintptr_t)va, end = v + size;
 	if (g_uffd < 0)
@@ -179,7 +179,7 @@ static int64_t op_kmem_pte_install(void *va, uint64_t size)
 	return 0;
 }
 
-static int64_t op_kmem_pte_zap(void *va, uint64_t size)
+static int64_t UM_HCALL op_kmem_pte_zap(void *va, uint64_t size)
 {
 	uint64_t v = (uint64_t)(uintptr_t)va;
 	if (g_uffd < 0)

@@ -178,7 +178,7 @@ static uint64_t pc_sum_stable(uint64_t *bodies)
 	return pcs;
 }
 
-static void entry(uint32_t slot, uint32_t kind)
+static void UM_HCALL entry(uint32_t slot, uint32_t kind)
 {
 	if (kind == UM_SLOT_KIND_TIMER)
 		atomic_fetch_add(&g_timer_bodies, 1);

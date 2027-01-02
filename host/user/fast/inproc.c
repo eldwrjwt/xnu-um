@@ -714,7 +714,7 @@ void um_ip_premap(uint64_t va, uint64_t size, int map)
 			;
 	}
 }
-void um_ip_map_wait(uint64_t va, uint64_t size)
+void UM_HCALL um_ip_map_wait(uint64_t va, uint64_t size)
 {
 	if (!g_lazy || va < UM_KWIN_BASE || va + size > UM_KWIN_END || um_ip_hf(va))
 		return;
@@ -1451,7 +1451,7 @@ static int hf_map1(int *ufd, const struct um_hf_rng *r, unsigned out, int *guard
 	atomic_fetch_add(&st_hf_map_ns, um_now_ns() - t0);
 	return 0;
 }
-int64_t um_ip_heap_region(struct um_heap_region *hr)
+int64_t UM_HCALL um_ip_heap_region(struct um_heap_region *hr)
 {
 	const uint64_t v = hr->va, size = hr->size;
 	const int n = hf_nr();
@@ -3755,7 +3755,7 @@ void um_ip_stray(uint64_t addr, uint64_t pc)
 /* hostops_b.h ucopy_range. Written once, before the first guest process */
 static uint64_t g_uc_lo, g_uc_hi, g_uc_fix;
 static _Atomic uint64_t st_uc;
-void um_ip_ucopy_range(const void *lo, const void *hi, const void *fix)
+void UM_HCALL um_ip_ucopy_range(const void *lo, const void *hi, const void *fix)
 {
 	g_uc_lo = (uint64_t)(uintptr_t)lo;
 	g_uc_fix = (uint64_t)(uintptr_t)fix;

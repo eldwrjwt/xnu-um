@@ -68,9 +68,9 @@ struct um_dax_ref { uint64_t id, foff, len;
 	int own; };   /* id: unique per extent, never reused; own: the file is ours, so mincore tells the truth */
 int um_dax_window(uint64_t *pa, uint64_t *size);         /* 1 if there is a window */
 int64_t um_dax_map_fd(int fd, uint64_t off, uint64_t size, uint64_t *pa);  /* hfs_dax_map back end (dups fd) */
-int64_t um_dax_unmap(uint64_t pa, uint64_t size);        /* hfs_dax_unmap */
+int64_t UM_HCALL um_dax_unmap(uint64_t pa, uint64_t size);        /* hfs_dax_unmap */
 int um_dax_lookup(uint64_t pa, uint64_t len, struct um_dax_ref *r);       /* 0: found */
-int64_t um_dax_resident(uint64_t pa, uint32_t n, uint64_t *bits);        /* hostops_b.h dax_resident */
+int64_t UM_HCALL um_dax_resident(uint64_t pa, uint32_t n, uint64_t *bits);        /* hostops_b.h dax_resident */
 /* the pa-adjacent extents [pa, pa+len) runs through, from one lock hold: parts (1..max), -1 gap, -2 > max */
 int um_dax_lookup_range(uint64_t pa, uint64_t len, struct um_dax_ref *r, uint32_t max);
 /* slide window: guest-physical [pa, pa+size), RAM memfd at [memfd_off, memfd_off+size), linear in the physmap
@@ -115,17 +115,17 @@ int      um_pcimem_ip_ok(void);         /* may the memory BAR be offered: 1 in n
 #define UM_HAVE_NAT_WINDOW 1
 int      um_nat_window(uint64_t *pa, uint64_t *size, int *memfd);
 int      um_nat_pa_in_window(uint64_t pa, uint64_t len);
-int64_t  um_nat_alloc(uint64_t size, uint64_t *pa);
-int64_t  um_nat_free(uint64_t pa, uint64_t size);
+int64_t  UM_HCALL um_nat_alloc(uint64_t size, uint64_t *pa);
+int64_t  UM_HCALL um_nat_free(uint64_t pa, uint64_t size);
 int64_t  um_nat_discard(uint64_t pa, uint64_t size);
-int64_t  um_nat_mincore(uint64_t pa, uint64_t size, uint8_t *vec);
-int64_t  um_nat_resident(void);   /* the window's allocated host bytes (memfd st_blocks * 512) */
+int64_t  UM_HCALL um_nat_mincore(uint64_t pa, uint64_t size, uint8_t *vec);
+int64_t  UM_HCALL um_nat_resident(void);   /* the window's allocated host bytes (memfd st_blocks * 512) */
 /* swapstate.c: can this process's memory be swapped out? 0 no, 1 yes, -UM_DARWIN_EIO unknown. _init reads
    the files once (and sets *why to the deciding rule); _eval is the pure rule set (NULL text = unreadable);
    um_nat_swap_state is the op: the cached answer, -UM_DARWIN_EIO before _init. */
 int64_t  um_swap_state_eval(const char *swapmax, const char *meminfo, const char *swaps, const char **why);
 int64_t  um_swap_state_init(const char **why);
-int64_t  um_nat_swap_state(void);
+int64_t  UM_HCALL um_nat_swap_state(void);
 void     um_nat_stats(uint64_t *allocs, uint64_t *frees, uint64_t *live, uint64_t *discards, uint64_t *alloc_bytes);
 
 /* ---------- vCPUs / interrupts ---------- */

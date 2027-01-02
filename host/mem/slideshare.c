@@ -56,7 +56,7 @@ static int size_ok(uint64_t size)
 	return size && !(size & (pg - 1)) && !(size & 0xfff) && size <= SLIDE_SHARE_MAX;
 }
 
-static int64_t op_slide_share(const uint8_t key[32], uint64_t size, uint64_t *pa)
+static int64_t UM_HCALL op_slide_share(const uint8_t key[32], uint64_t size, uint64_t *pa)
 {
 	char name[80];
 	if (!pa || !size_ok(size) || key_name(key, name, sizeof(name)))
@@ -92,7 +92,7 @@ static int64_t op_slide_share(const uint8_t key[32], uint64_t size, uint64_t *pa
 }
 
 /* strict variant: guests never publish pages */
-static int64_t op_slide_share_commit(const uint8_t key[32], uint64_t window_pa, uint64_t size, uint64_t *pa)
+static int64_t UM_HCALL op_slide_share_commit(const uint8_t key[32], uint64_t window_pa, uint64_t size, uint64_t *pa)
 {
 	(void)key;
 	(void)window_pa;
