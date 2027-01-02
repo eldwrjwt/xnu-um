@@ -2453,19 +2453,25 @@ static void *vsync_main(void *arg)
 	while (!atomic_load(&d->stop)) {
 		uint32_t m = d->shm->cur_mode < d->shm->nmodes ? d->shm->cur_mode : 0;
 		uint32_t mhz = d->shm->modes[m].refresh_mhz ? d->shm->modes[m].refresh_mhz : 60000;
+		uint64_t period = 1000000000000ull / mhz;
 		if (d->cfg.vb_phase_ms && d->pic && pic_ref_take(d, now_ns())) {
 			next = ref_next(d, next);           /* vbphase: MS after the guest's vblank, at its rate */
+			period = d->ref_period;
 			pthread_mutex_lock(&d->lock);
 			d->perf.ref_ticks++;
 			d->perf.ref_period_ns = d->ref_period;
 			pthread_mutex_unlock(&d->lock);
 		} else {
-			next += 1000000000000ull / mhz;
+			next += period;
 		}
 		for (;;) {
 			uint64_t t = now_ns();
 			if (next <= t) {
-				next = t;               /* late: the grid starts again from now, no burst of vblanks */
+				/* IOFramebuffer takes one vblank's time every few seconds and WindowServer counts on
+				   from it with the mode's period, so a late wakeup must not move the grid. Late: next
+				   stays on the grid; half a period late or more, the vblanks missed are left out. No
+				   burst, never less than half a period between two */
+				next += (t - next + period / 2) / period * period;
 				break;
 			}
 			const int looking = d->cfg.look_ms && d->look_until > t;   /* lookms: after input, between vblanks */
