@@ -15,10 +15,12 @@
 #undef machine_thread_create
 #include "um_kb.h"
 void machine_thread_create(thread_t thread, task_t task, bool first_thread);
+void um_hosted_owner(task_t task, vm_map_t map);        /* um_hosted.c: the page map notes whose it is */
 void
 machine_thread_create(thread_t thread, task_t task, bool first_thread)
 {
 	um_stock_machine_thread_create(thread, task, first_thread);
+	um_hosted_owner(task, task->map);
 	if (__improbable(um_kb_ip_create != NULL) && !first_thread && um_kb_ip_prepare(task)) {
 		/* its first wakeup makes its host thread, at splsched, and can then only take a free stack; without one the
 		   thread would start on a vCPU and move later (as kernel_thread_create: a stack now) */

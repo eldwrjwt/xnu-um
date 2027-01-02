@@ -1050,6 +1050,7 @@ static bool um_ho_late_ready;
    settled, [5] all of that (ns), [6] longest (ns), [7] passes, [8] owners without an account: must be 0. A grant needs an account (um_ho_charge), and it stays as long as
    any of the owner's records has a charge; with no free one the range is ordinary memory (um_ho_cs[5]) */
 uint64_t um_ho_lt[9];
+uint64_t um_ho_dl[4];                   /* the due look (um_ho_due_look): looks, told, not found yet, dropped */
 #define um_hosted_late 0        /* 1 would leave the settling of a foreign call to the late pass */
 
 static void
@@ -1239,25 +1240,44 @@ um_tasks_test(task_t t, uint32_t ms, bool old, uint64_t out[4])
 }
 #endif /* XNU_UM_TESTS */
 
-/* the task whose map has this page map now, with a reference (no locks held); TASK_NULL: none any more */
+/*
+ * The task whose map has this page map now, with a reference (no locks held); TASK_NULL: none, or none noted yet. Found
+ * by the pid the page map has noted (um_hosted_owner) and a lookup by pid, with no walk over all tasks; the page map
+ * cannot be another one meanwhile, the caller has a reference.
+ */
 static task_t
-um_ho_task_of(pmap_t pmap)
+um_ho_task_of(pmap_t pmap, int missed)
 {
-	struct um_tasks ts;
-	task_t found = TASK_NULL;
+	int pid;
 
-	um_tasks_take(&ts, "um_ho_task_of");
-	for (uint32_t i = 0; i < ts.n && found == TASK_NULL; i++) {
-		const task_t t = ts.t[i];
-		task_lock(t);                   /* its map stays while it is looked at */
-		if (t->active && t->map != VM_MAP_NULL && vm_map_pmap(t->map) == pmap) {
-			task_reference(t);
-			found = t;
-		}
-		task_unlock(t);
+	(void)um_pmap_ho_owner(pmap, &pid, missed);
+	const task_t t = um_hosted_task_of_pid(pid);
+	if (t == TASK_NULL) {
+		return TASK_NULL;
 	}
-	um_tasks_put(&ts);
-	return found;
+	task_lock(t);                           /* its map stays while it is looked at */
+	const bool mine = t->active && t->map != VM_MAP_NULL && vm_map_pmap(t->map) == pmap;
+	task_unlock(t);
+	if (!mine) {
+		task_deallocate(t);
+		return TASK_NULL;
+	}
+	return t;
+}
+
+/* a thread of task is made, it goes to user mode, or map becomes its map (exec): the page map notes whose it is. The
+   proc's pid: the task's own (task_pid) is set later in a fork */
+extern int proc_pid(struct proc *);
+void
+um_hosted_owner(task_t task, vm_map_t map)
+{
+	if (__improbable(um_hosted_on) && task != kernel_task && map != VM_MAP_NULL) {
+		const pmap_t pmap = vm_map_pmap(map);
+		struct proc *const p = get_bsdtask_info(task);
+		if (pmap != PMAP_NULL && pmap != kernel_pmap && p != NULL) {
+			um_pmap_ho_owner_set(pmap, proc_pid(p));
+		}
+	}
 }
 
 /* the thread call: no locks held. An owner that is exiting or in exec has no map to be had: its ranges go with the old map, and what is left
@@ -1285,7 +1305,7 @@ um_ho_late_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 		if (!due) {
 			continue;
 		}
-		const task_t task = um_ho_task_of(pmap);
+		const task_t task = um_ho_task_of(pmap, 0);
 		const vm_map_t map = task != TASK_NULL ? get_task_map_reference(task) : VM_MAP_NULL;
 		if (map != VM_MAP_NULL && vm_map_pmap(map) == pmap) {
 			um_ho_settle(map);
@@ -1764,6 +1784,7 @@ um_hosted_ast(void)
 	if (map == VM_MAP_NULL || vm_map_pmap(map) == PMAP_NULL) {
 		return;
 	}
+	um_hosted_owner(task, map);
 	if (l == LEDGER_NULL || current_map() != map || !um_ho_mine(vm_map_pmap(map))) {
 		if (um_pmap_ho_due(vm_map_pmap(map), true) != 0) {
 			/* not now, its map is another one just now: be told again */
@@ -2458,11 +2479,12 @@ int
 um_ho_rf_str(char *buf, size_t sz)
 {
 	uint64_t ns = 0;
-	int n = scnprintf(buf, sz, "copyin KiB all/converted 4:%llu/%llu 16:%llu/%llu 32:%llu/%llu 128:%llu/%llu 1024:%llu/%llu more:%llu/%llu lost %u far %llu tvcpu %u other %llu/%llu faults %llu longest_us %llu look: as is %llu, done %llu, memory error %llu, shared remaps %llu, partly allowed writes %llu, marks set %llu kept %llu lost %llu now %u; foreign settling: calls %llu avg_ns %llu longest_us %llu, late: noted %llu done %llu again %llu passes %llu, open now %u most %llu, no account %llu, grants without a free account %llu", um_ho_ci[0][0], um_ho_ci[0][1],
+	int n = scnprintf(buf, sz, "copyin KiB all/converted 4:%llu/%llu 16:%llu/%llu 32:%llu/%llu 128:%llu/%llu 1024:%llu/%llu more:%llu/%llu lost %u far %llu tvcpu %u other %llu/%llu faults %llu longest_us %llu look: as is %llu, done %llu, memory error %llu, shared remaps %llu, partly allowed writes %llu, marks set %llu kept %llu lost %llu now %u; foreign settling: calls %llu avg_ns %llu longest_us %llu, late: noted %llu done %llu again %llu passes %llu, open now %u most %llu, no account %llu, grants without a free account %llu; due looks %llu told %llu not found yet %llu dropped %llu", um_ho_ci[0][0], um_ho_ci[0][1],
 	    um_ho_ci[1][0], um_ho_ci[1][1], um_ho_ci[2][0], um_ho_ci[2][1], um_ho_ci[3][0], um_ho_ci[3][1], um_ho_ci[4][0], um_ho_ci[4][1], um_ho_ci[5][0],
 	    um_ho_ci[5][1], um_ho_rflost, um_hosted_far, um_hosted_tvcpu_n, um_ho_oth[0], um_ho_oth[3], um_ho_oth[1], um_ho_oth[2] / 1000, um_ho_flt[0], um_ho_flt[1], um_ho_flt[2], um_ho_flt[3], um_ho_flt[4], um_ho_loose[0], um_ho_loose[1], um_ho_loose[2], um_ho_marks,
 	    um_ho_lt[4], um_ho_lt[5] / MAX(um_ho_lt[4], 1ull), um_ho_lt[6] / 1000, um_ho_lt[0], um_ho_lt[1],
-	    um_ho_lt[2], um_ho_lt[7], um_ho_left(), um_ho_lt[3], um_ho_lt[8], um_ho_cs[5]);
+	    um_ho_lt[2], um_ho_lt[7], um_ho_left(), um_ho_lt[3], um_ho_lt[8], um_ho_cs[5], um_ho_dl[0], um_ho_dl[1], um_ho_dl[2],
+	    um_ho_dl[3]);
 	for (uint32_t i = 0; i < um_ho_rfn && n < (int)sz - 400; i++) {
 		const struct um_ho_rf *r = &um_ho_rf[i];
 		uint64_t f = 0;
@@ -3228,25 +3250,43 @@ um_ho_due_arm(void)
 	}
 }
 
+/*
+ * The page maps on the due list, no walk over all tasks: each one's task is told (its threads sweep on their way to user
+ * mode). A page map whose task is not known yet (a fork's child before its first thread) stays on the list for a few
+ * looks; one that no task has any more (it is ending, or an exec left it) is dropped.
+ */
+#define UM_HO_DUE_MISSES 8
+
 static void
 um_ho_due_look(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	bool any = false;
-	struct um_tasks ts;
+	pmap_t p;
 
-	os_atomic_store(&um_ho_due_run, 0, release);
-	um_tasks_take(&ts, "um_ho_due_look");
-	for (uint32_t i = 0; i < ts.n; i++) {
-		const task_t t = ts.t[i];
-		task_lock(t);
-		const bool due = t->active && t->map != VM_MAP_NULL && um_pmap_ho_due(vm_map_pmap(t->map), false) != 0;
-		task_unlock(t);
-		if (due) {                      /* not told yet */
-			um_task_check_ledger(t);
-			any = true;
+	(void)os_atomic_xchg(&um_ho_due_run, 0, seq_cst);     /* before the mark is read: a later listing arms the next look */
+	os_atomic_inc(&um_ho_dl[0], relaxed);
+	const uint64_t mark = um_pmap_ho_due_mark();    /* what is listed meanwhile is for the next look */
+	while ((p = um_pmap_ho_due_pop(mark)) != PMAP_NULL) {
+		if (um_pmap_ho_due(p, false) != 0) {    /* due, and not told yet */
+			const task_t t = um_ho_task_of(p, 0);
+			if (t != TASK_NULL) {
+				(void)um_pmap_ho_owner(p, &(int){ 0 }, -1);
+				um_task_check_ledger(t);
+				task_deallocate(t);
+				os_atomic_inc(&um_ho_dl[1], relaxed);
+			} else if (um_pmap_ho_owner(p, &(int){ 0 }, 1) < UM_HO_DUE_MISSES) {
+				um_pmap_ho_untold(p);
+				um_pmap_ho_due_set(p);  /* the next look tries again */
+				os_atomic_inc(&um_ho_dl[2], relaxed);
+				any = true;
+			} else {
+				um_pmap_ho_untold(p);   /* a later mark lists it, and a look tells it then */
+				(void)um_pmap_ho_owner(p, &(int){ 0 }, -1);    /* with its full count of looks */
+				os_atomic_inc(&um_ho_dl[3], relaxed);
+			}
 		}
+		pmap_destroy(p);                /* the reference of the pop; no lock held */
 	}
-	um_tasks_put(&ts);                      /* a task made meanwhile has its mark set after this look began: it arms the next */
 	if (any) {
 		um_ho_due_arm();
 	}
@@ -3269,7 +3309,7 @@ um_ho_due(vm_map_t map)
 	const int d = um_pmap_ho_due(pmap, true);
 
 	if (d < 0) {
-		um_ho_due_arm();                /* too early: be told again */
+		um_ho_due_again(pmap);          /* too early: on the list again, told at the next look */
 	}
 	return d > 0;
 }

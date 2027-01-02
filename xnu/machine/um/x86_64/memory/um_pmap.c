@@ -198,7 +198,12 @@ struct um_pmap_ext {
 	/* host-owned memory (um_hosted.c, um_ho_adopt.h) */
 	bool                  ho_due;              /* a sweep of its map is due */
 	bool                  ho_told;             /* and its threads have been asked for it */
+	bool                  ho_listed;           /* on the due list (UM_LOCK) */
+	uint8_t               ho_missed;           /* due looks in a row that found no task for it (the look's alone) */
 	uint64_t              ho_due_t;            /* mach time of the last one */
+	queue_chain_t         ho_link;             /* the due list, in the order of ho_gen (UM_LOCK) */
+	uint64_t              ho_gen;              /* when it was put on the list */
+	int32_t               ho_pid;              /* pid of the task that has it as its map, as noted; compared only */
 	uint64_t              ho_spur_va;          /* the last fault on a host-owned piece that had the rights (racy, as spur_va) */
 	void                 *ho_spur_thr;
 	uint64_t              ho_seen;             /* um_hosted_room.c's alone */
@@ -4437,10 +4442,92 @@ um_pmap_hosted_there(pmap_t pmap, uint64_t va, vm_prot_t prot)
 	return there;
 }
 
+/*
+ * pmaps whose sweep is due, each once, oldest first (um_hosted.c's due look). No reference: pmap_destroy takes one off
+ * the list under the same hold of UM_LOCK that marks it destroying, and the look takes a reference under that lock.
+ */
+static queue_head_t um_ho_due_q = { &um_ho_due_q, &um_ho_due_q };
+static uint64_t um_ho_due_gen;
+
 void
 um_pmap_ho_due_set(pmap_t pmap)
 {
-	os_atomic_store(&um_ext(pmap)->ho_due, true, relaxed);
+	struct um_pmap_ext *const x = um_ext(pmap);
+
+	if (os_atomic_load(&x->ho_due, relaxed) && os_atomic_load(&x->ho_listed, relaxed)) {
+		return;                         /* only a sweep clears the mark, and it covers what came before */
+	}
+	UM_LOCK();
+	if (!x->destroying) {
+		os_atomic_store(&x->ho_due, true, relaxed);
+		if (!x->ho_listed) {
+			os_atomic_store(&x->ho_listed, true, relaxed);
+			x->ho_gen = ++um_ho_due_gen;
+			queue_enter(&um_ho_due_q, x, struct um_pmap_ext *, ho_link);
+		}
+	}
+	UM_UNLOCK();
+}
+
+/* the point a look ends at: what was put on the list after this is for the next look */
+uint64_t
+um_pmap_ho_due_mark(void)
+{
+	return os_atomic_load(&um_ho_due_gen, relaxed);
+}
+
+/* the oldest on the list if it came before mark, taken off and with a reference (pmap_destroy gives it back) */
+pmap_t
+um_pmap_ho_due_pop(uint64_t mark)
+{
+	pmap_t p = PMAP_NULL;
+
+	UM_LOCK();
+	if (!queue_empty(&um_ho_due_q)) {
+		struct um_pmap_ext *const x = (struct um_pmap_ext *)(void *)queue_first(&um_ho_due_q);
+		if (x->ho_gen <= mark) {
+			queue_remove(&um_ho_due_q, x, struct um_pmap_ext *, ho_link);
+			os_atomic_store(&x->ho_listed, false, relaxed);
+			os_ref_retain_locked(&x->pmap->ref_count);      /* listed: not destroying, so not 0 */
+			p = x->pmap;
+		}
+	}
+	UM_UNLOCK();
+	return p;
+}
+
+/* its threads have not been told after all: the next look tells them */
+void
+um_pmap_ho_untold(pmap_t pmap)
+{
+	os_atomic_store(&um_ext(pmap)->ho_told, false, relaxed);
+}
+
+/* the pid of the task whose map has pmap: noted when a thread of it is made, at an exec's new map, and on its way to
+   user mode (no lock; compared only) */
+void
+um_pmap_ho_owner_set(pmap_t pmap, int pid)
+{
+	struct um_pmap_ext *const x = um_ext(pmap);
+
+	if (os_atomic_load(&x->ho_pid, relaxed) != pid) {
+		os_atomic_store(&x->ho_pid, pid, relaxed);
+	}
+}
+
+/* its owner's pid as noted; missed > 0: a look found none (the looks in a row are counted), < 0: it found it */
+uint32_t
+um_pmap_ho_owner(pmap_t pmap, int *pid, int missed)
+{
+	struct um_pmap_ext *const x = um_ext(pmap);
+
+	*pid = os_atomic_load(&x->ho_pid, relaxed);
+	if (missed > 0) {
+		x->ho_missed = (uint8_t)MIN(x->ho_missed + 1, 255);
+	} else if (missed < 0) {
+		x->ho_missed = 0;
+	}
+	return x->ho_missed;
 }
 
 /* take: true at most once a second */
@@ -4784,6 +4871,10 @@ pmap_destroy(pmap_t p)
 		return;
 	}
 	x->destroying = true;
+	if (x->ho_listed) {                     /* off the due list in this same hold */
+		queue_remove(&um_ho_due_q, x, struct um_pmap_ext *, ho_link);
+		os_atomic_store(&x->ho_listed, false, relaxed);
+	}
 	/*
 	 * Nothing more goes to x's own host AS, which is destroyed below. Its queue may hold ops deferred while no
 	 * vCPU ran x (um_q_sync_locked), e.g. a MAP of a DAX window page whose extent the host has dropped since (the

@@ -60,6 +60,12 @@ void um_ho_due_again(pmap_t pmap);
    caller holds the entry */
 kern_return_t um_pmap_hosted_give(pmap_t pmap, uint64_t va, uint64_t size, uint64_t cookie, vm_prot_t prot, const uint64_t *pa);
 bool um_pmap_hosted_raise(pmap_t pmap, uint64_t va, uint64_t start, uint64_t end, vm_prot_t prot);
-void um_pmap_ho_due_set(pmap_t pmap);
+void um_pmap_ho_due_set(pmap_t pmap);        /* due, and on the due list */
+uint64_t um_pmap_ho_due_mark(void);
+pmap_t um_pmap_ho_due_pop(uint64_t mark);       /* with a reference; PMAP_NULL: none left from before mark */
+void um_pmap_ho_untold(pmap_t pmap);
+void um_pmap_ho_owner_set(pmap_t pmap, int pid);
+uint32_t um_pmap_ho_owner(pmap_t pmap, int *pid, int missed);
+task_t um_hosted_task_of_pid(int pid);          /* um_hosted_bsd.c: with a reference; TASK_NULL: none */
 int um_pmap_ho_due(pmap_t pmap, bool take);     /* !take: is one due that nobody was told of? It is told now. take: -1: due, but too early */
 #endif

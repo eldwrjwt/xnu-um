@@ -12,6 +12,7 @@
 #include <sys/reason.h>
 #include <sys/systm.h>
 #include <sys/wait.h>
+#include <kern/task.h>
 #include <kern/thread.h>
 #include <mach/thread_act.h>
 
@@ -83,6 +84,28 @@ um_hosted_find(int pid, uint64_t uid)
 		return NULL;
 	}
 	return p;
+}
+
+/* the task of process pid now, with a reference; TASK_NULL: none. A lookup by pid, no walk over all tasks
+   (um_ho_due_look, um_ho_task_of); the caller checks that its map is the one it means */
+extern task_t proc_task(proc_t);
+task_t um_hosted_task_of_pid(int pid);
+task_t
+um_hosted_task_of_pid(int pid)
+{
+	if (pid <= 0) {
+		return TASK_NULL;
+	}
+	const proc_t p = proc_find(pid);
+	if (p == PROC_NULL) {
+		return TASK_NULL;
+	}
+	task_t t = proc_task(p);
+	if (t != TASK_NULL) {
+		task_reference(t);
+	}
+	proc_rele(p);
+	return t;
 }
 
 /* Ends the process and gives the reference back. The caller goes on at once and can watch the memory: a thread of its

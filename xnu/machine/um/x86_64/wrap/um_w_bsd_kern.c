@@ -18,6 +18,7 @@ void um_pmap_ip_fresh(struct pmap *pmap);       /* um_pmap.c */
 extern uint32_t um_ip_reuse;
 extern uint32_t um_ip_on;
 extern uint64_t um_ip_fresh_n[2];
+void um_hosted_owner(task_t task, vm_map_t map);
 vm_map_t swap_task_map(task_t task, thread_t thread, vm_map_t map);
 vm_map_t
 swap_task_map(task_t task, thread_t thread, vm_map_t map)
@@ -31,5 +32,6 @@ swap_task_map(task_t task, thread_t thread, vm_map_t map)
 			um_pmap_ip_fresh(vm_map_pmap(map));
 		}
 	}
+	um_hosted_owner(task, map);             /* um_hosted.c: the exec's new map notes whose it is */
 	return um_real_swap_task_map(task, thread, map);
 }
