@@ -103,7 +103,7 @@ linuxmem() {
 	limited test 512M 0 timeout -k 10 "$LIMIT" sh -c "\"\$1\" \"\$2\"; r=\$?; echo \"memory.events:\" \$(cat $cg/memory.events); exit \$r" sh \
 		"$OUT/host/test-linuxmem" "$OUT/host"
 	r=$?
-	[ $r = 0 ] || sudo -n journalctl --no-pager -q -o cat -n 400 _TRANSPORT=kernel + UNIT="unit-$$-test.scope" | oomlines
+	sudo -n journalctl --no-pager -q -o cat -n 400 _TRANSPORT=kernel + UNIT="unit-$$-test.scope" | oomlines
 	return $r
 }
 
@@ -141,7 +141,7 @@ elif [ "$(limited probe 512M 0 sh -c "cat $cg/memory.max" 2> /dev/null < /dev/nu
 	skip linuxmem-limit "no cgroup with a memory limit here"
 else
 	suite linuxmem-limit linuxmem
-	tell linuxmem-limit '^test-linuxmem:|under the cgroup limit|^memory.events:'
+	tell linuxmem-limit '^test-linuxmem:|under the cgroup limit|^memory.events:|^journal:'
 fi
 if [ "$(swapmib)" -lt 512 ]; then
 	skip swapseek "needs 512 MiB of free swap, this machine has $(swapmib) MiB"

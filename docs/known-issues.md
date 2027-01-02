@@ -94,6 +94,13 @@ Where Linux does not offer the memory controller for cgroups, Docker drops `--me
 builds then have no cap, and `tools/bootslot.sh` cannot count how much running guests will still grow. It also counts
 that only where Docker uses the systemd cgroup driver. How to check: [QUICKSTART.md](../QUICKSTART.md), section 1.
 
+## Large writes under a memory limit
+
+Linux can end a program that writes a large file faster than the disk takes it, in a cgroup with a memory limit: nearly
+all of the limit is then file data that is not on the disk yet, and the OOM killer runs. Seen on Linux 7.0 with a small
+test program under 512 MiB without swap, on x86_64 and arm64, not each time (`host/tests/test_linuxmem.c` shows it). A
+guest writes its files from the same cgroup as its memory, so it could be ended the same way; that has not been seen.
+
 ## Memory growth
 
 These rise during use, and it is not known whether they level off. Restart the guest if it needs too much memory.

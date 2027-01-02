@@ -7,8 +7,8 @@
  *   ranges  a memfd in 2 MiB ranges, as the heap file: each populated (MADV_POPULATE_WRITE), filled, reclaimed, checked,
  *           given back (a hole) and checked for zeros and for the space given back
  * Reclaim is MADV_PAGEOUT on the mapping and POSIX_FADV_DONTNEED on the file. When the test's own cgroup has a memory
- * limit below 2 GiB, the file is read through twice more, larger than that limit, so that Linux has to reclaim by
- * itself. Only the contents are judged; how much was reclaimed is printed (it depends on the kernel and on swap).
+ * limit below 2 GiB, a file larger than that limit is written and read back twice, so that Linux has to reclaim by
+ * itself (over_limit). Only the contents are judged, and that the second of these writers gets through; how much was reclaimed is printed (it depends on the kernel and on swap).
  * A call the kernel does not have (older than 5.4 or 5.14) is reported and its step left out.
  *   test-linuxmem [DIR]   DIR [.]: where the file is made (O_TMPFILE, or a name removed at once); at most 2 GiB in all
  *
@@ -17,6 +17,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef MADV_PAGEOUT
@@ -119,8 +122,9 @@ static int write_all(int fd, uint64_t bytes, uint64_t gen)
 	return fdatasync(fd);
 }
 
-/* the memory limit of the test's own cgroup (v2), 0: none or not known */
-static uint64_t cg_limit(void)
+/* a number of the test's own cgroup (v2): the first in the file, or the one after key at the start of a line; 0: none
+ * or not known */
+static uint64_t cg_number(const char *file, const char *key)
 {
 	char line[4096], path[4200];
 	uint64_t v = 0;
@@ -131,15 +135,134 @@ static uint64_t cg_limit(void)
 	while (fgets(line, sizeof(line), f) != NULL)
 		if (strncmp(line, "0::", 3) == 0) {
 			line[strcspn(line, "\n")] = '\0';
-			snprintf(path, sizeof(path), "/sys/fs/cgroup%s/memory.max", line + 3);
+			snprintf(path, sizeof(path), "/sys/fs/cgroup%s/%s", line + 3, file);
 		}
 	fclose(f);
 	if (path[0] == '\0' || (f = fopen(path, "r")) == NULL)
 		return 0;
-	if (fscanf(f, "%lu", &v) != 1)
-		v = 0;
+	const size_t n = strlen(key);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (strncmp(line, key, n) == 0) {
+			if (sscanf(line + n, "%lu", &v) != 1)
+				v = 0;
+			break;
+		}
 	fclose(f);
 	return v;
+}
+
+static double seconds(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+#define WINDOW (32ull << 20)
+
+/* A child writes the file, so that the test outlives it when Linux kills it. window: each WINDOW bytes written are sent
+ * to the disk at once, and the ones before them are waited for, so at most two windows are not on the disk yet.
+ * 0: written; 1: killed by the OOM killer; -1: anything else (said) */
+static int write_big(const char *what, int fd, uint64_t bytes, int window)
+{
+	static uint64_t buf[(1u << 20) / 8];
+	volatile uint64_t *const at = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	const uint64_t kills = cg_number("memory.events", "oom_kill ");
+	const double t0 = seconds();
+	int st = 0;
+
+	if (at == MAP_FAILED) {
+		printf("FAIL %s: mmap: %s\n", what, strerror(errno));
+		return -1;
+	}
+	const pid_t pid = fork();
+	if (pid == 0) {
+		const int adj = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+		if (adj < 0 || write(adj, "1000", 4) != 4)      /* this one first, not the test */
+			_exit(3);
+		for (uint64_t off = 0; off < bytes; off += sizeof(buf)) {
+			fill(buf, sizeof(buf), off, 3);
+			errno = 0;
+			const ssize_t n = pwrite(fd, buf, sizeof(buf), (off_t)off);
+			if (n != (ssize_t)sizeof(buf)) {
+				printf("FAIL %s: write at %lu MiB: %zd of %zu bytes%s%s\n", what, (unsigned long)(off >> 20), n,
+				    sizeof(buf), n < 0 ? ": " : "", n < 0 ? strerror(errno) : "");
+				_exit(2);
+			}
+			*at = off + sizeof(buf);
+			if (!window || *at % WINDOW != 0)
+				continue;
+			const off_t now = (off_t)(*at - WINDOW);
+			if (sync_file_range(fd, now, WINDOW, SYNC_FILE_RANGE_WRITE) != 0 ||
+			    (now != 0 && sync_file_range(fd, now - (off_t)WINDOW, WINDOW, SYNC_FILE_RANGE_WAIT_BEFORE |
+			    SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER) != 0)) {
+				printf("FAIL %s: sync_file_range at %lu MiB: %s\n", what, (unsigned long)(now >> 20), strerror(errno));
+				_exit(2);
+			}
+		}
+		_exit(0);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid) {
+		printf("FAIL %s: fork or wait: %s\n", what, strerror(errno));
+		munmap((void *)at, PG);
+		return -1;
+	}
+	const unsigned long mb = (unsigned long)(*at >> 20);
+	const double t = seconds() - t0;
+	munmap((void *)at, PG);
+	if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+		printf("%s: all %lu MiB written in %.1f s\n", what, mb, t);
+		return 0;
+	}
+	if (WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL && cg_number("memory.events", "oom_kill ") > kills) {
+		printf("%s: killed by the OOM killer after %lu of %lu MiB, %.1f s\n", what, mb, (unsigned long)(bytes >> 20), t);
+		return 1;
+	}
+	printf("FAIL %s: the writer ended with wait status 0x%x after %lu MiB\n", what, st, mb);
+	return -1;
+}
+
+/* A file larger than the cgroup's limit, so that Linux has to reclaim by itself.
+ * Written without a flush first: Linux can end such a writer, when nearly all of the limit is file data not yet on the
+ * disk (docs/known-issues.md). That is Linux's doing and depends on the disk's speed: said, not judged. Then written in
+ * windows, which has to get through, and read back. */
+static void over_limit(uint64_t limit, const char *dir)
+{
+	static uint64_t buf[(1u << 20) / 8];
+	const uint64_t more = limit + (64ull << 20);
+	unsigned long wrong = 0;
+
+	for (int window = 0; window < 2; window++) {
+		const char *const what = window ? "under the cgroup limit, written in windows" :
+		    "under the cgroup limit, written without a flush";
+		const int fd = make_file(dir);
+		if (fd < 0) {
+			printf("FAIL %s: no file: %s\n", what, strerror(errno));
+			g_bad = 1;
+			return;
+		}
+		const int r = write_big(what, fd, more, window);
+		if (r == 1 && window)
+			printf("FAIL %s: this has to get through\n", what);
+		g_bad |= r < 0 || (r == 1 && window);
+		for (uint64_t off = 0; r == 0 && off < more; off += sizeof(buf)) {
+			errno = 0;
+			const ssize_t n = pread(fd, buf, sizeof(buf), (off_t)off);
+			if (n != (ssize_t)sizeof(buf)) {
+				printf("FAIL %s: read at %lu MiB: %zd of %zu bytes%s%s\n", what, (unsigned long)(off >> 20), n,
+				    sizeof(buf), n < 0 ? ": " : "", n < 0 ? strerror(errno) : "");
+				g_bad = 1;
+				break;
+			}
+			for (uint64_t k = 0; k < sizeof(buf); k += PG)
+				wrong += buf[k / 8] != pat(off + k, 3);
+		}
+		close(fd);
+	}
+	if (wrong != 0) {
+		printf("FAIL under the cgroup limit: %lu pages read back wrong\n", wrong);
+		g_bad = 1;
+	}
 }
 
 static void shared(int fd, uint64_t limit, const char *dir)
@@ -171,41 +294,8 @@ static void shared(int fd, uint64_t limit, const char *dir)
 	check("shared MADV_RANDOM, first read", rnd, bytes, 0, 1);
 	reclaim("shared MADV_RANDOM", fd, rnd, bytes);
 	check("shared MADV_RANDOM, after the reclaim", rnd, bytes, 0, 1);
-	if (limit != 0 && limit < (2ull << 30)) {       /* Linux reclaims by itself: twice the file, larger than the limit */
-		static uint64_t buf[(1u << 20) / 8];
-		const uint64_t more = limit + (64ull << 20);
-		int big = make_file(dir);
-		unsigned long wrong = 0;
-		int ok = big >= 0;
-		if (!ok)
-			printf("FAIL shared, under the cgroup limit: no second file: %s\n", strerror(errno));
-		for (int round = 0; ok && round < 2; round++) {
-			/* said before it: a process that is killed says nothing */
-			printf("shared, under the cgroup limit: %s %lu MiB\n", round == 0 ? "writing" : "reading",
-			    (unsigned long)(more >> 20));
-			for (uint64_t off = 0; ok && off < more; off += sizeof(buf)) {
-				if (round == 0)
-					fill(buf, sizeof(buf), off, 3);
-				errno = 0;
-				const ssize_t n = round == 0 ? pwrite(big, buf, sizeof(buf), (off_t)off) :
-				    pread(big, buf, sizeof(buf), (off_t)off);
-				ok = n == (ssize_t)sizeof(buf);
-				if (!ok)
-					printf("FAIL shared, under the cgroup limit: %s at %lu MiB of %lu: %zd of %zu bytes%s%s\n",
-					    round == 0 ? "write" : "read", (unsigned long)(off >> 20), (unsigned long)(more >> 20),
-					    n, sizeof(buf), n < 0 ? ": " : "", n < 0 ? strerror(errno) : "");
-				else if (round == 1)
-					wrong += buf[0] != pat(off, 3);
-			}
-		}
-		if (big >= 0)
-			close(big);
-		if (ok)
-			printf("shared: %lu MiB more read through under the cgroup limit of %lu MiB (%lu wrong)\n",
-			    (unsigned long)(more >> 20), (unsigned long)(limit >> 20), wrong);
-		if (wrong != 0)
-			printf("FAIL shared, under the cgroup limit: %lu MiB read back wrong\n", wrong);
-		g_bad |= !ok || wrong != 0;
+	if (limit != 0 && limit < (2ull << 30)) {
+		over_limit(limit, dir);
 		check("shared MADV_RANDOM, after Linux's own reclaim", rnd, bytes, 0, 1);
 	}
 	munmap(rnd, bytes);
@@ -346,7 +436,7 @@ int main(int argc, char **argv)
 {
 	const char *dir = argc > 1 ? argv[1] : ".";
 	struct utsname u;
-	const uint64_t limit = cg_limit();
+	const uint64_t limit = cg_number("memory.max", "");
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	(void)uname(&u);
