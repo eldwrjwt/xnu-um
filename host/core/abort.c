@@ -18,7 +18,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
 /* ---------------- one crash report per process ---------------- */
@@ -27,7 +26,7 @@ static _Atomic int g_crash_tid;
 
 int um_crash_claim(void)
 {
-	int me = (int)syscall(SYS_gettid), exp = 0;
+	int me = (int)os_thread_id(), exp = 0;
 	if (atomic_compare_exchange_strong(&g_crash_tid, &exp, me))
 		return 1;
 	return exp == me ? 2 : 0;
@@ -67,9 +66,9 @@ void um_crash_flush_console(void)
 	if (n > sizeof(g_held))
 		n = sizeof(g_held);
 	static const char h[] = "\n--- guest console held during the crash report ---\n", e[] = "\n--- end ---\n";
-	(void)!write(1, h, sizeof(h) - 1);
-	(void)!write(1, g_held, n);
-	(void)!write(1, e, sizeof(e) - 1);
+	(void)os_console_write(h, sizeof(h) - 1);
+	(void)os_console_write(g_held, n);
+	(void)os_console_write(e, sizeof(e) - 1);
 }
 
 static void sleep_ms(long ms)
@@ -121,7 +120,7 @@ static void ab_line(const char *fmt_tag, int cpu, const char *m)
 	if (n > (int)sizeof(buf) - 1)
 		n = (int)sizeof(buf) - 1;
 	if (n > 0)
-		(void)!write(2, buf, (size_t)n);
+		os_say(buf, (uint64_t)n);
 }
 
 static void ab_print_slot(unsigned s)
@@ -149,7 +148,7 @@ void um_host_abort(const char *msg)
 			ab_print_slot(cpu);        /* the reporter is stuck: say it ourselves */
 		} else {
 			ab_line("xnu-um: kernel abort on thread %d (not a vCPU; another thread reports): %.*s\n",
-			        (int)syscall(SYS_gettid), own);
+			        (int)os_thread_id(), own);
 			um_crash_wait(134);
 		}
 		_exit(134);
@@ -158,7 +157,7 @@ void um_host_abort(const char *msg)
 	int n = snprintf(buf, sizeof(buf), "\nxnu-um: kernel abort on vCPU %d: %s\n", (int)cpu, own);
 	if (n > (int)sizeof(buf) - 1)
 		n = (int)sizeof(buf) - 1;
-	(void)!write(2, buf, (size_t)n);
+	os_say(buf, (uint64_t)n);
 	/* symbolized backtrace through op_host_abort into the kernel frames */
 	uint64_t fp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
 	um_backtrace(fp, fp, 24);

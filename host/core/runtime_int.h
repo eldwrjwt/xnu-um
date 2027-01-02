@@ -47,6 +47,7 @@ void um_opts_add(const char *name, const char *value);
 const char *um_boot_args_build(const char *user_args);
 const void *um_boot_dt(uint64_t *size);
 struct um_cpu_shared *um_cpus_array(void);
+void um_image_cache_init(const char *kernel);   /* imgdir.c: as XNU_UM_IMGCACHE says, else near the kernel file */
 void um_host_text_init(void);
 int  um_addr_is_host_text(uint64_t pc);
 void um_crash_handlers_init(void);

@@ -347,3 +347,59 @@ OS_HERE int os_kick(os_thread_t t)
 {
 	return syscall(SYS_tgkill, __atomic_load_n(&os_pid, __ATOMIC_RELAXED), t, OS_KICK_SIGNAL) ? errno : 0;
 }
+
+OS_HERE int os_fault_stack(void)
+{
+	const size_t size = 128 * 1024;
+	stack_t ss = { .ss_size = size };
+	ss.ss_sp = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	return ss.ss_sp == MAP_FAILED || sigaltstack(&ss, NULL) ? errno : 0;
+}
+OS_HERE void os_take_kicks(bool yes)
+{
+	sigset_t s;
+	sigemptyset(&s);
+	sigaddset(&s, OS_KICK_SIGNAL);
+	sigaddset(&s, OS_KICK_SIGNAL + 1);         /* by which arm64 returns from one */
+	pthread_sigmask(yes ? SIG_UNBLOCK : SIG_BLOCK, &s, NULL);
+}
+OS_HERE uint32_t os_thread_id(void) { return (uint32_t)syscall(SYS_gettid); }
+
+OS_HERE uint32_t os_cpus(void)             /* the affinity, and at most ceil(cgroup v2 cpu.max) */
+{
+	uint32_t n = 0;
+	cpu_set_t set;
+	if (!sched_getaffinity(0, sizeof(set), &set))
+		n = (uint32_t)CPU_COUNT(&set);
+	FILE *f = fopen("/sys/fs/cgroup/cpu.max", "r");
+	if (f) {
+		char q[32];
+		unsigned long long per = 0;
+		if (fscanf(f, "%31s %llu", q, &per) == 2 && strcmp(q, "max") && per) {
+			unsigned long long c = (strtoull(q, NULL, 10) + per - 1) / per;
+			if (c && (n == 0 || c < n))
+				n = (uint32_t)c;
+		}
+		fclose(f);
+	}
+	return n ? n : 1;
+}
+OS_HERE int os_thread_pin(uint32_t n)
+{
+	static cpu_set_t all;                      /* read once: later threads are started by a pinned one */
+	static int have;
+	cpu_set_t one;
+	if (!__atomic_load_n(&have, __ATOMIC_ACQUIRE) && !sched_getaffinity(0, sizeof(all), &all))
+		__atomic_store_n(&have, 1, __ATOMIC_RELEASE);
+	if (!__atomic_load_n(&have, __ATOMIC_ACQUIRE) || CPU_COUNT(&all) <= 0)
+		return -1;
+	int k = (int)(n % (uint32_t)CPU_COUNT(&all)), c = -1;
+	for (int i = 0; i < CPU_SETSIZE && k >= 0; i++)
+		if (CPU_ISSET(i, &all) && k-- == 0)
+			c = i;
+	if (c < 0)
+		return -1;
+	CPU_ZERO(&one);
+	CPU_SET(c, &one);
+	return sched_setaffinity(0, sizeof(one), &one) ? -1 : c;
+}

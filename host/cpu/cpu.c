@@ -27,6 +27,7 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
+#include "cpu_int.h"
 #include "runtime_int.h"
 #include "inproc.h"
 #include "iplk.h"
@@ -36,25 +37,14 @@
 #include <os.h>
 #include <um/hostops_b.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <pthread.h>
-#include <sched.h>
-#include <signal.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-
-/* a function the kernel gave us, without its pointer signature (arm64e); the type stays, with UM_HCALL */
-#define kernel_fn(fn) ((__typeof__(fn))(uintptr_t)um_pac_strip((uint64_t)(uintptr_t)(fn)))
 
 #define RETRY_NS 1000000ull
-#define ALTSTACK_SIZE (128 * 1024)
 
 struct vcpu {
 	_Atomic int started;
@@ -141,10 +131,7 @@ static inline void cpu_relax(void)
 	__asm__ volatile("yield" ::: "memory");
 #endif
 }
-static int g_sig_irq, g_sig_iret;
 
-int um_sig_irq(void) { return g_sig_irq; }
-int um_sig_iret(void) { return g_sig_iret; }
 uint32_t um_ncpus(void) { return g_ncpus; }
 uint32_t um_cpu_self(void) { return t_cpu; }
 
@@ -397,7 +384,7 @@ int UM_HCALL um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uin
 		/* 0: resume with *r. A change the trampoline cannot resume (x86_64: rsp) takes the crash path */
 		if (rc == 0 && um_arch_kfault_from_uregs(save, r) != 0) {
 			static const char m[] = "xnu-um: kfault changed a register the host cannot resume (x86_64: rsp)\n";
-			write(2, m, sizeof(m) - 1);
+			os_say(m, sizeof(m) - 1);
 			rc = 1;
 		}
 	} else {
@@ -469,16 +456,6 @@ void UM_HCALL um_ktrap_dispatch(uint32_t trapno, uint64_t *save)
 	t_kt_busy = 0;
 }
 
-static void iret_signal(int sig, siginfo_t *si, void *uc)
-{
-	(void)sig; (void)si;
-	if (um_arch_iret(uc) != 0) {
-		static const char m[] = "xnu-um: bad IRQ return frame\n";
-		write(2, m, sizeof(m) - 1);
-		_exit(134);
-	}
-}
-
 /* ---------------- timer thread ---------------- */
 
 /* Off by default: Linux timer slack of the timer thread and the vCPU threads, in ns. Linux gives
@@ -541,13 +518,9 @@ static void *timer_thread(void *a)
 	unsigned long ts_done = 0;
 	uint64_t probe_at = 0;
 	if (g_nslots > g_ncpus) {
-		/* kernel faults / traps in a slot callout are taken on this thread: same altstack as a vCPU */
-		stack_t ss;
-		ss.ss_sp = mmap(NULL, ALTSTACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-		ss.ss_size = ALTSTACK_SIZE;
-		ss.ss_flags = 0;
-		if (ss.ss_sp == MAP_FAILED || sigaltstack(&ss, NULL))
-			um_host_abort("timer thread: sigaltstack failed");
+		/* kernel faults / traps in a slot callout are taken on this thread: as on a vCPU */
+		if (os_fault_stack())
+			um_host_abort("timer thread: no stack for faults");
 	}
 	for (;;) {
 		unsigned long ts = atomic_load(&g_tslack_ns);
@@ -614,7 +587,7 @@ static void ttrace(const char *what, uint32_t cpu, uint64_t deadline)
 	else
 		k = snprintf(buf, sizeof(buf), "xnu-um: trace %s cpu %u deadline now%+lld ns (now %llu ns)\n", what, cpu,
 		             (long long)(deadline - now), (unsigned long long)now);
-	write(2, buf, (size_t)k);
+	os_say(buf, (uint64_t)k);
 }
 
 static void UM_HCALL op_timer_arm(uint32_t cpu, uint64_t deadline)
@@ -638,37 +611,16 @@ static void vcpu_thread_setup(uint32_t cpu)
 	   their number), for the SKAS co-located handoff, where the stub threads follow their vCPU thread's CPU */
 	const char *pv = getenv("XNU_UM_PIN_VCPUS"), *cv = getenv("XNU_UM_SKAS_COLOC");
 	if ((pv && atoi(pv) > 0) || (cv && atoi(cv) > 0)) {
-		/* the set this process may use, read once: later vCPU threads are started by a pinned one */
-		static cpu_set_t all;
-		static _Atomic int have;
-		cpu_set_t one;
-		if (!atomic_load(&have) && sched_getaffinity(0, sizeof(all), &all) == 0)
-			atomic_store(&have, 1);
-		if (atomic_load(&have) && CPU_COUNT(&all) > 0) {
-			int k = (int)(cpu % (uint32_t)CPU_COUNT(&all)), c = -1;
-			for (int i = 0; i < CPU_SETSIZE && k >= 0; i++)
-				if (CPU_ISSET(i, &all) && k-- == 0)
-					c = i;
-			CPU_ZERO(&one);
-			CPU_SET(c, &one);
-			if (c >= 0 && sched_setaffinity(0, sizeof(one), &one) == 0)
-				fprintf(stderr, "xnu-um: vCPU %u pinned to host CPU %d\n", cpu, c);
-		}
+		const int c = os_thread_pin(cpu);
+		if (c >= 0)
+			fprintf(stderr, "xnu-um: vCPU %u pinned to host CPU %d\n", cpu, c);
 	}
-	atomic_store(&g_vcpu[cpu].tid, (int)syscall(SYS_gettid));
+	atomic_store(&g_vcpu[cpu].tid, os_thread_self());
 	um_where_claim(cpu);
-	stack_t ss;
-	ss.ss_sp = mmap(NULL, ALTSTACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	ss.ss_size = ALTSTACK_SIZE;
-	ss.ss_flags = 0;
-	if (ss.ss_sp == MAP_FAILED || sigaltstack(&ss, NULL))
-		um_host_abort("sigaltstack failed");
+	if (os_fault_stack())
+		um_host_abort("no stack for faults");
 	um_hstack_thread_init(); /* hostops run on this, not on the 16 KiB kernel stacks (hstack.c) */
-	sigset_t s;
-	sigemptyset(&s);
-	sigaddset(&s, g_sig_irq);
-	sigaddset(&s, g_sig_iret);
-	pthread_sigmask(SIG_UNBLOCK, &s, NULL);
+	os_take_kicks(true);
 }
 
 static void *vcpu_main(void *a)
@@ -720,7 +672,7 @@ void um_run_boot_cpu(void (UM_HCALL *fn)(uint32_t, void *), void *arg)
 	if (start_thread(0, fn, arg))
 		um_host_abort("cannot start vCPU 0");
 	for (;;)
-		pause();
+		os_sleep_ns(1ull << 60);
 }
 
 static uint32_t UM_HCALL op_cpu_self(void) { return t_cpu; }
@@ -855,28 +807,11 @@ static void UM_HCALL op_set_preempt_trampoline(void (UM_HCALL *fn)(void))
 
 /* ---------------- init ---------------- */
 
-/* CPUs this process may use: |affinity| capped by ceil(cgroup v2 cpu.max); XNU_UM_ALLOW_CPUS=N overrides */
+/* CPUs this process may use; XNU_UM_ALLOW_CPUS=N overrides */
 static uint32_t host_allow_cpus(void)
 {
 	const char *e = getenv("XNU_UM_ALLOW_CPUS");
-	if (e && atoi(e) > 0)
-		return (uint32_t)atoi(e);
-	uint32_t n = 0;
-	cpu_set_t set;
-	if (!sched_getaffinity(0, sizeof(set), &set))
-		n = (uint32_t)CPU_COUNT(&set);
-	FILE *f = fopen("/sys/fs/cgroup/cpu.max", "r");
-	if (f) {
-		char q[32];
-		unsigned long long per = 0;
-		if (fscanf(f, "%31s %llu", q, &per) == 2 && strcmp(q, "max") && per) {
-			unsigned long long c = (strtoull(q, NULL, 10) + per - 1) / per;
-			if (c && (n == 0 || c < n))
-				n = (uint32_t)c;
-		}
-		fclose(f);
-	}
-	return n ? n : 1;
+	return e && atoi(e) > 0 ? (uint32_t)atoi(e) : os_cpus();
 }
 
 static void slot_wait_done(int c, uint64_t t0)
@@ -1088,12 +1023,8 @@ static void UM_HCALL op_slot_release(uint32_t slot)
 static void *slot_stress_thread(void *a)
 {
 	(void)a;
-	stack_t ss;
-	ss.ss_sp = mmap(NULL, ALTSTACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	ss.ss_size = ALTSTACK_SIZE;
-	ss.ss_flags = 0;
-	if (ss.ss_sp == MAP_FAILED || sigaltstack(&ss, NULL))
-		um_host_abort("slot stress: sigaltstack failed");
+	if (os_fault_stack())
+		um_host_abort("slot stress: no stack for faults");
 	void (UM_HCALL *fn)(uint32_t, uint32_t) = atomic_load(&g_slot_entry);
 	uint64_t z = 0, now = os_now_ns();
 	atomic_compare_exchange_strong(&g_stress_t0_ns, &z, now);
@@ -1129,19 +1060,6 @@ static void slot_stress_start(void)
 
 
 static _Atomic uint64_t g_host_yields;
-#ifdef UM_SKAS_HOSTED
-static void UM_HCALL op_thread_use(uint64_t u[4])
-{
-	struct rusage r;
-	memset(&r, 0, sizeof(r));
-	(void)getrusage(RUSAGE_THREAD, &r);
-	u[0] = ((uint64_t)r.ru_utime.tv_sec + (uint64_t)r.ru_stime.tv_sec) * 1000000000ull +
-	       ((uint64_t)r.ru_utime.tv_usec + (uint64_t)r.ru_stime.tv_usec) * 1000ull;
-	u[1] = (uint64_t)r.ru_nvcsw;
-	u[2] = (uint64_t)r.ru_nivcsw;
-	u[3] = (uint64_t)r.ru_majflt;
-}
-#endif
 static void UM_HCALL op_host_yield(void)
 {
 	atomic_fetch_add_explicit(&g_host_yields, 1, memory_order_relaxed);
@@ -1149,164 +1067,15 @@ static void UM_HCALL op_host_yield(void)
 }
 
 /* kernel halves (shape B) */
-static _Atomic uint64_t g_kb_threads, g_kb_parks, g_kb_wakes, g_kb_timeouts, g_kb_exits;
-
-/* half memory (memory gate): regions 0 pthread stack, 1 own sigaltstack, 2 interposer's sigaltstack, 3 host stack */
-#define KBM_N 256
-#define KBM_R 4
-struct kbm { _Atomic int live; uint64_t lo[KBM_R], len[KBM_R]; };
-static struct kbm g_kbm[KBM_N];
-static _Atomic uint64_t g_kbm_ex, g_kbm_ex_res[KBM_R], g_kbm_ex_max, g_kbm_ovf;
-static uint64_t kbm_res(uint64_t lo, uint64_t len)
-{
-	unsigned char v[256];   /* 1 MiB of 4 KiB pages per mincore call */
-	long pg = sysconf(_SC_PAGESIZE);
-	uint64_t a = lo & ~(uint64_t)(pg - 1), e = lo + len, n = 0;
-	while (a < e) {
-		uint64_t l = e - a < (uint64_t)pg * sizeof(v) ? e - a : (uint64_t)pg * sizeof(v);
-		if (mincore((void *)(uintptr_t)a, l, v))
-			break;
-		for (uint64_t i = 0; i < (l + pg - 1) / pg; i++)
-			n += v[i] & 1;
-		a += l;
-	}
-	return n * (uint64_t)pg;
-}
-static int kbm_add(const uint64_t lo[KBM_R], const uint64_t len[KBM_R])
-{
-	for (int i = 0; i < KBM_N; i++) {
-		int z = 0;
-		if (atomic_load(&g_kbm[i].live) == 0 && atomic_compare_exchange_strong(&g_kbm[i].live, &z, 2)) {
-			memcpy(g_kbm[i].lo, lo, sizeof(g_kbm[i].lo));
-			memcpy(g_kbm[i].len, len, sizeof(g_kbm[i].len));
-			atomic_store(&g_kbm[i].live, 1);
-			return i;
-		}
-	}
-	atomic_fetch_add(&g_kbm_ovf, 1);
-	return -1;
-}
-static void kbm_exit(int i)
-{
-	if (i < 0)
-		return;
-	uint64_t t = 0;
-	for (int r = 0; r < KBM_R; r++) {
-		uint64_t x = g_kbm[i].len[r] ? kbm_res(g_kbm[i].lo[r], g_kbm[i].len[r]) : 0;
-		atomic_fetch_add(&g_kbm_ex_res[r], x);
-		t += x;
-	}
-	uint64_t m = atomic_load(&g_kbm_ex_max);
-	while (t > m && !atomic_compare_exchange_weak(&g_kbm_ex_max, &m, t))
-		;
-	atomic_fetch_add(&g_kbm_ex, 1);
-	atomic_store(&g_kbm[i].live, 0);
-}
-void um_kb_mem_stats(void)
-{
-	uint64_t n = 0, res[KBM_R] = { 0 }, vir[KBM_R] = { 0 }, mx = 0;
-	for (int i = 0; i < KBM_N; i++) {
-		if (atomic_load(&g_kbm[i].live) != 1)
-			continue;
-		uint64_t t = 0;
-		for (int r = 0; r < KBM_R; r++) {
-			uint64_t x = g_kbm[i].len[r] ? kbm_res(g_kbm[i].lo[r], g_kbm[i].len[r]) : 0;
-			res[r] += x;
-			vir[r] += g_kbm[i].len[r];
-			t += x;
-		}
-		mx = t > mx ? t : mx;
-		n++;
-	}
-	uint64_t ex = atomic_load(&g_kbm_ex);
-	if (!n && !ex)
-		return;
-	um_log("shape B: half memory: live %llu halves, resident KiB pthread stack %llu altstack %llu interposer altstack %llu "
-	       "host stack %llu (max %llu per half; mapped KiB %llu %llu %llu %llu)", (unsigned long long)n,
-	       (unsigned long long)(res[0] >> 10), (unsigned long long)(res[1] >> 10), (unsigned long long)(res[2] >> 10),
-	       (unsigned long long)(res[3] >> 10), (unsigned long long)(mx >> 10), (unsigned long long)(vir[0] >> 10),
-	       (unsigned long long)(vir[1] >> 10), (unsigned long long)(vir[2] >> 10), (unsigned long long)(vir[3] >> 10));
-	um_log("shape B: half memory: exited %llu halves, resident KiB at exit pthread stack %llu altstack %llu interposer "
-	       "altstack %llu host stack %llu (max %llu per half), untracked %llu", (unsigned long long)ex,
-	       (unsigned long long)(atomic_load(&g_kbm_ex_res[0]) >> 10), (unsigned long long)(atomic_load(&g_kbm_ex_res[1]) >> 10),
-	       (unsigned long long)(atomic_load(&g_kbm_ex_res[2]) >> 10), (unsigned long long)(atomic_load(&g_kbm_ex_res[3]) >> 10),
-	       (unsigned long long)(atomic_load(&g_kbm_ex_max) >> 10), (unsigned long long)atomic_load(&g_kbm_ovf));
-}
-struct kb_start { void (UM_HCALL *fn)(void *); void *arg; };
-
-static void *kb_thread_main(void *a)
-{
-	struct kb_start st = *(struct kb_start *)a;
-	free(a);
-	/* created from a vCPU thread: not an interrupt target (the vCPU IRQ / iret signals stay blocked here) */
-	sigset_t s;
-	sigemptyset(&s);
-	sigaddset(&s, g_sig_irq);
-	sigaddset(&s, g_sig_iret);
-	pthread_sigmask(SIG_BLOCK, &s, NULL);
-	stack_t ss, prev = { .ss_flags = SS_DISABLE };
-	sigaltstack(NULL, &prev);
-	ss.ss_sp = mmap(NULL, ALTSTACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	ss.ss_size = ALTSTACK_SIZE;
-	ss.ss_flags = 0;
-	if (ss.ss_sp == MAP_FAILED || sigaltstack(&ss, NULL))
-		um_host_abort("kernel half: sigaltstack failed");
-	um_hstack_thread_init(); /* the kernel thread calls hostops from its 16 KiB kernel stack, as on a vCPU */
-	uint64_t mlo[KBM_R] = { 0 }, mlen[KBM_R] = { 0 }, hlo, htop;
-	pthread_attr_t ma;
-	void *sa;
-	size_t sz;
-	if (!pthread_getattr_np(pthread_self(), &ma)) {
-		if (!pthread_attr_getstack(&ma, &sa, &sz))
-			mlo[0] = (uint64_t)(uintptr_t)sa, mlen[0] = sz;
-		pthread_attr_destroy(&ma);
-	}
-	mlo[1] = (uint64_t)(uintptr_t)ss.ss_sp, mlen[1] = ALTSTACK_SIZE;
-	if (!(prev.ss_flags & SS_DISABLE))
-		mlo[2] = (uint64_t)(uintptr_t)prev.ss_sp, mlen[2] = prev.ss_size;
-	um_hstack_bounds(&hlo, &htop);
-	mlo[3] = hlo, mlen[3] = htop - hlo;
-	int mi = kbm_add(mlo, mlen);
-	st.fn(st.arg);
-	kbm_exit(mi);
-	/* the kernel thread terminated or moved to a vCPU; this thread holds no slot */
-	um_hstack_thread_fini();
-	stack_t off = { .ss_flags = SS_DISABLE };
-	if (!sigaltstack(&off, NULL))
-		munmap(ss.ss_sp, ALTSTACK_SIZE);
-	atomic_fetch_add_explicit(&g_kb_exits, 1, memory_order_relaxed);
-	return NULL;
-}
-
-static int UM_HCALL op_kb_thread_create(void (UM_HCALL *fn)(void *), void *arg)
-{
-	struct kb_start *st = malloc(sizeof(*st));
-	if (!st)
-		return ENOMEM;
-	st->fn = kernel_fn(fn);
-	st->arg = arg;
-	pthread_t t;
-	pthread_attr_t at;
-	pthread_attr_init(&at);
-	pthread_attr_setstacksize(&at, 64 * 1024);
-	pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-	int rc = pthread_create(&t, &at, kb_thread_main, st);
-	pthread_attr_destroy(&at);
-	if (rc) {
-		free(st);
-		return rc;
-	}
-	pthread_setname_np(t, "um-kb");
-	atomic_fetch_add_explicit(&g_kb_threads, 1, memory_order_relaxed);
-	return 0;
-}
+_Atomic uint64_t um_kb_threads, um_kb_exits;
+static _Atomic uint64_t g_kb_parks, g_kb_wakes, g_kb_timeouts;
 
 /* inproc: the half of a thread whose address space as is a guest process: its host thread is made there */
 static int UM_HCALL op_kb_thread_create_as(void (UM_HCALL *fn)(void *), void *arg, um_as_t as)
 {
 	const int rc = um_skas_ip_thread(as, kernel_fn(fn), arg);
 	if (!rc)
-		atomic_fetch_add_explicit(&g_kb_threads, 1, memory_order_relaxed);
+		atomic_fetch_add_explicit(&um_kb_threads, 1, memory_order_relaxed);
 	return rc;
 }
 
@@ -1398,7 +1167,7 @@ static struct um_slot_ops_b1 g_slot_ops = {   /* struct um_slot_ops, then the sh
 	.slot_release = op_slot_release,
 	.set_slot_entry = op_set_slot_entry,
 	.host_yield = op_host_yield,
-	.kb_thread_create = op_kb_thread_create,
+	.kb_thread_create = um_kb_thread_create,
 	.kb_futex_wait = op_kb_futex_wait,
 	.kb_futex_wake = op_kb_futex_wake,
 	.lock_wait = op_lock_wait,
@@ -1445,7 +1214,7 @@ const struct um_slot_ops *um_slots_ops(void)
 		g_slot_ops.mem_room = um_mem_room;
 		g_slot_ops.map_limit = um_map_limit;
 		g_slot_ops.dax_resident = um_dax_resident;
-		g_slot_ops.thread_use = op_thread_use;
+		g_slot_ops.thread_use = um_thread_use;
 		g_slot_ops.fs_open = um_skas_fs_open;
 		g_slot_ops.fs_close = um_skas_fs_close;
 #if XNU_UM_TESTS
@@ -1505,7 +1274,8 @@ void um_slots_stats(void)
 	       (unsigned long long)(atomic_load(&g_slot_wold[0]) + atomic_load(&g_slot_wold[1])), (unsigned long long)atomic_load(&g_slot_looks), (unsigned long long)atomic_load(&g_slot_late));
 	um_log("shape B: host_yield calls %llu", (unsigned long long)atomic_load(&g_host_yields));
 	um_log("shape B: kernel halves: %llu host threads (%llu exited), %llu parks, %llu wakes, %llu park deadlines",
-	       (unsigned long long)atomic_load(&g_kb_threads), (unsigned long long)(atomic_load(&g_kb_exits) + (um_ip_on ? um_ip_threads_ended() : 0)),
+	       (unsigned long long)atomic_load(&um_kb_threads),
+	       (unsigned long long)(atomic_load(&um_kb_exits) + (um_ip_on ? um_ip_threads_ended() : 0)),
 	       (unsigned long long)atomic_load(&g_kb_parks), (unsigned long long)atomic_load(&g_kb_wakes),
 	       (unsigned long long)atomic_load(&g_kb_timeouts));
 	um_log("shape B: user halves: %llu uthread_run_b calls", (unsigned long long)atomic_load(&g_urun_b_calls));
@@ -1583,21 +1353,10 @@ int um_cpus_init(uint32_t ncpus, uint64_t stack)
 			fprintf(stderr, "xnu-um: halt-polling in cpu_idle, adaptive window up to %llu ns\n", n);
 		}
 	}
-	g_sig_irq = OS_KICK_SIGNAL;
-	g_sig_iret = SIGRTMIN + 3;
-	/* only vCPU threads take these signals */
-	sigset_t s;
-	sigemptyset(&s);
-	sigaddset(&s, g_sig_irq);
-	sigaddset(&s, g_sig_iret);
-	pthread_sigmask(SIG_BLOCK, &s, NULL);
+	os_take_kicks(false);                  /* only vCPU threads do */
 	if (os_on_kick(irq_kick))              /* pending is re-checked by the trampoline, should a kick come during it */
 		return -1;
-	struct sigaction sa;
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_sigaction = iret_signal;
-	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-	if (sigaction(g_sig_iret, &sa, NULL) || um_where_init())
+	if (um_signals_init() || um_where_init())
 		return -1;
 	pthread_t t;
 	if (pthread_create(&t, NULL, timer_thread, NULL))
@@ -1655,36 +1414,14 @@ void um_cpu_irq_dump(void)
 				 (unsigned long long)atomic_load(&v->kicks), (unsigned long long)atomic_load(&v->coalesced),
 				 (unsigned long long)v->deferred, (unsigned long long)v->irqs);
 		if (n > 0)
-			write(2, b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
-		char p[64];
-		snprintf(p, sizeof(p), "/proc/self/task/%d/status", tid);
-		int fd = open(p, O_RDONLY | O_CLOEXEC);
-		if (fd < 0)
-			continue;
-		char s[4096];
-		ssize_t k = read(fd, s, sizeof(s) - 1);
-		close(fd);
-		if (k <= 0)
-			continue;
-		s[k] = 0;
-		for (char *l = s; l && *l;) {
-			char *e = strchr(l, '\n');
-			if (e)
-				*e = 0;
-			if (!strncmp(l, "State:", 6) || !strncmp(l, "SigPnd:", 7) || !strncmp(l, "ShdPnd:", 7) ||
-			    !strncmp(l, "SigBlk:", 7) || !strncmp(l, "SigQ:", 5)) {
-				n = snprintf(b, sizeof(b), "irqstate vCPU %u   %s\n", i, l);
-				if (n > 0)
-					write(2, b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
-			}
-			l = e ? e + 1 : NULL;
-		}
+			os_say(b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
+		um_thread_state(i, tid);
 	}
 	int n = snprintf(b, sizeof(b), "irqstate: UM_SIG_IRQ is signal %d (bit %d of the masks above, from 1); timer next %lld us\n",
-			 g_sig_irq, g_sig_irq,
+			 um_sig_irq(), um_sig_irq(),
 			 atomic_load(&g_tnext) == UINT64_MAX ? -1ll : (long long)(atomic_load(&g_tnext) - now) / 1000);
 	if (n > 0)
-		write(2, b, (size_t)n);
+		os_say(b, (size_t)n);
 }
 
 void um_cpu_stats(void)

@@ -58,7 +58,9 @@ MODULE_LDLIBS :=
 
 LOADER_SRCS := loader/fixups.c loader/macho_parse.c loader/apply.c loader/load.c loader/pac.c loader/plist.c loader/kext.c loader/kc.c loader/memacct.c loader/imgcache.c
 MEM := mem/mem.c mem/memlazy.c mem/memnat.c
-RUNTIME_SRCS := core/runtime.c core/abort.c cpu/cpu.c cpu/where.c $(MEM) mem/swapstate.c mem/memroom.c mem/dax.c core/dev.c core/stubs.c core/errno.c \
+CPU := cpu/cpu.c cpu/half.c cpu/signals.c cpu/where.c
+RUNTIME_SRCS := core/runtime.c core/abort.c $(CPU) $(MEM) mem/swapstate.c mem/memroom.c mem/dax.c core/dev.c \
+                core/stubs.c core/errno.c core/imgdir.c \
                 core/crash.c cpu/hstack.c core/helper.c core/bootext.c mem/slideshare.c core/opsize.c mem/memlog.c core/hostthread.c core/exitrep.c arch/$(ADIR)/arch.c arch/$(ADIR)/irq.S \
                 arch/$(ADIR)/hstack.S
 ifeq ($(ADIR),x86_64)
@@ -218,9 +220,9 @@ $(B)/test-where: $(call obj,tests/test_where.c cpu/where.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # IRQ kicks: the real cpu.c (stubs for the rest), a flooded vCPU must not nest kicks; no lost wakeup
-$(B)/test-slots: $(call obj,tests/test_slots.c cpu/cpu.c cpu/where.c core/errno.c)
+$(B)/test-slots: $(call obj,tests/test_slots.c $(CPU) core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
-$(B)/test-irq: $(call obj,tests/test_irq.c cpu/cpu.c cpu/where.c core/errno.c)
+$(B)/test-irq: $(call obj,tests/test_irq.c $(CPU) core/errno.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
 
 # every host thread can report a crash: the interposers, linked like xnu-um (dynamic builds only)

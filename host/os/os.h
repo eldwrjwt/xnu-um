@@ -131,5 +131,17 @@ OS_HERE int os_on_kick(void (*fn)(os_context *c));
  * their way, one of them will come */
 OS_HERE int os_kick(os_thread_t t);
 
+/* For a thread that will run kernel code, whose stacks are small: faults and kicks get a stack of their own, where the
+ * system can do that. Until the thread ends */
+OS_HERE int os_fault_stack(void);
+/* Whether the calling thread takes kicks; the threads it starts begin like it. One that does not must not be kicked */
+OS_HERE void os_take_kicks(bool yes);
+OS_HERE uint32_t os_thread_id(void);       /* [ANY] tells the threads of the process apart; never 0 */
+
+OS_HERE uint32_t os_cpus(void);            /* how many this process may keep busy, its container's limit too; >= 1 */
+/* the calling thread stays on the n-th of the CPUs (and round again) that the process had at the first call. Its number
+ * in the system; -1: not done */
+OS_HERE int os_thread_pin(uint32_t n);
+
 #include <os_inline.h>
 #endif

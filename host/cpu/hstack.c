@@ -38,9 +38,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <unistd.h>
 
+#include "os.h"
 #include "runtime_int.h"
 
 #define UM_HST_SLOTS 128 /* must match hstack.S (.rept); more than are used, so appended ops need no bump */
@@ -68,11 +67,11 @@ void um_hstack_thread_init(void)
 {
 	if (um_ktrap_regs)
 		return;
-	long pg = sysconf(_SC_PAGESIZE);
-	uint64_t guard = (uint64_t)pg, size = g_hst_on ? (g_hst_size + guard - 1) & ~(guard - 1) : 0;
+	const uint64_t guard = os_page_size(), size = g_hst_on ? (g_hst_size + guard - 1) & ~(guard - 1) : 0;
 	const uint64_t rs = (KTR_SIZE + guard - 1) & ~(guard - 1);   /* the trap register file, above the stack */
-	uint8_t *p = mmap(NULL, size + guard + rs, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (p == MAP_FAILED || mprotect(p + guard, size + rs, PROT_READ | PROT_WRITE))
+	void *p;
+	if (os_area_take(NULL, size + guard + rs, 0, false, &p) ||
+	    os_zeros((uint8_t *)p + guard, size + rs, OS_READ | OS_WRITE))
 		um_host_abort("cannot allocate the hostops host stack");
 	t_hst_guard = (uint64_t)(uintptr_t)p;
 	t_hst_lo = (uint64_t)(uintptr_t)p + guard;
@@ -85,7 +84,7 @@ void um_hstack_thread_init(void)
    the trap register file (whole pages, so that the area shares no page with the stack) */
 void um_hstack_thread_set(uint64_t lo, uint64_t top)
 {
-	const uint64_t pg = (uint64_t)sysconf(_SC_PAGESIZE), rs = (KTR_SIZE + pg - 1) & ~(pg - 1);
+	const uint64_t pg = os_page_size(), rs = (KTR_SIZE + pg - 1) & ~(pg - 1);
 	top = (top - rs) & ~(pg - 1);
 	um_ktrap_regs = (struct um_uregs *)(uintptr_t)top;
 	t_hst_guard = t_hst_lo = lo;
@@ -104,7 +103,7 @@ void um_hstack_thread_fini(void)
 {
 	if (!t_hst_end || um_hst_depth)
 		return;
-	munmap((void *)(uintptr_t)t_hst_guard, (size_t)(t_hst_end - t_hst_guard));
+	os_area_drop((void *)(uintptr_t)t_hst_guard, t_hst_end - t_hst_guard);
 	um_hst_top = 0;
 	um_ktrap_regs = NULL;
 	t_hst_lo = t_hst_guard = t_hst_end = 0;

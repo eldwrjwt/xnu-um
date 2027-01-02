@@ -26,10 +26,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/prctl.h>
-#include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
+#if defined(__aarch64__)
+#include <sys/prctl.h>               /* setup_pac */
+#endif
 
 static struct um_hostops g_ops;  /* host-side table (raw pointers) */
 /* the copy handed to the kernel (IA-signed for arm64e in sign mode). laid out as struct um_hostops_x, so the
@@ -110,41 +110,6 @@ static int64_t UM_HCALL op_phys_discard(uint64_t pa, uint64_t size)
 	return g_pd_next ? g_pd_next(pa, size) : -45; /* Darwin ENOTSUP: RAM discard is off (skas) */
 }
 #endif
-
-/* Image snapshot cache (loader/imgcache.c): XNU_UM_IMGCACHE=DIR, =0 for off; default: <d>/scratch/imgcache for the
- * nearest ancestor d of the kernel file (or of this executable) that has a scratch/ directory (/k in containers).
- * Without one, images are mapped from the files themselves. */
-static void image_cache_init(const char *kernel)
-{
-	const char *e = getenv("XNU_UM_IMGCACHE");
-	char d[4096];
-	if (e && !strcmp(e, "0"))
-		return;
-	if (e && *e) {
-		if (um_image_set_cache_dir(e))
-			um_log("XNU_UM_IMGCACHE=%s: cannot create it (%s); mapping images from their files", e, strerror(errno));
-		return;
-	}
-	const char *from[2] = { kernel, "/proc/self/exe" };
-	for (int i = 0; i < 2; i++) {
-		if (!realpath(from[i], d))
-			continue;
-		for (char *sl = strrchr(d, '/'); sl; sl = strrchr(d, '/')) {
-			*sl = 0;
-			char c[4200];
-			snprintf(c, sizeof(c), "%s/scratch", d);
-			if (os_kind_of(c) == OS_FOLDER) {
-				snprintf(c, sizeof(c), "%s/scratch/imgcache", d);
-				if (!um_image_set_cache_dir(c)) {
-					if (um_verbose) um_log("image snapshots in %s", c);
-					return;
-				}
-			}
-		}
-	}
-	if (um_verbose)
-		um_log("no image snapshot cache (set XNU_UM_IMGCACHE=DIR): images are mapped from their files");
-}
 
 static int64_t host_test_add(int64_t a, int64_t b) { return a + b + 1000; }
 
@@ -318,7 +283,7 @@ int main(int argc, char **argv)
 	}
 
 	char err[512];
-	image_cache_init(kernel);
+	um_image_cache_init(kernel);
 	struct um_image *k = um_image_open(kernel, 0, err, sizeof(err));
 	if (!k) {
 		um_log("%s", err);
@@ -467,7 +432,7 @@ int main(int argc, char **argv)
 		if (!kbuiltins && (kcpath[0] || kcpath[1])) {
 			const char *sl = strrchr(kernel, '/');
 			snprintf(bj, sizeof(bj), "%.*s%sconfig/builtin-kexts.json", sl ? (int)(sl - kernel + 1) : 0, kernel, sl ? "../" : "../");
-			kbuiltins = access(bj, R_OK) == 0 ? bj : NULL;
+			kbuiltins = os_kind_of(bj) == OS_FILE ? bj : NULL;
 		}
 		if (kbuiltins) {
 			int nb = um_kext_builtin_file(kbuiltins);
@@ -579,7 +544,7 @@ int main(int argc, char **argv)
 	g_bi.phys_base = um_physmem_base();
 	g_bi.phys_size = um_physmem_size();
 	g_bi.physmap = um_physmem_map();
-	g_bi.host_page_size = (uint64_t)sysconf(_SC_PAGESIZE);
+	g_bi.host_page_size = os_page_size();
 	g_bi.boot_args = um_boot_args_build(bootargs);
 	/* XNU's BOOT_LINE_LENGTH without the final 0: it would drop the rest without a word */
 	if (strlen(g_bi.boot_args) > 1023) {
