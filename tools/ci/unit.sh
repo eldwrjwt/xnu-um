@@ -115,7 +115,7 @@ fi
 suite net         mk tests/net all test OUT="$OUT/net"
 tell net '^DONE pass='
 suite smc         mk host/dev/smc "$OUT/smc/test-smc" test B="$OUT/smc" TMPROOT="$OUT/smc/run"
-for t in vnc iomfb pic framedone window; do
+for t in vnc iomfb pic framedone uhp window; do
 	suite "display-$t" mk tests/gpu all "check-$t" OUT="$OUT/gpu"
 done
 icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' 2> /dev/null | head -n 1)

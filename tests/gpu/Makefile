@@ -9,7 +9,7 @@ OUT ?= $(abspath ../../../scratch/gpu/build)
 R = ../..
 LIBDISP = $(OUT)/display/libumdisplay.a
 
-all: $(OUT)/test_share $(OUT)/test_vnc $(OUT)/test_window $(OUT)/test_pic $(OUT)/test_framedone
+all: $(OUT)/test_share $(OUT)/test_vnc $(OUT)/test_window $(OUT)/test_pic $(OUT)/test_framedone $(OUT)/test_uhp
 
 $(LIBDISP): FORCE
 	$(MAKE) -C $(R)/host/dev/display OUT=$(OUT)/display
@@ -55,6 +55,14 @@ check-framedone: $(OUT)/test_framedone $(LIBDISP)
 	mkdir -p $(OUT)/out-framedone
 	$(OUT)/test_framedone $(OUT)/out-framedone
 
+# UHP host connection (uhp.c): a small host in C checks the protocol, damage, cursor, input and bad values.
+# check_uhp_ref.sh runs the same display against OSPrism's uhp-ref-host
+$(OUT)/test_uhp: test_uhp.c $(LIBDISP)
+	$(CC) $(CFLAGS) $< $(LIBDISP) -ldl -o $@
+check-uhp: $(OUT)/test_uhp
+	mkdir -p $(OUT)/out-uhp
+	$(OUT)/test_uhp $(OUT)/out-uhp
+
 # the plain C parts of the macOS 27 display driver (drivers/UMDisplay/iomfb): call table, half floats, surface kinds,
 # modes and swap records, notices, and a surface written as a PNG
 IOMFB = $(R)/drivers/UMDisplay/iomfb
@@ -78,9 +86,9 @@ check-iomfb: $(IOMFB_TESTS)
 	$(IOMFB_T)/scanout $(IOMFB_T)/scanout.png
 	python3 -I check_png.py $(IOMFB_T)/scanout.png 40 30
 
-check: all check-share check-window check-pic check-framedone check-iomfb
+check: all check-share check-window check-pic check-framedone check-uhp check-iomfb
 
 clean:
 	rm -rf $(OUT)
 FORCE:
-.PHONY: all check check-iomfb check-share check-vnc check-window check-pic check-framedone clean FORCE
+.PHONY: all check check-iomfb check-share check-vnc check-window check-pic check-framedone check-uhp clean FORCE

@@ -50,6 +50,8 @@ struct umdisp_config {
 	/* live RFB (VNC) viewer (vnc.c): filesystem unix socket path (must not exist; its directory must be ours, 0700),
 	   NULL: off. Never a TCP socket. */
 	const char *vnc_path;
+	/* UHP host (uhp.c, OSPrism's display protocol): socket path, rules as for vnc_path; NULL: off */
+	const char *uhp_path;
 	int32_t vnc_interval_ms;                     /* at most one RFB update per this many ms (0: 33, i.e. 30 Hz; -1: every vblank) */
 	int no_clip;                                 /* with vnc_path: no clipboard (dev_display.h 1.2; clip=0) */
 	int resize;                                  /* with vnc_path: the viewer may set the mode (resize=1; default off) */
@@ -189,6 +191,7 @@ struct umdisp_vnc_src {
 	const uint32_t *cur;        /* its premultiplied ARGB image, cstride words per row */
 	uint32_t cstride, cw, ch;
 	int32_t cx, cy;             /* image top-left on screen */
+	int32_t hx, hy;             /* its hot spot in the image (uhp.c) */
 	uint64_t cur_hash;          /* shape identity (never 0) */
 };
 struct umin_dev;
@@ -218,6 +221,23 @@ void umdisp_vnc_clip_send(struct umdisp_vnc *v, const char *text, uint32_t len);
 void umdisp_vnc_resize_enable(struct umdisp_vnc *v, uint32_t maxw, uint32_t maxh, uint32_t wait_ms);
 int  umdisp_vnc_resize_poll(struct umdisp_vnc *v, uint32_t W, uint32_t H, uint32_t *w, uint32_t *h);
 void umdisp_vnc_close(struct umdisp_vnc *v);
+
+/* ---- UHP host on a unix socket (uhp.c) ---- */
+struct umdisp_uhp;
+int  umdisp_uhp_open(const char *path, struct umdisp_uhp **out);
+/* 1 while a host is connected, shows our picture and has given us buffers */
+int  umdisp_uhp_connected(struct umdisp_uhp *u);
+/* the guest's size (the host is told when its own does not fit) */
+void umdisp_uhp_size(struct umdisp_uhp *u, uint32_t W, uint32_t H);
+/* 1 when the host draws a cursor image of cw x ch itself (else blend it into the pixels) */
+int  umdisp_uhp_plane(struct umdisp_uhp *u, uint32_t cw, uint32_t ch);
+/* send what changed: the cursor plane, and with damage (or full) one frame, copied from s->row into a free buffer. 1:
+   the damage is sent; 0: it is not (none, no free buffer, the socket is full): the caller keeps it. Never waits for the
+   host. *copied: bytes of pixels copied are added */
+int  umdisp_uhp_update(struct umdisp_uhp *u, const struct umdisp_vnc_src *s, const struct umdisp_rect *r, uint32_t n,
+                       int full, int plane, uint64_t *copied);
+void umdisp_uhp_set_input(struct umdisp_uhp *u, struct umin_dev *in);
+void umdisp_uhp_close(struct umdisp_uhp *u);
 
 /* ---- input ---- */
 struct umin_dev;

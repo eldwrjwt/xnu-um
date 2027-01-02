@@ -174,7 +174,8 @@ our own test programs, also without macOS files. Which test covers what: [AGENTS
 ## Licence
 
 Our own code is [BSD-2-Clause-Patent](LICENSE); each file has an SPDX line. XNU and the Apple headers in `third_party/`
-folders are under Apple's APSL 2.0, with their origin in the `SOURCES.md` files. This repository contains no Apple
+folders are under Apple's APSL 2.0, with their origin in the `SOURCES.md` files. The header of OSPrism's display protocol
+in `host/dev/display/third_party/uhp` is under Apache-2.0. This repository contains no Apple
 binary, no Apple key and no macOS file.
 
 This is a research project and has no connection with Apple. macOS, Finder and Safari are trademarks of Apple Inc.

@@ -38,7 +38,8 @@ _Static_assert(offsetof(struct umdisp_shm, clip) == 1000 && sizeof(struct umdisp
 #define DIRTY_SHARE 2u
 #define DIRTY_STAT  4u   /* cfg.damage_stat (measurement only) */
 #define DIRTY_VNC   8u   /* RFB viewer (vnc.c) */
-#define DIRTY_ALL   (DIRTY_PNG | DIRTY_SHARE | DIRTY_STAT | DIRTY_VNC)
+#define DIRTY_UHP   16u  /* UHP host (uhp.c) */
+#define DIRTY_ALL   (DIRTY_PNG | DIRTY_SHARE | DIRTY_STAT | DIRTY_VNC | DIRTY_UHP)
 #define LAT_RING    64u
 #define LAT_NSTEP   7u           /* lat=1: the steps of struct lat_done, in lat_names order */
 #define LAT_POLL_NS 1000000ull   /* lat=1: input0's tail is looked at this often */
@@ -107,6 +108,10 @@ struct umdisp_dev {
 	struct umdisp_rect vnc_cur_rect;      /* blended cursor the client has (no Cursor pseudo-encoding) */
 	int vnc_cur_drawn;
 	uint64_t vnc_next_ns;                 /* rate cap (cfg.vnc_interval_ms): no RFB pixel work before this */
+	/* UHP host (uhp.c) */
+	struct umdisp_uhp *uhp;
+	uint64_t uhp_src_key, uhp_cur_key;    /* the source, and the cursor drawn into it (1: none), last sent */
+	struct umdisp_rect uhp_cur_rect;      /* where that cursor is */
 	/* clipboard (dev_display.h 1.2): only with a viewer (shm->clip.size != 0) */
 	uint32_t clip_guest_seq;              /* guest_seq of the last guest text taken */
 	uint64_t clip_to_guest, clip_to_guest_bytes, clip_to_client, clip_to_client_bytes, clip_retries, clip_bad;
@@ -1028,6 +1033,42 @@ static void vnc_emit(struct umdisp_dev *d, const uint8_t *px, uint32_t w, uint32
 		d->vnc_cur_rect = (struct umdisp_rect){ cx, cy, cx + (int32_t)c->w, cy + (int32_t)c->h };
 		for (uint32_t i = 0; i < n; i++)
 			d->perf.damage_px += (uint64_t)(r[i].x1 - r[i].x0) * (uint64_t)(r[i].y1 - r[i].y0);
+	}
+}
+
+/* the UHP host: changed tiles into one of its buffers, the cursor as its plane or blended. What could not be sent (no
+   free buffer, a full socket) stays dirty and goes with the next vblank; nothing here waits for the host */
+static void uhp_emit(struct umdisp_dev *d, const uint8_t *px, uint32_t w, uint32_t h, uint32_t st, uint32_t fmt,
+                     int32_t x0, int32_t y0, uint32_t W, uint32_t H, const struct curv *c, uint64_t ck)
+{
+	const int plane = umdisp_uhp_plane(d->uhp, c->w, c->h), blend = c->on && !plane;
+	const struct umdisp_rect cr = { c->x, c->y, c->x + (int32_t)c->w, c->y + (int32_t)c->h };
+	const uint64_t key = blend ? ck : 1;
+	if (key != d->uhp_cur_key) {   /* blended cursor moved: old and new place are damage */
+		const struct umdisp_rect o = d->uhp_cur_rect;
+		if (d->uhp_cur_key > 1)
+			tiles_mark(d, o.x0 - x0, o.y0 - y0, o.x1 - x0, o.y1 - y0, DIRTY_UHP);
+		if (blend)
+			tiles_mark(d, cr.x0 - x0, cr.y0 - y0, cr.x1 - x0, cr.y1 - y0, DIRTY_UHP);
+	}
+	struct umdisp_rect r[UMDISP_VNC_MAX_RECTS];
+	const uint32_t n = tiles_rects(d, DIRTY_UHP, px ? w : 1, px ? h : 1, r, UMDISP_VNC_MAX_RECTS, 0, NULL);
+	for (uint32_t i = 0; i < n; i++) {
+		r[i].x0 += x0; r[i].x1 += x0;
+		r[i].y0 += y0; r[i].y1 += y0;
+	}
+	struct png_ctx pc = { .px = px, .pw = w, .ph = h, .stride = st, .fmt = fmt, .W = W, .px0 = x0, .py0 = y0,
+	                      .cur = c->img, .cursor = blend, .cx = c->x, .cy = c->y, .cw = c->w, .ch = c->h };
+	struct umdisp_vnc_src src = { .W = W, .H = H, .row = vnc_row, .ctx = &pc, .cursor_on = c->on,
+	                              .cur = (const uint32_t *)(const void *)c->img, .cstride = UMDISP_CURSOR_MAX,
+	                              .cw = c->w, .ch = c->h, .cx = c->x, .cy = c->y, .hx = (int32_t)c->hot_x,
+	                              .hy = (int32_t)c->hot_y, .cur_hash = plane ? vnc_cursor_hash(d, c) : 1 };
+	/* another source (also one that left, or moved on the screen): what was around it changed too */
+	if (umdisp_uhp_update(d->uhp, &src, r, n, d->uhp_src_key != d->src_key, plane, &d->perf.copy_bytes)) {
+		tiles_clear(d, DIRTY_UHP);
+		d->uhp_src_key = d->src_key;
+		d->uhp_cur_key = key;
+		d->uhp_cur_rect = cr;
 	}
 }
 
@@ -2022,6 +2063,8 @@ static void emit_frame(struct umdisp_dev *d, uint32_t W, uint32_t H, int png_due
 	}
 	if (d->vnc_ready && d->tile_dirty)
 		vnc_emit(d, px, w, h, st, fmt, x0, y0, W, H, &cv, ck);
+	if (d->tile_dirty && umdisp_uhp_connected(d->uhp))
+		uhp_emit(d, px, w, h, st, fmt, x0, y0, W, H, &cv, ck);
 	free(tmp);
 	uint64_t dt = thread_cpu_ns() - cpu0;
 	d->perf.cpu_ns += dt;
@@ -2196,6 +2239,7 @@ void umdisp_tick(struct umdisp_dev *d)
 		d->view = NULL;
 		d->fw = W; d->fh = H;
 		umin_set_abs_range(d->input, W, H);
+		umdisp_uhp_size(d->uhp, W, H);
 	}
 
 	/* latch planes */
@@ -2214,6 +2258,7 @@ void umdisp_tick(struct umdisp_dev *d)
 
 	/* emit: pixel work only for a consumer (SDL window, a PNG change check that is due, a share viewer) */
 	int png_due = d->cfg.png_dir && d->frames_written < d->cfg.png_max;
+	const int uhp = umdisp_uhp_connected(d->uhp);
 	uint64_t t_latch = now_ns();
 	if (png_due && d->cfg.vsync_thread) {
 		png_due = t_latch >= d->next_png_ns;
@@ -2221,7 +2266,7 @@ void umdisp_tick(struct umdisp_dev *d)
 			d->next_png_ns = t_latch + (uint64_t)d->cfg.png_interval_ms * 1000000ull;
 	}
 	if (d->pic) {   /* the device copies frames only while a viewer is there */
-		uint32_t look = d->share_live || umdisp_vnc_connected(d->vnc) || png_due || d->cfg.damage_stat ||
+		uint32_t look = d->share_live || umdisp_vnc_connected(d->vnc) || uhp || png_due || d->cfg.damage_stat ||
 		                (d->cfg.png_dir && d->frames_written < d->cfg.png_max);
 		if (__atomic_load_n(&d->pic->looking, __ATOMIC_RELAXED) != look) {
 			__atomic_store_n(&d->pic->looking, look, __ATOMIC_RELEASE);
@@ -2240,7 +2285,7 @@ void umdisp_tick(struct umdisp_dev *d)
 	d->perf.vblanks++;
 	const uint64_t pict0 = d->perf.share_pictures;   /* frames with damage: a cursor-only one is no late write */
 	fd_vblank(d, 1, 0);
-	if ((d->sdl || png_due || d->share_live || d->vnc_ready || d->cfg.damage_stat) &&
+	if ((d->sdl || png_due || d->share_live || d->vnc_ready || uhp || d->cfg.damage_stat) &&
 	    (d->pic ? pic_have(d) : !s->blank))
 		emit_frame(d, W, H, png_due, t_latch);
 	fd_vblank(d, 0, d->perf.share_pictures != pict0);
@@ -2294,7 +2339,7 @@ static void wake_now(struct umdisp_dev *d)
 		   vblank (vbphase places it) or by a look, never because the viewer or the device sent something */
 		const int taken = d->pic_dirty && d->pic_src.src != UMPIC_SRC_REGION;
 		if ((taken || d->pic_src_new) && pic_have(d) && d->pic_w == d->fw && d->pic_h == d->fh &&
-		    (d->share_live || d->sdl)) {
+		    (d->share_live || d->sdl || umdisp_uhp_connected(d->uhp))) {
 			const int vr = d->vnc_ready;
 			d->vnc_ready = 0;               /* VNC keeps its own rate */
 			emit_frame(d, d->fw, d->fh, 0, t);
@@ -2442,7 +2487,7 @@ static void fd_vblank(struct umdisp_dev *d, int pre, int sent)
 static uint32_t fd_viewer_set(struct umdisp_dev *d)
 {
 	const int inplace = d->pic ? d->pic_src.src == UMPIC_SRC_REGION : 1;
-	const int on = inplace && (d->share_live || d->sdl || umdisp_vnc_connected(d->vnc));
+	const int on = inplace && (d->share_live || d->sdl || umdisp_vnc_connected(d->vnc) || umdisp_uhp_connected(d->uhp));
 	if (on == d->fd_viewer)
 		return 0;
 	d->fd_viewer = on;
@@ -2754,6 +2799,15 @@ int umdisp_create(const struct umdev_env *env, const struct umdisp_config *cfg_i
 			        s->max_height);
 		}
 	}
+	if (c.uhp_path) {
+		int r = umdisp_uhp_open(c.uhp_path, &d->uhp);
+		if (r < 0)
+			fprintf(stderr, "umdisplay: uhp %s: %s (host off)\n", c.uhp_path, strerror(-r));
+		else
+			fprintf(stderr, "umdisplay: uhp: v1-draft rev 4 on local unix socket %s (mode 0600 in a 0700 dir, same uid "
+			        "only; no TCP)\n", c.uhp_path);
+		umdisp_uhp_set_input(d->uhp, c.input);
+	}
 	if (c.perf_log_ms)
 		perf_log(d, "at create");
 	if (c.lat) {
@@ -2863,6 +2917,7 @@ void umdisp_destroy(struct umdisp_dev *d)
 		        (unsigned long long)d->rs_offers, (unsigned long long)d->rs_taken);
 	umdisp_share_close(d->share);
 	umdisp_vnc_close(d->vnc);
+	umdisp_uhp_close(d->uhp);
 	free(d->tile_hash);
 	free(d->tile_dirty);
 	free(d->trk_rows);
@@ -2884,6 +2939,7 @@ void umdisp_set_input(struct umdisp_dev *d, struct umin_dev *input)
 		umin_set_abs_range(input, d->fw, d->fh);
 	umdisp_vnc_set_input(d->vnc, input);
 	umdisp_share_set_input(d->share, input);
+	umdisp_uhp_set_input(d->uhp, input);
 	pthread_mutex_unlock(&d->lock);
 	if (d->sdl)
 		umdisp_sdl_set_input(d->sdl, input);

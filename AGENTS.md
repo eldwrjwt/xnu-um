@@ -72,8 +72,8 @@ Tests must run without network and must not read the user's key.
 - C11 with `-Wall -Wextra -Werror` in `host/` and `tests/`; Apple's own style and flags in kernel code. Tabs, lines of
   at most 120 characters.
 - Every new file starts with `SPDX-License-Identifier: BSD-2-Clause-Patent`. Files from others keep their notices and
-  are listed in a `SOURCES.md` with origin, version and licence. Code under BSD, MIT or APSL may be used that way. From
-  GPL code take facts only, no text.
+  are listed in a `SOURCES.md` with origin, version and licence. Code under BSD, MIT, APSL or Apache-2.0 may be used
+  that way. From GPL code take facts only, no text.
 - Changes to Apple's source are patches in `xnu/patches/um/`, listed in `xnu/patches/series`, one subject each. Prefer a
   file in `xnu/machine/um` over a patch.
 - Generated files (`xnu/machine/um/*/generated`) come from `xnu/machine/um/tools/gen-*.py`. Change

@@ -162,6 +162,27 @@ picture (`input->changed frame: ... p50 ... p90 ... p99 ... max`) and how many f
 
 Without `pic=1` in the slot, `--display pic=1` writes one line and shows the guest framebuffer as before.
 
+## A UHP host
+
+`--display uhp=PATH` lets a program that speaks OSPrism's Unified Host Protocol (UHP, v1-draft revision 4) show the
+screen and send keyboard and pointer. It is off by default and works beside the other viewers.
+
+- PATH is a unix socket with the same rules as the viewers' sockets: mode 0600, in a folder of yours with mode 0700,
+  connections of other users closed, never a network port. The path must not exist yet. The host program connects to
+  it, and can leave and come back.
+- The host gives three shared buffers. Changed tiles are copied into a free one at the vblank, or when the guest says
+  that a frame is complete. Without a free buffer the changes wait for the next vblank; the guest never waits.
+- The mouse pointer is a plane of its own, or drawn into the picture for a host without one.
+- The screen keeps the guest's size (the width cut to a multiple of 8, the height to one of 2); a host that wants
+  another size is told ours. There is no clipboard, no resizing and no GPU buffer yet.
+- Known weaknesses, so connect only a host program you trust. It can take the memory of its buffers away while xnu-um
+  writes to them (by punching holes in the file), and xnu-um then needs that memory again, which can end the guest when
+  none is left. Memory taken for its buffers counts as xnu-um's until it closes the files, also after they are no longer
+  used, so a host that configures again and again and keeps the old files open can use up the container's limit.
+
+The protocol's header is OSPrism's (Apache-2.0), see `host/dev/display/third_party/uhp/SOURCES.md`. Both sides need the
+same draft revision.
+
 ## Clipboard and window size
 
 Two small programs run in the user's session, built from `drivers/UMDisplay/clip`:
@@ -189,5 +210,6 @@ from an external GPU bundle whose device program runs in the PCI slot ([pci-slot
 
 `make -C tests/gpu check-vnc` tests the viewer without a guest. `make -C tests/gpu check-pic` tests the picture memory
 without a guest: a fake device's frames reach a viewer whole and woken in a few milliseconds, a scanout in a fake
-memory BAR is shown in place, and bad values are refused. Real pictures from a guest
+memory BAR is shown in place, and bad values are refused. `make -C tests/gpu check-uhp` tests the UHP connection against
+a small host; `tests/gpu/check_uhp_ref.sh` runs it against OSPrism's `uhp-ref-host`. Real pictures from a guest
 are the only proof that the desktop works: use `SCREEN_PNG`.

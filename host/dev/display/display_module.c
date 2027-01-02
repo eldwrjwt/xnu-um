@@ -2,7 +2,7 @@
  * Glue between the display/input backends and host/core (UM_HOST_MODULE, um_dev_register).
  *
  *   --display [sink=headless|sdl][,png=<dir>][,pngmax=<n>][,pngms=<ms>][,modes=1280x800:1920x1080[@<hz>]][,refresh=<hz>|auto][,fbs=<n>][,punch=0][,idlescan=<n>]
- *             [,input=<script file>][,share=<unix socket path>][,sharerw=1][,vnc=<unix socket path>][,vncms=<ms>][,clip=0][,resize=0][,resizemax=<w>x<h>][,resizewait=<s>][,perfms=<ms>][,off=1]
+ *             [,input=<script file>][,share=<unix socket path>][,sharerw=1][,vnc=<unix socket path>][,vncms=<ms>][,clip=0][,resize=0][,resizemax=<w>x<h>][,resizewait=<s>][,uhp=<unix socket path>][,perfms=<ms>][,off=1]
  *             [,pic=1]
  *
  * share=PATH: live zero-copy scanout for a local viewer (share.c, umshare.h, umview.c): a filesystem AF_UNIX
@@ -30,7 +30,7 @@
  * follower (drivers/UMDisplay/clip/umresize) switches to the new mode; resizewait (default 30 s, 1..120) is how long
  * a request waits for that before the client gets status 2.
  * Refresh: refresh=HZ (10..240) for every mode without its own @HZ; default 60 Hz. refresh=auto: with vnc= as
- * the only live sink (no share=, no sdl), 1000/vncms Hz, capped at 60 (30 Hz with the default vncms=33), because the
+ * the only live sink (no share=, uhp= or sdl), 1000/vncms Hz, capped at 60 (30 Hz with the default vncms=33), because the
  * viewer never gets more updates than that and WindowServer's software compositor works per refresh.
  * lookms=N (1..16, default 0 = off): with pic=1 and the guest's scanout shown, for 250 ms after a share viewer's
  * input the scanout is also hashed every N ms between the vblanks; a change is sent once a look finds the drawing
@@ -42,6 +42,9 @@
  * complete frame, a surface in the memory BAR or the picture memory, is sent to the share viewer at once from there
  * and answered with SHOWN (the viewer's present returned) and FREE (everyone let go of it). A device without it, or
  * with it off, is as before.
+ * uhp=PATH: a host program that speaks UHP (OSPrism's Unified Host Protocol, v1-draft rev 4; uhp.c) shows the picture
+ * and sends keyboard and pointer: a filesystem AF_UNIX socket with the rules of vnc= and share=. Changed pixels are
+ * copied into the host's shared buffers at the vblank. The size stays the guest's. Default: off.
  * XNU_UM_VNC_AB=1 (measurement): log per connection what Hextile, Raw and ZRLE at level 1 would have sent for a ZRLE
  * client's damage.
  *
@@ -80,6 +83,7 @@ static struct umdisp_config g_cfg;
 static char g_png_dir[1024];
 static char g_share_path[108];
 static char g_vnc_path[108];
+static char g_uhp_path[108];
 static struct umdisp_dev *g_disp;
 static struct umin_dev *g_in;
 static char g_in_script[1024];
@@ -323,6 +327,8 @@ static void display_install(struct um_hostops *ops)
 			g_cfg.share_path = g_share_path;
 		if (um_opt_kv(o, "vnc", g_vnc_path, sizeof(g_vnc_path)))
 			g_cfg.vnc_path = g_vnc_path;
+		if (um_opt_kv(o, "uhp", g_uhp_path, sizeof(g_uhp_path)))
+			g_cfg.uhp_path = g_uhp_path;
 		if (um_opt_kv(o, "clip", v, sizeof(v)))
 			g_cfg.no_clip = atoi(v) == 0;
 		if (um_opt_kv(o, "resize", v, sizeof(v)))
@@ -378,9 +384,10 @@ static void display_install(struct um_hostops *ops)
 	}
 	/* Opt-in (refresh=auto): with the VNC viewer as the only live sink the display runs at the
 	   viewer's update cap (vncms, 30 Hz by default): VNC never delivers more frames than that,
-	   and WindowServer's software compositor works per refresh. An SDL or share viewer keeps 60.
+	   and WindowServer's software compositor works per refresh. An SDL, share or UHP viewer keeps 60.
 	   */
-	if (refresh_auto && !g_cfg.refresh_mhz && g_cfg.vnc_path && !g_cfg.share_path && g_cfg.sink != UMDISP_SINK_SDL) {
+	if (refresh_auto && !g_cfg.refresh_mhz && g_cfg.vnc_path && !g_cfg.share_path && !g_cfg.uhp_path &&
+	    g_cfg.sink != UMDISP_SINK_SDL) {
 		int32_t ms = g_cfg.vnc_interval_ms ? g_cfg.vnc_interval_ms : 33;
 		uint32_t hz = ms > 0 ? (uint32_t)(1000 / ms) : 60;
 		g_cfg.refresh_mhz = (hz < 10 ? 10 : hz > 60 ? 60 : hz) * 1000u;

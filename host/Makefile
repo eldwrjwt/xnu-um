@@ -312,7 +312,8 @@ FAST_MODULES := dev/pci/pcislot_module.c dev/pci/pcislot_host.c dev/hostfs/hostf
 	dev/smc/smc_module.c $(FAST_SKAS) \
 	dev/display/display.c \
 	dev/display/input.c dev/display/png.c dev/display/edid.c dev/display/inscript.c \
-	dev/display/sdl.c dev/display/share.c dev/display/vnc.c dev/display/display_module.c \
+	dev/display/sdl.c dev/display/share.c dev/display/vnc.c dev/display/uhp.c \
+	dev/display/display_module.c \
 	dev/net/umnet.c dev/net/netpol.c dev/net/net_module.c
 fast: $(B)/xnu-um-net
 	$(MAKE) B=$(B)/fast UM_FAST=1 "MODULE_SRCS=$(FAST_MODULES)" "MODULE_LDLIBS=$(FAST_ZLIB) -pthread" \
