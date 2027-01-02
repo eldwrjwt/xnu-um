@@ -352,8 +352,19 @@ static int shared(long mb, long rounds)
 
 int memorystatus_control(uint32_t, int, uint32_t, void *, size_t);
 int proc_pid_rusage(int, int, void *);
-#define ML_SOFT  5                      /* MEMORYSTATUS_CMD_SET_JETSAM_HIGH_WATER_MARK: MB, not fatal */
-#define ML_FATAL 6                      /* MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT: MB, fatal */
+
+/*
+ * A footprint limit of mb MiB for pid, fatal or soft, active and inactive alike, with
+ * MEMORYSTATUS_CMD_SET_MEMLIMIT_PROPERTIES (7). The commands for a high-water mark or a task limit alone exist only in
+ * kernels with CONFIG_JETSAM, which macOS is built without (EINVAL). 0 or -1 with errno.
+ */
+static int set_limit(pid_t pid, long mb, int fatal)
+{
+	struct { int active; uint32_t active_attr; int inactive; uint32_t inactive_attr; } p = {
+		(int)mb, fatal ? 1u : 0u, (int)mb, fatal ? 1u : 0u };   /* attr 1: MEMORYSTATUS_MEMLIMIT_ATTR_FATAL */
+	_Static_assert(sizeof(p) == 16, "memorystatus_memlimit_properties_t");
+	return memorystatus_control(7, pid, 0, &p, sizeof(p));
+}
 
 /* callbacks over the limit (machdep.um.hosted_cb "i:pid:c:...") for pid among the last ones; -1: not known */
 static long critical(pid_t pid)
@@ -463,7 +474,7 @@ static int told_many(long mb, long r)
 		usleep(10000);
 	usleep(300000);                         /* into read */
 	for (int i = 0; i < n; i++)
-		f |= memorystatus_control(ML_SOFT, sl[i], (uint32_t)(mb / 4), NULL, 0) != 0;
+		f |= set_limit(sl[i], mb / 4, 0) != 0;
 	usleep(2500000);                        /* the passes find them owed */
 	g->go = 1;
 	g->step = 0;
@@ -472,7 +483,7 @@ static int told_many(long mb, long r)
 		reader(s1, s1, sz);             /* never touches s0: its only record is the later one */
 	for (int i = 0; c > 0 && i < 500 && g->step != 1; i++)
 		usleep(10000);
-	f |= n != SLEEPERS || c < 0 || g->step != 1 || memorystatus_control(ML_FATAL, c, (uint32_t)mb, NULL, 0) != 0;
+	f |= n != SLEEPERS || c < 0 || g->step != 1 || set_limit(c, mb, 1) != 0;
 	fill(s1, sz, (uint64_t)r + 1);
 	const uint64_t t0 = now_us();
 	g->go = 2;
@@ -527,7 +538,7 @@ static int told(long mb, long rounds)
 			return bad + 1;
 		for (int i = 0; i < 500 && g->step != 1; i++)
 			usleep(10000);
-		if (g->step != 1 || memorystatus_control(fatal ? ML_FATAL : ML_SOFT, c, (uint32_t)mb, NULL, 0) != 0) {
+		if (g->step != 1 || set_limit(c, mb, fatal) != 0) {
 			dprintf(1, "@@ML told round %ld: no start or no limit (%s)\n", r, g->step != 1 ? "child" : strerror(errno));
 			f = 1;
 		}
