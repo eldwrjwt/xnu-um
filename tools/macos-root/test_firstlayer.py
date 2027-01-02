@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """test_firstlayer.py [SCRATCH_DIR]: tests for tools/macos-root/firstlayer.py on a made-up upper. Nothing is booted and
 no macOS file is read. Everything goes into a new mktemp folder under SCRATCH_DIR [$WORK/scratch]; nothing is deleted.
-Needs a file system with birth times (ext4, xfs, btrfs) for the symlink records."""
+Needs a file system with birth times (ext4, xfs, btrfs) for the symlink records. The tool's rule for free space (25 GiB
+and more) is not this machine's business: the tests give the tool a number of their own, and check the rule with it."""
 import os, plistlib, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 R = os.path.dirname(os.path.dirname(HERE))
-TOOL = os.path.join(HERE, "firstlayer.py")
+# firstlayer.py as a program, but free() answers argv[2] GiB
+TOOL = "import sys; sys.path.insert(0, sys.argv.pop(1)); import firstlayer; g = int(sys.argv.pop(1)) << 30; " \
+       "firstlayer.free = lambda path: g; firstlayer.main()"
 base = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(R), "scratch")
 os.makedirs(base, exist_ok=True)
 D = os.path.realpath(tempfile.mkdtemp(prefix="firstlayer.", dir=base))
@@ -25,8 +28,9 @@ def check(name, ok, more=""):
         print("FAIL %s: %s" % (name, more))
 
 
-def run(*args):
-    p = subprocess.run([sys.executable, "-I", TOOL] + list(args), capture_output=True, text=True)
+def run(*args, free=100):
+    p = subprocess.run([sys.executable, "-I", "-B", "-c", TOOL, HERE, str(free)] + list(args), capture_output=True,
+                       text=True)
     return p.returncode, p.stdout + p.stderr
 
 
@@ -81,7 +85,10 @@ os.makedirs(Y)
 # ls
 rc, out = run("ls", U, Y + "/ls", "--plan")
 check("ls: a folder without marks and no lowers is refused", rc == 1 and "no owner mark" in out, out)
-rc, out = run("ls", U, Y + "/ls", "--write", "--lowers=" + L)
+rc, out = run("ls", U, Y + "/ls", "--write", "--lowers=" + L, free=27)
+check("ls: too little free space is refused, nothing written", rc == 1 and "not enough free space" in out and
+      os.listdir(Y) == [], out)
+rc, out = run("ls", U, Y + "/ls", "--write", "--lowers=" + L, free=28)
 check("ls: written", rc == 0 and "all checked equal" in out, out)
 check("ls: folder marks from the lower", os.getxattr(os.path.join(Y, "ls/private/var"), "user.xnu-um.meta") ==
       b"v1 mode=040755 uid=0 gid=0 flags=0x0")
