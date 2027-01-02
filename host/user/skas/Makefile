@@ -5,7 +5,7 @@ ARCH  ?= $(shell uname -m)
 BUILD ?= $(CURDIR)/build/$(ARCH)
 CC    ?= cc
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -fPIC -pthread -I../../../include -I. -Ix86_64 -I../sysrw -I../fast -I../../core -I../../arch
+CFLAGS += -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -fPIC -pthread -I../../../include -I. -Ix86_64 -I../sysrw -I../fast -I../../core -I../../cpu -I../../arch
 LIB = $(BUILD)/libumskas.a
 
 ifeq ($(ARCH),x86_64)

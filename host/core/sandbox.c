@@ -59,6 +59,20 @@
 #ifndef PR_SET_VMA
 #define PR_SET_VMA 0x53564d41
 #endif
+/* ABI 5 and 6, for <linux/landlock.h> of an older Linux */
+#ifndef LANDLOCK_ACCESS_FS_IOCTL_DEV
+#define LANDLOCK_ACCESS_FS_IOCTL_DEV (1ull << 15)
+#endif
+#ifndef LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
+#define LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET (1ull << 0)
+#define LANDLOCK_SCOPE_SIGNAL (1ull << 1)
+#endif
+/* struct landlock_ruleset_attr as of ABI 6; the size given to the kernel says how much of it counts */
+struct um_landlock_attr {
+	uint64_t handled_access_fs;
+	uint64_t handled_access_net;
+	uint64_t scoped;
+};
 
 static int g_landlock_abi;
 int um_sandbox_landlock_abi(void) { return g_landlock_abi; }
@@ -89,7 +103,7 @@ static int landlock_apply(void)
 		return 0; /* no Landlock: seccomp still refuses every open */
 	}
 	g_landlock_abi = (int)abi;
-	struct landlock_ruleset_attr a;
+	struct um_landlock_attr a;
 	memset(&a, 0, sizeof(a));
 	a.handled_access_fs = (1ull << 13) - 1; /* ABI 1: EXECUTE .. MAKE_SYM */
 	if (abi >= 2)
@@ -98,10 +112,10 @@ static int landlock_apply(void)
 		a.handled_access_fs |= LANDLOCK_ACCESS_FS_TRUNCATE;
 	if (abi >= 5)
 		a.handled_access_fs |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
-	size_t sz = offsetof(struct landlock_ruleset_attr, handled_access_net);
+	size_t sz = offsetof(struct um_landlock_attr, handled_access_net);
 	if (abi >= 4) {
 		a.handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP;
-		sz = offsetof(struct landlock_ruleset_attr, scoped);
+		sz = offsetof(struct um_landlock_attr, scoped);
 	}
 	if (abi >= 6) {
 		a.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL;

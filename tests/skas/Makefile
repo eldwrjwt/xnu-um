@@ -7,7 +7,8 @@ SKAS   = ../../host/user/skas
 BUILD ?= $(CURDIR)/build/$(ARCH)
 CC    ?= cc
 INC    = -I../../include -I$(SKAS) -I$(SKAS)/x86_64 -I../../host/user/sysrw
-CFLAGS = -O2 -g -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -pthread $(INC)
+# -U: as in host/Makefile
+CFLAGS = -O2 -g -std=c11 -Wall -Wextra -Werror -U_FORTIFY_SOURCE -D_GNU_SOURCE -pthread $(INC)
 LIB    = $(SKAS)/build/$(ARCH)/libumskas.a
 
 all: $(BUILD)/skas_test $(BUILD)/unit_test $(BUILD)/probe_x86_64 $(BUILD)/fp_test $(BUILD)/lifecycle_bench $(BUILD)/stress_test $(BUILD)/discard_bench $(BUILD)/dax_test $(BUILD)/iso_test $(BUILD)/slide_test $(BUILD)/gpu_test $(BUILD)/fault_bench $(BUILD)/pt_test $(BUILD)/kobj_bench $(BUILD)/sys_bench $(BUILD)/nm_test $(BUILD)/track_test $(BUILD)/mt_fault_bench $(BUILD)/nat_test $(BUILD)/as2_test $(BUILD)/slice_test $(BUILD)/dqrace_test $(BUILD)/dx1_test $(BUILD)/pool_test $(BUILD)/bf_test

@@ -23,6 +23,18 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "iplk.h"
+#ifndef PROCMAP_QUERY                         /* <linux/fs.h> of a Linux before 6.11: the same layout and numbers */
+struct procmap_query {
+	uint64_t size, query_flags, query_addr;
+	uint64_t vma_start, vma_end, vma_flags, vma_page_size, vma_offset, inode;
+	uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
+	uint64_t vma_name_addr, build_id_addr;
+};
+_Static_assert(sizeof(struct procmap_query) == 104, "struct procmap_query");
+#define PROCMAP_QUERY _IOWR('f', 17, struct procmap_query)
+enum { PROCMAP_QUERY_VMA_READABLE = 1, PROCMAP_QUERY_VMA_WRITABLE = 2, PROCMAP_QUERY_VMA_EXECUTABLE = 4,
+       PROCMAP_QUERY_VMA_SHARED = 8, PROCMAP_QUERY_COVERING_OR_NEXT_VMA = 0x10 };
+#endif
 #define UM_TRIM_STEP (2ull << 20)
 #define UM_TRIM_NONE (~0ull)
 #ifndef IP_PG                                 /* t/trimtest.c has no inproc_arch.h */
