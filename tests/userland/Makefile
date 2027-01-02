@@ -4,6 +4,7 @@
 #                 build/dyld (our own MH_DYLINKER), build/libumtest.dylib, build/dyntest (PIE, LC_MAIN,
 #                 LC_LOAD_DYLINKER /usr/lib/dyld, one LC_LOAD_DYLIB), build/mkcache (host tool: synthetic
 #                 shared cache for vm.shared_region)
+#                 build/swap: a launchd of its own that fills and compares swap (tools/ci/kernel/boots.sh OUT swap)
 #   make check    otool -l / -L checks and the xnu-um loader's own Mach-O parser (umld-inspect)
 #   ./build.sh    build + populate the hostfs root tests/userland/root/
 #   then: host/build/x86_64/xnu-um --kernel xnu/out/xnu-um.kernel --hostfs root=tests/userland/root ...
@@ -16,7 +17,7 @@ CFLAGS := -O2 -g -ffreestanding -fno-builtin -nostdlib -static -fno-stack-protec
           -mno-red-zone -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -I.
 B := build
 LIBOBJS := $(B)/lib/start.o $(B)/lib/sys.o
-PROGS := $(B)/launchd $(B)/hello
+PROGS := $(B)/launchd $(B)/hello $(B)/swap
 DYN := $(B)/dyld $(B)/libumtest.dylib $(B)/dyntest
 # Position-independent variants: the kernel slides the dylinker (load_dylinker: "slide it by the independent
 # DYLD ASLR offset regardless of the PIE-ness") and the PIE main executable; nothing rebases the dylinker,
@@ -49,7 +50,7 @@ $(B)/%.o: %.c lib/sys.h
 $(B)/launchd: $(B)/init.o $(LIBOBJS)
 	$(LD) -arch x86_64 -platform_version macos 26.0 26.0 -static -e _start -o $@ $^ 2>&1 | grep -v 'directory not found' || true
 	@test -f $@
-$(B)/hello: $(B)/hello.o $(LIBOBJS)
+$(B)/hello $(B)/swap: $(B)/%: $(B)/%.o $(LIBOBJS)
 	$(LD) -arch x86_64 -platform_version macos 26.0 26.0 -static -e _start -o $@ $^ 2>&1 | grep -v 'directory not found' || true
 	@test -f $@
 

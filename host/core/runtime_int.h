@@ -57,7 +57,7 @@ void um_memstat_start(void);
 void um_memlog_start(void);                 /* per-memfd memory log, XNU_UM_MEMLOG_S (memlog.c) */
 void um_memlog_sample(const char *tag);     /* one line now (tag e.g. "exit"; NULL = periodic) */
 /* memroom.c: bytes that Linux can still give, or a negative errno; the pure part, on the text of the files (NULL: not
-   there) */
+   there), XNU_UM_JOB_MB in bytes (0: not set) and the function that measures our own use (NULL or -1: cannot) */
 int64_t UM_HCALL um_mem_room(void);
 /* the same with buffers of the caller's own, for a second kind of caller beside the hostops one */
 struct um_mem_room_buf {
@@ -66,7 +66,11 @@ struct um_mem_room_buf {
 int64_t um_mem_room_buf(struct um_mem_room_buf *b);
 uint64_t UM_HCALL um_map_limit(void);                /* dax.c: vm.max_map_count */
 int64_t um_mem_room_eval(const char *max, const char *cur, const char *stat, const char *swmax, const char *swcur,
-                         const char *meminfo);
+                         const char *meminfo, int64_t job, int64_t (*own)(int64_t avail));
+/* memlog.c: our own use in bytes for memroom.c, or -1; avail: MemAvailable in bytes */
+int64_t um_mem_room_own(int64_t avail);
+void um_mem_room_own_procs(const char *path);       /* the list of our threads (unit test) */
+void um_mem_room_own_stats(uint64_t *n, uint64_t *max_ns);
 /* (mem.c): fit slide + GPU window (kernel part, host part) under container memory.max - 512 MiB - RAM; 1 = changed */
 int um_windows_clamp(uint64_t ram, uint64_t mx, uint64_t *slide, uint64_t *gk, uint64_t *gh);
 uint64_t um_native_clamp(uint64_t ram, uint64_t mx, uint64_t used, uint64_t nreq, uint64_t cap);  /* pure */

@@ -8,7 +8,7 @@
 #   fetch    the sources by commit: for the compiler (fetch-tools) and the kernel (fetch-sources). Network
 #   tools    compiler, linker and tools into WORK/opt; long, done once
 #   build    the fakeroot, the kernel and the host program (into the repo, as QUICKSTART.md has them)
-#   boots    the starts of tools/ci/kernel/boots.sh; the summary is WORK/out/summary.txt
+#   boots    the starts of tools/ci/kernel/boots.sh; the summary is WORK/out/summary.txt. BOOTS="SUITE..." for some only
 #
 # Without STEP all of them, without fetch-tools and tools when WORK/opt is complete. Every step but image and fetch runs
 # without network. Variables: JOBS [4] compiler jobs, XNU_UM_CPUSET the CPUs as in tools/drun.sh, MEM_TOOLS [12000],
@@ -43,7 +43,7 @@ one() {
 	tools) in_image tools "${MEM_TOOLS:-12000}" -- tools/ci/kernel/tools.sh /k/work/src /k/work/tools "$J" ;;
 	build) in_image build "${MEM_BUILD:-6000}" -- tools/ci/kernel/build.sh /k/work/src /k/work "$J" ;;
 	boots) in_image boots "${MEM_BOOTS:-5000}" --cap-add SYS_PTRACE --security-opt seccomp=unconfined -- \
-		tools/ci/kernel/boots.sh /k/work/out ;;
+		tools/ci/kernel/boots.sh /k/work/out ${BOOTS:-} ;;
 	*) echo "kernel.sh: no step $1" >&2; exit 2 ;;
 	esac
 	echo "kernel.sh: $1 done in $((SECONDS - s)) s; $(df -h --output=avail "$W" | tail -n 1 | tr -d ' ') free"

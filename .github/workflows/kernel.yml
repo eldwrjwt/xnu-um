@@ -39,7 +39,7 @@ jobs:
   x86_64:
     needs: tools
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 65
     concurrency:
       group: kernel-${{ github.ref }}
       cancel-in-progress: true
@@ -59,7 +59,7 @@ jobs:
         timeout-minutes: 30
         run: tools/ci/kernel.sh build/kernel build
       - name: Boots
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: tools/ci/kernel.sh build/kernel boots
       - name: Summary
         if: always()

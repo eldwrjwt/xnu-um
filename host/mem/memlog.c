@@ -126,6 +126,9 @@ static double read_one(const char *path)
 #define OWN_REWALK_MIB 4.0
 #define OWN_REWALK_MAX_NS 600000000000ull
 static unsigned g_fast;
+static int64_t g_own_memfds = -1;              /* own_cached's last figure, for um_mem_room_own; -1: none yet */
+static int64_t g_own_big_at;                   /* of it, big_memfds() at that walk */
+static int64_t big_memfds(void);
 static uint64_t own_cached(int ramfd, int gpufd, int force, double rest0)
 {
 	static uint64_t val, at;
@@ -139,6 +142,8 @@ static uint64_t own_cached(int ramfd, int gpufd, int force, double rest0)
 		at = now;
 		rest0_at = rest0;
 		have = 1;
+		__atomic_store_n(&g_own_big_at, big_memfds(), __ATOMIC_RELAXED);
+		__atomic_store_n(&g_own_memfds, (int64_t)val, __ATOMIC_RELAXED);
 	}
 	return val;
 }
@@ -196,10 +201,16 @@ void um_memlog_sample(const char *tag)
 			close(fd);
 		snprintf(mp, sizeof(mp), " | maps %ld", n);
 	}
+	char os_[64] = "";
+	uint64_t osn, osmax;
+	um_mem_room_own_stats(&osn, &osmax);
+	if (osn)                                      /* the room's own use (XNU_UM_JOB_MB without a container limit) */
+		snprintf(os_, sizeof(os_), " | ownsums %llu max %llu us", (unsigned long long)osn,
+		         (unsigned long long)(osmax / 1000));
 	um_log("memlog %.0f s%s%s: MiB ram %.0f slide %.0f gpu %.0f own %.1f | cg shmem %.0f anon %.0f file %.0f cur %.0f max %s"
-	       " | rest %.0f%s%s%s",
+	       " | rest %.0f%s%s%s%s",
 	       (double)(um_now_ns() - g_t0) / 1e9, tag ? " " : "", tag ? tag : spike, ram, slide, gpu, own, cg[0], cg[1], cg[2],
-	       cur, mxs, rest, hb, lz, mp);
+	       cur, mxs, rest, hb, lz, mp, os_);
 	if (cg[0] >= 0)
 		g_last_cg = cg[0];
 }
@@ -237,4 +248,179 @@ void um_memlog_start(void)
 		pthread_setname_np(t, "um-memlog");
 		pthread_detach(t);
 	}
+}
+
+/*
+ * Our own use for memroom.c, where the container has no memory limit of its own and XNU_UM_JOB_MB counts, in bytes;
+ * -1 when it cannot be read. Each page once:
+ *   - private memory of the processes of our cgroup (own_procs): /proc/<pid>/statm resident less shared, so that the
+ *     pages of memory files a process maps are not counted per process;
+ *   - the allocated blocks of our memory files: at every full sum those of the RAM memfd (with the slide window in it),
+ *     the GPU and native windows', and in fast mode the heap file's (zones and the compressor's region, it grows in a
+ *     shortage) and the shared heap's; the others, small ones that change little, as the memory log last found them
+ *     (own_cached, at most a minute old where there is no memory.stat, less the big ones at that walk).
+ *     Blocks that Linux has swapped out count as used: fstat does not tell them apart, and telling them apart needs a
+ *     look at every page of every memfd, which costs what the room's bound saves. So on a machine that swaps our memory
+ *     files XNU acts somewhat earlier than it must.
+ * Private memory that Linux swapped out does not count (statm shows what is resident).
+ * A full sum at most every OWN_SUM_NS; in between the last sum and what MemAvailable lost since, never less, as what it
+ * gained may have been freed by another program. In a shortage the room is read every 2 ms.
+ */
+#define OWN_SUM_NS 100000000ull
+static char g_own_path[320] = "/proc/self/cgroup";
+static char g_own_why[sizeof(g_own_path) + 80];  /* why own_procs failed, for the log */
+static uint64_t sums, sum_max;                  /* full sums of um_mem_room_own, the longest one in ns */
+static int have_path;
+/* the file that lists our threads, in place of our cgroup's cgroup.threads (unit test: a memfd with its own pid) */
+void um_mem_room_own_procs(const char *path)
+{
+	snprintf(g_own_path, sizeof(g_own_path), "%s", path);
+	have_path = 1;
+}
+static int cmp_long(const void *a, const void *b)
+{
+	const long x = *(const long *)a, y = *(const long *)b;
+	return x < y ? -1 : x > y;
+}
+static int64_t own_fail(const char *what, int err)
+{
+	snprintf(g_own_why, sizeof(g_own_why), "%s: %s", what, err ? strerror(err) : "none listed");
+	return -1;
+}
+/* The processes of our cgroup: cgroup.threads lists the threads (cgroup.procs cannot be read where the cgroup is
+   threaded, as on some machines the whole tree is); a thread counts where /proc lists it as a process, so each process
+   counts once. */
+static int64_t own_procs(void)
+{
+	char *const path = g_own_path;
+	if (!have_path) {
+		char b[256];
+		FILE *f = fopen("/proc/self/cgroup", "re");
+		const int err = errno;
+		const char *cg = NULL;
+		while (f && fgets(b, sizeof(b), f))
+			if (!strncmp(b, "0::", 3)) {
+				b[strcspn(b, "\n")] = 0;
+				cg = b + 3;
+				break;
+			}
+		if (f)
+			fclose(f);
+		if (!cg)
+			return own_fail("/proc/self/cgroup", f ? 0 : err);
+		snprintf(path, sizeof(g_own_path), "/sys/fs/cgroup%s/cgroup.threads", strcmp(cg, "/") ? cg : "");
+		have_path = 1;
+	}
+	FILE *f = fopen(path, "re");
+	if (!f)
+		return own_fail(path, errno);
+	long *tid = NULL, t;
+	size_t n = 0, cap = 0;
+	while (fscanf(f, "%ld", &t) == 1) {
+		if (n == cap) {
+			long *const m = realloc(tid, (cap = cap ? 2 * cap : 256) * sizeof(*tid));
+			if (!m) {
+				fclose(f);
+				free(tid);
+				return own_fail(path, ENOMEM);
+			}
+			tid = m;
+		}
+		tid[n++] = t;
+	}
+	const int rerr = ferror(f) ? errno : 0;
+	fclose(f);
+	if (!n) {
+		free(tid);
+		return own_fail(path, rerr);
+	}
+	qsort(tid, n, sizeof(*tid), cmp_long);
+	DIR *const d = opendir("/proc");
+	if (!d) {
+		free(tid);
+		return own_fail("/proc", errno);
+	}
+	const int64_t pg = sysconf(_SC_PAGESIZE);
+	int64_t sum = 0;
+	int procs = 0;
+	char p[48], b[128];
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		char *end;
+		const long pid = strtol(e->d_name, &end, 10);
+		if (pid <= 0 || *end || !bsearch(&pid, tid, n, sizeof(*tid), cmp_long))
+			continue;
+		procs++;
+		snprintf(p, sizeof(p), "/proc/%ld/statm", pid);
+		const int fd = open(p, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			continue;                       /* gone meanwhile */
+		const ssize_t r = read(fd, b, sizeof(b) - 1);
+		close(fd);
+		unsigned long long size, res, shared;
+		if (r <= 0)
+			continue;
+		b[r] = 0;
+		if (sscanf(b, "%llu %llu %llu", &size, &res, &shared) == 3 && res > shared)
+			sum += (int64_t)(res - shared) * pg;
+	}
+	closedir(d);
+	free(tid);
+	return procs ? sum : own_fail("/proc", 0);      /* we are in it ourselves: none found is an error */
+}
+
+extern int um_ip_heapfile_fd(void) __attribute__((weak));
+extern int um_ip_heap_fd(void) __attribute__((weak));
+/* the memfds that can grow much, other than RAM and GPU: native window, and in fast mode heap file and shared heap */
+static int64_t big_memfds(void)
+{
+	int nfd = -1;
+	uint64_t npa = 0, nsz = 0;
+	if (!um_nat_window(&npa, &nsz, &nfd))
+		nfd = -1;
+	return (int64_t)fd_blocks(nfd) + (um_ip_heapfile_fd ? (int64_t)fd_blocks(um_ip_heapfile_fd()) : 0) +
+	       (um_ip_heap_fd ? (int64_t)fd_blocks(um_ip_heap_fd()) : 0);
+}
+
+int64_t um_mem_room_own(int64_t avail)
+{
+	static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+	static int64_t sum = -1, avail_at;
+	static uint64_t at;
+	static int told;
+
+	pthread_mutex_lock(&mu);
+	const uint64_t now = um_now_ns();
+	if (sum < 0 || now - at >= OWN_SUM_NS) {
+		const int64_t procs = own_procs();
+		int gfd = -1;
+		uint64_t gpa = 0, gsz = 0;
+		if (!um_gpu_window(&gpa, &gsz, &gfd))
+			gfd = -1;
+		const int64_t walk = __atomic_load_n(&g_own_memfds, __ATOMIC_RELAXED);
+		const int64_t others = walk >= 0 ? walk - __atomic_load_n(&g_own_big_at, __ATOMIC_RELAXED) : 0;
+		sum = procs < 0 ? -1 : procs + (int64_t)fd_blocks(um_physmem_fd()) + (int64_t)fd_blocks(gfd) + big_memfds() +
+		      (others > 0 ? others : 0);
+		avail_at = avail;
+		at = now;
+		sums++;
+		const uint64_t d = um_now_ns() - now;
+		if (d > sum_max)
+			sum_max = d;
+		if (sum < 0 && !told) {
+			told = 1;
+			fprintf(stderr, "xnu-um: room: our own use cannot be read (%s); XNU_UM_JOB_MB less what the whole machine "
+			        "uses counts, so other programs on the machine can make XNU end programs\n", g_own_why);
+		}
+	}
+	const int64_t r = sum < 0 ? -1 : sum + (avail_at > avail ? avail_at - avail : 0);
+	pthread_mutex_unlock(&mu);
+	return r;
+}
+
+/* for the log: full sums of own use and the longest one */
+void um_mem_room_own_stats(uint64_t *n, uint64_t *max_ns)
+{
+	*n = sums;
+	*max_ns = sum_max;
 }

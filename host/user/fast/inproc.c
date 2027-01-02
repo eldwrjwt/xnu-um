@@ -3351,6 +3351,12 @@ int64_t um_ip_anon(struct ipp *p)
 	return (int64_t)((res - sh) << IP_PGSH);
 }
 
+/* memlog.c (own use for the room): the heap file, which grows in a shortage (zones, the compressor's region) */
+int um_ip_heapfile_fd(void)
+{
+	return g_hf_fd;
+}
+
 double um_ip_lazy_mib(void)
 {
 	int64_t s = 0;

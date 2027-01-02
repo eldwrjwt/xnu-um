@@ -162,7 +162,9 @@ part of `MEM`: that is the memory XNU itself manages, and this comes on top, up 
 has. XNU does not compress it, and memory pressure in the guest does not see it. It goes back to Linux when the program
 frees it, unmaps it or ends, and the memory figures of a program show what Linux really holds. The launcher lets the
 container use 80 % of the host's memory; `XNU_UM_JOB_MB` sets another cap in MiB, but never less than `MEM` and its
-fixed extra. With `um_room=1` XNU acts in steps as that memory runs low, by what is left under the container's limit or
+fixed extra. Where the container gets no memory limit (Linux without the memory controller for cgroups), XNU counts
+its own use against that cap itself: the private memory of the container's processes and the blocks of its memory
+files. With `um_room=1` XNU acts in steps as that memory runs low, by what is left under the container's limit or
 on the machine: below 1536 MiB it drops unused pages of files and gives them to Linux, below 1024 MiB programs get
 macOS's memory warning, below 640 MiB the critical one, and macOS ends idle programs as on a Mac. Always, when less than
 384 MiB is left, XNU first gives Linux its own free pages that Linux still holds, at once and as fast as Linux takes

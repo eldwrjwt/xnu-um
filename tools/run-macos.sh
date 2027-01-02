@@ -47,7 +47,8 @@
 #            Each one can be given another value, a boot-arg as an extra argument, a variable in the environment; any
 #            other XNU_UM_INPROC_* variable is passed on too (XNU_UM_INPROC_STATS=20: counters in the log every 20 s).
 #            um_hosted=1: programs' private memory is Linux memory and comes on top of MEM; the container may then use
-#            80 % of the host's memory (XNU_UM_JOB_MB sets another cap, at least MEM and its extra)
+#            80 % of the host's memory (XNU_UM_JOB_MB sets another cap, at least MEM and its extra; where Docker
+#            cannot enforce it, the host program keeps to it itself)
 #            Works with OS27=1. Refused: arm64, no fast host program or a kernel without the mode, HOSTBIN, NET=1 (this
 #            host program has no network), another engine than ring, and values that turn the mode itself off
 #   XNU_UM_MODE  execution mode [ring]: ring = vCPU threads that spin briefly for a stub (default); coloc = each stub
@@ -1495,7 +1496,9 @@ fi
 SWAPMB=${CAPMB}m
 # um_hosted=1: the programs' private memory is Linux memory and comes on top of MEM, so MEM says nothing about its size.
 # The cap is then 80 % of the host's memory, and the host's swap may be used; XNU ends the largest program before the
-# cap is reached. A cap given by hand as XNU_UM_JOB_MB stays; the mere estimate of tools/bootslot.sh does not count
+# cap is reached. A cap given by hand as XNU_UM_JOB_MB stays; the mere estimate of tools/bootslot.sh does not count.
+# The host program gets the cap as XNU_UM_JOB_MB as well: where Docker cannot enforce it (Linux without the memory
+# controller for cgroups), XNU counts its own use against it (host/mem/memroom.c).
 case " $BA " in *" um_hosted=1 "*)
 	if [ -z "${XNU_UM_JOB_MB:-}" ] || [ "${XNU_UM_JOB_EST:-0}" = 1 ]; then
 		HMB=$(awk '/^MemTotal:/ {print int($2 / 1024 * 8 / 10)}' /proc/meminfo)
@@ -1579,7 +1582,7 @@ run() {
 	local cnet=--network=none; [ "${NET:-0}" = 1 ] && cnet=--network=bridge
 	case " ${DXA[*]:-} " in *" --network=none "*) cnet= ;; esac    # the options file already says it
 	docker run --rm $cnet --memory=${CAPMB}m --memory-swap=$SWAPMB --ulimit nice=20:20 --ulimit nofile=262144:262144 --ulimit core=$COREUL $CSA "${DXA[@]}" --name "${CNAME:-xnu-um-run-$RNAME-$$}" "${DI[@]}" -u "$(id -u):$(id -g)" \
-	    -e HOME=/tmp "${DOTE[@]}" -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" "${PCIE[@]}" "${FASTE[@]}" \
+	    -e HOME=/tmp -e XNU_UM_JOB_MB="$CAPMB" "${DOTE[@]}" -e PYTHONDONTWRITEBYTECODE=1 -e XNU_UM_MKCMD_IN "${OSKE[@]}" "${SRWE[@]}" "${PCIE[@]}" "${FASTE[@]}" \
 	    ${SLSE:+-e "$SLSE"} ${XNU_UM_HOSTFS_TRACE_SEALED:+-e XNU_UM_HOSTFS_TRACE_SEALED=1} ${XNU_UM_HOSTFS_TRACE_ERR:+-e XNU_UM_HOSTFS_TRACE_ERR=$XNU_UM_HOSTFS_TRACE_ERR} ${XNU_UM_HOSTFS_OPSTATS:+-e XNU_UM_HOSTFS_OPSTATS=$XNU_UM_HOSTFS_OPSTATS} ${XNU_UM_DAX_GIVEBACK:+-e XNU_UM_DAX_GIVEBACK=$XNU_UM_DAX_GIVEBACK} \
 	    ${XNU_UM_SKAS_COLOC:+-e XNU_UM_SKAS_COLOC=$XNU_UM_SKAS_COLOC} ${XNU_UM_PIN_VCPUS:+-e XNU_UM_PIN_VCPUS=$XNU_UM_PIN_VCPUS} ${XNU_UM_SKAS_ASPIN:+-e XNU_UM_SKAS_ASPIN=$XNU_UM_SKAS_ASPIN} ${XNU_UM_SKAS_FAULT_SPIN:+-e XNU_UM_SKAS_FAULT_SPIN=$XNU_UM_SKAS_FAULT_SPIN} ${XNU_UM_SKAS_ASPIN_NS:+-e XNU_UM_SKAS_ASPIN_NS=$XNU_UM_SKAS_ASPIN_NS} ${XNU_UM_CPU_HALTPOLL_NS:+-e XNU_UM_CPU_HALTPOLL_NS=$XNU_UM_CPU_HALTPOLL_NS} ${XNU_UM_SKAS_STATS:+-e XNU_UM_SKAS_STATS=$XNU_UM_SKAS_STATS} ${XNU_UM_SKAS_ALLOC:+-e XNU_UM_SKAS_ALLOC=$XNU_UM_SKAS_ALLOC} ${XNU_UM_HOSTFS_FASTLIST:+-e XNU_UM_HOSTFS_FASTLIST=$XNU_UM_HOSTFS_FASTLIST} ${XNU_UM_HOSTFS_FOLD_MAX_KB:+-e XNU_UM_HOSTFS_FOLD_MAX_KB=$XNU_UM_HOSTFS_FOLD_MAX_KB} ${XNU_UM_AS_DEFER:+-e XNU_UM_AS_DEFER=$XNU_UM_AS_DEFER} ${XNU_UM_NAT_MB:+-e XNU_UM_NAT_MB=$XNU_UM_NAT_MB} \
 	    --cap-add SYS_PTRACE --security-opt seccomp=unconfined \
