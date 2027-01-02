@@ -134,6 +134,11 @@ static void slot_die(struct umpci_slot *s, const char *why, uint32_t bar, uint64
 	pthread_cond_broadcast(&s->answered);
 	pthread_cond_broadcast(&s->turn);       /* waiters for a turn see dead and leave: no ticket is waited on again */
 	pthread_mutex_unlock(&s->lock);
+	/* one kick with no vector: the guest's bridge reads the slot's info, finds it gone and ends its device, so
+	   the guest driver's waits for the device end too (a dead slot is otherwise seen only at an access) */
+	void (*fn)(struct umpci_slot *, uint32_t, void *) = __atomic_load_n(&s->on_msi, __ATOMIC_ACQUIRE);
+	if (fn)
+		fn(s, UMPCI_VECTOR_GONE, s->on_msi_ctx);
 }
 
 /* One device message after HELLO. 0 to go on, -1 once the slot is dead. */
@@ -1100,7 +1105,8 @@ int umpci_limit_ok(uint32_t ncpus, uint32_t limit_ms)
 
 uint64_t umpci_msi_take(struct umpci_slot *s)
 {
-	return __atomic_exchange_n(&s->pending, 0, __ATOMIC_SEQ_CST);
+	const uint64_t bits = __atomic_exchange_n(&s->pending, 0, __ATOMIC_SEQ_CST);
+	return __atomic_load_n(&s->dead, __ATOMIC_SEQ_CST) ? 0 : bits;   /* dead: nothing, so the taker looks why */
 }
 
 _Static_assert(UMPCI_BAR_TRAP == UM_PCI_BAR_TRAP && UMPCI_BAR_MEMORY == UM_PCI_BAR_MEMORY &&

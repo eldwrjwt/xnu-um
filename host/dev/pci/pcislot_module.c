@@ -152,12 +152,15 @@ static uint64_t op_pci_msi_take(uint32_t slot)
 	return slot == 0 && g_on ? umpci_msi_take(&g_slot) : 0;
 }
 
-/* the reader thread, after the vector's bit is set: the kick (any host thread may raise a line) */
+/* the reader thread, after the vector's bit is set: the kick (any host thread may raise a line); once more, from
+   whoever found the slot dead, with UMPCI_VECTOR_GONE */
 static void pcislot_on_msi(struct umpci_slot *s, uint32_t vector, void *ctx)
 {
 	(void)s;
 	(void)ctx;
 	um_irq_raise(0, g_line);
+	if (vector == UMPCI_VECTOR_GONE)
+		um_log("pci-slot: the slot died: its line raised once, so the guest's bridge ends the device");
 	if (__builtin_expect(__atomic_load_n(&g_trace_left, __ATOMIC_RELAXED) != 0, 0)) {
 		const uint64_t t = um_now_ns();
 		if (__atomic_fetch_sub(&g_trace_left, 1, __ATOMIC_RELAXED) != 0)

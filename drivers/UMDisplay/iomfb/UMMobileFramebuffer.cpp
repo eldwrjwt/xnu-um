@@ -44,8 +44,8 @@
  *     are logged as hex at first use and when they change (at most 4 lines);
  *   - SwapEnd: the record is read (umiomfb_swap.h) and its fields logged for the first swaps, then
  *     the present op is asked (umiomfb_present.h): "pages" (umiomfb_surface.cpp) waits for the GPU's
- *     writes of layer 0's IOSurface with no time limit (a dead GPU device process included: only the
- *     caller's abort ends that), then shows it zero-copy (or converted, for half-float) unless a newer swap
+ *     writes of layer 0's IOSurface with no time limit (it ends when the GPU device goes or the caller is
+ *     aborted), then shows it zero-copy (or converted, for half-float) unless a newer swap
  *     is on screen already, and refuses by name a kind it cannot show. While it waits, IOKit's read lock
  *     of this client is held, so a close or notification-port call of the same client waits too; "none", if
  *     IOSurfaceRoot is missing, answers kIOReturnUnsupported;

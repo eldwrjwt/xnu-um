@@ -41,6 +41,10 @@ launcher does not load UMPCIBridge for you, except with `OS27=1 GUI=1`; name it 
   doorbell fds it hands over must be real eventfds; otherwise the device is refused.
 - Every register access has a time limit (`limit_ms`, 250 ms by default); past it the slot is dead. When the device
   ends, its memory BAR reads zeros, and no new mapping of it is made.
+- When the slot dies while the guest runs (the device exits, is killed, closes its socket or breaks the protocol),
+  the host raises the slot's interrupt once more. UMPCIBridge then finds the slot gone and terminates the device's
+  PCI nub, so the guest driver is told as for a device pulled out, and a driver that ends its waits there (reims'
+  does) ends them with an error instead of waiting for ever.
 - The device program is trusted for availability, not for memory: see [known-issues.md](known-issues.md).
 
 ## A cache folder and a driver folder

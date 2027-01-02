@@ -9,6 +9,9 @@
  *   and the count of refused moves. Config space only; no BAR is touched, and the nub's device memory is neither
  *   built nor read here (matching builds it on its own thread as the nub is registered; building it a second time
  *   here races with that: "BAR0 not mapped").
+ *   A device that dies: the host kicks the line once more and every take is then empty; an interrupt that takes
+ *   nothing reads the slot's info, and once it says gone the nub is terminated on a thread, once (goneCall), so the
+ *   device's driver gets willTerminate and stop as for a device pulled out and can end its waits.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: kext
@@ -19,6 +22,7 @@
 #include <IOKit/IOInterrupts.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <pexpert/pexpert.h>
 #include <um/hostops.h>
 #include "iopci_abi.h"
@@ -40,6 +44,7 @@ extern const struct um_hostops *um_ops;
 #define LOG(fmt, ...) do { if (ml_get_interrupts_enabled()) IOLog("UMPCISLOT " fmt "\n", ##__VA_ARGS__); } while (0)
 
 enum { kDevNum = 1, kMsiCap = 0x40 };
+enum : uint32_t { kSlotGone = 2u };   /* um_pci_slot_info.flags: the device is gone (host dev/pci, um_pcislot.c) */
 
 static void
 put32(UInt8 *c, unsigned off, UInt32 v)
@@ -66,8 +71,13 @@ public:
 	bool publishNub(IOPCIDevice *nub, UInt32 index) APPLE_KEXT_OVERRIDE;
 
 	static void irqHandler(void *refcon, uint32_t line);
-	void takeAndDeliver(void);
+	UInt64 takeAndDeliver(void);
+	void checkGone(void);
+	static void goneCall(thread_call_param_t me, thread_call_param_t unused);
 	volatile UInt32 fIrqs, fTaken, fDelivered, fDropped, fMoves;
+	volatile UInt32 fGone;    /* 1 once the slot was found gone: the nub is ended once (goneCall) */
+	IOPCIDevice *fNub;        /* the published nub, retained, or NULL; set before the nub is registered */
+	thread_call_t fGoneCall;
 	volatile UInt32 fIrqOn;   /* 1 while the line's handler may use this object (cleared before a failed start returns) */
 	UInt64 fBarPa[6];
 
@@ -134,11 +144,17 @@ UMPCISlotBridge::start(IOService *provider)
 		OSSafeReleaseNULL(o);
 		fMsi = NULL;
 	}
+	fGoneCall = thread_call_allocate(goneCall, this);
+	if (!fGoneCall) {
+		LOG("bridge: no thread call: a device that dies is not ended (its driver's waits go on)");
+	}
 	if (fMsi) {
 		__atomic_store_n(&fIrqOn, 1, __ATOMIC_RELEASE);
 		const int r = um_irq_register(fInfo->irq_line, irqHandler, this);
 		LOG("bridge: irq line %u registered -> %d", fInfo->irq_line, r);
-		takeAndDeliver();                           /* right after every registration */
+		if (!takeAndDeliver()) {                    /* right after every registration */
+			checkGone();                        /* a device that died before the handler was there */
+		}
 	}
 	LOG("bridge: slot %04x:%04x class %08x, BAR0 pa %s, BAR2 pa %s%s, BAR4 pa %s, %u vectors", fInfo->vendor,
 	    fInfo->device, fInfo->class_rev, fBarPa[0] ? "set" : "none", fBarPa[2] ? "set" : "none",
@@ -298,21 +314,62 @@ UMPCISlotBridge::irqHandler(void *refcon, uint32_t line)
 		return;
 	}
 	OSIncrementAtomic((volatile SInt32 *)&me->fIrqs);
-	me->takeAndDeliver();
+	if (!me->takeAndDeliver()) {
+		me->checkGone();        /* a kick with no vector: the host's kick when the slot dies, among others */
+	}
+}
+
+/* Interrupt context. The slot's info read anew (pci_slot_info may be called with interrupts off); once it says the
+ * device is gone (or cannot be read), the nub is ended on a thread, once (goneCall). A dead slot's take is always
+ * empty (the host's pci_msi_take), so the handler's run after the host's death kick comes here. */
+void
+UMPCISlotBridge::checkGone(void)
+{
+	if (__atomic_load_n(&fGone, __ATOMIC_ACQUIRE) ||
+	    um_ops->size < __builtin_offsetof(struct um_hostops, pci_slot_info) + sizeof(um_ops->pci_slot_info) ||
+	    !um_ops->pci_slot_info) {
+		return;
+	}
+	struct um_pci_slot_info t;
+	bzero(&t, sizeof(t));
+	t.size = sizeof(t);
+	if (um_ops->pci_slot_info(0, &t) == 0 && t.size == sizeof(t) && !(t.flags & kSlotGone)) {
+		return;
+	}
+	if (!__atomic_exchange_n(&fGone, 1, __ATOMIC_ACQ_REL) && fGoneCall) {
+		thread_call_enter(fGoneCall);
+	}
+}
+
+/* A thread: the slot's device is gone, so its nub is terminated. Its driver is told as on a device pulled out
+ * (willTerminate, then stop): a driver that ends its waits there ends them with an error, instead of waiting for
+ * answers from a device that never answers again. */
+void
+UMPCISlotBridge::goneCall(thread_call_param_t me, thread_call_param_t unused)
+{
+	(void)unused;
+	UMPCISlotBridge *b = (UMPCISlotBridge *)me;
+	IOPCIDevice *nub = __atomic_load_n(&b->fNub, __ATOMIC_ACQUIRE);
+	LOG("bridge: the slot's device is gone: %s", nub ? "its nub is terminated" : "no nub was published");
+	if (nub) {
+		const bool ok = nub->terminate();
+		LOG("bridge: nub terminate -> %d", ok);
+	}
 }
 
 /* all pending vectors in one take; each goes to the controller with the message data the OS programmed (one MSI
- * message: vector 0 only; others are counted as dropped, as is anything while MSI or bus mastering is off) */
-void
+ * message: vector 0 only; others are counted as dropped, as is anything while MSI or bus mastering is off).
+ * Returns the vectors taken, 0 for none. */
+UInt64
 UMPCISlotBridge::takeAndDeliver(void)
 {
 	if (um_ops->size < __builtin_offsetof(struct um_hostops, pci_msi_take) + sizeof(um_ops->pci_msi_take) ||
 	    !um_ops->pci_msi_take) {
-		return;
+		return 0;
 	}
 	UInt64 bits = um_ops->pci_msi_take(0);
 	if (!bits) {
-		return;
+		return 0;
 	}
 	OSIncrementAtomic((volatile SInt32 *)&fTaken);
 	IOInterruptState is = IOSimpleLockLockDisableInterrupt(fLock);
@@ -334,13 +391,24 @@ UMPCISlotBridge::takeAndDeliver(void)
 			OSIncrementAtomic((volatile SInt32 *)&fDropped);
 		}
 	}
+	return bits;
 }
 
-/* Apple's publishNub, then the nub read back through its own config space (read-only; no BAR access) */
+/* Apple's publishNub, then the nub read back through its own config space (read-only; no BAR access). The slot's
+ * one nub is kept (retained, for the rest of the boot) before Apple's publishNub registers it, so that a device
+ * that dies during matching is ended too (goneCall). */
 bool
 UMPCISlotBridge::publishNub(IOPCIDevice *nub, UInt32 index)
 {
+	IOPCIDevice *none = NULL;
+	if (nub && __atomic_compare_exchange_n(&fNub, &none, nub, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		nub->retain();
+	}
 	const bool ok = IOPCIHostBridge::publishNub(nub, index);
+	if (nub && nub == __atomic_load_n(&fNub, __ATOMIC_ACQUIRE) && __atomic_load_n(&fGone, __ATOMIC_ACQUIRE) &&
+	    fGoneCall) {
+		thread_call_enter(fGoneCall);   /* gone before the nub was kept: end it now (a 2nd terminate: nothing) */
+	}
 	if (!nub) {
 		LOG("bridge: publishNub(NULL, %u) -> %d", index, ok);
 		return ok;

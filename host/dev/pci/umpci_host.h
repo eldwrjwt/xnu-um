@@ -13,6 +13,7 @@ struct um_helper;                       /* core/um_helper.h (UMPCI_USE_HELPER bu
 #define UMPCI_PROTO_VFU  1              /* vfio-user (vfu_wire.h, umpci_vfu.c) */
 #define UMPCI_VFU_MAX_IOEV 16
 #define UMPCI_VFU_STG 512               /* a reply up to this size is read with one recvmsg (umpci_vfu.c) */
+#define UMPCI_VECTOR_GONE 0xffffffffu   /* on_msi's vector when the slot has died (no vector bit is set) */
 struct umpci_ioev {                     /* one ioeventfd the device offered (vfio-user) */
 	uint32_t bar, size, datamatch;
 	uint64_t off, data;
@@ -39,7 +40,9 @@ struct umpci_slot {
 	char dead_why[64];              /* whole once dead is seen */
 	uint64_t pending;               /* MSI vectors raised, not taken yet (one bit each, <= 64) */
 	uint64_t msi_messages;          /* MSI messages received (before merging into pending) */
-	void (*on_msi)(struct umpci_slot *, uint32_t vector, void *ctx); /* the host's kick, after the bit is set */
+	/* the host's kick, after the bit is set; once more with vector UMPCI_VECTOR_GONE, no bit, when the slot dies
+	   while the device runs (slot_die), so the guest's bridge finds the slot gone without an access */
+	void (*on_msi)(struct umpci_slot *, uint32_t vector, void *ctx);
 	void *on_msi_ctx;
 	uint32_t limit_ms;              /* one access's limit from its turn (0 = UMPCI_ACCESS_LIMIT_MS); set before use */
 	uint64_t max_turn_ns, max_answer_ns;    /* longest turn wait and longest send-to-answer so far (under lock) */
@@ -141,7 +144,8 @@ int64_t umpci_reset(struct umpci_slot *s);
 int umpci_limit_ok(uint32_t ncpus, uint32_t limit_ms);
 /* The pending vectors, cleared in one atomic exchange. The kick (on_msi) fires only when a bit lands in an empty mask,
    so the consumer MUST take once right after EVERY registration of its line handler (also after a stop and restart):
-   a kick that found no handler leaves the mask nonzero, and no later vector kicks until somebody takes. */
+   a kick that found no handler leaves the mask nonzero, and no later vector kicks until somebody takes. Once the
+   slot is dead every take answers 0, so the take after the death kick (UMPCI_VECTOR_GONE) is empty. */
 uint64_t umpci_msi_take(struct umpci_slot *s);
 /* The memfd's pages in KiB now (st_blocks), 0 without one. Note that reading a hole through a shared mapping
    allocates the page. */

@@ -553,6 +553,8 @@ struct um_hostops {
 	   host's per-slot mask, never a message to the device. The host sets a vector's bit before it kicks irq_line, so
 	   a vector raised after a take brings its own interrupt; repeats before a take merge. The kernel takes once per
 	   interrupt on irq_line, and once right after it registers the line's handler (a kick before that is dropped).
+	   Once the slot is dead it answers 0, and the host kicks irq_line once more when the slot dies while its device
+	   runs, so a take that finds nothing can ask pci_slot_info whether the slot is gone, with no register access.
 	   Never blocks; callable with interrupts off. */
 	uint64_t (*pci_msi_take)(uint32_t slot); /* [IRQ] */
 };

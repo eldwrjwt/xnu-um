@@ -16,9 +16,9 @@
  * read-only CPU lock of the surface (IOSurface::lockSurface), which a GPU driver makes wait for the GPU's
  * pending writes of the surface and, where the GPU keeps its own copy, for that copy to reach the pages, as any
  * CPU reader's lock does; only then is it converted or handed to the scanout, and the lock is let go. The wait
- * has no time limit, as a CPU reader's has none; SwapEnd returns once the frame is on screen. That includes a GPU
- * device whose process has died: the GPU driver is not told, so the wait ends only when the swapping thread is
- * aborted (its process killed), as every other CPU lock of a surface with pending GPU writes. The waits of two
+ * has no time limit, as a CPU reader's has none; SwapEnd returns once the frame is on screen. It ends with an error
+ * when the GPU device goes (UMPCIBridge ends a device whose process died, docs/pci-slot.md), and when the swapping
+ * thread is aborted (its process killed); the surface is then shown without the wait. The waits of two
  * swaps may end in another order than the swaps began, so each swap takes a ticket as it begins, and one that ends
  * after a newer swap is on screen is not shown (it answers success): an older picture never replaces a newer one.
  *
