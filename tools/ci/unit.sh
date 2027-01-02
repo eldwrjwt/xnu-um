@@ -37,6 +37,18 @@ mk() {   # mk DIR BUILD-TARGET TEST-TARGET [VAR=...]
 	[ "$t" = - ] || step make -i -C "$d" "$@" "$t"
 }
 
+# On GitHub a run's log needs a login, its annotations do not: one for each failed suite (8 at most), one with the summary.
+note() {   # note KIND TITLE < TEXT
+	local t
+	t=$(head -c 3000 | iconv -f UTF-8 -t ASCII//TRANSLIT -c 2> /dev/null | tr -d '\000-\010\013-\037')
+	t=${t//'%'/%25}; t=${t//$'\n'/%0A}
+	echo "::$1 title=$2::${t:0:3500}"
+}
+# the lines of a log that say what failed: "file:line: error:", FAIL..., make's failed commands, each with what came before
+matter() {
+	grep -nE -B "$2" '^make.*(\(ignored\)|Error [0-9]+)$|(^|[^A-Za-z])(FAIL|FAILED|MISMATCH)([^A-Za-z]|$)|error:|undefined reference|[Ss]egmentation|Sanitizer|^unit\.sh:' "$1" | cut -c1-300
+}
+
 skip() {   # skip SUITE REASON
 	wanted "$1" || return 0
 	nskip=$((nskip + 1)); say "$(printf '%-18s skipped: %s' "$1" "$2")"
@@ -54,9 +66,13 @@ suite() {   # suite NAME COMMAND...
 	elif [ $r != 0 ] || [ "$bad" != 0 ]; then
 		nfail=$((nfail + 1)); say "$(printf '%-18s FAILED (exit %s, %s failed commands, %s s), see %s' "$n" $r "$bad" $((SECONDS - s)) "log/$n.log")"
 		[ -z "${GITHUB_ACTIONS:-}" ] || echo "::group::$n: log"
-		grep -nE '^make.*(\(ignored\)|Error [0-9]+)$|(^|[^A-Za-z])(FAIL|FAILED|MISMATCH)([^A-Za-z]|$)|error:|undefined reference' "$f" | cut -c1-400 | head -n 80
+		matter "$f" 0 | head -n 80
 		echo "--- last lines"; tail -n "$([ -n "${GITHUB_ACTIONS:-}" ] && echo 300 || echo 30)" "$f" | cut -c1-400
-		[ -z "${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"
+		if [ -n "${GITHUB_ACTIONS:-}" ]; then
+			echo "::endgroup::"
+			[ $nfail -gt 8 ] || { echo "exit $r, $bad failed commands"; matter "$f" 3 | head -c 1900; echo; echo "--- last lines"
+				tail -n 12 "$f" | cut -c1-200 | tail -c 900; } | note error "$n"
+		fi
 	else
 		nok=$((nok + 1)); say "$(printf '%-18s ok (%s s)%s' "$n" $((SECONDS - s)) "${left:+, but left out:}")"
 	fi
@@ -109,4 +125,5 @@ suite py-tree       py run_macos_tree "$(dir py)"
 suite py-seeddeny   py seeddeny "$R/tools/macos-root" "$(dir py)"
 
 say "unit: $ARCH: $nok ok, $nfail failed, $nskip skipped"
+[ -z "${GITHUB_ACTIONS:-}" ] || note notice "unit tests on $ARCH" < "$OUT/summary.txt"
 [ $nfail = 0 ] && [ $((nok + nskip)) != 0 ]
