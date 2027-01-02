@@ -544,19 +544,14 @@ int main(int argc, char **argv)
 		}
 	}
 	{
-		/* the dax and slide boot-args stay (older kernels) until the boot_ext kernel side is promoted */
 		struct um_boot_ext_src bx = { .kext_info = kext_info, .user_bootargs = bootargs };
 		uint64_t dpa, dsz;
 		if (um_dax_window(&dpa, &dsz)) {   /* the kernel raises physmap_max over the window (um_dax.c) */
-			snprintf(w, sizeof(w), "um_dax_base=%#llx", (unsigned long long)dpa); um_boot_append_arg(w);
-			snprintf(w, sizeof(w), "um_dax_size=%#llx", (unsigned long long)dsz); um_boot_append_arg(w);
 			bx.dax_base = dpa;
 			bx.dax_size = dsz;
 		}
 		uint64_t spa, ssz, soff;
 		if (um_slide_window(&spa, &ssz, &soff)) {   /* RAM-backed slide window after the DAX window */
-			snprintf(w, sizeof(w), "um_slide_base=%#llx", (unsigned long long)spa); um_boot_append_arg(w);
-			snprintf(w, sizeof(w), "um_slide_size=%#llx", (unsigned long long)ssz); um_boot_append_arg(w);
 			bx.slide_base = spa;
 			bx.slide_size = ssz;
 		}
@@ -586,6 +581,11 @@ int main(int argc, char **argv)
 	g_bi.physmap = um_physmem_map();
 	g_bi.host_page_size = (uint64_t)sysconf(_SC_PAGESIZE);
 	g_bi.boot_args = um_boot_args_build(bootargs);
+	/* XNU's BOOT_LINE_LENGTH without the final 0: it would drop the rest without a word */
+	if (strlen(g_bi.boot_args) > 1023) {
+		um_log("the boot-args have %zu bytes, XNU keeps 1023: leave some out", strlen(g_bi.boot_args));
+		exit(1);
+	}
 	g_bi.device_tree = um_boot_dt(&g_bi.device_tree_size);
 	g_bi.cpus = um_cpus_array();
 	/* v3: image placement and RAM split */
