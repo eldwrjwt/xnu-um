@@ -316,7 +316,7 @@ OS_HERE int os_on_fault(bool (*fn)(os_context *, const struct os_fault *))
    come, and for the arm64 engine. */
 #define OS_KICK_SIGNAL (SIGRTMIN + 2)
 static __attribute__((unused)) void (*os_kick_fn)(os_context *);
-static __attribute__((unused)) int os_pid;     /* glibc asks the kernel for it each time */
+__attribute__((common)) int os_pid;            /* glibc asks the kernel for it each time. common: one for all files */
 OS_HERE void os_pid_now(void) { __atomic_store_n(&os_pid, (int)getpid(), __ATOMIC_RELAXED); }
 OS_HERE void os_kick_signal(int sig, siginfo_t *si, void *uc)
 {
@@ -330,17 +330,15 @@ OS_HERE int os_on_kick(void (*fn)(os_context *))
 	/* SA_RESTART: system calls that a kick interrupts start again. No SA_NODEFER: kicks must not nest on the signal
 	   stack */
 	struct sigaction sa = { .sa_sigaction = os_kick_signal, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART };
-	static bool once;
 #if defined(__aarch64__)
 	/* The trampoline of a kick ends by raising the next signal. If another kick is pending too, Linux builds the kick's
 	   frame first and, were that signal not blocked in it, its frame on top. It would then resume the interrupted code
 	   straight from there: the kick's handler never runs, and the thread goes on with kicks blocked for good. */
 	sigaddset(&sa.sa_mask, OS_KICK_SIGNAL + 1);
 #endif
-	os_pid_now();
-	if (!once && pthread_atfork(NULL, NULL, os_pid_now))
+	if (!os_pid && pthread_atfork(NULL, NULL, os_pid_now))
 		return ENOMEM;
-	once = true;
+	os_pid_now();
 	os_kick_fn = fn;
 	return sigaction(OS_KICK_SIGNAL, &sa, NULL) ? errno : 0;
 }
