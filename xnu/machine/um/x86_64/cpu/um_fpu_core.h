@@ -5,9 +5,8 @@
  * thread->machine.ifps holds an opaque copy of the user thread's FP state in the host's standard
  * (non-compacted, `xsave`) XSAVE format; the live state is in the host stub thread. These helpers
  * build the initial image, import images coming back from uthread_run without clobbering XNU's
- * software fields, sanitize images before they go to the host, choose the xstate and check that the
- * host XSAVE layout is the one osfmk/mach/i386/fp_reg.h hard-codes. No XNU types: host-tested by
- * tests/test_trap_fpu.c.
+ * software fields, sanitize images before they go to the host, choose the xstate and check the
+ * host's XSAVE layout. No XNU types: host-tested by tests/test_trap_fpu.c and tests/test_fpu_state.c.
  */
 #ifndef UM_X86_FPU_CORE_H
 #define UM_X86_FPU_CORE_H
@@ -158,20 +157,41 @@ um_fpu_select_xstate(int have_xsave, int have_avx512f, uint64_t xcr0)
 }
 
 /*
- * XNU's struct x86_avx_thread_state / x86_avx512_thread_state assume these standard-format
- * component offsets (fp_reg.h): YMM_Hi128 @576 (256 B), Opmask @1088 (64 B), ZMM_Hi256 @1152 (512 B),
- * Hi16_ZMM @1664 (1024 B). off[i]/sz[i] = CPUID.(EAX=0xD, ECX=i).EBX/EAX for i = 2, 5, 6, 7.
- * Returns 1 if the host layout matches for the chosen xstate.
+ * Where the AVX-512 components lie in the image differs between CPUs: Opmask, ZMM_Hi256 and Hi16_ZMM are
+ * at 1088, 1152 and 1664 on Intel's (the numbers in XNU's struct x86_avx512_thread_state, fp_reg.h) and at
+ * 832, 896 and 1408 on AMD's. So they are always taken from CPUID.
+ */
+struct um_fpu_avx512_off {
+	uint32_t opmask, zmm_hi256, hi16_zmm;
+};
+
+/*
+ * off[i]/sz[i] = CPUID.(EAX=0xD, ECX=i).EBX/EAX for the components enabled in XCR0, else 0. Returns 1 if the
+ * kernel can use the host's layout for the chosen xstate: YMM_Hi128 @576 as in fp_reg.h; each component that
+ * XNU reads or writes has the size of its registers, is aligned to 8, lies behind the header and within cap
+ * bytes, and overlaps no other enabled component.
  */
 static inline int
-um_fpu_layout_ok(int xstate, const uint32_t off[32], const uint32_t sz[32])
+um_fpu_layout_ok(int xstate, const uint32_t off[32], const uint32_t sz[32], uint32_t cap)
 {
-	if (xstate >= UM_XSTATE_AVX && (off[2] != 576 || sz[2] != 256)) {
+	static const uint32_t want[8] = { [2] = 256, [5] = 64, [6] = 512, [7] = 1024 };
+
+	if (xstate >= UM_XSTATE_AVX && off[2] != UM_XSAVE_LEGACY_AND_HDR) {
 		return 0;
 	}
-	if (xstate >= UM_XSTATE_AVX512 &&
-	    (off[5] != 1088 || sz[5] != 64 || off[6] != 1152 || sz[6] != 512 || off[7] != 1664 || sz[7] != 1024)) {
-		return 0;
+	for (uint32_t i = 2; i < 8; i++) {
+		if (want[i] == 0 || xstate < (i == 2 ? UM_XSTATE_AVX : UM_XSTATE_AVX512)) {
+			continue;
+		}
+		if (sz[i] != want[i] || (off[i] & 7) != 0 || off[i] < UM_XSAVE_LEGACY_AND_HDR ||
+		    (uint64_t)off[i] + sz[i] > cap) {
+			return 0;
+		}
+		for (uint32_t j = 2; j < 32; j++) {
+			if (j != i && sz[j] != 0 && off[i] < (uint64_t)off[j] + sz[j] && off[j] < (uint64_t)off[i] + sz[i]) {
+				return 0;
+			}
+		}
 	}
 	return 1;
 }

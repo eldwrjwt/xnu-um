@@ -92,13 +92,19 @@ test_select_layout(void)
 	off[5] = 1088; sz[5] = 64; off[6] = 1152; sz[6] = 512; off[7] = 1664; sz[7] = 1024;
 	off[9] = 2688; sz[9] = 8;           /* PKRU */
 	off[17] = 2752; sz[17] = 64; off[18] = 2816; sz[18] = 8192;   /* AMX, excluded */
-	CHECK(um_fpu_layout_ok(UM_XSTATE_AVX512, off, sz));
+	CHECK(um_fpu_layout_ok(UM_XSTATE_AVX512, off, sz, UM_XSAVE_MAX));
 	CHECK(um_fpu_std_size(0x602e7, off, sz) == 2696);
 	CHECK(um_fpu_std_size(0x7, off, sz) == 832);
 	CHECK(um_fpu_std_size(0x3, off, sz) == 576);
-	off[6] = 1160;
-	CHECK(!um_fpu_layout_ok(UM_XSTATE_AVX512, off, sz));
-	CHECK(um_fpu_layout_ok(UM_XSTATE_AVX, off, sz));
+	off[6] = 1160;                      /* ends in Hi16_ZMM */
+	CHECK(!um_fpu_layout_ok(UM_XSTATE_AVX512, off, sz, UM_XSAVE_MAX));
+	CHECK(um_fpu_layout_ok(UM_XSTATE_AVX, off, sz, UM_XSAVE_MAX));
+	/* AMD's places; tests/test_fpu_state.c has the other refused ones */
+	off[5] = 832; off[6] = 896; off[7] = 1408; off[9] = 2432;
+	off[17] = sz[17] = off[18] = sz[18] = 0;
+	CHECK(um_fpu_layout_ok(UM_XSTATE_AVX512, off, sz, UM_XSAVE_MAX));
+	CHECK(um_fpu_layout_ok(UM_XSTATE_AVX512, off, sz, 2432) && !um_fpu_layout_ok(UM_XSTATE_AVX512, off, sz, 2431));
+	CHECK(um_fpu_std_size(0xe7, off, sz) == 2432 && um_fpu_std_size(0x2e7, off, sz) == 2440);
 	CHECK(um_fpu_area_size(2688, 2696) == 2752);
 	CHECK(um_fpu_area_size(832, 832) == 832);
 	CHECK(um_fpu_area_size(2688, 576) == 2688);
@@ -132,9 +138,19 @@ test_this_host(void)
 	int xs = um_fpu_select_xstate(1, avx512f, xcr0);
 	uint32_t std = um_fpu_std_size(xcr0, off, sz);
 	uint32_t area = um_fpu_area_size(xs == UM_XSTATE_AVX512 ? 2688 : xs == UM_XSTATE_AVX ? 832 : 512, std);
-	printf("host: xcr0=0x%llx xstate=%d cpuid(0xd,0).ebx=%u std_size=%u area=%u layout_ok=%d\n",
-	    (unsigned long long)xcr0, xs, b, std, area, um_fpu_layout_ok(xs, off, sz));
-	CHECK(um_fpu_layout_ok(xs, off, sz));
+	char name[49] = "";
+	unsigned n[12];
+	if (__get_cpuid_max(0x80000000u, NULL) >= 0x80000004u) {
+		for (unsigned i = 0; i < 3; i++) {
+			__cpuid(0x80000002u + i, n[4 * i], n[4 * i + 1], n[4 * i + 2], n[4 * i + 3]);
+		}
+		memcpy(name, n, 48);
+	}
+	printf("host: %s: xcr0=0x%llx, AVX-512 parts at %u, %u, %u\n", name[0] ? name : "CPU without a name",
+	    (unsigned long long)xcr0, off[5], off[6], off[7]);
+	printf("host: xstate=%d cpuid(0xd,0).ebx=%u std_size=%u area=%u layout_ok=%d\n",
+	    xs, b, std, area, um_fpu_layout_ok(xs, off, sz, UM_XSAVE_MAX));
+	CHECK(um_fpu_layout_ok(xs, off, sz, UM_XSAVE_MAX));
 	if (!(xcr0 & (3ull << 17))) {
 		CHECK(std == b);                 /* no AMX: equals the CPU's own size for XCR0 */
 	}

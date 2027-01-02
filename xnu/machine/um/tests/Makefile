@@ -9,7 +9,7 @@ CPPFLAGS += -I../../../../include $(addprefix -iquote,$(HDIRS))
 vpath %.h $(HDIRS)
 TESTS = test_pmap_core test_text_rewrite test_cpuid test_x2apic
 # these use the x86_64 form of struct um_uregs
-X86_TESTS = test_regconv test_trap_core test_trap_fpu
+X86_TESTS = test_regconv test_trap_core test_trap_fpu test_fpu_state
 ifneq ($(filter x86_64%,$(shell $(CC) -dumpmachine)),)
 TESTS += $(X86_TESTS)
 else
@@ -31,6 +31,16 @@ test_trap_core: test_trap_core.c um_trap_core.h um_regconv.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_trap_core.c
 test_trap_fpu: test_trap_fpu.c um_fpu_core.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_trap_fpu.c
+# the kernel's own text of these functions, each with the line before it (its type)
+FPU_CUT = fp_state_size fp_avx512_get fpu_allzeroes init_fpu fpu_set_fxstate fpu_get_fxstate fpu_dup_fxstate
+um_fpu_cut.inc: ../x86_64/generated/um_fpu.c Makefile
+	awk -v names="$(FPU_CUT)" 'BEGIN { want = split(names, a, " "); for (i in a) w[a[i]] = 1 } \
+		/^struct fp_avx512 \{/ { s = 1 } /^static struct um_fpu_avx512_off / { print } \
+		!on && match($$0, /^[a-z0-9_]+\(/) && (substr($$0, 1, RLENGTH - 1) in w) && $$0 !~ /;$$/ { on = 1; n++; print prev } \
+		on || s { print } /^}/ { on = s = 0 } { prev = $$0 } END { exit n != want }' $< > $@.new
+	mv $@.new $@
+test_fpu_state: test_fpu_state.c um_fpu_cut.inc um_fpu_core.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -iquote . -o $@ test_fpu_state.c
 # pmap helper: x86_64 host-op queue, nested ranges, kernel VA layout (x86_64/um_pmap_x86.h)
 TESTS += test_mmio_dec_x86
 test_mmio_dec_x86: test_mmio_dec_x86.c um_mmio_dec.h um_mmio_op.h
@@ -48,5 +58,5 @@ run: $(TESTS)
 	@bad=0; for t in $(TESTS); do ./$$t || { echo "FAIL $$t"; bad=1; }; done; exit $$bad
 	@for t in $(LEFT_OUT); do echo "$$t: SKIP, x86_64 only"; done
 clean:
-	rm -f $(TESTS)
+	rm -f $(TESTS) um_fpu_cut.inc um_fpu_cut.inc.new
 .PHONY: all all-tests run clean

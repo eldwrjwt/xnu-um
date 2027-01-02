@@ -13,6 +13,7 @@ __pycache__/
 # built test programs
 /xnu/machine/um/tests/test_*
 !/xnu/machine/um/tests/test_*.c
+/xnu/machine/um/tests/um_fpu_cut.inc*
 /xnu/machine/um/tests/mt/b/
 /tests/userland/root/bin/
 /tests/userland/root/sbin/

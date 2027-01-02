@@ -123,6 +123,7 @@ else
 	tell linuxmem-limit '^test-linuxmem:|under the cgroup limit|^memory.events:'
 fi
 suite machine     mk xnu/machine/um/tests all-tests run
+[ "$ARCH" != x86_64 ] || tell machine '^host: .*AVX-512 parts|^test_fpu_state:'
 suite hostfs      mk tests/hostfs native run B="$OUT/hostfs" TESTDIR="$(dir hostfs-run)"
 if unshare -Urm sh -c 'mount -t tmpfs none /tmp' 2> /dev/null; then
 	suite hostfs-copyup step sh tests/hostfs/cpup.sh "$(mktemp -u -p "$(dir hostfs-run)" cpup.XXXXXX)" 8

@@ -64,6 +64,40 @@ body('fp_state_size(xstate_t state)', 'f0af5d343117c0b0', '''
 	}
 }''')
 
+# the AVX-512 components lie where the host's CPUID says, not where Intel's layout in fp_reg.h has them
+sub('''#define AVX512_OFFSET   offsetof(struct x86_avx512_thread_state, x_Opmask)
+
+SECURITY_READ_ONLY_LATE(uint32_t) fp_avx512_offset = AVX512_OFFSET;
+''', '''static struct um_fpu_avx512_off um_fpu_avx512;  /* xnu-um: offsets in the image, set by init_fpu */
+''')
+body('fp_avx512_get(struct x86_avx512_thread_state *iavx)', 'a0eccfeb3203bcba', '''
+{
+	uint8_t *img = (uint8_t *)iavx;
+
+	return (struct fp_avx512) {
+		       .x_Opmask = (uint64_t *)(void *)(img + um_fpu_avx512.opmask),
+		       .x_ZMM_Hi256 = (reg256_t *)(void *)(img + um_fpu_avx512.zmm_hi256),
+		       .x_Hi16_ZMM = (reg512_t *)(void *)(img + um_fpu_avx512.hi16_zmm),
+	};
+}''')
+sub('''	switch (fp_avx512_offset) {
+	case AVX512_OFFSET:
+		kprintf("x_YMM_Hi128: %lu\\n",
+		    offsetof(struct x86_avx512_thread_state, x_YMM_Hi128));
+		kprintf("x_Opmask:    %lu\\n",
+		    offsetof(struct x86_avx512_thread_state, x_Opmask));
+		kprintf("x_ZMM_Hi256: %lu\\n",
+		    offsetof(struct x86_avx512_thread_state, x_ZMM_Hi256));
+		kprintf("x_Hi16_ZMM:  %lu\\n",
+		    offsetof(struct x86_avx512_thread_state, x_Hi16_ZMM));
+		break;
+	default:
+		break;
+	}
+''', '''	kprintf("x_Opmask @%u, x_ZMM_Hi256 @%u, x_Hi16_ZMM @%u\\n",
+	    um_fpu_avx512.opmask, um_fpu_avx512.zmm_hi256, um_fpu_avx512.hi16_zmm);
+''')
+
 body('configure_mxcsr_capability_mask(x86_ext_thread_state_t *fps)', 'e35c5d970e8f87fe', '''
 {
 	/*
@@ -120,10 +154,11 @@ body('init_fpu(void)', 'abbc7e755760d093', '''
 	}
 	xs = um_fpu_select_xstate(have_xsave,
 	    is_avx512_enabled && (cpuid_leaf7_features() & CPUID_LEAF7_FEATURE_AVX512F) != 0, um_fpu_xcr0);
-	if (!um_fpu_layout_ok(xs, off, sz)) {
-		panic("xnu-um: host XSAVE layout differs from fp_reg.h (xstate %d, ymm @%u, opmask @%u)",
-		    xs, off[2], off[5]);
+	if (!um_fpu_layout_ok(xs, off, sz, UM_XSAVE_MAX)) {
+		panic("xnu-um: host XSAVE layout not usable (xstate %d, ymm @%u+%u, opmask @%u+%u, zmm_hi256 @%u+%u, hi16_zmm @%u+%u)",
+		    xs, off[2], sz[2], off[5], sz[5], off[6], sz[6], off[7], sz[7]);
 	}
+	um_fpu_avx512 = (struct um_fpu_avx512_off){ .opmask = off[5], .zmm_hi256 = off[6], .hi16_zmm = off[7] };
 	fpu_capability = fpu_default = (xstate_t)xs;
 	um_fpu_xsave_host = have_xsave ? um_fpu_std_size(um_fpu_xcr0, off, sz) : sizeof(struct x86_fx_thread_state);
 	if (xs == UM_XSTATE_FP) {
@@ -135,8 +170,9 @@ body('init_fpu(void)', 'abbc7e755760d093', '''
 		panic("xnu-um: host XSAVE image of %u bytes exceeds UM_XSAVE_MAX", um_fpu_area);
 	}
 	if (cpu_number() == boot_cpu_id) {
-		kprintf("fpu_state: %s, state_size: %d (xnu-um: host xcr0 0x%llx, xsave image %u bytes)\\n",
-		    xstate_name[fpu_capability], fp_state_size(fpu_capability), um_fpu_xcr0, um_fpu_xsave_host);
+		kprintf("fpu_state: %s, state_size: %d (xnu-um: host xcr0 0x%llx, xsave image %u bytes, avx-512 parts @%u/%u/%u)\\n",
+		    xstate_name[fpu_capability], fp_state_size(fpu_capability), um_fpu_xcr0, um_fpu_xsave_host,
+		    um_fpu_avx512.opmask, um_fpu_avx512.zmm_hi256, um_fpu_avx512.hi16_zmm);
 	}
 	current_cpu_datap()->cpu_xstate = fpu_default;
 }''')

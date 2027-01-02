@@ -78,8 +78,8 @@ um_x86_ss_to_uregs(const um_x86_ss64_t *ss, const void *fp, uint32_t fp_size,
 
 /*
  * transport -> XNU state. Returns the number of FP bytes stored into fp (0 if none).
- * The XSAVE image is copied verbatim (both sides use the standard, non-compacted XSAVE layout,
- * which is also the layout of XNU's x86_avx512_thread_state); the caller marks ifps valid.
+ * The XSAVE image is copied verbatim (both sides use the host CPU's standard, non-compacted XSAVE
+ * layout; um_fpu.c finds the AVX-512 parts in it by CPUID's offsets); the caller marks ifps valid.
  */
 static inline uint32_t
 um_x86_uregs_to_ss(const struct um_uregs *r, um_x86_ss64_t *ss, void *fp, uint32_t fp_size)
