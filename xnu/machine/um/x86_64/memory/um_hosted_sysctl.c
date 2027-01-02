@@ -18,6 +18,7 @@ int um_hosted_zero_report(char *buf, size_t len);
 int um_hosted_qdiff_report(char *buf, size_t len);
 int um_hand_report(char *buf, size_t len);
 int um_hosted_room_report(char *buf, size_t len);
+int um_ho_rf_str(char *buf, size_t sz);
 
 SYSCTL_DECL(_machdep_um);
 
@@ -52,6 +53,9 @@ SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_qdiff, CTLTYPE_STRING | CTLFLAG_RD | C
 SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_room, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     (void *)um_hosted_room_report, 0, um_sysctl_hosted, "A",
     "memory that the host can still give: looks, the least seen, programs ended");
+SYSCTL_PROC(_machdep_um, OID_AUTO, hosted_rf, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    (void *)um_ho_rf_str, 0, um_sysctl_hosted, "A",
+    "copies in, late settling, grants without a free account, due looks (told, not found yet, dropped), refusals");
 SYSCTL_PROC(_machdep_um, OID_AUTO, hand, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     (void *)um_hand_report, 0, um_sysctl_hosted, "A", "handed-over shared-region copies: counters, and the checker of the caller");
 
