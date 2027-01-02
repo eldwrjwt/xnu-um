@@ -9,6 +9,8 @@ on:
     paths:
       - host/os/**
       - host/loader/**
+      - host/mem/**
+      - host/user/fast/*.h
       - host/tests/test_os.c
       - include/**
       - '!host/os/windows/probes/**'
@@ -38,7 +40,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Compile, and run test-os
+      - name: Compile, and run the tests
         timeout-minutes: 12
         run: bash host/os/windows/build.sh build/windows-host
 
