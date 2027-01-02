@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # Windows host
 
-**Experimental. It does not boot yet.** There is no Windows host program yet. There is `host/os/os.h` for Windows, which
-a host program will stand on, and probes: small programs that find out what Windows does in the places it would depend
-on. On Windows, use xnu-um in WSL2.
+**Experimental. It does not boot yet.** There is a host program without devices, without files from the host and without
+any engine for user programs, so at most a test kernel can run in it (`tests/kernel-smoke`). Beside it are probes: small
+programs that find out what Windows does in the places the host depends on. On Windows, use xnu-um in WSL2.
 
 All code for Windows belongs into this folder. Nothing outside it knows about Windows.
 
@@ -15,16 +15,22 @@ All code for Windows belongs into this folder. Nothing outside it knows about Wi
 | `system.c` | plain files, the console, parking, time |
 | `context.c` | faults as vectored exceptions, kicks as special user APCs |
 | `errno.c` | Windows' error numbers as Darwin's; takes the place of `core/errno.c` |
-| `none.c` | says "not there" for the parts of guest memory that only Linux has |
+| `arch.c`, `entry.S` | this CPU's pointer, the ways into the trampolines of `irq.S`, the host stacks; register dump |
+| `crash.c` | faults go to the kernel or end the program with a report; takes the place of `core/crash.c` |
+| `teb.h` | the words of a thread that assembler code and the kernel read through gs |
+| `none.c` | says "not there" for what only Linux has |
 | `test_mem.c` | `mem/mem.c` on Windows: guest RAM, and kernel memory in the kernel window |
 | `test_window.c` | is the kernel window free at the start; if not, what lies there |
 | `test_cost.c`, `test_calls.c` | what the kernel mappings of a boot cost, and the Windows calls behind them |
 | `test_abi.c` | compiled only: does the compiler find a function with the wrong calling convention |
 | `test_sys.h` | what `tests/test_os.c` needs of the system |
 
-`build.sh OUT` compiles them, the loader and `mem/mem.c` in Git's bash on Windows, with the gcc of mingw-w64, and runs
-the tests. `.github/workflows/windows-host.yml` does the same on GitHub's machines. The processors, the
-kernel and any engine for user programs are missing.
+`build.sh OUT` compiles them and the shared part of the host in Git's bash on Windows, with the gcc of mingw-w64, and
+runs the tests. Then it builds `tests/kernel-smoke` with LLVM and runs it with one CPU.
+`.github/workflows/windows-host.yml` does the same on GitHub's machines.
+
+**gs belongs to Windows**, which needs it at every moment. A kernel for this host is built with `-DUM_GS_IS_TAKEN` and
+finds its CPU's data through a word of the thread (`include/um/thiscpu.h`).
 
 **Link the host program with `-Wl,--disable-high-entropy-va`.** Otherwise Windows places stacks and heaps at random in
 the low part of the address space, and at some starts one lies in the kernel window, which cannot move. The option

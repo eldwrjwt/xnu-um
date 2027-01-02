@@ -3,6 +3,7 @@
  * run on the thread itself, and on the stack it has just then. Windows puts its records below rsp at once, without a
  * gap, so code that is interrupted must not keep anything there, and a stack needs room for some KiB more. */
 #include "win.h"
+#include "teb.h"
 #include <errno.h>
 #include <string.h>
 
@@ -109,4 +110,60 @@ os_thread_t os_thread_self(void)
 int os_kick(os_thread_t t)
 {
 	return g_queue(kick, (HANDLE)(intptr_t)t, 0, 0x10001 /* special, with the registers */) ? 0 : win_error();
+}
+
+/* ---------------- threads ---------------- */
+int os_fault_stack(void) { return 0; }             /* Windows uses the stack that is interrupted */
+void os_take_kicks(bool yes) { (void)yes; }        /* nobody kicks the others */
+uint32_t os_thread_id(void) { return GetCurrentThreadId(); }
+
+/* The slots of teb.h. Windows hands out the lowest free one, and few are taken when a program starts. */
+static void __attribute__((constructor)) slots(void)
+{
+	static const unsigned want[] = { SLOT_V0, SLOT_V1, SLOT_V2, SLOT_V3, SLOT_HST_TOP, SLOT_HST_DEPTH,
+	                                 SLOT_THIS_CPU };
+	const unsigned n = sizeof(want) / sizeof(*want);
+	uint64_t got = 0, mine = 0;
+	for (DWORD i; (i = TlsAlloc()) != TLS_OUT_OF_INDEXES;) {
+		if (i >= 64) {
+			TlsFree(i);
+			break;
+		}
+		got |= 1ull << i;
+	}
+	for (unsigned k = 0; k < n; k++)
+		mine |= 1ull << want[k];
+	for (unsigned i = 0; i < 64; i++)
+		if (got >> i & 1 & ~(mine >> i))
+			TlsFree(i);
+	if ((got & mine) != mine) {
+		static const char m[] = "xnu-um: a library has taken a thread slot that the kernel needs\n";
+		os_say(m, sizeof(m) - 1);
+		ExitProcess(1);
+	}
+}
+void os_thread_words(void *a, void *b)
+{
+	__writegsqword(TEB_SLOT(SLOT_HST_TOP), (uintptr_t)a);
+	__writegsqword(TEB_SLOT(SLOT_HST_DEPTH), (uintptr_t)b);
+}
+
+static DWORD_PTR cpus(void)                        /* of the thread's group of at most 64 */
+{
+	DWORD_PTR mine = 0, all;
+	return GetProcessAffinityMask(GetCurrentProcess(), &mine, &all) ? mine : 0;
+}
+uint32_t os_cpus(void)
+{
+	const int n = __builtin_popcountll(cpus());
+	return n ? (uint32_t)n : 1;
+}
+int os_thread_pin(uint32_t n)
+{
+	DWORD_PTR m = cpus();
+	if (!m)
+		return -1;
+	for (n %= (uint32_t)__builtin_popcountll(m); n; n--)
+		m &= m - 1;
+	return SetThreadAffinityMask(GetCurrentThread(), m & -m) ? __builtin_ctzll(m) : -1;
 }

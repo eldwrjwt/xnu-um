@@ -7,11 +7,8 @@ on:
   push:
     branches: [windows]
     paths:
-      - host/os/**
-      - host/loader/**
-      - host/mem/**
-      - host/user/fast/*.h
-      - host/tests/test_os.c
+      - host/**
+      - tests/kernel-smoke/**
       - include/**
       - '!host/os/windows/probes/**'
       - .github/workflows/windows-host.yml
