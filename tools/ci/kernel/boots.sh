@@ -5,7 +5,7 @@
 #   smoke           tests/kernel-smoke: small kernels of our own (loader, traps, faults)
 #   userland-build  our launchd, dyld and test programs of tests/userland as a root folder
 #   userland        the real kernel starts that root: launchd runs its tests and turns the machine off
-#   userland-fast   the same in the fast mode. Reported only, until it has passed once
+#   userland-fast   the same in the fast mode
 set -uo pipefail
 export LC_ALL=C
 R=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -49,12 +49,8 @@ suite smoke          step make -C tests/kernel-smoke run
 suite userland-build roots
 suite userland       guest normal host/build/x86_64/xnu-um
 tell userland "$story"
-if wanted userland-fast; then
-	r='did not pass, see log/userland-fast.log'
-	fast < /dev/null > "$L/userland-fast.log" 2>&1 && r=passed
-	say "$(printf '%-18s not judged: %s' userland-fast "$r")"
-	tell userland-fast "$story"
-fi
+suite userland-fast  fast
+tell userland-fast "$story"
 say "boots: $nok ok, $nfail failed, $nskip skipped"
 [ -z "${GITHUB_ACTIONS:-}" ] || note notice "kernel boots" < "$OUT/summary.txt"
 [ $nfail = 0 ] && [ $nok != 0 ]
