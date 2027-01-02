@@ -286,7 +286,13 @@ else:
             check(t + "refused: %s %s" % (extra, env), rc != 0 and not a and word in msg and msg.count("\n") == 1,
                   (rc, msg[-400:], len(a)))
     rc, msg, a = run(FAST="1", NET="1")
-    check("fast: refused with NET=1", rc != 0 and not a and "no network" in msg and msg.count("\n") == 1, msg[-400:])
+    check("fast: with NET=1", rc == 0 and "--net slirp" in a[-1] and "--network=bridge" in a and fast_host in a[-1],
+          (rc, msg[-600:]))
+    rc, msg, a = run(FAST="1", NET="1", NET_NETWORK="inner")
+    check("fast: NET_NETWORK", rc == 0 and "--network=inner" in a and "--network=bridge" not in a, (rc, msg[-400:]))
+    for name in ("host", "container:x", "a b"):
+        rc, msg, a = run(NET="1", NET_NETWORK=name)
+        check("NET_NETWORK=%s refused" % name, rc != 0 and not a and "a docker network name" in msg, (rc, msg[-400:]))
     rc, msg, a = run(FAST="1", GUI="1", OSK="1")
     check("fast: with OSK=1", rc == 0 and "--smc osk=/k/osk.txt" in a[-1] and fast_host in a[-1], msg[-600:])
 
