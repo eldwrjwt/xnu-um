@@ -60,7 +60,7 @@ a plain Linux host; its first lines name the packages. `.github/workflows/unit.y
 | `host/user/` | `make -C tests/skas check` (needs `--cap-add SYS_PTRACE --security-opt seccomp=unconfined`) |
 | `host/dev/hostfs`, `tools/hostfs-import` | `make -C tests/hostfs` |
 | `host/dev/display` | `make -C tests/gpu check-vnc`; `check` also tests frame sharing and needs a Vulkan driver |
-| `host/dev/net` | `make -C tests/net test OFFLINE=1` in the image of `tests/net/Dockerfile` |
+| `host/dev/net` | `make -C tests/net test` (needs the `tests/net/Dockerfile` image and `--security-opt seccomp=unconfined`) |
 | `host/dev/smc` | `make -C host/dev/smc test` |
 | `xnu/machine/um` | `make -C xnu/machine/um/tests run`; then `tests/userland` and a text boot |
 | anything the desktop uses | one `GUI=1` boot: look at the picture, the log and the memory |

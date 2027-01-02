@@ -42,6 +42,39 @@ int umnp_add_deny(struct umnp *p, const char *cidr)
 	return 0;
 }
 
+int umnp_add_own4(struct umnp *p, uint32_t a)
+{
+	for (uint32_t i = 0; i < p->nown4; i++)
+		if (p->own4[i] == a)
+			return 0;
+	if (p->nown4 >= UMNP_MAX_OWN)
+		return -1;
+	p->own4[p->nown4++] = a;
+	return 0;
+}
+
+int umnp_add_own6(struct umnp *p, const uint8_t a[16])
+{
+	for (uint32_t i = 0; i < p->nown6; i++)
+		if (!memcmp(p->own6[i], a, 16))
+			return 0;
+	if (p->nown6 >= UMNP_MAX_OWN)
+		return -1;
+	memcpy(p->own6[p->nown6++], a, 16);
+	return 0;
+}
+
+int umnp_add_own(struct umnp *p, const char *addr)
+{
+	struct in_addr a4;
+	struct in6_addr a6;
+	if (addr && inet_pton(AF_INET, addr, &a4) == 1)
+		return umnp_add_own4(p, ntohl(a4.s_addr));
+	if (addr && inet_pton(AF_INET6, addr, &a6) == 1)
+		return umnp_add_own6(p, a6.s6_addr);
+	return -1;
+}
+
 int umnp_check4(const struct umnp *p, uint32_t a)
 {
 	if ((a >> 24) == 0)
@@ -54,6 +87,9 @@ int umnp_check4(const struct umnp *p, uint32_t a)
 		return UMNP_LINKLOCAL;
 	if ((a >> 28) >= 0xe)                      /* 224.0.0.0/4 multicast, 240.0.0.0/4 with 255.255.255.255 */
 		return UMNP_MULTICAST;
+	for (uint32_t i = 0; i < p->nown4 && i < UMNP_MAX_OWN; i++)
+		if (a == p->own4[i])
+			return UMNP_OWN;
 	for (uint32_t i = 0; i < p->ndeny && i < UMNP_MAX_DENY; i++)
 		if ((a & p->deny_mask[i]) == p->deny_net[i])
 			return UMNP_DENY;
@@ -71,6 +107,7 @@ int umnp_check6(const struct umnp *p, const uint8_t a[16])
 	static const uint8_t mapped[12] = { [10] = 0xff, [11] = 0xff };                  /* ::ffff:0:0/96 */
 	static const uint8_t nat64[12] = { 0x00, 0x64, 0xff, 0x9b };                     /* 64:ff9b::/96 */
 	static const uint8_t imds6[16] = { 0xfd, 0x00, 0x0e, 0xc2, [15] = 0x54 };        /* fd00:ec2::254 */
+	static const uint8_t nat64l[6] = { 0x00, 0x64, 0xff, 0x9b, 0x00, 0x01 };          /* 64:ff9b:1::/48 */
 	if (!memcmp(a, zero, 16))
 		return UMNP_UNSPEC;
 	if (!memcmp(a, one, 16))
@@ -83,6 +120,11 @@ int umnp_check6(const struct umnp *p, const uint8_t a[16])
 		return UMNP_METADATA;
 	if (!memcmp(a, mapped, 12) || !memcmp(a, nat64, 12))
 		return umnp_check4(p, get32(a + 12));
+	if (!memcmp(a, zero, 12) || !memcmp(a, nat64l, 6) || (a[0] == 0x20 && a[1] == 0x02))
+		return UMNP_V4IN6;
+	for (uint32_t i = 0; i < p->nown6 && i < UMNP_MAX_OWN; i++)
+		if (!memcmp(a, p->own6[i], 16))
+			return UMNP_OWN;
 	return UMNP_OK;
 }
 
@@ -137,7 +179,8 @@ int umnp_frame_check(const struct umnp *p, const uint8_t *f, uint32_t len)
 const char *umnp_reason(int r)
 {
 	static const char *const n[] = { "allowed", "loopback", "unspecified address", "link-local", "metadata service",
-	                                 "deny= network", "multicast or broadcast" };
+	                                 "deny= network", "multicast or broadcast", "the host's own address",
+	                                 "IPv4 inside IPv6" };
 	return r >= 0 && r < (int)(sizeof(n) / sizeof(n[0])) ? n[r] : "?";
 }
 
@@ -159,13 +202,30 @@ int umnp_to_arg(const struct umnp *p, char *buf, size_t len)
 			return -1;
 		o += (size_t)n;
 	}
+	n = snprintf(buf + o, len - o, ";own=");
+	if (n < 0 || (size_t)n >= len - o)
+		return -1;
+	o += (size_t)n;
+	for (uint32_t i = 0; i < p->nown4 + p->nown6; i++) {
+		char t[INET6_ADDRSTRLEN];
+		if (i < p->nown4) {
+			const struct in_addr a = { htonl(p->own4[i]) };
+			inet_ntop(AF_INET, &a, t, sizeof(t));
+		} else {
+			inet_ntop(AF_INET6, p->own6[i - p->nown4], t, sizeof(t));
+		}
+		n = snprintf(buf + o, len - o, "%s%s", i ? "+" : "", t);
+		if (n < 0 || (size_t)n >= len - o)
+			return -1;
+		o += (size_t)n;
+	}
 	return 0;
 }
 
 int umnp_from_arg(struct umnp *p, const char *arg)
 {
 	umnp_default(p);
-	char b[1024];
+	char b[UMNP_ARG_MAX];
 	if (!arg || strlen(arg) >= sizeof(b))
 		return -1;
 	snprintf(b, sizeof(b), "%s", arg);
@@ -175,6 +235,11 @@ int umnp_from_arg(struct umnp *p, const char *arg)
 			char *s2 = NULL;
 			for (char *t = strtok_r(kv + 5, "+", &s2); t; t = strtok_r(NULL, "+", &s2))
 				if (umnp_add_deny(p, t))
+					return -1;
+		} else if (!strncmp(kv, "own=", 4)) {
+			char *s2 = NULL;
+			for (char *t = strtok_r(kv + 4, "+", &s2); t; t = strtok_r(NULL, "+", &s2))
+				if (umnp_add_own(p, t))
 					return -1;
 		} else {
 			return -1;

@@ -612,7 +612,9 @@ static int write_file(const char *path, const char *s)
 	return n == (ssize_t)strlen(s) ? 0 : -1;
 }
 
-/* own user + network namespace; lo up with 192.0.2.1 as a second address. 0, or -1 (nothing changed or half) */
+#define OWNIP 0xc0000202u   /* 192.0.2.2: the test's "own address of the host" (own=), with a listener */
+
+/* own user + network namespace; lo up with 192.0.2.1 and 192.0.2.2 as more addresses. 0, or -1 */
 static int own_network(void)
 {
 	const unsigned uid = (unsigned)getuid(), gid = (unsigned)getgid();
@@ -632,19 +634,22 @@ static int own_network(void)
 	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "lo");
 	ifr.ifr_flags = IFF_UP | IFF_LOOPBACK | IFF_RUNNING;
 	int r = s >= 0 && !ioctl(s, SIOCSIFFLAGS, &ifr) ? 0 : -1;
-	memset(&ifr, 0, sizeof(ifr));
-	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "lo:1");
-	struct sockaddr_in *a = (struct sockaddr_in *)&ifr.ifr_addr;
-	a->sin_family = AF_INET;
-	a->sin_addr.s_addr = htonl(0xc0000201);
-	if (!r && ioctl(s, SIOCSIFADDR, &ifr))
-		r = -1;
+	static const uint32_t addr[] = { 0xc0000201, OWNIP };   /* lo:1 192.0.2.1, lo:2 192.0.2.2 */
+	for (unsigned i = 0; i < sizeof(addr) / sizeof(addr[0]) && !r; i++) {
+		memset(&ifr, 0, sizeof(ifr));
+		snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "lo:%u", i + 1);
+		struct sockaddr_in *a = (struct sockaddr_in *)&ifr.ifr_addr;
+		a->sin_family = AF_INET;
+		a->sin_addr.s_addr = htonl(addr[i]);
+		if (ioctl(s, SIOCSIFADDR, &ifr))
+			r = -1;
+	}
 	if (s >= 0)
 		close(s);
 	return r;
 }
 
-static _Atomic unsigned g_dns_q, g_http_conns, g_forbidden_conns;
+static _Atomic unsigned g_dns_q, g_http_conns, g_forbidden_conns, g_own_conns;
 static _Atomic int g_dns_mute;   /* 1: the test's resolver reads queries and never answers */
 
 /* DNS on 127.0.0.1:53: "test.example" A -> 192.0.2.1, anything else NXDOMAIN */
@@ -696,6 +701,20 @@ static void *http_server(void *arg)
 	return NULL;
 }
 
+/* the listener on the host's own address 192.0.2.2:8080: must never see a connection */
+static void *own_server(void *arg)
+{
+	int s = (int)(intptr_t)arg;
+	for (;;) {
+		int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
+		if (c >= 0) {
+			g_own_conns++;
+			close(c);
+		}
+	}
+	return NULL;
+}
+
 static void *forbidden_server(void *arg)
 {
 	int s = (int)(intptr_t)arg;
@@ -740,10 +759,12 @@ static void *echo_server(void *arg)
 static int start_servers(void)
 {
 	int d = listen_on(SOCK_DGRAM, 0x7f000001, 53), h = listen_on(SOCK_STREAM, 0xc0000201, 8080),
-	    x = listen_on(SOCK_STREAM, 0x7f000001, 8081), e = listen_on(SOCK_DGRAM, 0xc0000201, 7);
-	if (d < 0 || h < 0 || x < 0 || e < 0)
+	    x = listen_on(SOCK_STREAM, 0x7f000001, 8081), e = listen_on(SOCK_DGRAM, 0xc0000201, 7),
+	    o = listen_on(SOCK_STREAM, OWNIP, 8080);
+	if (d < 0 || h < 0 || x < 0 || e < 0 || o < 0)
 		return -1;
 	pthread_t t;
+	pthread_create(&t, NULL, own_server, (void *)(intptr_t)o);
 	pthread_create(&t, NULL, echo_server, (void *)(intptr_t)e);
 	pthread_create(&t, NULL, dns_server, (void *)(intptr_t)d);
 	pthread_create(&t, NULL, http_server, (void *)(intptr_t)h);
@@ -790,7 +811,7 @@ static unsigned hlog_count(const char *s)
 }
 
 /* the helper on one end of a new link (its stderr into hlog_reader); the host end, or -1 */
-static int spawn_helper(const char *path, const char *resolv)
+static int spawn_helper(const char *path, const char *resolv, const char *pol)
 {
 	int sp[2], lp[2];
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp) || pipe2(lp, O_CLOEXEC))
@@ -805,7 +826,9 @@ static int spawn_helper(const char *path, const char *resolv)
 		snprintf(e_lib, sizeof(e_lib), "XNU_UM_LIBSLIRP=%s", lib);
 		env[ne++] = e_lib;
 	}
-	static const char *const argv[] = { "mtu=16384", "ipv6=on", "verbose=1", NULL };
+	static char a_pol[4 + UMNP_ARG_MAX];
+	snprintf(a_pol, sizeof(a_pol), "pol=%s", pol);
+	const char *argv[] = { "mtu=16384", "ipv6=on", "verbose=1", a_pol, NULL };
 	struct um_helper_cfg c = { .name = "xnu-um-net", .path = path, .argv = argv, .env = env, .fds = &sp[1],
 	                           .nfds = 1, .watch_fd = -1, .rlimit_nofile = 4096, .keep_net = 1, .on_exit = h_exit };
 	/* the helper's fds 1 and 2 are the runtime's stderr: a pipe to the reader while it starts */
@@ -958,6 +981,34 @@ static void test_pure(void)
 	      UMNP_MULTICAST && m6own == UMNP_OK && m6 == UMNP_MULTICAST && m6site == UMNP_MULTICAST,
 	      "policy: 224.0.0.251, 240.0.0.1, 255.255.255.255 (not DHCP) and ff05::1 refused (%s); DHCP broadcast and "
 	      "ff02::fb pass the host's check, the helper refuses ff02::fb", umnp_reason(m4));
+	/* own=: the host's own addresses, also in the IPv4-mapped form; the other IPv6 forms that carry IPv4 */
+	struct umnp o;
+	umnp_default(&o);
+	uint8_t o6[16];
+	inet_pton(AF_INET6, "2001:db8::77", o6);
+	int own = umnp_add_own(&o, "198.51.100.7") == 0 && umnp_add_own(&o, "2001:db8::77") == 0 &&
+	          umnp_add_own(&o, "198.51.100.7") == 0 && o.nown4 == 1 && umnp_add_own(&o, "x") == -1 &&
+	          umnp_check4(&o, 0xc6336407) == UMNP_OWN && umnp_check6(&o, o6) == UMNP_OWN &&
+	          umnp_check4(&o, 0xc6336408) == UMNP_OK;
+	static const char *const v4in6[] = { "::10.1.2.3", "::ffff:198.51.100.7", "64:ff9b:1::a01:203",
+	                                     "2002:c000:201::1" };
+	static const int why[] = { UMNP_V4IN6, UMNP_OWN, UMNP_V4IN6, UMNP_V4IN6 };
+	for (unsigned i = 0; i < 4; i++) {
+		uint8_t a6[16];
+		inet_pton(AF_INET6, v4in6[i], a6);
+		if (umnp_check6(&o, a6) != why[i])
+			printf("     %s -> %s\n", v4in6[i], umnp_reason(umnp_check6(&o, a6)));
+		own &= umnp_check6(&o, a6) == why[i];
+	}
+	char oarg[UMNP_ARG_MAX];
+	struct umnp o2;
+	own &= !umnp_to_arg(&o, oarg, sizeof(oarg)) && !umnp_from_arg(&o2, oarg) && o2.nown4 == 1 && o2.nown6 == 1 &&
+	       umnp_check6(&o2, o6) == UMNP_OWN;
+	for (uint32_t i = 0; i < UMNP_MAX_OWN; i++)
+		umnp_add_own4(&o2, 0x0b000000u + i);
+	own &= umnp_add_own4(&o2, 0x0c000000u) == -1;
+	CHECK(own, "policy: own= addresses refused (%s), IPv4-mapped too; ::/96, 64:ff9b:1::/48, 2002::/16 refused "
+	      "(%s); own= in the helper's argument (%s)", umnp_reason(UMNP_OWN), umnp_reason(UMNP_V4IN6), oarg);
 	/* the helper's check on socket addresses, IPv4-mapped and NAT64 forms included */
 	struct sockaddr_in s4;
 	struct sockaddr_in6 s6;
@@ -1106,7 +1157,14 @@ int main(int argc, char **argv)
 		fprintf(rf0, "# test-net: the test's own DNS server\nnameserver 127.0.0.1\n");
 		fclose(rf0);
 	}
-	const int link = spawn_helper(helper, resolv);
+	/* the table of both checks: the test's "own address" 192.0.2.2 (the host fills own= in from its interfaces) */
+	struct umnp tpol;
+	umnp_default(&tpol);
+	umnp_add_own4(&tpol, OWNIP);
+	char tpol_arg[UMNP_ARG_MAX];
+	if (umnp_to_arg(&tpol, tpol_arg, sizeof(tpol_arg)))
+		return 1;
+	const int link = spawn_helper(helper, resolv, tpol_arg);
 	CHECK(link >= 0, "helper %s spawned (pid %d)", helper, H ? (int)um_helper_pid(H) : -1);
 	if (link < 0)
 		return 1;
@@ -1123,6 +1181,7 @@ int main(int argc, char **argv)
 	cfg.pcap_path = pcap;
 	cfg.verbose = 1;
 	cfg.peer_name = "test helper";
+	cfg.pol = tpol;
 	uint64_t sz = umnet_shm_size(&cfg);
 	/* the window, with GUARD bytes of unmapped address space after it: an access past the window faults */
 	uint8_t *resv = mmap(NULL, sz + GUARD, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -1430,6 +1489,21 @@ int main(int argc, char **argv)
 		const unsigned mc1 = hlog_count("refused: multicast or broadcast");
 		CHECK(mc1 >= mc0 + 2 && st.tx_denied == dn0 + 1, "guard: mDNS to 224.0.0.251 and ff02::fb refused in the "
 		      "helper (%u), the IPv4 one through the ring dropped by the host", mc1 - mc0);
+
+		/* the host's own address (own= 192.0.2.2, a listener there): through the ring the host drops the SYN, written
+		   onto the link the helper refuses the connect; nothing is accepted */
+		const unsigned ow0 = hlog_count("refused: the host's own address");
+		umnet_get_stats(D, &st);
+		const uint64_t dn1 = st.tx_denied;
+		tx(f, syn_frame(f, OWNIP, 8080, 42010));
+		fl = syn_frame(f, OWNIP, 8080, 42011);
+		send(link, f, fl, MSG_NOSIGNAL);
+		usleep(1000000);
+		umnet_get_stats(D, &st);
+		const unsigned ow1 = hlog_count("refused: the host's own address");
+		CHECK(g_own_conns == 0 && st.tx_denied == dn1 + 1 && ow1 >= ow0 + 1, "own=: SYN to 192.0.2.2:8080 dropped by "
+		      "the host through the ring and refused by the helper on the link (%u), nothing accepted (%u)",
+		      ow1 - ow0, g_own_conns);
 	}
 
 	test_hostile_sizes();

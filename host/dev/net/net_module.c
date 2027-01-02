@@ -16,11 +16,15 @@
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <net/if.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -147,6 +151,51 @@ static int parse_mac(const char *s, uint8_t m[6])
 }
 
 /* the helper and its link; 0, or -1 (logged) */
+static int hexval(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
+
+/* the network namespace's own interface addresses (the helper's too: it keeps this namespace) into the table: IPv4
+   by SIOCGIFCONF, IPv6 from /proc/net/if_inet6. Loopback and link-local are refused anyway and left out */
+static void own_addrs(struct umnp *p)
+{
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (s >= 0) {
+		static struct ifreq rq[64];
+		struct ifconf ic = { .ifc_len = sizeof(rq), .ifc_req = rq };
+		if (!ioctl(s, SIOCGIFCONF, &ic))
+			for (int i = 0; i < ic.ifc_len / (int)sizeof(rq[0]); i++) {
+				const struct sockaddr_in *a = (const struct sockaddr_in *)(const void *)&rq[i].ifr_addr;
+				const uint32_t v = ntohl(a->sin_addr.s_addr);
+				if (a->sin_family == AF_INET && umnp_check4(p, v) == UMNP_OK && umnp_add_own4(p, v))
+					um_log("net0: more than %d own IPv4 addresses; the rest stay reachable", UMNP_MAX_OWN);
+			}
+		close(s);
+	}
+	int fd = open("/proc/net/if_inet6", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	static char b[8192];
+	ssize_t n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	if (n <= 0)
+		return;
+	b[n] = 0;
+	for (char *l = b; *l; ) {   /* "20010db8000000000000000000000001 02 40 00 80 eth0" */
+		uint8_t a[16];
+		int ok = 1;
+		for (int i = 0; i < 16 && ok; i++) {
+			const int h = hexval(l[2 * i]), lo = h < 0 ? -1 : hexval(l[2 * i + 1]);
+			ok = h >= 0 && lo >= 0;
+			a[i] = (uint8_t)(h << 4 | lo);
+		}
+		if (ok && umnp_check6(p, a) == UMNP_OK && umnp_add_own6(p, a))
+			um_log("net0: more than %d own IPv6 addresses; the rest stay reachable", UMNP_MAX_OWN);
+		char *e = strchr(l, '\n');
+		if (!e)
+			break;
+		l = e + 1;
+	}
+}
+
 static int start_helper(const char *ipv6)
 {
 	int sp[2];
@@ -159,7 +208,7 @@ static int start_helper(const char *ipv6)
 		setsockopt(sp[i], SOL_SOCKET, SO_SNDBUF, &bs, sizeof(bs));
 		setsockopt(sp[i], SOL_SOCKET, SO_RCVBUF, &bs, sizeof(bs));
 	}
-	static char a_mtu[32], a_ipv6[32], a_verbose[32], a_pol[512];
+	static char a_mtu[32], a_ipv6[32], a_verbose[32], a_pol[4 + UMNP_ARG_MAX];
 	static char e_lib[1100], e_resolv[1100];
 	const uint32_t mtu = g_cfg.mtu ? g_cfg.mtu : UMNET_MTU_DEFAULT;
 	snprintf(a_mtu, sizeof(a_mtu), "mtu=%u", mtu);
@@ -250,6 +299,7 @@ static void net_install(struct um_hostops *ops)
 				return;
 			}
 	}
+	own_addrs(&g_cfg.pol);
 	if (start_helper(ipv6))
 		return;
 	struct um_dev_backend be = { .name = "net0", .type = UMNET_DEV_TYPE, .nqueues = UMNET_NQUEUES,
@@ -262,6 +312,7 @@ static void net_install(struct um_hostops *ops)
 		return;
 	}
 	um_log("net0: registered (NAT helper xnu-um-net pid %d, outbound-only NAT, guest 10.0.2.15, gateway 10.0.2.2, "
-	       "dns 10.0.2.3)", (int)um_helper_pid(g_helper));
+	       "dns 10.0.2.3; %u IPv4 and %u IPv6 addresses of this host refused)", (int)um_helper_pid(g_helper),
+	       g_cfg.pol.nown4, g_cfg.pol.nown6);
 }
 UM_HOST_MODULE(net, 310, net_install);
