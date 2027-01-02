@@ -45,7 +45,7 @@ static void lazy_init(void)
 	   processes had dropped their old mapping (um_ip_premap) */
 	const char *e = um_ip_on ? "0" : getenv("XNU_UM_KMEM_LAZY");
 	if (e && !strcmp(e, "0")) {
-		snprintf(g_uffd_why, sizeof g_uffd_why, "XNU_UM_KMEM_LAZY=0");
+		snprintf(g_uffd_why, sizeof g_uffd_why, "%s", um_ip_on ? "fast mode" : "XNU_UM_KMEM_LAZY=0");
 		return;
 	}
 	int fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
