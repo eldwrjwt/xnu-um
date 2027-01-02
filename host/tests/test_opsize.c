@@ -106,6 +106,11 @@ int main(void)
 	      offsetof(struct um_hostops, pci_msi_take) == o_last + 24, "pci ops appended after nat_swap_state");
 	o_last = offsetof(struct um_hostops, pci_msi_take);
 #endif
+#ifdef UM_HOSTOPS_TEXT_COPY
+	CHECK(offsetof(struct um_hostops, text_copy) == o_last + 8 && offsetof(struct um_hostops, text_sites) == o_last + 16,
+	      "text_copy and text_sites (arm64) appended after pci_msi_take");
+	o_last = offsetof(struct um_hostops, text_sites);
+#endif
 #ifdef UM_HOSTOPS_KFAULT_REGS
 	/* in the last reserved slot, right before the first appended op; the table does not grow for it */
 	CHECK(offsetof(struct um_hostops, set_kfault_entry_regs) == offsetof(struct um_hostops, hfs_readdirplus) + 8,
