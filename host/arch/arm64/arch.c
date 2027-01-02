@@ -7,7 +7,9 @@
  */
 #define _GNU_SOURCE
 #include "runtime_int.h"
+#include "loader.h"
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/syscall.h>
@@ -29,12 +31,41 @@ struct a64_frame {
 	__uint128_t v[32];
 } __attribute__((aligned(16)));
 
+_Static_assert(offsetof(struct a64_frame, x) == 8 && offsetof(struct a64_frame, pc) == 8 + 32 * 8,
+    "um_ktrap_tramp (irq.S)");
 extern void um_irq_tramp(void);
 extern void um_kfault_tramp(void);
+extern void um_ktrap_tramp(void);
 #define ESR_MAGIC_ 0x45535201u
 struct a64_esr { struct a64_ctx head; uint64_t esr; };
 
-void um_arch_init(void) {}
+extern __thread uint64_t um_a64_kthread __attribute__((tls_model("local-exec"))); /* a64tls.c */
+
+void um_arch_init(void)
+{
+	uint64_t off = (uint64_t)(uintptr_t)&um_a64_kthread - (uint64_t)(uintptr_t)__builtin_thread_pointer();
+	if (off != UM_A64_TLS_KTHREAD) {
+		um_log("current-thread slot is at thread pointer + %llu, the kernel expects + %d", (unsigned long long)off,
+		       UM_A64_TLS_KTHREAD);
+		_exit(70);
+	}
+}
+
+/* the pc to save for an interrupted kernel context. On `ldr Xd, [Xd, #UM_A64_TLS_KTHREAD]` right after
+   `mrs Xd, TPIDR_EL0` (same d, kernel text) it goes back to the mrs, so a thread that resumes on another vCPU reads
+   that vCPU's slot. Assumes that nothing branches straight to such an ldr with another base in Xd: the pair comes from
+   one inline function and is never a branch target of its own. Signal context: reads of loaded kernel text only. */
+static uint64_t tls_rewind(uint64_t pc)
+{
+	if ((pc & 3) || pc < 4 || !um_addr_in_image_text(pc) || !um_addr_in_image_text(pc - 4))
+		return pc;
+	const uint32_t *p = (const uint32_t *)(uintptr_t)(pc - 4);
+	uint32_t d = p[0] & 31;
+	if ((p[0] & ~31u) != 0xd53bd040u ||
+	    p[1] != (0xf9400000u | (UM_A64_TLS_KTHREAD / 8) << 10 | d << 5 | d))
+		return pc;
+	return pc - 4;
+}
 
 uint64_t um_arch_uc_pc(void *uc) { return ((ucontext_t *)uc)->uc_mcontext.pc; }
 uint64_t um_arch_uc_sp(void *uc) { return ((ucontext_t *)uc)->uc_mcontext.sp; }
@@ -56,6 +87,9 @@ static void *find_rec(ucontext_t *uc, uint32_t magic)
 	}
 	return NULL;
 }
+
+void *um_arch_uc_rec(void *uc, uint32_t magic);          /* user/skas/arm64/a64inproc.c */
+void *um_arch_uc_rec(void *uc, uint32_t magic) { return find_rec(uc, magic); }
 
 static struct a64_fpsimd *find_fpsimd(ucontext_t *uc) { return find_rec(uc, FPSIMD_MAGIC_); }
 
@@ -88,7 +122,7 @@ void um_arch_redirect_irq(void *vuc)
 	f->magic = FRAME_MAGIC;
 	memcpy(f->x, m->regs, sizeof(f->x));
 	f->sp = m->sp;
-	f->pc = m->pc;
+	f->pc = tls_rewind(m->pc);
 	f->pstate = m->pstate;
 	struct a64_fpsimd *fp = find_fpsimd(uc);
 	f->has_fp = fp != NULL;
@@ -132,6 +166,15 @@ int um_arch_iret(void *vuc)
 	return 0;
 }
 
+/* SIGTRAP: the return of um_kfault_tramp or um_ktrap_tramp? 1 = the interrupted context is back. 0: another trap, or no
+   frame: crash dump */
+int um_arch_trap_ret(void *vuc)
+{
+	extern const char um_kfault_ret[], um_ktrap_ret[];
+	const uint64_t pc = ((ucontext_t *)vuc)->uc_mcontext.pc;
+	return (pc == (uint64_t)(uintptr_t)um_kfault_ret || pc == (uint64_t)(uintptr_t)um_ktrap_ret) && um_arch_iret(vuc) == 0;
+}
+
 int64_t um_arch_set_cpu_base(uint64_t base)
 {
 	(void)base; /* TPIDR_EL0 is the host's TLS pointer on arm64: never handed to the kernel */
@@ -139,7 +182,7 @@ int64_t um_arch_set_cpu_base(uint64_t base)
 }
 
 /* the kfault frame (struct a64_frame, x3 in um_kfault_tramp) <-> the general-register part of um_uregs.
-   UM_SIG_IRET resumes from the frame, so x0..x30, sp, pc and NZCV all go back; the rest of pstate stays.
+   um_arch_trap_ret resumes from the frame, so x0..x30, sp, pc and NZCV all go back; the rest of pstate stays.
    tpidrro_el0 / tpidr_el0 are Darwin user registers: 0 here, not written back. */
 void um_arch_kfault_to_uregs(const uint64_t *save, struct um_uregs *r)
 {
@@ -180,10 +223,9 @@ void um_arch_dump(void *vuc)
 }
 
 /* same frame as an IRQ (written with process_vm_writev so an unmapped kernel stack falls back
-   to the crash dump), x0..x2 = (addr, access, pc) for um_kfault_dispatch; return through UM_SIG_IRET. */
-int um_arch_redirect_kfault(void *vuc, uint64_t addr, uint32_t access, uint64_t pc)
+   to the crash dump), x0..x2 = (addr, access, pc) for um_kfault_dispatch; return through um_arch_trap_ret. */
+static uint64_t push_frame_checked(ucontext_t *uc)
 {
-	ucontext_t *uc = vuc;
 	mcontext_t *m = &uc->uc_mcontext;
 	uint64_t fa = (m->sp - 128 - sizeof(struct a64_frame)) & ~15ull;
 	static __thread struct a64_frame f; /* the fault handler may nest (SA_NODEFER), but only after this returns */
@@ -191,7 +233,7 @@ int um_arch_redirect_kfault(void *vuc, uint64_t addr, uint32_t access, uint64_t 
 	f.magic = FRAME_MAGIC;
 	memcpy(f.x, m->regs, sizeof(f.x));
 	f.sp = m->sp;
-	f.pc = m->pc;
+	f.pc = tls_rewind(m->pc);
 	f.pstate = m->pstate;
 	struct a64_fpsimd *fp = find_fpsimd(uc);
 	f.has_fp = fp != NULL;
@@ -200,7 +242,15 @@ int um_arch_redirect_kfault(void *vuc, uint64_t addr, uint32_t access, uint64_t 
 		f.fpcr = fp->fpcr;
 		memcpy(f.v, fp->vregs, sizeof(f.v));
 	}
-	if (um_safe_write(fa, &f, sizeof(f)))
+	return um_safe_write(fa, &f, sizeof(f)) ? 0 : fa;
+}
+
+int um_arch_redirect_kfault(void *vuc, uint64_t addr, uint32_t access, uint64_t pc)
+{
+	ucontext_t *uc = vuc;
+	mcontext_t *m = &uc->uc_mcontext;
+	uint64_t fa = push_frame_checked(uc);
+	if (!fa)
 		return -1;
 	m->regs[0] = addr;
 	m->regs[1] = access;
@@ -250,9 +300,51 @@ uint32_t um_arch_fault_access(void *vuc, void *si)
 	return UM_PROT_READ;
 }
 
-/* specified for x86_64 vectors; on arm64 the brk/udf path is the crash dump. */
-int um_arch_redirect_ktrap(void *vuc, uint32_t trapno) { (void)vuc; (void)trapno; return -1; }
-void um_arch_ktrap_to_uregs(const uint64_t *save, struct um_uregs *r) { (void)save; (void)r; }
-void um_arch_ktrap_from_uregs(uint64_t *save, const struct um_uregs *r) { (void)save; (void)r; }
-uint64_t um_arch_ktrap_pc(const uint64_t *save, uint32_t trapno) { (void)trapno; return save ? save[0] : 0; }
+/* brk (trapno 3) and undefined instructions (6) in kernel code: the same frame, (trapno, frame) for
+   um_ktrap_dispatch, which writes the registers back; the pc is the instruction itself */
+int um_arch_redirect_ktrap(void *vuc, uint32_t trapno)
+{
+	ucontext_t *uc = vuc;
+	mcontext_t *m = &uc->uc_mcontext;
+	uint64_t fa = push_frame_checked(uc);
+	if (!fa)
+		return -1;
+	m->regs[0] = trapno;
+	m->regs[1] = fa;
+	m->sp = fa;
+	m->pc = (uint64_t)(uintptr_t)um_ktrap_tramp;
+	m->pstate &= ~(3ull << 10); /* BTYPE */
+	return 0;
+}
+
+void um_arch_ktrap_to_uregs(const uint64_t *save, struct um_uregs *r)
+{
+	const struct a64_frame *f = (const struct a64_frame *)(const void *)save;
+	memcpy(r->x, f->x, sizeof(r->x));
+	r->fp = f->x[29];
+	r->lr = f->x[30];
+	r->sp = f->sp;
+	r->pc = f->pc;
+	r->cpsr = (uint32_t)f->pstate;
+}
+
+/* pstate and the vector registers are left as they were on purpose: XNU's brk and undefined-instruction handlers for
+   kernel code only move the pc or change general registers (um_ktrap.c copies nothing else back). */
+void um_arch_ktrap_from_uregs(uint64_t *save, const struct um_uregs *r)
+{
+	struct a64_frame *f = (struct a64_frame *)(void *)save;
+	memcpy(f->x, r->x, sizeof(r->x));
+	f->x[29] = r->fp;
+	f->x[30] = r->lr;
+	f->sp = r->sp;
+	f->pc = r->pc;
+}
+
+uint64_t um_arch_ktrap_pc(const uint64_t *save, uint32_t trapno)
+{
+	(void)trapno;
+	return ((const struct a64_frame *)(const void *)save)->pc;
+}
+
+/* the pc is still at the trapping instruction: returning runs it again */
 void um_arch_ktrap_refault(uint64_t *save, uint32_t trapno) { (void)save; (void)trapno; }

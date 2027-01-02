@@ -75,7 +75,12 @@ endif
 ifeq ($(ARCH),x86_64)
 RUNTIME_SRCS += $(IP_SRCS)
 endif
-XNU_UM_SRCS := main.c $(RUNTIME_SRCS) $(LOADER_SRCS) $(MODULE_SRCS)
+# arm64: the current-thread slot must be the first thread-local object, so its file is first on the link line
+ifeq ($(ARCH),aarch64)
+TLS_FIRST := arch/arm64/a64tls.c
+CFLAGS_COMMON += -I../xnu/machine/um/arm64/trap
+endif
+XNU_UM_SRCS := $(TLS_FIRST) main.c $(RUNTIME_SRCS) $(LOADER_SRCS) $(MODULE_SRCS)
 
 obj = $(patsubst %,$(B)/obj/%.o,$(1))
 

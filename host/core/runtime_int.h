@@ -118,6 +118,7 @@ uint64_t um_arch_uc_pc(void *uc);
 uint64_t um_arch_uc_sp(void *uc);
 void     um_arch_redirect_irq(void *uc);     /* rewrite interrupted context to enter the irq trampoline */
 int      um_arch_iret(void *uc);             /* arm64: restore the frame saved by the trampoline */
+int      um_arch_trap_ret(void *uc);         /* arm64: SIGTRAP is the return from a kernel fault or trap: 1 = done */
 void     um_arch_dump(void *uc);             /* register dump to stderr (async-signal context) */
 /* kernel page-fault upcall */
 int      um_kfault_try(int sig, void *si, void *uc);   /* fault handler: 1 = context redirected into kfault */
