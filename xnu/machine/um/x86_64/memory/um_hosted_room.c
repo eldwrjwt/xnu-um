@@ -15,6 +15,12 @@
  * something else uses up the memory, and the log says so, once for each shortage. If half is not back after
  * UM_HR_WAIT_MS, one that was ended may be chosen once more: a program in the middle of an exec gets a SIGKILL, and
  * XNU drops even that when no thread can take it at that moment.
+ * Before that, free memory of XNU whose host copies are still there goes back: at every look in a shortage at which at
+ * least UM_HR_BACK_PAGES free pages still have their host copy (um_freerep_there, once the sweeper has done its first
+ * sweep), an urgent sweep is asked for (um_freerep_urgent) and nobody is ended, unless less than a quarter of the
+ * margin is left and the room did not grow since the last look. So a program is not ended for memory that XNU itself
+ * holds free, one that takes memory faster than it comes back is still ended before Linux runs out, and with nothing
+ * to give back the ending comes as before, without a sweep.
  *
  * With um_room=1 XNU acts earlier too, in steps that only depend on the room (um/roomstep.h): first its page-out thread
  * drops unused pages of files, in passes of at most UM_RS_PASS, and um_freerep gives the free pages to Linux after each
@@ -50,6 +56,7 @@
 #define UM_HR_LOW_MS    2u                      /* in a shortage */
 #define UM_HR_MAX_MS    500u
 #define UM_HR_WAIT_MS   1000u
+#define UM_HR_BACK_PAGES 2048u                  /* FR_CHUNK_MAX of um_freerep.c: fewer are not worth a wait */
 
 #define UM_RS_PASS      (256ull << 20)
 #define UM_RS_PASS_MS   250u                    /* from one pass to the next: um_freerep needs about that for one */
@@ -63,7 +70,10 @@ extern int proc_pid(struct proc *);
 extern void vm_pressure_response(void);
 extern uint32_t um_room_step_now, um_room_goal, um_room_dry, um_room_used;      /* patches/um/vm-room-steps.patch */
 extern uint32_t um_freerep_active;                              /* um_freerep.c */
+extern uint64_t um_freerep_sweeps;
+extern int64_t um_freerep_there(void);
 extern void um_freerep_now(void);
+extern void um_freerep_urgent(void);
 
 static TUNABLE(uint32_t, um_room_arg, "um_room", 0);
 static struct {
@@ -76,8 +86,9 @@ static struct {
 static int64_t (*um_hr_op)(void);
 static char um_hr_ev;
 /* [0] looks, [1] longest look (ns), [2] least room seen, [3] programs ended, [4] nobody to end, [5] longest shortage
-   (ms), [6] longest search for the largest program (ns), [7] least room in a shortage */
-static uint64_t um_hr_st[8] = { [2] = UINT64_MAX, [7] = UINT64_MAX };
+   (ms), [6] longest search for the largest program (ns), [7] least room in a shortage, [8] looks that waited for the
+   give-back of free memory instead of ending a program */
+static uint64_t um_hr_st[9] = { [2] = UINT64_MAX, [7] = UINT64_MAX };
 
 static uint64_t
 um_hr_ns(uint64_t t0)
@@ -256,6 +267,7 @@ um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 	uint64_t t_kill = 0, at = 0, size = 0, last = 0;
 	uint64_t t_low = 0;
 	bool told = false, again = false;       /* again: the last wait ended without half of the memory */
+	uint64_t b_room = 0;                    /* the room at the last look in this shortage, 0: none yet */
 
 	for (;;) {
 		const uint64_t t0 = mach_absolute_time();
@@ -281,6 +293,7 @@ um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 				um_hr_st[5] = MAX(um_hr_st[5], um_hr_ns(t_low) / NSEC_PER_MSEC);
 			}
 			t_low = 0;
+			b_room = 0;
 			told = told && room < 2 * UM_HR_MARGIN;
 			const uint64_t ms = (room - UM_HR_MARGIN) / (UM_HR_RATE / 1000);
 			um_hr_sleep((uint32_t)MAX(MIN(ms, UM_HR_MAX_MS), UM_HR_MIN_MS));
@@ -288,9 +301,20 @@ um_hr_thread(__unused void *arg, __unused wait_result_t wr)
 		}
 		t_low = t_low != 0 ? t_low : t0;
 		um_hr_st[7] = MIN(um_hr_st[7], room);
+		const uint64_t was = b_room;
+		b_room = room;
 		if (t_kill != 0 && room >= at) {
 			um_hr_sleep(UM_HR_LOW_MS);
 			continue;
+		}
+		if (um_freerep_active != 0 && os_atomic_load(&um_freerep_sweeps, relaxed) != 0 &&
+		    um_freerep_there() >= (int64_t)UM_HR_BACK_PAGES) {
+			um_freerep_urgent();
+			if (!(room < UM_HR_MARGIN / 4 && room <= was)) {
+				um_hr_st[8]++;
+				um_hr_sleep(UM_HR_LOW_MS);
+				continue;
+			}
 		}
 		const struct um_hr_pick n = um_hr_walk(t_kill != 0, t_kill == 0 && again, t_kill != 0 ? last : 0, NULL);
 		void *const p = n.size != 0 ? um_hosted_find(n.pid, n.uid) : NULL;
@@ -349,12 +373,13 @@ int
 um_hosted_room_report(char *buf, size_t len)
 {
 	return scnprintf(buf, len, "looks:%llu lookmax_ns:%llu roomlow_mb:%llu ended:%llu nobody:%llu shortmax_ms:%llu "
-	    "searchmax_ns:%llu shortlow_mb:%llu now_mb:%llu step:%u passes:%llu dry:%u dropped:%llu",
+	    "searchmax_ns:%llu shortlow_mb:%llu now_mb:%llu step:%u passes:%llu dry:%u dropped:%llu backwaits:%llu "
+	    "backthere_mb:%lld",
 	    um_hr_st[0], um_hr_st[1], um_hr_st[2] >> 20, um_hr_st[3], um_hr_st[4],
 	    um_hr_st[5], um_hr_st[6], um_hr_st[7] != UINT64_MAX ? um_hr_st[7] >> 20 : 0,
 	    um_rs.room >> 20, um_room_step_now, um_rs.passes, um_room_dry,
 	    /* every file page the page-out thread freed since the start, whatever the reason */
 	    (uint64_t)vm_pageout_vminfo.vm_pageout_freed_external + vm_pageout_vminfo.vm_pageout_freed_speculative +
-	    vm_pageout_vminfo.vm_pageout_freed_cleaned);
+	    vm_pageout_vminfo.vm_pageout_freed_cleaned, um_hr_st[8], (long long)um_freerep_there() / 256);
 }
 #endif
