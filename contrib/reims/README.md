@@ -117,11 +117,16 @@ its display pipe.
 macOS 26, fast mode, desktop, lavapipe (Mesa's software Vulkan driver of the guest's container):
 
     O="$WORK/scratch/reims-out"
-    mkdir -m 0700 "$WORK/scratch/reims1-cache"
     XNU_UM_JOB_MB=7168 tools/bootslot.sh env RUN=reims1 FAST=1 GUI=1 OSK=1 AUTOLOGIN=1 GLASS=1 VIEW=1 \
         KEXT_BUNDLES="$O/kext/ReimsGraphics.kext" KEXTS_ADD=com.apple.iokit.IOPCIFamily \
-        PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,cache=/k/scratch/reims1-cache,pic=1,arg=1280x800/30" \
+        PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,pic=1,arg=1280x800/30" \
         tools/run-macos.sh
+
+- The device's cache is the run root's own folder `slot-cache`, beside its `upper/`, which the launcher makes with
+  mode 0700 and gives the device as `cache=` (a `cache=` key of yours wins; `PCI_CACHE=0` gives none). The shell
+  keeps Mesa's shader cache there, in `mesa/`, at most 1 GiB. With lavapipe that cache holds the machine code LLVM
+  made for each shader, so every later boot of the same run root skips that compile for the shaders it kept, where
+  the driver build and the CPU are the same. A new run root, or `OVL_FRESH=1`, starts with an empty one.
 
 - `pic=1` shows the device's screen live in the viewer of `VIEW=1` or `VIEW=window`, with the mouse and keyboard
   ([docs/display.md](../../docs/display.md#a-gpu-devices-screen)). While the display shows the guest's scanout, the
@@ -140,7 +145,7 @@ macOS 26, fast mode, desktop, lavapipe (Mesa's software Vulkan driver of the gue
   layer (a new `RUN`, or `OVL_FRESH=1`). WindowServer still composites in software here (above), so the effects are
   drawn by the CPU and are slow, whatever the device's Vulkan driver.
 - `OUT` must lie below `$WORK`: the launcher takes kexts only from there, and `$WORK` is `/k` in the container,
-  so `cache=` names its folder as `/k/...`.
+  so a `cache=` of yours names its folder as `/k/...`.
 - `arg=` is the device's one argument: the display mode, then `/S` for a picture of the screen every S seconds in
   `cache/display0.ppm`, then `+K=V` settings (`device/reims_shell.c` lists them). `+ram=1` (the device draws into
   an IOSurface's own guest pages) needs the slot's `guestram=1`, which lets the device read and write all of the
@@ -159,7 +164,7 @@ any library it needs beyond the container's own (found through the driver's RUNP
 fixed) into a folder below `$WORK`, and name the loader file
 with the device's `icd=` setting:
 
-    PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,cache=/k/scratch/reims1-cache,drv=/k/scratch/vkdrv/lvp,arg=1280x800/30+icd=/k/scratch/vkdrv/lvp/lvp_icd.json"
+    PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,drv=/k/scratch/vkdrv/lvp,arg=1280x800/30+icd=/k/scratch/vkdrv/lvp/lvp_icd.json"
 
 Except with `wsl=1` below, the guest's container has no GPU node (docs/pci-slot.md), so only a software driver runs
 there; a driver for real hardware needs its render node in that container, which the launcher does not give.
@@ -168,7 +173,7 @@ there; a driver for real hardware needs its render node in that container, which
 ([docs/pci-slot.md](../../docs/pci-slot.md#wsl2s-gpu)) gives the device `/dev/dxg`, `/usr/lib/wsl/lib` and
 `/usr/lib/wsl/drivers`, for Mesa's dzn with `icd=` its loader file:
 
-    PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,wsl=1,cache=/k/scratch/reims1-cache,drv=/k/scratch/vkdrv/dzn,arg=1280x800/30+icd=/k/scratch/vkdrv/dzn/dzn_icd.json"
+    PCI_SLOT="$O/device/reims-shell,proto=vfio-user,start_ms=30000,gpu=1,wsl=1,drv=/k/scratch/vkdrv/dzn,arg=1280x800/30+icd=/k/scratch/vkdrv/dzn/dzn_icd.json"
 
 With `wsl=1` the launcher gives the container `/dev/dxg` and `/usr/lib/wsl`, and stops with one line when this host has
 none. The driver runs with the container's C library, so build dzn in `xnu-um-dev` or against an equal or older one.

@@ -267,7 +267,13 @@
 #            Refused: a file that is missing or not executable, the key file, a dev= key, um_pcislot=0, a kernel or host
 #            program without the slot, a HOSTBIN wrapper that gives --pci-slot itself. To see the device a guest needs
 #            UMPCIBridge.kext and com.apple.iokit.IOPCIFamily. The key pic=1 also gives the host --display pic=1: VIEW,
-#            VIEW=window and SCREEN_PNG show the device's screen
+#            VIEW=window and SCREEN_PNG show the device's screen.
+#            Without a cache= key, an overlay run gives the device the run root's own folder $OD/slot-cache (made
+#            with mode 0700 if missing, read-write under K_RO=1) as cache=, kept host-side beside upper/ as
+#            platform-uuid is: never in the guest's root or a layer, never shared with another run root, moved aside
+#            with the root by OVL_FRESH=1. So every later boot of that root finds the device's own cache of the earlier
+#            ones (reims' shell keeps Mesa's shader cache there, in mesa/, at most 1 GiB). PCI_CACHE=0 gives none. A
+#            RUNROOT= boot, or a folder that is not ours with mode 0700, gets none, with one line
 #   NET      guest networking, OFF by default. NET=1: host `--net slirp` (host/dev/net: outbound-only
 #            user-mode NAT, libslirp; guest 10.0.2.15 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3; no host listening
 #            socket, no port forward, docker publishes nothing), plus the UMNet kext (drivers/UMNet) as a KEXT_BUNDLES
@@ -1126,6 +1132,26 @@ esac
 if [ -n "$PCIF" ]; then
 	KMNT+=(--mount "type=bind,src=$PCIF,dst=/pci-slot/${PCIF##*/},readonly" "${PCIG[@]}")
 	BOOTID="${BOOTID}run-macos: id pci-slot $(sha256sum < "$PCIF" | cut -c1-64) $PCIF"$'\n'
+fi
+# PCI_SLOT without cache= (header): the run root's own slot-cache folder, kept across its boots; PCI_CACHE=0 none.
+# $OD is under $K (checked above) and bound read-write under K_RO=1, so the folder is at its /k path in the container.
+if [ -n "$PCIF" ] && [ "${PCI_CACHE:-1}" != 0 ] && [[ ",$PCIO," != *,cache=* ]]; then
+	SCD=${OD:+$OD/slot-cache}; SCW=
+	if [ -z "$SCD" ]; then
+		SCW="a RUNROOT= boot has no run root folder of its own"
+	elif ! [[ ${SCD#"$K"} =~ ^[A-Za-z0-9._/+-]+$ ]]; then
+		SCW="only letters, digits and ._/+- in its path: $SCD"
+	elif ! mkdir -p -m 0700 "$SCD"; then
+		SCW="$SCD cannot be made"
+	elif [ -L "$SCD" ] || [ ! -O "$SCD" ] || [ "$(stat -c %a "$SCD")" != 700 ]; then
+		SCW="$SCD is not our own folder with mode 0700"
+	fi
+	if [ -n "$SCW" ]; then
+		echo "run-macos: PCI_SLOT: no cache folder for the device ($SCW)" >&2
+	else
+		PCIO="$PCIO,cache=/k${SCD#"$K"}"
+		echo "run-macos: PCI_SLOT: the device's cache is $SCD, the run root's own (PCI_CACHE=0: none)" >&2
+	fi
 fi
 HOPT="root=$CROOT,ci=1"
 [ "$SEALED" = 1 ] && HOPT="$HOPT,sealed=1"

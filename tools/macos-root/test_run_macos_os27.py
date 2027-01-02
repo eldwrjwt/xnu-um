@@ -168,11 +168,12 @@ else:
     mount = "type=bind,src=%s,dst=/pci-slot/my-device,readonly" % dev
     for os27 in ("0", "1"):
         t = "slot, OS27=%s: " % os27
+        cache = "macos2%s/ovl/t/slot-cache" % ("7" if os27 == "1" else "6")
         rc, msg, a = run(OS27=os27)
         check(t + "off by default", rc == 0 and not re.search("pci-slot|um_pcislot|PCIMEM", " ".join(a)), a)
         rc, msg, a = run(OS27=os27, PCI_SLOT=dev)
         cmd = a[-1] if a else ""
-        check(t + "starts", rc == 0 and " --pci-slot dev=/pci-slot/my-device " in cmd and
+        check(t + "starts", rc == 0 and " --pci-slot dev=/pci-slot/my-device,cache=/k/%s " % cache in cmd and
               cmd.count("um_pcislot=1") == 1, msg[-600:])
         check(t + "only the file, read-only", [x for x in a if K + "/dev" in x] == [mount] and "wsl" not in " ".join(a), a)
         check(t + "no fast mode, no variable", "XNU_UM_INPROC_PCIMEM=1" not in a, a)
@@ -182,10 +183,21 @@ else:
         rc, msg, a = run("um_inproc=1", OS27=os27, PCI_SLOT=dev + ",arg=1280x720,proto=vfio-user,start_ms=30000",
                          HOSTBIN=K + "/bin/wrapper", KEXT_BUNDLES=kd + "UMPCIBridge.kext")
         check(t + "fast mode and options", rc == 0 and "-e XNU_UM_INPROC_PCIMEM=1 " in " ".join(a) and
-              " --pci-slot dev=/pci-slot/my-device,arg=1280x720,proto=vfio-user,start_ms=30000 " in a[-1],
+              " --pci-slot dev=/pci-slot/my-device,arg=1280x720,proto=vfio-user,start_ms=30000,cache=/k/%s " % cache
+              in a[-1],
               (rc, msg[-600:]))
         check(t + "bridge there, nothing told", "is not loaded: no driver" not in msg and "id pci-slot " in msg,
               msg[-600:])
+        check(t + "the run root's cache folder", os.stat(os.path.join(K, cache)).st_mode & 0o7777 == 0o700)
+        a = run(OS27=os27, PCI_SLOT=dev, PCI_CACHE="0")[2]
+        check(t + "PCI_CACHE=0: no cache", a and " --pci-slot dev=/pci-slot/my-device " in a[-1], a)
+        a = run(OS27=os27, PCI_SLOT=dev + ",cache=/k/own")[2]
+        check(t + "a cache= of one's own wins", a and " --pci-slot dev=/pci-slot/my-device,cache=/k/own " in a[-1], a)
+        os.chmod(os.path.join(K, cache), 0o755)
+        rc, msg, a = run(OS27=os27, PCI_SLOT=dev)
+        check(t + "a cache folder open to others is not used", rc == 0 and "no cache folder for the device" in msg and
+              " --pci-slot dev=/pci-slot/my-device " in a[-1], (rc, msg[-600:]))
+        os.chmod(os.path.join(K, cache), 0o700)
         a = run("um_inproc=0", OS27=os27, PCI_SLOT=dev)[2]
         check(t + "um_inproc=0 is not the fast mode", a and "XNU_UM_INPROC_PCIMEM=1" not in a, a)
         for word, extra, env in (

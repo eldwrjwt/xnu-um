@@ -28,6 +28,12 @@ rest of its folder is not added, so the program must not need libraries from the
 launcher does not load UMPCIBridge for you, except with `OS27=1 GUI=1`; name it in `KEXT_BUNDLES`, with
 `KEXTS_ADD=com.apple.iokit.IOPCIFamily` for macOS 26.
 
+Where `PCI_SLOT` has no `cache=` key, an overlay run gives the device the run root's own folder as `cache=`
+([below](#a-cache-folder-and-a-driver-folder)): `slot-cache` beside the root's `upper/`, made with mode 0700 where
+it is missing. It is kept host-side, like the root's machine identity: it is never in the guest's root or in a
+layer, and no other run root uses it. `OVL_FRESH=1` moves it aside with the root. `PCI_CACHE=0` gives no folder. A
+`RUNROOT=` boot gets none, and neither does a folder that is not yours with mode 0700; one line says so.
+
 ## The device program
 
 - The program runs as a separate process in its own user, network, IPC and mount namespaces (no network), in a
