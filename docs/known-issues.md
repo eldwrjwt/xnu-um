@@ -109,6 +109,9 @@ These rise during use, and it is not known whether they level off. Restart the g
 - With native threads (`um_kb_user`, fast mode) a thread that computes without a pause keeps its old priority until it
   next waits or yields.
 - The first login of a new root is slow; on a loaded host the Dock takes minutes to appear. A `warm` layer avoids it.
+- When the host swaps, part of the screen can come late: a written screen page that Linux swaps out before the
+  display asks for written pages is not reported as written. The display's slow safety pass then finds it, within one
+  round over the screen (16 bands, one every half second).
 - With `um_fs` (off by default): a file that programs read, write and map at the same time changes between XNU and Linux
   again and again, and a copy between the kernel and such a mapping takes the page map's lock once for each page.
 - With `um_shm` (off by default): a task's memory figures (footprint, resident and internal memory) count what Linux
