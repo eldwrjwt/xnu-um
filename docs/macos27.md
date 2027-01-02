@@ -55,6 +55,31 @@ python3 -I tools/macos-root/mklayer27.py $WORK/macos27 --a64run A64RUN --launchd
 It builds a new `layer/xnu-um-<stamp>` and switches the symlink `layer/xnu-um` to it. `--check` only looks. The first
 program turns core dumps off and has a64run fill the arm64 region, then it becomes `/sbin/launchd`.
 
+A fresh root does macOS's first-start work on every boot: LaunchServices registers every bundle, and the test user's
+first login migrates its home before loginwindow starts the Dock. `tools/macos-root/firstlayer.py` saves that work in
+layers made from one seed run, which is left to become quiet, shut down and never booted again:
+
+```
+python3 -I tools/macos-root/firstlayer.py wide SEED_UPPER $WORK/macos27/layer/first --plan --lowers=L1:L2:...
+python3 -I tools/macos-root/firstlayer.py wide SEED_UPPER $WORK/macos27/layer/first --write --lowers=L1:L2:...
+python3 -I tools/macos-root/firstlayer.py stamps $WORK/macos27/layer/first \
+    $WORK/macos27/root/System/Library/CoreServices/SystemVersion.plist $WORK/macos27/layer/stamps --write
+python3 -I tools/macos-root/firstlayer.py verify $WORK/macos27/layer/first LAYSHA
+```
+
+`wide` copies the seed run's upper without keys, keychains, TCC, authorization, keybags, trust, accounts, pairing,
+managed-device and Screen Time state, location, diagnostics, logs, crash reports, core dumps, the translator's hint
+store and per-run files; `LAYER.excluded.txt` names each path left out and its rule. What it keeps includes the test
+user's usage history (Biome, DuetExpertCenter, IntelligencePlatform). The owner marks, hostfs's large attributes and
+the symlinks' owner records go along; an owner record it cannot place stops it. The records are named by inode number
+and birth time, so a layer has to be made on the disk where it is used: a copy to another disk or machine loses them,
+which `verify` reports. `ls` copies only the LaunchServices stores.
+`stamps` writes the test user's last-login version stamps from the guest's `SystemVersion.plist` into their own small
+layer above `first`; without them loginwindow runs UserAccountUpdater before the Dock. The lowers are the seed run's
+layers, topmost first; the new layers go directly above them, `stamps` above `first`. `verify` reads a layer back
+against its list, whose sha256 (LAYSHA) the write prints; the layers are not made read-only on the host, because an
+overlay copy-up keeps a lower file's host mode. A layer that is made again is new: its check boot decides.
+
 ## Switches
 
 | switch | default | effect |
