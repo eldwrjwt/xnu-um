@@ -407,7 +407,7 @@ static void thread_a(void *arg)
 	/* preemption: spin with every register holding a pattern until B (run from irq_entry) sets the flag */
 	g_current = 1;
 	g_preempt_armed = 1;
-	g_spin_result = smoke_irq_spin(&g_spin_flag, 0);
+	g_spin_result = smoke_irq_spin(&g_spin_flag, SMOKE_IRQ_RZ_SKIP);
 	/* hostops v2 preemption: irq_entry returns 1, the host leaves the IRQ through the preempt
 	   trampoline, which switches to B with interrupts enabled */
 	g_preempt2_armed = 1;

@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * mem/mem.c on Windows: guest RAM and kernel memory in the kernel window, through the functions the kernel calls. */
+#include "os.h"
 #include "runtime.h"
 #include "runtime_int.h"
 #include <stdarg.h>
@@ -40,6 +41,8 @@ int main(void)
 	CHECK(!k && !r);
 	if (k || r)
 		return 1;
+	void *area;
+	CHECK(!os_area_take(NULL, 1 << 20, 0, false, &area) && (uintptr_t)area > (uintptr_t)&area);  /* fit for a stack */
 	um_mem_fill_ops(&o);
 	uint8_t *const p = um_phys_to_host(pa);
 	uint8_t *const a = o.kmem_reserve(64 * pg, pg), *const b = o.kmem_reserve(64 * pg, 2ull << 20);

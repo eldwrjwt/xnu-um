@@ -45,6 +45,12 @@ void smoke_preempt_handler(void); /* C part, called by smoke_preempt_tramp */
 #else
 #define SMOKE_PREEMPT_RZ_SKIP 0  /* arm64: the host calls fn() from its IRQ return path, no push */
 #endif
+/* Windows runs what interrupts a thread right below its rsp, and only a kernel without red zones can live with that */
+#ifdef UM_GS_IS_TAKEN
+#define SMOKE_IRQ_RZ_SKIP 16
+#else
+#define SMOKE_IRQ_RZ_SKIP 0
+#endif
 void smoke_cpu_relax(void);
 int  smoke_call_code(void *code);
 int  smoke_cxx_test(void);

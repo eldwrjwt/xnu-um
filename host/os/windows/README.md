@@ -29,6 +29,9 @@ All code for Windows belongs into this folder. Nothing outside it knows about Wi
 runs the tests. Then it builds `tests/kernel-smoke` with LLVM and runs it with one CPU.
 `.github/workflows/windows-host.yml` does the same on GitHub's machines.
 
+**A kernel for this host must not use red zones** (`-mkernel` or `-mno-red-zone`): Windows runs what interrupts a thread
+right below its rsp. Every stack that the host makes lies above the stacks that Windows makes (`os_area_take`).
+
 **gs belongs to Windows**, which needs it at every moment. A kernel for this host is built with `-DUM_GS_IS_TAKEN` and
 finds its CPU's data through a word of the thread (`include/um/thiscpu.h`).
 

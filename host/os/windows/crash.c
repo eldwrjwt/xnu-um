@@ -45,9 +45,16 @@ static void describe(uint64_t a)
 	if (im)
 		say("  frame %#llx = %s+%#llx (%s, vm %#llx)\n", (unsigned long long)a, s ? s : "?", (unsigned long long)off,
 		    im->path, (unsigned long long)(a - im->slide));
-	else        /* of this program: for addr2line with its own base */
-		say("  frame %#llx = program %+lld\n", (unsigned long long)a,
-		    (long long)(a - (uint64_t)(uintptr_t)GetModuleHandleW(NULL)));
+	else {
+		/* in which image; asking for its name would take a lock that this thread may hold */
+		MEMORY_BASIC_INFORMATION m;
+		const uint64_t me = (uint64_t)(uintptr_t)GetModuleHandleW(NULL);
+		if (!VirtualQuery((void *)(uintptr_t)a, &m, sizeof(m)) || m.Type != MEM_IMAGE)
+			m.AllocationBase = NULL;
+		off = a - (uint64_t)(uintptr_t)m.AllocationBase;
+		say("  frame %#llx = %s+%#llx\n", (unsigned long long)a, !m.AllocationBase ? "no image " :
+		    a - off == me ? "xnu-um.exe" : "a library", (unsigned long long)off);
+	}
 }
 
 /* as in core/crash.c: along the frame pointers, over at most two changes of the stack */

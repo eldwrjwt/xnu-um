@@ -131,8 +131,30 @@ if ! ld64.lld -arch x86_64 -platform_version macos 26.0 26.0 -dylib -install_nam
 	head -n 20 "$out/link.log" | tee -a "$report"
 	exit 1
 fi
-(cd "$out" && XNU_UM_SHARE_KERNEL=0 timeout -k 5 60 ./xnu-um.exe --kernel smoke.kernel --cpus 1 --mem 512M \
-	--boot-args smoke=1 -v) 2>&1 | tr -d '\r' | head -n 300 | tee -a "$report"
-r=${PIPESTATUS[0]}
-[ "$r" = 0 ] || { say "ended with status $r"; bad=1; }
+smoke() {       # NAME STATUS LINE CPUS BOOT-ARGS: it must end with this status and have said LINE
+	local r
+	say "## kernel-smoke $1"
+	(cd "$out" && timeout -k 5 60 ./xnu-um.exe --kernel smoke.kernel --cpus "$4" --mem 512M --boot-args "$5" -v) \
+		2>&1 | tr -d '\r\000' > "$out/smoke.log"
+	r=${PIPESTATUS[0]}
+	head -n 120 "$out/smoke.log" | tee -a "$report"
+	if [ "$r" = "$2" ] && grep -q "$3" "$out/smoke.log"; then
+		say "ok   status $r"
+	else
+		say "FAIL status $r, expected $2 and \"$3\""
+		bad=1
+	fi
+}
+export XNU_UM_SHARE_KERNEL=0        # the kernel is copied into guest RAM, not shown there from its file
+smoke "one CPU" 0 "kernel-smoke: PASS" 1 smoke=1
+smoke "three CPUs" 0 "kernel-smoke: PASS" 3 smoke=1
+for i in 1 2 3 4 5 6 7 8; do smoke "again $i" 0 "kernel-smoke: PASS" 3 smoke=1 > /dev/null; done
+# these end in the crash report
+smoke "kfault refused" 139 "kfault returned nonzero" 2 "smoke=1 smoke_kfault_fatal=1"
+smoke "ktrap refused" 132 "ktrap returned nonzero" 2 "smoke=1 smoke_ktrap_fatal=1"
+smoke "trap in ktrap" 132 "fatal signal 4" 2 "smoke=1 smoke_ktrap_nested=1"
+say "## not expected to work yet: the kernel from its file"
+(cd "$out" && XNU_UM_SHARE_KERNEL=1 timeout -k 5 60 ./xnu-um.exe --kernel smoke.kernel --cpus 1 --mem 512M) 2>&1 |
+	tr -d '\r\000' | head -n 40 | tee -a "$report"
+say "## all: $([ $bad = 0 ] && echo passed || echo FAILED)"
 exit $bad

@@ -297,10 +297,12 @@ int os_area_take(void *at, uint64_t size, uint64_t align, bool exact, void **are
 		if (*area || exact)
 			return *area ? 0 : win_error();
 	}
-	MEM_ADDRESS_REQUIREMENTS r = { .Alignment = align };
+	/* Above every stack of a thread, which lie below the kernel window (README.md). An area may become a stack too, and a
+	 * function of Windows with a large frame touches every page from the end of the thread's own stack down to rsp: none
+	 * when rsp is above, but everything in between when it is below. */
+	MEM_ADDRESS_REQUIREMENTS r = { .Alignment = align, .LowestStartingAddress = (void *)(uintptr_t)(2ull << 40) };
 	MEM_EXTENDED_PARAMETER x = { .Type = MemExtendedParameterAddressRequirements, .Pointer = &r };
-	const bool more = align > unit;
-	*area = g_alloc2(NULL, NULL, size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, more ? &x : NULL, more);
+	*area = g_alloc2(NULL, NULL, size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, &x, 1);
 	return *area ? 0 : win_error();
 }
 
