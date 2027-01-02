@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent
+   xnu-um-net exports exactly these (natguard.c), so that libslirp's calls bind to the guard. */
+{
+	connect;
+	sendto;
+	sendmsg;
+	sendmmsg;
+	bind;
+	listen;
+};

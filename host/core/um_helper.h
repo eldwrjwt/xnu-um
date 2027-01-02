@@ -81,6 +81,8 @@ struct um_helper_cfg {
 	uint32_t rlimit_nofile;       /* 0: 64 */
 	int oom_score_adj;            /* written to the helper's oom_score_adj (1..1000; raising needs no privilege) */
 	int require_ns;               /* 1: fail if the user+net+ipc+mount namespaces cannot be created */
+	int keep_net;                 /* 1: stay in the host's network namespace (only the NAT helper xnu-um-net, whose
+	                                 sockets reach the outside); 0 (every other helper): a new, empty one */
 	const struct um_helper_root *root; /* NULL: none; else the minimal root above (needs the namespaces: implies
 	                                 require_ns) */
 	/* callbacks run on the helper's supervisor thread (never a vCPU) */
@@ -99,7 +101,7 @@ int   um_helper_spawn(const struct um_helper_cfg *cfg, struct um_helper **out, c
    full. Any thread. Doorbells are eventfds the runtime created and sent this way; it writes them directly. */
 int   um_helper_send(struct um_helper *h, const void *buf, size_t len, const int *fds, int nfds);
 pid_t um_helper_pid(const struct um_helper *h);
-/* 1 if the helper runs in its own user+net+ipc+mount namespaces */
+/* 1 if the helper runs in its own user+net+ipc+mount namespaces (user+ipc+mount with keep_net) */
 int   um_helper_isolated(const struct um_helper *h);
 /* SIGKILL the helper (if alive), join the supervisor, close everything. on_exit runs before this returns. */
 void  um_helper_stop(struct um_helper *h);
@@ -115,6 +117,8 @@ struct um_sandbox_cfg {
 	int drm_fd;        /* fd on which ioctl is allowed (render node), -1: ioctl is refused everywhere */
 	int allow_exec;    /* 1: PROT_EXEC without PROT_WRITE is allowed (LLVM's W^X JIT); W+X is always refused */
 	int trap_unknown;  /* 1: a syscall outside the allowlist raises SIGSYS (debug) instead of returning EPERM */
+	int net;           /* 1: the NAT helper's profile (sandbox.c): IPv4/IPv6 sockets, outbound TCP, no bind or listen;
+	                      needs drm_fd -1 */
 };
 /* First thing in main(), single-threaded: checks fds 0..2 and that fd 3 is the SEQPACKET control socket,
    PR_SET_DUMPABLE 0, fails if the runtime is already gone. Returns 0 or -errno. */

@@ -423,6 +423,31 @@ int main(void)
 		CHECK(s3.exited && WIFSIGNALED(s3.wstatus) && WTERMSIG(s3.wstatus) == SIGKILL, "stop: status %#x", s3.wstatus);
 	}
 
+	/* 3b. keep_net (the NAT helper only): the host's network namespace, its own user namespace; the same cfg
+	   without it (every other helper, the PCI slot's among them: it never sets keep_net) gets its own network */
+	for (int keep = 1; keep >= 0; keep--) {
+		struct st sk;
+		st_init(&sk);
+		struct um_helper_cfg ck = { .name = "sleep", .path = "/bin/sleep", .argv = argv3, .watch_fd = -1,
+		                            .require_ns = require_ns, .keep_net = keep, .on_exit = on_exit_cb, .ctx = &sk };
+		r = um_helper_spawn(&ck, &sk.h, &why);
+		CHECK(r == 0, "spawn sleep keep_net=%d: %d %s", keep, r, why ? why : "?");
+		if (r)
+			continue;
+		if (um_helper_isolated(sk.h)) {
+			char p[64];
+			snprintf(p, sizeof(p), "/proc/%d/ns/net", (int)um_helper_pid(sk.h));
+			ino_t hn = ns_ino(p), mn = ns_ino("/proc/self/ns/net");
+			CHECK(hn && mn && (keep ? hn == mn : hn != mn), "keep_net=%d: net namespace %lu, ours %lu", keep,
+			      (unsigned long)hn, (unsigned long)mn);
+			snprintf(p, sizeof(p), "/proc/%d/ns/user", (int)um_helper_pid(sk.h));
+			hn = ns_ino(p);
+			mn = ns_ino("/proc/self/ns/user");
+			CHECK(hn && mn && hn != mn, "keep_net=%d: user namespace not separate", keep);
+		}
+		um_helper_stop(sk.h);
+	}
+
 	/* 4. missing executable and failing exec */
 	struct st s4;
 	st_init(&s4);

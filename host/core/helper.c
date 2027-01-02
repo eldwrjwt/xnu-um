@@ -4,8 +4,9 @@
  * The spawn runs on the helper's own supervisor thread: vfork, then in the child (raw syscalls only, the memory is
  * the runtime's) the fixed fd layout (0 /dev/null, 1-2 stderr, 3 control socket, 4.. cfg->fds), default signal dispositions, PR_SET_PDEATHSIG(SIGKILL) tied to the supervisor
  * thread, rlimits (DATA, NOFILE, CORE 0), oom_score_adj, a new user+net+ipc+mount namespace with an identity uid/gid
- * map, then execve with a filtered environment. A CLOEXEC status pipe reports the namespace result and any failure
- * before exec. The supervisor then polls the pidfd, cfg->watch_fd and the control socket.
+ * map (user+ipc+mount only for a helper with cfg->keep_net), then execve with a filtered environment. A CLOEXEC
+ * status pipe reports the namespace result and any failure before exec. The supervisor then polls the pidfd,
+ * cfg->watch_fd and the control socket.
  * The runtime keeps the RAM memfd without CLOEXEC on purpose (stubs inherit it), so the child closes every fd above
  * the fixed layout with close_range; nothing reaches the helper by accident.
  *
@@ -303,8 +304,9 @@ static void child_main(struct um_helper *h, pid_t parent)
 		b[n] = 0;
 		child_write_file("/proc/self/oom_score_adj", b);
 	}
-	/* 5. namespaces: no network, no IPC with the host, private mounts, identity-mapped uid/gid */
-	if (unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWIPC | CLONE_NEWNS) == 0) {
+	/* 5. namespaces: no network (unless keep_net: the NAT helper's sockets are the host's), no IPC with the host,
+	   private mounts, identity-mapped uid/gid */
+	if (unshare(CLONE_NEWUSER | (h->cfg.keep_net ? 0 : CLONE_NEWNET) | CLONE_NEWIPC | CLONE_NEWNS) == 0) {
 		child_write_file("/proc/self/setgroups", "deny");
 		r.ns_ok = !child_write_file_ok("/proc/self/uid_map", h->uidmap) &&
 		          !child_write_file_ok("/proc/self/gid_map", h->gidmap);
@@ -927,7 +929,9 @@ int um_helper_spawn(const struct um_helper_cfg *cfg, struct um_helper **out, con
 		goto fail;
 	}
 	um_log("%s: pid %d, %s, %s%s", h->name, (int)h->pid, h->path,
-	       h->isolated ? "own user+net+ipc+mount namespaces" : "NOT isolated (unshare refused)",
+	       !h->isolated ? "NOT isolated (unshare refused)"
+	       : cfg->keep_net ? "own user+ipc+mount namespaces, the host's network namespace"
+	                       : "own user+net+ipc+mount namespaces",
 	       cfg->rlimit_data ? "" : ", no RLIMIT_DATA");
 	if (h->nrops)
 		um_log("%s: minimal root: the executable, %d read-only entries, /dev/null and %d device(s), RLIMIT_NOFILE %u; "

@@ -126,7 +126,7 @@ tools/bootslot.sh env FAST=1 RUN=shell1 SHELL=1 MEM=2G tools/run-macos.sh
 
 It is experimental and off by default. **Its isolation is weak:** a program in the guest can read the memory of the
 kernel and of the host program, and one made for it can write there. Run only programs you trust. It needs an x86_64
-host and has no network (`NET=1` is refused). Text guests are tested; the macOS 26 desktop
+host. Text guests are tested; the macOS 26 desktop
 starts and logs in, but has had few runs. How it works and what the switch sets: [docs/architecture.md](docs/architecture.md#fast-mode-experimental).
 
 ## Project structure

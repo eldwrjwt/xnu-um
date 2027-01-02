@@ -126,7 +126,6 @@ A boot-arg given as an extra argument, or a variable given in the environment, w
 mode itself off are refused, and so are:
 
 - arm64 hosts: the host program is there, the kernel's part is not ([arm64.md](arm64.md));
-- `NET=1`: the fast host program has no network;
 - an engine other than ring, a missing fast host program, and a kernel without the mode.
 
 Other limits: text guests are tested; the macOS 26 desktop starts and logs in, but has had few runs. The mode can be

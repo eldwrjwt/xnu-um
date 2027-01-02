@@ -49,8 +49,8 @@
 #            um_hosted=1: programs' private memory is Linux memory and comes on top of MEM; the container may then use
 #            80 % of the host's memory (XNU_UM_JOB_MB sets another cap, at least MEM and its extra; where Docker
 #            cannot enforce it, the host program keeps to it itself)
-#            Works with OS27=1. Refused: arm64, no fast host program or a kernel without the mode, HOSTBIN, NET=1 (this
-#            host program has no network), another engine than ring, and values that turn the mode itself off
+#            Works with OS27=1 and NET=1. Refused: arm64, no fast host program or a kernel without the mode, HOSTBIN,
+#            another engine than ring, and values that turn the mode itself off
 #   XNU_UM_MODE  execution mode [ring]: ring = vCPU threads that spin briefly for a stub (default); coloc = each stub
 #            runs on its vCPU's CPU, vCPUs pinned (sets XNU_UM_SKAS_COLOC=1, spins 0/0; opt-in; CPUS defaults to 4 for
 #            text boots and is capped at the CPUs available).
@@ -275,10 +275,11 @@
 #            with the root by OVL_FRESH=1. So every later boot of that root finds the device's own cache of the earlier
 #            ones (reims' shell keeps Mesa's shader cache there, in mesa/, at most 1 GiB). PCI_CACHE=0 gives none. A
 #            RUNROOT= boot, or a folder that is not ours with mode 0700, gets none, with one line
-#   NET      guest networking, OFF by default. NET=1: host `--net slirp` (host/dev/net: outbound-only
-#            user-mode NAT, libslirp; guest 10.0.2.15 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3; no host listening
-#            socket, no port forward, docker publishes nothing), plus the UMNet kext (drivers/UMNet) as a KEXT_BUNDLES
-#            entry and com.apple.iokit.IONetworkingFamily from the boot KC (with KC=0: --kc-boot for the families only).
+#   NET      guest networking, OFF by default, both host modes. NET=1: host `--net slirp` (host/dev/net: outbound-only
+#            user-mode NAT, libslirp in the helper xnu-um-net next to the host program; guest 10.0.2.15 by DHCP,
+#            gateway 10.0.2.2, DNS 10.0.2.3; no host listening socket, no port forward, docker publishes nothing), plus
+#            the UMNet kext (drivers/UMNet) as a KEXT_BUNDLES entry and com.apple.iokit.IONetworkingFamily from the
+#            boot KC (with KC=0: --kc-boot for the families only).
 #     NET_OPTS=k=v,...  extra --net options: pcap=FILE (container path, e.g. /k/scratch/...), deny=CIDR[:CIDR], mac=02:..
 #     NET_SEED=0        do not seed the default network set into a run that has none; configd then writes it
 #                       once IOKit is quiet (or after its 240 s WaitQuietTimeout)
@@ -405,7 +406,6 @@ case "${FAST:-0}" in
 0) ;;
 1)	[ "$(uname -m)" = x86_64 ] || fastno "x86_64 only, this is $(uname -m)"
 	[ -z "${HOSTBIN:-}" ] || fastno "name the host program with FAST_HOSTBIN, not with HOSTBIN"
-	[ "${NET:-0}" = 0 ] || fastno "not possible with NET=$NET: the fast host program has no network"
 	[ "${XNU_UM_SKAS_RUN:-${SKAS_RUN:-ring}}/${XNU_UM_MODE:-ring}" = ring/ring ] ||
 		fastno "only with the ring engine: leave SKAS_RUN, XNU_UM_SKAS_RUN and XNU_UM_MODE unset"
 	for v in XNU_UM_INPROC XNU_UM_SHAPE_B; do

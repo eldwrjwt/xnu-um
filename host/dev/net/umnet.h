@@ -1,21 +1,27 @@
 /*
- * xnu-um host network backend core: the "net0" ring device (include/um/dev_net.h) on top of a libslirp user-mode
- * NAT stack. No dependency on host/core, so tests/net drives it with a memfd "guest RAM" and a fake guest.
+ * xnu-um host network device: the "net0" ring device (include/um/dev_net.h) on one side, a link to a back end on the
+ * other. No dependency on host/core, so tests/net drives it with a memfd "guest RAM" and a fake guest.
  *
- * Network seen by the guest (libslirp defaults): 10.0.2.0/24, gateway/host 10.0.2.2, DNS forwarder 10.0.2.3 (to the
- * host's resolver from /etc/resolv.conf), DHCP pool from 10.0.2.15. IPv6 (when the host has IPv6 connectivity, or
- * ipv6=on): router advertisements for the ULA prefix fd00:10:0:2::/64 (SLAAC), gateway fd00:10:0:2::2, DNS
- * fd00:10:0:2::3; libslirp maps the guest's flows onto host IPv6 sockets (NAT66). A ULA source makes the guest prefer
- * IPv4 for dual-stack destinations (RFC 6724), so IPv6 is used where only IPv6 exists.
+ * The link (one interface for every back end and both host modes): an AF_UNIX SOCK_SEQPACKET socket, one Ethernet
+ * frame per packet in each direction (no FCS, 14..max_frame bytes, max_frame = mtu + 14). The back end today is the
+ * NAT helper xnu-um-net (natmain.c: libslirp in its own process, loaded at run time); a TAP bridge or a NAT that
+ * another program provides would be other peers of the same link. When the peer goes away (the socket reads end of
+ * file or fails), the device reports link down to the guest and drops what the guest still sends; the guest goes on.
  *
- * Security policy (outbound only):
- *  - no host listening socket and no inbound forward: this backend never calls slirp_add_hostfwd/guestfwd/exec
- *    (slirp_abi.h does not even declare them), libslirp's emulation code is disabled (enable_emu = false);
- *  - libslirp's host sockets: TCP socket()+connect() outbound; UDP and ICMP (ping) sockets are not bound explicitly,
- *    so the kernel binds them to an ephemeral port on the first sendto() (replies come back there);
- *  - the guest cannot reach the host's loopback through 10.0.2.2 (disable_host_loopback = true);
- *  - guest IPv4 traffic to denied networks (default 169.254.0.0/16: link-local and the cloud instance-metadata
- *    service) is dropped before it reaches libslirp; `deny=` adds networks.
+ * Network seen by the guest (the NAT's): 10.0.2.0/24, gateway 10.0.2.2, DNS 10.0.2.3, DHCP pool from 10.0.2.15; IPv6
+ * (when the host has an IPv6 default route, or ipv6=on) the ULA prefix fd00:10:0:2::/64, gateway fd00:10:0:2::2, DNS
+ * fd00:10:0:2::3.
+ *
+ * Security policy (outbound only; the rules are netpol.h's table):
+ *  - the host copies each TX frame out of guest RAM first, completes its checksum and checks its IP destination
+ *    against the table on that copy (umnp_frame_check), so the guest cannot change a frame after the check; refused
+ *    frames never reach the link;
+ *  - the helper checks every address its sockets connect or send to against the same table again (natguard.c), so a
+ *    redirect inside the NAT cannot get around it; it opens no listening socket, and its own socket audit (nataudit.c)
+ *    reports any;
+ *  - the helper runs as its own process: its fds are the link and the control socket only, it keeps the host's
+ *    network namespace but gets its own user, IPC and mount namespaces when the host allows them, and after start it
+ *    runs under Landlock (no file access) and a seccomp allowlist (no exec, no new files, IPv4/IPv6 sockets only).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -24,7 +30,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "slirp_abi.h"
+#include "netpol.h"
 
 struct umnet_env {
 	void    *shm;                    /* host VA of the device window (guest RAM) */
@@ -37,25 +43,18 @@ struct umnet_env {
 	void    *ctx;
 };
 
-#define UMNET_MAX_DENY 16
 struct umnet_cfg {
 	uint8_t  mac[6];                 /* guest MAC; all-zero = 52:54:00:12:34:56 (the libslirp/qemu default) */
 	uint32_t tx_slots, rx_slots;     /* descriptors; 0 = 256 each (rx: 1024 with an MTU above 1500) */
 	uint32_t rx_bufs;                /* RX buffer pool; 0 = 2 * rx_slots */
 	const char *pcap_path;           /* optional: every frame, both directions, LINKTYPE_ETHERNET */
-	uint32_t ndeny;                  /* IPv4 networks the guest may not send to (host byte order) */
-	uint32_t deny_net[UMNET_MAX_DENY], deny_mask[UMNET_MAX_DENY];
-	int      no_default_deny;        /* 1: do not add 169.254.0.0/16 (and fd00:ec2::254) */
-	int      ipv6;                   /* UMNET_IPV6_*: guest IPv6 (ULA fd00:10:0:2::/64 behind libslirp's NAT66) */
+	struct umnp pol;                 /* the policy table (netpol.h) */
 	int      verbose;
 	int      prof;                   /* 1: latency histograms + rates every 5 s; host ns in each RX buffer's last 8 bytes */
 	uint32_t mtu;                    /* link MTU, 1280..UMNET_MTU_MAX; 0 = UMNET_MTU_DEFAULT (a 2.0 guest stays at 1500) */
 	int      no_csum;                /* 1: do not offer checksum offload (UMNET_F_CSUM) */
+	const char *peer_name;           /* shown in the device header, e.g. "slirp 4.8.0" */
 };
-
-#define UMNET_IPV6_AUTO 0                /* default: on when the host has an IPv6 default route */
-#define UMNET_IPV6_ON   1
-#define UMNET_IPV6_OFF  2
 
 /* Default link MTU (mtu= overrides, up to UMNET_MTU_MAX). xnu keys its delayed-ACK and receive window-update
    thresholds on the connection's t_maxseg, which is the guest's own MSS (MTU - 40), and libslirp sends from a 128 KiB
@@ -66,36 +65,26 @@ struct umnet_cfg {
 
 struct umnet_dev;
 
-/* default config (fills the default deny list) */
 void umnet_cfg_default(struct umnet_cfg *cfg);
-/* "a.b.c.d/n" -> appended to cfg->deny_*; 0 ok, -1 bad syntax or list full */
-int umnet_cfg_add_deny(struct umnet_cfg *cfg, const char *cidr);
 uint64_t umnet_shm_size(const struct umnet_cfg *cfg);
-/* initialises the shm, creates the slirp instance and the "xnu-um-net" thread. 0 or -errno */
-int umnet_create(const struct umnet_env *env, const struct umnet_cfg *cfg, const struct umsl_api *api,
-                 struct umnet_dev **out);
+/* initialises the shm and starts the "xnu-um-net" thread on link_fd (see above; the caller keeps it and closes it
+   after umnet_destroy). link_fd < 0: the link is down from the start. 0 or -errno */
+int umnet_create(const struct umnet_env *env, const struct umnet_cfg *cfg, int link_fd, struct umnet_dev **out);
 /* doorbell (UMNET_QUEUE_*); cheap and non-blocking (one eventfd write); callable from vCPU threads */
 void umnet_notify(struct umnet_dev *d, uint32_t queue);
+/* the back end is gone (e.g. its process exited): link down, as if the link had ended; why goes into the one log
+   line (none if the link was already down). Any thread */
+void umnet_link_down(struct umnet_dev *d, const char *why);
 void umnet_destroy(struct umnet_dev *d);
 
 struct umnet_stats {
-	uint64_t tx_frames, tx_dropped, tx_denied, rx_frames, rx_dropped, rx_backlogged, tx_csum;
+	uint64_t tx_frames, tx_dropped, tx_denied, rx_frames, rx_dropped, rx_held, tx_csum, link_full;
+	int link_up;
 };
 void umnet_get_stats(struct umnet_dev *d, struct umnet_stats *st);
 
-/* Policy self-check over the whole host process (/proc/self/fd + /proc/net/{tcp,udp,tcp6,udp6}): counts its
-   sockets; a TCP socket in LISTEN state or a UDP socket bound to a port below 32768 (an explicit bind, not the
-   kernel's ephemeral choice) is a violation. Each socket is described in report (one line each, truncated to len).
-   The net thread runs it every 30 s and at shutdown and logs any violation. Returns the number of violations. */
-struct umnet_audit { unsigned sockets, tcp, tcp_listen, udp, violations; };
-int umnet_socket_audit(struct umnet_audit *a, char *report, size_t len);
-
-/* pure helpers (unit-tested) */
-/* 1 if an Ethernet frame carries IPv4 to a denied destination, or IPv6 to fd00:ec2::254 (the instance-metadata
-   service's IPv6 address; dropped unless no_default_deny) */
-int umnet_frame_denied(const struct umnet_cfg *cfg, const uint8_t *frame, uint32_t len);
 /* UMNET_DESC_CSUM: complete the TCP/UDP checksum of an IPv4/IPv6 frame (the field holds the pseudo-header sum);
-   1 done, 0 not such a frame (unchanged) */
+   1 done, 0 not such a frame (unchanged). Pure, unit-tested */
 int umnet_tx_csum(uint8_t *frame, uint32_t len);
 
 #endif

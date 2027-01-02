@@ -31,6 +31,8 @@
  *  - v2.1 checksum offload (UMNET_F_CSUM): output TCP/UDP (IPv4, IPv6) checksums are left to the host (it completes
  *    the pseudo-header sum the stack leaves, UMNET_DESC_CSUM); input frames marked UMNET_DESC_DATA_VALID come from the
  *    host's NAT stack with correct checksums and are handed up as verified. boot-arg umnet_csum=0 turns it off.
+ *  - link state: the host sets link_status and raises UMNET_IRQ_LINK when its back end goes away (the NAT helper
+ *    ended); the interrupt's action reports it to the stack (setLinkStatus), so en0 shows the link down.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  * UM-COMPONENT: kext
@@ -125,7 +127,12 @@ class UMNetController : public IOEthernetController {
 	void serviceRings();
 	void notify(uint32_t q) { if (fDevOpen) um_ops->dev_notify(fInfo.dev_id, q); }
 	mbuf_t rxFrame(uint32_t cons, uint32_t k, uint32_t total);
-	void setMask(uint32_t m) { __atomic_store_n(&fShm->irq_mask, m, __ATOMIC_SEQ_CST); notify(UMNET_QUEUE_CTRL); }
+	/* link changes interrupt whenever anything does (m != 0: the interface is enabled) */
+	void setMask(uint32_t m)
+	{
+		__atomic_store_n(&fShm->irq_mask, m ? m | UMNET_IRQ_LINK : 0u, __ATOMIC_SEQ_CST);
+		notify(UMNET_QUEUE_CTRL);
+	}
 	bool openDevice();
 	void closeDevice();
 
@@ -283,6 +290,11 @@ void UMNetController::serviceRings()
 	for (int round = 0; round < 64; round++) {
 		uint32_t st = __atomic_fetch_and(&fShm->irq_status, ~(UMNET_IRQ_RX | UMNET_IRQ_TXDONE | UMNET_IRQ_LINK),
 		                                 __ATOMIC_SEQ_CST);
+		if (st & UMNET_IRQ_LINK) {
+			const bool up = __atomic_load_n(&fShm->link_status, __ATOMIC_ACQUIRE) & UMNET_LINK_UP;
+			setLinkStatus(kIONetworkLinkValid | (up ? kIONetworkLinkActive : 0), fMedium, 1000ULL * 1000000ULL);
+			UMNET_LOG("link %s (host)", up ? "up" : "down");
+		}
 		uint32_t got = 0;
 		volatile struct umnet_ring *r = &fShm->rx;
 		uint32_t cons = r->cons;

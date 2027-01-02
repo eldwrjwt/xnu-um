@@ -62,14 +62,15 @@ then check, then use.
 
 ## Network
 
-Off by default. `NET=1` gives the guest an Ethernet card `en0` behind a user-mode NAT (libslirp 4.5 or later, loaded
-at run time).
+Off by default. `NET=1` gives the guest an Ethernet card `en0` behind a user-mode NAT, in both host modes. The NAT
+(libslirp 4.5 or later, loaded at run time) runs in its own process, `xnu-um-net`, next to the host program; the host
+program and the NAT exchange one Ethernet frame per packet over a socket pair.
 
 | | |
 |---|---|
 | guest address | 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3 |
 | from outside | nothing can connect to the guest |
-| blocked | loopback of the host, the link-local range 169.254.0.0/16, the cloud metadata address fd00:ec2::254, and what you add with `deny=` |
+| blocked | host loopback, 169.254.0.0/16, fd00:ec2::254 (cloud metadata), multicast and broadcast, `deny=` networks |
 | MTU | 16384 by default, 1280 to 65520 |
 
 With `NET=1` the container gets Docker's bridge network, and **the guest can reach every other address the host can
@@ -77,7 +78,15 @@ reach**, including your local network. `NET_OPTS` takes further options: `pcap=F
 `mtu=`, `ipv6=`, `slots=`, `csum=`.
 
 The host copies each frame out of shared memory before it checks the address, so the guest cannot change it afterwards.
-It also checks regularly that none of its sockets accepts connections, and logs `POLICY VIOLATION` if one does.
+`xnu-um-net` checks again every address its sockets connect or send to, so a mistake inside the NAT cannot get around
+the list; it never binds or listens. That second check is code inside `xnu-um-net`: code that took over the NAT
+could make the system call itself, so it guards against mistakes in the NAT, not against an attacker inside it.
+`xnu-um-net` runs with only the socket pair and its control socket as open files, in its own user, IPC and mount
+namespaces (it keeps the host's network), and after start under Landlock and a seccomp filter: no files, no new
+programs, IPv4 and IPv6 sockets only. It checks regularly that none of its sockets accepts connections, and logs
+`POLICY VIOLATION` if one does. DNS to 10.0.2.3 is answered by `xnu-um-net` itself from the nameservers in
+the host's `/etc/resolv.conf` (read at start), which may be on addresses the guest may not reach, such as 127.0.0.53.
+If `xnu-um-net` ends, `en0` goes down, the host logs one line, and the guest goes on without network.
 
 ## SMC
 

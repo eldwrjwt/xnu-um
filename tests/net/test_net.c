@@ -1,21 +1,36 @@
 /*
- * tests/net: unit + loopback test of the xnu-um net0 backend (host/dev/net/umnet.c) with the real libslirp.
- * A fake guest drives the shared-memory rings exactly as drivers/UMNet does (include/um/dev_net.h) and speaks just
- * enough DHCP, ARP, ICMP, DNS and TCP to check the NAT end to end. Every frame goes to a pcap file.
+ * tests/net: unit + loopback test of the xnu-um net0 device (host/dev/net/umnet.c) and its NAT helper xnu-um-net
+ * (natmain.c, with the real libslirp), spawned as the host spawns it (core/helper.c, keep_net). A fake guest drives
+ * the shared-memory rings exactly as drivers/UMNet does (include/um/dev_net.h) and speaks just enough DHCP, ARP,
+ * ICMP, DNS and TCP to check the NAT end to end. Every frame goes to a pcap file.
  *
- *   test-net [-p out.pcap] [-n]        -n: offline (skip the DNS/TCP checks that need the Internet)
+ *   test-net -H HELPER -d DIR [-p out.pcap]     DIR: a folder of ours for the test's resolv.conf
  *
- * Also checks the security policy from the inside: after the run, none of this process's sockets is a TCP
- * listener, and every UDP socket is bound to an ephemeral port only (/proc/self/fd + /proc/net/{tcp,udp}).
+ * No real network: the test first moves into its own user and network namespaces (it needs them: run the
+ * container with --security-opt seccomp=unconfined; without them the server checks are skipped), gives lo the
+ * address 192.0.2.1 and runs its own servers there: DNS on 127.0.0.1:53 (the helper's resolver, which the guest itself
+ * may not reach), HTTP on 192.0.2.1:8080, UDP echo on 192.0.2.1:7, and a listener on 127.0.0.1:8081 that must never
+ * see a connection.
+ * The helper's log (its stderr) is read back for the guard's refusals and its own socket audit.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
 #include "umnet.h"
+#include "natdns.h"
+#include "nataudit.h"
+#include "netpol.h"
+#include "um_helper.h"
 #include <um/dev_net.h>
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <net/if.h>
+#include <sched.h>
+#include <stdarg.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -23,8 +38,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+/* core/helper.c's two needs from the runtime */
+int um_verbose = 1;
+void um_log(const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	fputs("xnu-um: ", stderr);
+	vfprintf(stderr, fmt, ap);
+	fputc('\n', stderr);
+	va_end(ap);
+}
 
 _Static_assert(offsetof(struct umnet_shm, enable) == 128, "enable at 128");
 _Static_assert(offsetof(struct umnet_shm, irq_status) == 192, "irq_status at 192");
@@ -275,6 +303,24 @@ static uint32_t icmp6(uint8_t *f, const uint8_t *dmac, const uint8_t *src, const
 	put16(ip + 42, csum(ip + 40, blen, sum));
 	return o + 40 + blen;
 }
+/* Ethernet + IPv6 + UDP (checksummed) */
+static uint32_t udp6(uint8_t *f, const uint8_t *dmac, const uint8_t *src, const uint8_t *dst, uint16_t sp,
+                     uint16_t dp, const void *pl, uint32_t n)
+{
+	uint32_t o = eth(f, dmac, 0x86dd);
+	uint8_t *ip = f + o, *u = ip + 40;
+	const uint32_t ul = 8 + n;
+	memset(ip, 0, 48);
+	ip[0] = 0x60; put16(ip + 4, (uint16_t)ul); ip[6] = 17; ip[7] = 64;
+	memcpy(ip + 8, src, 16); memcpy(ip + 24, dst, 16);
+	put16(u, sp); put16(u + 2, dp); put16(u + 4, (uint16_t)ul);
+	memcpy(u + 8, pl, n);
+	uint32_t sum = 17 + ul;
+	for (int i = 0; i < 32; i += 2) sum += (uint32_t)(ip[8 + i] << 8 | ip[9 + i]);
+	const uint16_t c = csum(u, ul, sum);
+	put16(u + 6, c ? c : 0xffff);
+	return o + 40 + ul;
+}
 static void na_reply_to(const uint8_t *ns)
 {
 	uint8_t b[32] = { 136, 0, 0, 0, 0x60, 0, 0, 0 }, f[128];
@@ -476,10 +522,11 @@ static uint32_t tcp_seg(uint8_t *f, const struct tcp_arg *a, uint32_t seq, uint3
 }
 
 /* returns bytes of response collected into resp */
-static int http_head(uint32_t ip, const char *host, char *resp, size_t cap)
+static int http_head(uint32_t ip, uint16_t port, const char *host, char *resp, size_t cap)
 {
 	static uint8_t f[2048], r[65536];   /* r: rx_raw may write a whole large-MTU frame */
-	struct tcp_arg a = { ip, 80, 40000 + (uint16_t)(getpid() % 20000) };
+	static uint16_t lp = 40000;
+	struct tcp_arg a = { ip, port, lp++ };
 	uint32_t iss = 0x1000, snd = iss + 1, rcv;
 	tx(f, tcp_seg(f, &a, iss, 0, 0x02, NULL, 0, 1));
 	uint32_t n = rx_match(r, 8000, is_tcp_from, &a);
@@ -514,32 +561,265 @@ static int http_head(uint32_t ip, const char *host, char *resp, size_t cap)
 	return (int)got;
 }
 
-/* ---------------- socket audit ---------------- */
-static int audit_sockets(void)
-{
-	struct umnet_audit a;
-	char rep[4096];
-	int v = umnet_socket_audit(&a, rep, sizeof(rep));
-	char *save = NULL;
-	for (char *l = strtok_r(rep, "\n", &save); l; l = strtok_r(NULL, "\n", &save))
-		printf("     socket %s\n", l);
-	CHECK(!v && a.tcp_listen == 0, "socket audit: %u sockets in this process, %u TCP (%u listening), %u UDP (ephemeral only)",
-	      a.sockets, a.tcp, a.tcp_listen, a.udp);
-	return v;
-}
+/* ---------------- socket audit (nataudit.c, run here on this process) ---------------- */
 
 /* the audit must catch a real listener: open one on 127.0.0.1 (test only, closed right away) */
 static void test_audit_detects_listener(void)
 {
+	struct nataudit au;
+	struct nataudit_result a;
+	const int op = nataudit_open(&au);
 	int s = socket(AF_INET, SOCK_STREAM, 0);
 	struct sockaddr_in sa = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-	struct umnet_audit a;
-	int ok = s >= 0 && !bind(s, (struct sockaddr *)&sa, sizeof(sa)) && !listen(s, 1);
-	int v = ok ? umnet_socket_audit(&a, NULL, 0) : -1;
+	int ok = !op && s >= 0 && !bind(s, (struct sockaddr *)&sa, sizeof(sa)) && !listen(s, 1);
+	int v = ok ? nataudit_run(&au, &a, NULL, 0) : -1;
 	if (s >= 0)
 		close(s);
-	int v2 = umnet_socket_audit(&a, NULL, 0);
+	int v2 = nataudit_run(&au, &a, NULL, 0);
 	CHECK(ok && v == 1 && v2 == 0, "socket audit detects a planted 127.0.0.1 listener (%d violation(s)), and its removal", v);
+	char la[64];
+	unsigned port = 0, st = 0;
+	unsigned long ino = 0;
+	int p = nataudit_parse_line("   1: 0100007F:1F91 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000"
+	                            "        0 123456 1 0000000000000000 100 0 0 10 0", la, sizeof(la), &port, &st, &ino);
+	CHECK(p && port == 8081 && st == 0x0a && ino == 123456 && !strcmp(la, "0100007F:1F91"),
+	      "socket audit: a /proc/net/tcp line parsed (port %u, state %02x, inode %lu)", port, st, ino);
+}
+
+/* ---------------- the test's own network (no real network) ---------------- */
+
+static int write_file(const char *path, const char *s)
+{
+	int fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	ssize_t n = write(fd, s, strlen(s));
+	close(fd);
+	return n == (ssize_t)strlen(s) ? 0 : -1;
+}
+
+/* own user + network namespace; lo up with 192.0.2.1 as a second address. 0, or -1 (nothing changed or half) */
+static int own_network(void)
+{
+	const unsigned uid = (unsigned)getuid(), gid = (unsigned)getgid();
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNET))
+		return -1;
+	char m[64];
+	snprintf(m, sizeof(m), "%u %u 1", uid, uid);
+	write_file("/proc/self/setgroups", "deny");
+	if (write_file("/proc/self/uid_map", m))
+		return -1;
+	snprintf(m, sizeof(m), "%u %u 1", gid, gid);
+	if (write_file("/proc/self/gid_map", m))
+		return -1;
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof(ifr));
+	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "lo");
+	ifr.ifr_flags = IFF_UP | IFF_LOOPBACK | IFF_RUNNING;
+	int r = s >= 0 && !ioctl(s, SIOCSIFFLAGS, &ifr) ? 0 : -1;
+	memset(&ifr, 0, sizeof(ifr));
+	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "lo:1");
+	struct sockaddr_in *a = (struct sockaddr_in *)&ifr.ifr_addr;
+	a->sin_family = AF_INET;
+	a->sin_addr.s_addr = htonl(0xc0000201);
+	if (!r && ioctl(s, SIOCSIFADDR, &ifr))
+		r = -1;
+	if (s >= 0)
+		close(s);
+	return r;
+}
+
+static _Atomic unsigned g_dns_q, g_http_conns, g_forbidden_conns;
+static _Atomic int g_dns_mute;   /* 1: the test's resolver reads queries and never answers */
+
+/* DNS on 127.0.0.1:53: "test.example" A -> 192.0.2.1, anything else NXDOMAIN */
+static void *dns_server(void *arg)
+{
+	int s = (int)(intptr_t)arg;
+	uint8_t b[1500];
+	for (;;) {
+		struct sockaddr_in from;
+		socklen_t fl = sizeof(from);
+		ssize_t n = recvfrom(s, b, sizeof(b) - 16, 0, (struct sockaddr *)&from, &fl);
+		if (n < 17)
+			continue;
+		g_dns_q++;
+		if (g_dns_mute)
+			continue;   /* a silent resolver */
+		static const uint8_t qn[] = { 4, 't', 'e', 's', 't', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0, 0, 1, 0, 1 };
+		const int hit = n >= 12 + (ssize_t)sizeof(qn) && !memcmp(b + 12, qn, sizeof(qn));
+		b[2] = 0x81;
+		b[3] = hit ? 0x80 : 0x83;
+		size_t len = (size_t)n;
+		if (hit) {
+			b[6] = 0; b[7] = 1;
+			static const uint8_t ans[] = { 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 1 };
+			len = 12 + sizeof(qn);
+			memcpy(b + len, ans, sizeof(ans));
+			len += sizeof(ans);
+		}
+		sendto(s, b, len, 0, (struct sockaddr *)&from, fl);
+	}
+	return NULL;
+}
+
+/* HTTP on 192.0.2.1:8080 (one short answer per connection), and the listener that must stay unreached */
+static void *http_server(void *arg)
+{
+	int s = (int)(intptr_t)arg;
+	for (;;) {
+		int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
+		if (c < 0)
+			continue;
+		g_http_conns++;
+		char b[1024];
+		(void)!read(c, b, sizeof(b));
+		static const char resp[] = "HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n";
+		(void)!write(c, resp, sizeof(resp) - 1);
+		close(c);
+	}
+	return NULL;
+}
+
+static void *forbidden_server(void *arg)
+{
+	int s = (int)(intptr_t)arg;
+	for (;;) {
+		int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
+		if (c >= 0) {
+			g_forbidden_conns++;
+			close(c);
+		}
+	}
+	return NULL;
+}
+
+static int listen_on(int type, uint32_t ip, uint16_t port)
+{
+	int s = socket(AF_INET, type | SOCK_CLOEXEC, 0), one = 1;
+	struct sockaddr_in sa = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(ip) };
+	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	if (s < 0 || bind(s, (struct sockaddr *)&sa, sizeof(sa)) || (type == SOCK_STREAM && listen(s, 64))) {
+		if (s >= 0)
+			close(s);
+		return -1;
+	}
+	return s;
+}
+
+/* UDP echo on 192.0.2.1:7 */
+static void *echo_server(void *arg)
+{
+	int s = (int)(intptr_t)arg;
+	uint8_t b[2048];
+	for (;;) {
+		struct sockaddr_in from;
+		socklen_t fl = sizeof(from);
+		ssize_t n = recvfrom(s, b, sizeof(b), 0, (struct sockaddr *)&from, &fl);
+		if (n > 0)
+			sendto(s, b, (size_t)n, 0, (struct sockaddr *)&from, fl);
+	}
+	return NULL;
+}
+
+static int start_servers(void)
+{
+	int d = listen_on(SOCK_DGRAM, 0x7f000001, 53), h = listen_on(SOCK_STREAM, 0xc0000201, 8080),
+	    x = listen_on(SOCK_STREAM, 0x7f000001, 8081), e = listen_on(SOCK_DGRAM, 0xc0000201, 7);
+	if (d < 0 || h < 0 || x < 0 || e < 0)
+		return -1;
+	pthread_t t;
+	pthread_create(&t, NULL, echo_server, (void *)(intptr_t)e);
+	pthread_create(&t, NULL, dns_server, (void *)(intptr_t)d);
+	pthread_create(&t, NULL, http_server, (void *)(intptr_t)h);
+	pthread_create(&t, NULL, forbidden_server, (void *)(intptr_t)x);
+	return 0;
+}
+
+/* ---------------- the helper ---------------- */
+
+static struct um_helper *H;
+static pthread_mutex_t g_hl_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_hlog[65536];          /* the helper's stderr, as read so far */
+static size_t g_hlog_n;
+static _Atomic int g_h_exited, g_h_status;
+
+static void h_exit(void *ctx, int ws) { (void)ctx; g_h_status = ws; g_h_exited = 1; }
+
+static void *hlog_reader(void *arg)
+{
+	int fd = (int)(intptr_t)arg;
+	char b[4096];
+	ssize_t n;
+	while ((n = read(fd, b, sizeof(b))) > 0) {
+		fwrite(b, 1, (size_t)n, stdout);
+		pthread_mutex_lock(&g_hl_mu);
+		size_t c = (size_t)n < sizeof(g_hlog) - 1 - g_hlog_n ? (size_t)n : sizeof(g_hlog) - 1 - g_hlog_n;
+		memcpy(g_hlog + g_hlog_n, b, c);
+		g_hlog_n += c;
+		g_hlog[g_hlog_n] = 0;
+		pthread_mutex_unlock(&g_hl_mu);
+	}
+	return NULL;
+}
+
+/* how often s appears in the helper's log */
+static unsigned hlog_count(const char *s)
+{
+	unsigned k = 0;
+	pthread_mutex_lock(&g_hl_mu);
+	for (const char *p = g_hlog; (p = strstr(p, s)); p += strlen(s))
+		k++;
+	pthread_mutex_unlock(&g_hl_mu);
+	return k;
+}
+
+/* the helper on one end of a new link (its stderr into hlog_reader); the host end, or -1 */
+static int spawn_helper(const char *path, const char *resolv)
+{
+	int sp[2], lp[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp) || pipe2(lp, O_CLOEXEC))
+		return -1;
+	static char e_resolv[1100], e_lib[1100];
+	const char *env[3] = { NULL, NULL, NULL };
+	int ne = 0;
+	snprintf(e_resolv, sizeof(e_resolv), "XNU_UM_NET_RESOLV=%s", resolv);
+	env[ne++] = e_resolv;
+	const char *lib = getenv("XNU_UM_LIBSLIRP");
+	if (lib && *lib) {
+		snprintf(e_lib, sizeof(e_lib), "XNU_UM_LIBSLIRP=%s", lib);
+		env[ne++] = e_lib;
+	}
+	static const char *const argv[] = { "mtu=16384", "ipv6=on", "verbose=1", NULL };
+	struct um_helper_cfg c = { .name = "xnu-um-net", .path = path, .argv = argv, .env = env, .fds = &sp[1],
+	                           .nfds = 1, .watch_fd = -1, .rlimit_nofile = 4096, .keep_net = 1, .on_exit = h_exit };
+	/* the helper's fds 1 and 2 are the runtime's stderr: a pipe to the reader while it starts */
+	fflush(stderr);
+	const int save = dup(2);
+	dup2(lp[1], 2);
+	const char *why = NULL;
+	int r = um_helper_spawn(&c, &H, &why);
+	dup2(save, 2);
+	close(save);
+	close(lp[1]);
+	close(sp[1]);
+	if (r) {
+		printf("     helper spawn: %d (%s)\n", r, why ? why : "?");
+		close(sp[0]);
+		close(lp[0]);
+		return -1;
+	}
+	pthread_t t;
+	pthread_create(&t, NULL, hlog_reader, (void *)(intptr_t)lp[0]);
+	return sp[0];
+}
+
+/* a TCP SYN from the guest, as a frame (ip4 fills the checksums) */
+static uint32_t syn_frame(uint8_t *f, uint32_t dst, uint16_t dport, uint16_t sport)
+{
+	struct tcp_arg a = { dst, dport, sport };
+	return tcp_seg(f, &a, 0x5000, 0, 0x02, NULL, 0, 1);
 }
 
 /* ---------------- main ---------------- */
@@ -593,35 +873,136 @@ static void test_csum(void)
 	CHECK(umnet_tx_csum(f, 60) == 0, "csum offload: ARP left alone");
 }
 
+static int sa4(struct sockaddr_in *s, const char *a)
+{
+	memset(s, 0, sizeof(*s));
+	s->sin_family = AF_INET;
+	return inet_pton(AF_INET, a, &s->sin_addr);
+}
+
+static int sa6(struct sockaddr_in6 *s, const char *a)
+{
+	memset(s, 0, sizeof(*s));
+	s->sin6_family = AF_INET6;
+	return inet_pton(AF_INET6, a, &s->sin6_addr);
+}
+
 static void test_pure(void)
 {
-	struct umnet_cfg c;
-	umnet_cfg_default(&c);
+	struct umnp p;
+	umnp_default(&p);
 	uint8_t f[64] = { 0 };
 	put16(f + 12, 0x0800);
 	f[14] = 0x45;
 	put32(f + 30, 0xa9fea9fe);
-	CHECK(umnet_frame_denied(&c, f, 64) == 1, "policy: 169.254.169.254 denied by default");
+	CHECK(umnp_frame_check(&p, f, 64) == UMNP_METADATA, "policy: 169.254.169.254 refused (%s)",
+	      umnp_reason(umnp_frame_check(&p, f, 64)));
+	put32(f + 30, 0x7f000001);
+	CHECK(umnp_frame_check(&p, f, 64) == UMNP_LOOPBACK, "policy: 127.0.0.1 refused");
+	put32(f + 30, 0xa9fe0001);
+	CHECK(umnp_frame_check(&p, f, 64) == UMNP_LINKLOCAL, "policy: 169.254.0.1 refused");
+	put32(f + 30, 0x0a000202);
+	CHECK(umnp_frame_check(&p, f, 64) == UMNP_OK, "policy: the gateway 10.0.2.2 is the guest's own link");
 	put32(f + 30, 0x11223344);
-	CHECK(umnet_frame_denied(&c, f, 64) == 0, "policy: 17.34.51.68 allowed");
-	CHECK(umnet_cfg_add_deny(&c, "17.0.0.0/8") == 0 && umnet_frame_denied(&c, f, 64) == 1, "policy: deny=17.0.0.0/8");
-	CHECK(umnet_cfg_add_deny(&c, "1.2.3.4/33") == -1 && umnet_cfg_add_deny(&c, "x") == -1, "policy: bad CIDRs rejected");
-	c.no_default_deny = 1;
-	put32(f + 30, 0xa9fea9fe);
-	CHECK(umnet_frame_denied(&c, f, 64) == 0, "policy: nodefaultdeny");
+	CHECK(umnp_frame_check(&p, f, 64) == UMNP_OK, "policy: 17.34.51.68 allowed");
+	CHECK(umnp_add_deny(&p, "17.0.0.0/8") == 0 && umnp_frame_check(&p, f, 64) == UMNP_DENY, "policy: deny=17.0.0.0/8");
+	CHECK(umnp_add_deny(&p, "1.2.3.4/33") == -1 && umnp_add_deny(&p, "x") == -1, "policy: bad CIDRs refused");
+	char arg[256];
+	struct umnp q;
+	umnp_add_deny(&p, "192.168.7.0/24");
+	CHECK(!umnp_to_arg(&p, arg, sizeof(arg)) && !umnp_from_arg(&q, arg) && q.ndeny == 2 &&
+	      umnp_frame_check(&q, f, 64) == UMNP_DENY, "policy: the table as the helper's argument and back (%s)", arg);
+	CHECK(umnp_from_arg(&q, "nodefaultdeny=1") == -1 && umnp_from_arg(&q, "deny=1.2.3.4/40") == -1,
+	      "policy: unknown keys and bad networks in the argument refused");
 	put16(f + 12, 0x0806);
-	umnet_cfg_default(&c);
-	CHECK(umnet_frame_denied(&c, f, 64) == 0, "policy: ARP never filtered");
+	CHECK(umnp_frame_check(&p, f, 64) == UMNP_OK, "policy: ARP never filtered");
 	uint8_t g[80] = { 0 };
 	static const uint8_t imds6[16] = { 0xfd, 0x00, 0x0e, 0xc2, [15] = 0x54 }, v6[16] = { 0x20, 0x01, 0x0d, 0xb8, [15] = 1 };
 	put16(g + 12, 0x86dd);
 	g[14] = 0x60;
 	memcpy(g + 14 + 24, imds6, 16);
-	int d1 = umnet_frame_denied(&c, g, sizeof(g));
+	int d1 = umnp_frame_check(&p, g, sizeof(g));
 	memcpy(g + 14 + 24, v6, 16);
-	CHECK(d1 == 1 && umnet_frame_denied(&c, g, sizeof(g)) == 0, "policy: IPv6 fd00:ec2::254 denied, 2001:db8::1 allowed");
+	CHECK(d1 == UMNP_METADATA && umnp_frame_check(&p, g, sizeof(g)) == UMNP_OK,
+	      "policy: IPv6 fd00:ec2::254 refused, 2001:db8::1 allowed");
+	/* multicast and broadcast never leave; the frames the NAT itself needs (DHCP, ff02::/16) still reach it */
+	static const uint8_t mdns6[16] = { 0xff, 0x02, [15] = 0xfb }, site6[16] = { 0xff, 0x05, [15] = 1 };
+	memcpy(g + 14 + 24, mdns6, 16);
+	int m6own = umnp_frame_check(&p, g, sizeof(g)), m6 = umnp_check6(&p, mdns6);
+	memcpy(g + 14 + 24, site6, 16);
+	int m6site = umnp_frame_check(&p, g, sizeof(g));
+	put16(f + 12, 0x0800);
+	put32(f + 30, 0xe00000fb);   /* 224.0.0.251 */
+	int m4 = umnp_frame_check(&p, f, 64);
+	put32(f + 30, 0xffffffff);
+	f[23] = 17;
+	put16(f + 36, 5353);
+	int b4 = umnp_frame_check(&p, f, 64);
+	put16(f + 36, 67);
+	int dhcp = umnp_frame_check(&p, f, 64);
+	CHECK(m4 == UMNP_MULTICAST && b4 == UMNP_MULTICAST && dhcp == UMNP_OK && umnp_check4(&p, 0xf0000001) ==
+	      UMNP_MULTICAST && m6own == UMNP_OK && m6 == UMNP_MULTICAST && m6site == UMNP_MULTICAST,
+	      "policy: 224.0.0.251, 240.0.0.1, 255.255.255.255 (not DHCP) and ff05::1 refused (%s); DHCP broadcast and "
+	      "ff02::fb pass the host's check, the helper refuses ff02::fb", umnp_reason(m4));
+	/* the helper's check on socket addresses, IPv4-mapped and NAT64 forms included */
+	struct sockaddr_in s4;
+	struct sockaddr_in6 s6;
+	int ok = 1;
+	static const char *const bad6[] = { "::1", "::", "fe80::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254",
+	                                    "64:ff9b::a9fe:a9fe", "::ffff:17.1.2.3" };
+	for (unsigned i = 0; i < sizeof(bad6) / sizeof(bad6[0]); i++)
+		ok &= sa6(&s6, bad6[i]) == 1 && umnp_check_sa(&p, (struct sockaddr *)&s6, sizeof(s6)) != UMNP_OK;
+	ok &= sa6(&s6, "2001:db8::1") == 1 && umnp_check_sa(&p, (struct sockaddr *)&s6, sizeof(s6)) == UMNP_OK;
+	ok &= sa4(&s4, "127.1.2.3") == 1 && umnp_check_sa(&p, (struct sockaddr *)&s4, sizeof(s4)) == UMNP_LOOPBACK;
+	ok &= sa4(&s4, "0.0.0.0") == 1 && umnp_check_sa(&p, (struct sockaddr *)&s4, sizeof(s4)) == UMNP_UNSPEC;
+	ok &= sa4(&s4, "192.0.2.1") == 1 && umnp_check_sa(&p, (struct sockaddr *)&s4, sizeof(s4)) == UMNP_OK;
+	ok &= umnp_check_sa(&p, (struct sockaddr *)&s4, 4) == UMNP_UNSPEC;   /* short */
+	CHECK(ok, "policy: socket addresses (loopback, unspecified, link-local, IPv4-mapped, NAT64, a deny= network) "
+	      "refused, others allowed");
+	struct umnet_cfg c;
+	umnet_cfg_default(&c);
 	CHECK(umnet_shm_size(&c) % 16384 == 0 && umnet_shm_size(&c) >= 2 * 256 * 2048, "layout: shm %llu bytes",
 	      (unsigned long long)umnet_shm_size(&c));
+}
+
+static unsigned fake_if(const char *n) { return !strcmp(n, "eth0") ? 2 : 0; }
+
+static void test_dns_pure(void)
+{
+	static const char rc[] = "# comment\nsearch example\nnameserver 127.0.0.53\n nameserver   fe80::1%eth0\n"
+	                         "nameserver fe80::2%nosuch\nnameserver 2001:db8::53\nnameserver bogus\noptions edns0\n";
+	struct sockaddr_storage ss[4];
+	int n = natdns_parse_resolv(rc, sizeof(rc) - 1, ss, 4, fake_if);
+	const struct sockaddr_in *a = (const void *)&ss[0];
+	const struct sockaddr_in6 *b = (const void *)&ss[1], *c = (const void *)&ss[2];
+	CHECK(n == 3 && a->sin_family == AF_INET && ntohl(a->sin_addr.s_addr) == 0x7f000035 && ntohs(a->sin_port) == 53 &&
+	      b->sin6_family == AF_INET6 && b->sin6_scope_id == 2 && c->sin6_family == AF_INET6 && !c->sin6_scope_id,
+	      "DNS: resolv.conf nameservers (IPv4, scoped IPv6, IPv6; an unknown scope and junk left out): %d", n);
+	/* a query frame to 10.0.2.3, the reply frame back: addresses, ports and checksums */
+	static uint8_t f[256], r[512];
+	memcpy(MYMAC, (uint8_t[6]){ 0x52, 0x54, 0, 0x12, 0x34, 0x56 }, 6);
+	memcpy(GWMAC, (uint8_t[6]){ 0x52, 0x55, 10, 0, 2, 3 }, 6);
+	uint8_t q[40] = { 0x12, 0x34, 1, 0, 0, 1 };
+	uint32_t fl = udp(f, GWMAC, 0x0a00020f, 0x0a000203, 4444, 53, q, sizeof(q));
+	struct natdns_peer pe;
+	const uint8_t *m;
+	size_t ml;
+	int hit = natdns_match(f, fl, &pe, &m, &ml);
+	uint8_t ans[48];
+	memcpy(ans, q, sizeof(q));
+	ans[2] = 0x81;
+	size_t rl = hit ? natdns_reply_frame(&pe, ans, sizeof(ans), r, sizeof(r)) : 0;
+	uint32_t ps = 0;
+	for (int i = 0; i < 8; i += 2) ps += get16(r + 26 + i);
+	ps += 17 + (uint32_t)(rl - 34);
+	CHECK(hit && ml == sizeof(q) && pe.guest_port == 4444 && rl == 14 + 20 + 8 + sizeof(ans) && !memcmp(r, MYMAC, 6) &&
+	      !memcmp(r + 6, GWMAC, 6) && get32(r + 26) == 0x0a000203 && get32(r + 30) == 0x0a00020f &&
+	      get16(r + 34) == 53 && get16(r + 36) == 4444 && csum(r + 14, 20, 0) == 0 && csum(r + 34, rl - 34, ps) == 0 &&
+	      !memcmp(r + 42, ans, sizeof(ans)), "DNS: query to 10.0.2.3 recognised, reply frame correct (%zu bytes)", rl);
+	put16(f + 36, 54);
+	CHECK(!natdns_match(f, fl, &pe, &m, &ml), "DNS: UDP to another port of 10.0.2.3 is not taken");
+	fl = udp(f, GWMAC, 0x0a00020f, 0x08080808, 4444, 53, q, sizeof(q));
+	CHECK(!natdns_match(f, fl, &pe, &m, &ml), "DNS: a query to another server is not taken (it goes through the NAT)");
 }
 
 #define GUARD (1024u << 20)
@@ -684,28 +1065,50 @@ static void test_hostile_sizes(void)
 
 int main(int argc, char **argv)
 {
-	const char *pcap = NULL;
-	int offline = 0;
+	const char *pcap = NULL, *helper = NULL, *dir = NULL;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-p") && i + 1 < argc) pcap = argv[++i];
-		else if (!strcmp(argv[i], "-n")) offline = 1;
+		else if (!strcmp(argv[i], "-H") && i + 1 < argc) helper = argv[++i];
+		else if (!strcmp(argv[i], "-d") && i + 1 < argc) dir = argv[++i];
 	}
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (!helper || !dir) {
+		printf("usage: test-net -H HELPER -d DIR [-p out.pcap]\n");
+		return 2;
+	}
+	/* first, while single-threaded: the test's own network */
+	const int own = own_network() == 0;
 	test_pure();
+	test_dns_pure();
 	test_csum();
 	test_audit_detects_listener();
-
-	char err[512];
-	struct umsl_api api;
-	if (umsl_load(&api, err, sizeof(err))) { printf("FAIL libslirp: %s\n", err); return 1; }
-	printf("     libslirp %s\n", api.slirp_version_string());
-
+	const int servers = own && start_servers() == 0;
+	if (!servers)
+		printf("SKIP the server checks: no own network namespace here (run with --security-opt seccomp=unconfined)\n");
+	char resolv[1024];
+	snprintf(resolv, sizeof(resolv), "%s/resolv.conf", dir);
+	FILE *rf0 = fopen(resolv, "w");
+	if (rf0) {
+		fprintf(rf0, "# test-net: the test's own DNS server\nnameserver 127.0.0.1\n");
+		fclose(rf0);
+	}
+	const int link = spawn_helper(helper, resolv);
+	CHECK(link >= 0, "helper %s spawned (pid %d)", helper, H ? (int)um_helper_pid(H) : -1);
+	if (link < 0)
+		return 1;
+	if (um_helper_isolated(H)) {
+		char p[64];
+		struct stat a, b;
+		snprintf(p, sizeof(p), "/proc/%d/ns/net", (int)um_helper_pid(H));
+		CHECK(!stat(p, &a) && !stat("/proc/self/ns/net", &b) && a.st_ino == b.st_ino,
+		      "helper: the host's (here: the test's) network namespace, its own user namespace");
+	}
 	struct umnet_cfg cfg;
 	umnet_cfg_default(&cfg);
-	cfg.rx_slots = 8;   /* small, to exercise the backlog */
-	cfg.ipv6 = UMNET_IPV6_ON;
+	cfg.rx_slots = 8;   /* small: frames wait on the link while the ring is full */
 	cfg.pcap_path = pcap;
 	cfg.verbose = 1;
+	cfg.peer_name = "test helper";
 	uint64_t sz = umnet_shm_size(&cfg);
 	/* the window, with GUARD bytes of unmapped address space after it: an access past the window faults */
 	uint8_t *resv = mmap(NULL, sz + GUARD, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -717,7 +1120,7 @@ int main(int argc, char **argv)
 	RAM = mmap(NULL, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	struct umnet_env env = { .shm = SHM, .shm_size = sz, .ram = RAM, .ram_pa = RAM_PA, .ram_size = RAM_SIZE,
 	                         .raise_irq = irq };
-	int r = umnet_create(&env, &cfg, &api, &D);
+	int r = umnet_create(&env, &cfg, link, &D);
 	CHECK(r == 0, "umnet_create: %d", r);
 	if (r) return 1;
 	CHECK(S->magic == UMNET_MAGIC && S->version == UMNET_VERSION && S->tx.nslots == 256 && S->rx.nslots == 8 &&
@@ -842,8 +1245,8 @@ int main(int argc, char **argv)
 	for (uint16_t s = 100; s < 120; s++) { ia.seq = s; if (rx_match(rf, 2000, is_echo_reply, &ia)) got++; }
 	struct umnet_stats st;
 	umnet_get_stats(D, &st);
-	CHECK(got == 20 && st.rx_backlogged > 0, "RX backlog: 20/20 replies through an 8-slot ring (%llu backlogged)",
-	      (unsigned long long)st.rx_backlogged);
+	CHECK(got == 20 && st.rx_held > 0, "RX backlog: 20/20 replies through an 8-slot ring (%llu held on the link)",
+	      (unsigned long long)st.rx_held);
 
 	/* RX pool: 24 replies, 16 buffers. The guest keeps every buffer it gets (like a stack holding mbufs): the host
 	   runs dry and backlogs (rx_need_fill); lending the buffers back late and in reverse order delivers the rest. */
@@ -886,43 +1289,155 @@ int main(int argc, char **argv)
 	n = rx_match(rf, 1000, is_echo_reply, &ia);
 	umnet_get_stats(D, &st);
 	CHECK(n == 0 && st.tx_denied == denied0 + 2, "policy: 2 frames to 169.254.169.254 dropped before libslirp");
+	tx(f, udp(f, GWMAC, MYIP, 0x7f000001, 40001, 53, "x", 1));
+	usleep(100000);
+	umnet_get_stats(D, &st);
+	CHECK(st.tx_denied == denied0 + 3, "policy: a frame to 127.0.0.1 dropped before libslirp");
 
-	/* DNS + TCP through the NAT */
-	if (offline) {
-		printf("SKIP DNS / TCP (offline)\n");
-		g_skip += 2;
-	} else {
+	if (servers) {
+		/* DNS: 10.0.2.3 -> the helper -> the test's resolver on 127.0.0.1 (which the guest itself may not reach) */
 		struct dns_arg da = { 0x5151, 33333 };
 		uint64_t c0 = (umnet_get_stats(D, &st), st.tx_csum);
-		uint32_t ql = dns_query(f, "www.example.com", da.id, da.port);
-		make_partial4(f);   /* checksum offload: the host completes it, else libslirp drops the query */
+		const unsigned q0 = g_dns_q;
+		uint32_t ql = dns_query(f, "test.example", da.id, da.port);
+		make_partial4(f);   /* checksum offload: the host completes it, else the query is dropped */
 		tx_flags(f, ql, UMNET_DESC_CSUM);
 		n = rx_match(rf, 5000, is_dns_reply, &da);
 		unsigned an = 0;
 		uint32_t aip = n ? dns_first_a(rf, n, &an) : 0;
 		umnet_get_stats(D, &st);
-		CHECK(n && aip && st.tx_csum == c0 + 1, "DNS via 10.0.2.3 (query sent with checksum offload): www.example.com -> "
-		      "%s (%u answers, rcode %u)", ipstr(aip, a1), an, n ? (rf[45] & 15) : 99);
-		if (aip) {
-			char resp[4096];
-			int rl = http_head(aip, "www.example.com", resp, sizeof(resp));
-			char *eol = rl > 0 ? strpbrk(resp, "\r\n") : NULL;
-			if (eol) *eol = 0;
-			CHECK(rl > 0 && !strncmp(resp, "HTTP/1.", 7), "TCP via NAT: HEAD http://www.example.com/ -> \"%s\" (%d bytes)",
-			      rl > 0 ? resp : "", rl);
-		} else {
-			g_fail++;
-			printf("FAIL TCP: no address\n");
+		CHECK(n && aip == 0xc0000201 && st.tx_csum == c0 + 1 && g_dns_q == q0 + 1 && get16(rf + 42) == 0x5151,
+		      "DNS via 10.0.2.3 (checksum offload) answered by the resolver on 127.0.0.1: test.example -> %s "
+		      "(%u answers, the guest's id kept)", ipstr(aip, a1), an);
+		da.id = 0x5252;
+		tx(f, dns_query(f, "other.example", da.id, da.port));
+		n = rx_match(rf, 5000, is_dns_reply, &da);
+		CHECK(n && (rf[45] & 15) == 3, "DNS: other.example -> NXDOMAIN (rcode %u)", n ? rf[45] & 15u : 99u);
+
+		/* a silent resolver: 65 queries (one more than the helper keeps in flight) go unanswered; once the helper
+		   has given up on them (4 tries of 1.5 s), every slot is free again and the next query is answered */
+		g_dns_mute = 1;
+		for (uint16_t k = 0; k < 65; k++)
+			tx(f, dns_query(f, "test.example", (uint16_t)(0x6000 + k), (uint16_t)(34000 + k)));
+		usleep(6800000);
+		while (rx_raw(rf, 100))
+			;
+		g_dns_mute = 0;
+		da.id = 0x5353;
+		tx(f, dns_query(f, "test.example", da.id, da.port));
+		n = rx_match(rf, 5000, is_dns_reply, &da);
+		aip = n ? dns_first_a(rf, n, &an) : 0;
+		CHECK(n && aip == 0xc0000201, "DNS: after 65 unanswered queries to a silent resolver the next one is "
+		      "answered (%s)", ipstr(aip, a1));
+
+		/* UDP through the NAT (libslirp's own UDP socket, no explicit bind) */
+		tx(f, udp(f, GWMAC, MYIP, 0xc0000201, 43000, 7, "xnu-um udp", 10));
+		int64_t uend = now_ms() + 3000;
+		uint32_t un = 0;
+		while (now_ms() < uend) {
+			un = rx_raw(rf, 500);
+			if (un >= 52 && get16(rf + 12) == 0x0800 && rf[23] == 17 && get32(rf + 26) == 0xc0000201 &&
+			    get16(rf + 34) == 7 && get16(rf + 36) == 43000)
+				break;
+			un = 0;
 		}
+		CHECK(un && !memcmp(rf + 42, "xnu-um udp", 10), "UDP via NAT: echo from 192.0.2.1:7");
+
+		/* TCP through the NAT to the test's HTTP server */
+		char resp[4096];
+		int rl = http_head(0xc0000201, 8080, "test.example", resp, sizeof(resp));
+		char *eol = rl > 0 ? strpbrk(resp, "\r\n") : NULL;
+		if (eol) *eol = 0;
+		CHECK(rl > 0 && !strncmp(resp, "HTTP/1.0 200", 12) && g_http_conns >= 1,
+		      "TCP via NAT: HEAD http://192.0.2.1:8080/ -> \"%s\"", rl > 0 ? resp : "");
+
+		/* 20 connections at once: 20 SYNs, 20 SYN-ACKs (libslirp answers once its own connect succeeded) */
+		const unsigned h0 = g_http_conns;
+		for (uint16_t k = 0; k < 20; k++)
+			tx(f, syn_frame(f, 0xc0000201, 8080, (uint16_t)(41000 + k)));
+		uint32_t seen = 0;
+		int64_t end = now_ms() + 5000;
+		while (__builtin_popcount(seen) < 20 && now_ms() < end) {
+			uint32_t k = rx_raw(rf, 500);
+			if (k >= 54 && get16(rf + 12) == 0x0800 && rf[23] == 6 && get16(rf + 34) == 8080 &&
+			    get16(rf + 36) >= 41000 && get16(rf + 36) < 41020 && (rf[47] & 0x12) == 0x12)
+				seen |= 1u << (get16(rf + 36) - 41000);
+		}
+		for (uint16_t k = 0; k < 20; k++) {   /* reset them all */
+			struct tcp_arg a = { 0xc0000201, 8080, (uint16_t)(41000 + k) };
+			tx(f, tcp_seg(f, &a, 0x5001, 0, 0x04, NULL, 0, 0));
+		}
+		usleep(300000);
+		CHECK(__builtin_popcount(seen) == 20 && g_http_conns - h0 == 20, "TCP: 20 parallel connections (%d SYN-ACKs, "
+		      "%u accepted by the server)", __builtin_popcount(seen), g_http_conns - h0);
+
+		/* the guard in the helper: frames written onto the link directly (the host's check never sees them) to the
+		   host's loopback, to the metadata service and to the test's resolver on 127.0.0.1; and, through the ring,
+		   to 10.0.2.2, which libslirp maps to the host unless disable_host_loopback */
+		const unsigned r0 = hlog_count("refused: loopback"), m0 = hlog_count("refused: metadata service");
+		const unsigned dq0 = g_dns_q;
+		uint32_t fl = syn_frame(f, 0x7f000001, 8081, 42001);
+		CHECK(send(link, f, fl, MSG_NOSIGNAL) == (ssize_t)fl, "guard: SYN to 127.0.0.1:8081 written onto the link");
+		fl = syn_frame(f, 0xa9fea9fe, 80, 42002);
+		send(link, f, fl, MSG_NOSIGNAL);
+		static const uint8_t rootq[17] = { 0x12, 0x34, 1, 0, 0, 1, [12] = 0, 0, 1, 0, 1 };   /* ". A" */
+		fl = udp(f, GWMAC, MYIP, 0x7f000001, 42003, 53, rootq, sizeof(rootq));
+		send(link, f, fl, MSG_NOSIGNAL);
+		tx(f, syn_frame(f, 0x0a000202, 8081, 42004));
+		usleep(1500000);
+		const unsigned r1 = hlog_count("refused: loopback"), m1 = hlog_count("refused: metadata service");
+		CHECK(g_forbidden_conns == 0 && g_dns_q == dq0 && r1 >= r0 + 2 && m1 >= m0 + 1,
+		      "guard: nothing reached 127.0.0.1:8081 (%u) or the resolver (%u), the helper refused %u loopback and %u "
+		      "metadata address(es)", g_forbidden_conns, g_dns_q - dq0, r1 - r0, m1 - m0);
+
+		/* mDNS to 224.0.0.251 and ff02::fb written onto the link directly: the helper sends neither; through the
+		   ring the host drops the IPv4 one (ff02::/16 is the guest's own link for the host's check) */
+		static const uint8_t mc4mac[6] = { 0x01, 0x00, 0x5e, 0, 0, 0xfb }, mc6mac[6] = { 0x33, 0x33, 0, 0, 0, 0xfb };
+		static const uint8_t mdns6[16] = { 0xff, 0x02, [15] = 0xfb };
+		const unsigned mc0 = hlog_count("refused: multicast or broadcast");
+		fl = udp(f, mc4mac, MYIP, 0xe00000fb, 5353, 5353, rootq, sizeof(rootq));
+		send(link, f, fl, MSG_NOSIGNAL);
+		fl = udp6(f, mc6mac, MYIP6, mdns6, 5353, 5353, rootq, sizeof(rootq));
+		send(link, f, fl, MSG_NOSIGNAL);
+		umnet_get_stats(D, &st);
+		const uint64_t dn0 = st.tx_denied;
+		tx(f, udp(f, mc4mac, MYIP, 0xe00000fb, 5353, 5353, rootq, sizeof(rootq)));
+		usleep(1000000);
+		umnet_get_stats(D, &st);
+		const unsigned mc1 = hlog_count("refused: multicast or broadcast");
+		CHECK(mc1 >= mc0 + 2 && st.tx_denied == dn0 + 1, "guard: mDNS to 224.0.0.251 and ff02::fb refused in the "
+		      "helper (%u), the IPv4 one through the ring dropped by the host", mc1 - mc0);
 	}
 
 	test_hostile_sizes();
-	audit_sockets();
+
+	/* the helper's own socket audit ran under its sandbox */
+	CHECK(hlog_count("socket audit (start)") == 1 && hlog_count("POLICY VIOLATION") == 0 &&
+	      hlog_count("sandbox locked") == 1, "helper: sandbox locked, its socket audit ran and found no listener");
+
+	/* the helper ends: link down (one IRQ_LINK), the device goes on and drops what the guest sends */
 	umnet_get_stats(D, &st);
-	printf("     stats: tx %llu (dropped %llu, denied %llu), rx %llu (dropped %llu, backlogged %llu), irqs %u\n",
+	const uint64_t txd1 = st.tx_dropped;
+	__atomic_fetch_and(&S->irq_status, ~UMNET_IRQ_LINK, __ATOMIC_SEQ_CST);
+	S->irq_mask |= UMNET_IRQ_LINK;
+	CHECK(um_helper_kill(H) == 0, "helper killed");
+	int64_t until = now_ms() + 3000;
+	while ((!g_h_exited || S->link_status) && now_ms() < until)
+		usleep(10000);
+	tx(f, echo_req(f, 0x0a000202, 0x7777, 1));
+	usleep(200000);
+	umnet_get_stats(D, &st);
+	CHECK(g_h_exited && S->link_status == 0 && (S->irq_status & UMNET_IRQ_LINK) && !st.link_up &&
+	      st.tx_dropped == txd1 + 1, "helper gone: link down, IRQ_LINK raised, later TX dropped, the device goes on");
+	um_helper_stop(H);
+
+	umnet_get_stats(D, &st);
+	printf("     stats: tx %llu (dropped %llu, denied %llu), rx %llu (dropped %llu, held %llu), irqs %u\n",
 	       (unsigned long long)st.tx_frames, (unsigned long long)st.tx_dropped, (unsigned long long)st.tx_denied,
-	       (unsigned long long)st.rx_frames, (unsigned long long)st.rx_dropped, (unsigned long long)st.rx_backlogged, g_irqs);
+	       (unsigned long long)st.rx_frames, (unsigned long long)st.rx_dropped, (unsigned long long)st.rx_held, g_irqs);
 	umnet_destroy(D);
+	close(link);
 	printf("DONE pass=%d fail=%d skip=%d\n", g_pass, g_fail, g_skip);
 	return g_fail ? 1 : 0;
 }
+

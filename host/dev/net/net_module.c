@@ -1,32 +1,63 @@
 /*
- * Glue between the net0 backend (umnet.c) and host/core (UM_HOST_MODULE, um_dev_register).
+ * Glue between the net0 device (umnet.c), its NAT helper (xnu-um-net, natmain.c) and host/core (UM_HOST_MODULE,
+ * um_dev_register, um_helper_spawn). The same in both host modes.
  *
- *   --net slirp[,mac=02:00:00:00:00:01][,pcap=FILE][,deny=CIDR[:CIDR...]][,nodefaultdeny=1][,slots=N][,ipv6=auto|on|off]
+ *   --net slirp[,mac=02:00:00:00:00:01][,pcap=FILE][,deny=CIDR[:CIDR...]][,slots=N][,ipv6=auto|on|off]
  *              [,mtu=1280..65520 (default 16384: large-MTU link, ring v2.1)][,csum=0 (no checksum offload)][,prof=1]
- *   (deny= takes IPv4 networks; IPv6: fd00:ec2::254 is always denied unless nodefaultdeny=1)
+ *   (deny= takes IPv4 networks, ':'-separated because ',' separates options; the fixed denies of netpol.h always
+ *   hold)
  *
  * Networking is OFF unless --net is given (and its value is not "off" or "0"): without it no "net0" device is
- * registered, libslirp is never loaded, and the guest's dev_open("net0") fails with ENXIO. tools/run-macos.sh passes
- * --net only with NET=1. Outbound-only NAT; see umnet.h for the policy. CIDRs in deny= are ':'-separated because
- * ',' separates options.
+ * registered, no helper runs, and the guest's dev_open("net0") fails with ENXIO. tools/run-macos.sh passes --net only
+ * with NET=1. With it, the helper starts here (at start, so a missing libslirp shows at once), on one end of a
+ * SOCK_SEQPACKET socketpair; the device gets the other end when the guest opens net0. If the helper ends, the link
+ * goes down (one log line) and the guest goes on without network; it is not restarted.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 #define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "runtime.h"
+#include "um_helper.h"
 #include "umnet.h"
 #include <um/dev_net.h>
 
+#define LINK_BUF (4 << 20)   /* asked socket buffer per direction (the kernel caps it at net.core.wmem_max) */
+
 static struct umnet_cfg g_cfg;
-static struct umsl_api g_api;
 static char g_pcap[1024];
 static struct umnet_dev *g_dev;
+static struct um_helper *g_helper;
+static int g_link = -1;
+static int g_helper_gone;
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;   /* g_dev against the helper's on_exit */
 
 static void raise_irq(void *ctx) { um_dev_irq((uint32_t)(uintptr_t)ctx); }
 static void net_log(void *ctx, const char *msg) { (void)ctx; um_log("net0: %s", msg); }
+
+static void helper_exit(void *ctx, int ws)
+{
+	(void)ctx;
+	char why[96];
+	if (WIFEXITED(ws))
+		snprintf(why, sizeof(why), "the NAT helper exited (status %d)", WEXITSTATUS(ws));
+	else
+		snprintf(why, sizeof(why), "the NAT helper was ended by signal %d", WIFSIGNALED(ws) ? WTERMSIG(ws) : 0);
+	pthread_mutex_lock(&g_mu);
+	g_helper_gone = 1;
+	if (g_dev)
+		umnet_link_down(g_dev, why);   /* the one line (or none: the device saw the link end first) */
+	else
+		um_log("net0: %s; the guest has no network", why);
+	pthread_mutex_unlock(&g_mu);
+}
 
 static int64_t net_open(void *ctx, struct um_dev_info *info)
 {
@@ -37,12 +68,15 @@ static int64_t net_open(void *ctx, struct um_dev_info *info)
 	                         .ram = um_physmem_map(), .ram_pa = um_physmem_base(), .ram_size = um_physmem_size(),
 	                         .raise_irq = raise_irq, .log = net_log, .ctx = (void *)(uintptr_t)info->dev_id };
 	struct umnet_dev *d = NULL;
-	int r = umnet_create(&env, &g_cfg, &g_api, &d);
+	pthread_mutex_lock(&g_mu);
+	int r = umnet_create(&env, &g_cfg, g_helper_gone ? -1 : g_link, &d);
+	if (r >= 0)
+		__atomic_store_n(&g_dev, d, __ATOMIC_RELEASE);
+	pthread_mutex_unlock(&g_mu);
 	if (r < 0) {
-		um_log("net0: cannot start the backend: %s", strerror(-r));
+		um_log("net0: cannot start the device: %s", strerror(-r));
 		return um_err(-r);
 	}
-	__atomic_store_n(&g_dev, d, __ATOMIC_RELEASE);
 	um_log("net0: open: shm %#llx+%#llx, irq %u (outbound-only NAT 10.0.2.0/24)", (unsigned long long)info->shm_pa,
 	       (unsigned long long)info->shm_size, info->irq_line);
 	return 0;
@@ -57,13 +91,15 @@ static void net_notify(void *ctx, uint32_t q)
 static int64_t net_close(void *ctx)
 {
 	(void)ctx;
+	pthread_mutex_lock(&g_mu);
 	struct umnet_dev *d = __atomic_exchange_n(&g_dev, NULL, __ATOMIC_ACQ_REL);
+	pthread_mutex_unlock(&g_mu);
 	if (d) {
 		struct umnet_stats st;
 		umnet_get_stats(d, &st);
-		um_log("net0: close: tx %llu (%llu dropped, %llu denied), rx %llu (%llu dropped)",
+		um_log("net0: close: tx %llu (%llu dropped, %llu denied), rx %llu (%llu dropped), link %s",
 		       (unsigned long long)st.tx_frames, (unsigned long long)st.tx_dropped, (unsigned long long)st.tx_denied,
-		       (unsigned long long)st.rx_frames, (unsigned long long)st.rx_dropped);
+		       (unsigned long long)st.rx_frames, (unsigned long long)st.rx_dropped, st.link_up ? "up" : "down");
 		umnet_destroy(d);
 	}
 	return 0;
@@ -81,28 +117,83 @@ static int parse_mac(const char *s, uint8_t m[6])
 	return (m[0] & 1) ? -1 : 0;   /* no multicast source address */
 }
 
+/* the helper and its link; 0, or -1 (logged) */
+static int start_helper(const char *ipv6)
+{
+	int sp[2];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp)) {
+		um_log("--net: socketpair: %s; networking stays off", strerror(errno));
+		return -1;
+	}
+	const int bs = LINK_BUF;
+	for (int i = 0; i < 2; i++) {
+		setsockopt(sp[i], SOL_SOCKET, SO_SNDBUF, &bs, sizeof(bs));
+		setsockopt(sp[i], SOL_SOCKET, SO_RCVBUF, &bs, sizeof(bs));
+	}
+	static char a_mtu[32], a_ipv6[32], a_verbose[32], a_pol[512];
+	static char e_lib[1100], e_resolv[1100];
+	const uint32_t mtu = g_cfg.mtu ? g_cfg.mtu : UMNET_MTU_DEFAULT;
+	snprintf(a_mtu, sizeof(a_mtu), "mtu=%u", mtu);
+	snprintf(a_ipv6, sizeof(a_ipv6), "ipv6=%s", ipv6);
+	snprintf(a_verbose, sizeof(a_verbose), "verbose=%d", g_cfg.verbose ? 1 : 0);
+	memcpy(a_pol, "pol=", 4);
+	if (umnp_to_arg(&g_cfg.pol, a_pol + 4, sizeof(a_pol) - 4)) {
+		um_log("--net: policy table too long; networking stays off");
+		close(sp[0]);
+		close(sp[1]);
+		return -1;
+	}
+	const char *argv[] = { a_mtu, a_ipv6, a_verbose, a_pol, NULL };
+	/* the environment: nothing of the host's but these two (a libslirp elsewhere, a resolv.conf for tests) */
+	const char *env[3];
+	int ne = 0;
+	const char *v = getenv("XNU_UM_LIBSLIRP");
+	if (v && *v && (size_t)snprintf(e_lib, sizeof(e_lib), "XNU_UM_LIBSLIRP=%s", v) < sizeof(e_lib))
+		env[ne++] = e_lib;
+	v = getenv("XNU_UM_NET_RESOLV");
+	if (v && *v && (size_t)snprintf(e_resolv, sizeof(e_resolv), "XNU_UM_NET_RESOLV=%s", v) < sizeof(e_resolv))
+		env[ne++] = e_resolv;
+	env[ne] = NULL;
+	struct um_helper_cfg c = {
+		.name = "xnu-um-net", .argv = argv, .env = env, .pass_host_env = 0, .fds = &sp[1], .nfds = 1,
+		.watch_fd = -1, .rlimit_data = 1ull << 30, .rlimit_nofile = 4096, .oom_score_adj = 500,
+		.require_ns = 0, .keep_net = 1, .on_exit = helper_exit,
+	};
+	const char *why = NULL;
+	int r = um_helper_spawn(&c, &g_helper, &why);
+	close(sp[1]);
+	if (r) {
+		um_log("--net: cannot start the NAT helper xnu-um-net: %s (%s); networking stays off", strerror(-r),
+		       why ? why : "?");
+		close(sp[0]);
+		return -1;
+	}
+	g_link = sp[0];
+	return 0;
+}
+
 static void net_install(struct um_hostops *ops)
 {
 	(void)ops;
 	const char *o = um_opt_get("net", 0);
 	if (!o || !strcmp(o, "off") || !strcmp(o, "0"))
 		return;   /* off by default */
-	char v[512], err[512];
+	char v[512];
 	umnet_cfg_default(&g_cfg);
 	g_cfg.verbose = um_verbose;
+	g_cfg.peer_name = "NAT helper xnu-um-net";
 	if (um_opt_kv(o, "mac", v, sizeof(v)) && parse_mac(v, g_cfg.mac)) {
 		um_log("--net: bad mac=%s; networking stays off", v);
 		return;
 	}
 	if (um_opt_kv(o, "pcap", g_pcap, sizeof(g_pcap)))
 		g_cfg.pcap_path = g_pcap;
-	if (um_opt_kv(o, "nodefaultdeny", v, sizeof(v)) && atoi(v))
-		g_cfg.no_default_deny = 1;
+	const char *ipv6 = "auto";
 	if (um_opt_kv(o, "ipv6", v, sizeof(v))) {
 		if (!strcmp(v, "on") || !strcmp(v, "1"))
-			g_cfg.ipv6 = UMNET_IPV6_ON;
+			ipv6 = "on";
 		else if (!strcmp(v, "off") || !strcmp(v, "0"))
-			g_cfg.ipv6 = UMNET_IPV6_OFF;
+			ipv6 = "off";
 		else if (strcmp(v, "auto")) {
 			um_log("--net: bad ipv6=%s (on, off, auto); networking stays off", v);
 			return;
@@ -125,23 +216,23 @@ static void net_install(struct um_hostops *ops)
 	if (um_opt_kv(o, "deny", v, sizeof(v))) {
 		char *save = NULL;
 		for (char *t = strtok_r(v, ":", &save); t; t = strtok_r(NULL, ":", &save))
-			if (umnet_cfg_add_deny(&g_cfg, t)) {
+			if (umnp_add_deny(&g_cfg.pol, t)) {
 				um_log("--net: bad deny network %s; networking stays off", t);
 				return;
 			}
 	}
-	if (umsl_load(&g_api, err, sizeof(err))) {
-		um_log("--net: %s; networking stays off", err);
+	if (start_helper(ipv6))
 		return;
-	}
 	struct um_dev_backend be = { .name = "net0", .type = UMNET_DEV_TYPE, .nqueues = UMNET_NQUEUES,
 	                             .shm_size = umnet_shm_size(&g_cfg), .open = net_open, .notify = net_notify,
 	                             .close = net_close };
 	if (um_dev_register(&be)) {
 		um_log("--net: device registry full; networking stays off");
+		um_helper_stop(g_helper);
+		g_helper = NULL;
 		return;
 	}
-	um_log("net0: registered (libslirp %s, outbound-only NAT, guest 10.0.2.15, gateway 10.0.2.2, dns 10.0.2.3)",
-	       g_api.slirp_version_string());
+	um_log("net0: registered (NAT helper xnu-um-net pid %d, outbound-only NAT, guest 10.0.2.15, gateway 10.0.2.2, "
+	       "dns 10.0.2.3)", (int)um_helper_pid(g_helper));
 }
 UM_HOST_MODULE(net, 310, net_install);

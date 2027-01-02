@@ -1,6 +1,6 @@
 /*
- * dlopen of libslirp.so.0 for host/dev/net (see slirp_abi.h). Only done when --net is given, so a host
- * without libslirp runs fine with networking off.
+ * dlopen of libslirp.so.0 for the NAT helper xnu-um-net (natmain.c, see slirp_abi.h). Only the helper loads it, and
+ * only when --net is given, so a host without libslirp runs fine with networking off.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */

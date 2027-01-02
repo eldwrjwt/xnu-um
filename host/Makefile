@@ -1,7 +1,7 @@
 # xnu-um host runtime. SPDX-License-Identifier: BSD-2-Clause-Patent
 #
 #   make                      native x86_64 build (primary), with the fast-mode host fast/xnu-um
-#                                                                  -> build/x86_64/{xnu-um,fast/xnu-um,umld-inspect,umld-kextlink,test-loader,test-kmem-lazy,test-helper,test-helper-probe,test-boot-ext,test-kext-vt,test-slideshare,test-opsize}
+#                                                                  -> build/x86_64/{xnu-um,xnu-um-net,fast/xnu-um,umld-inspect,umld-kextlink,test-loader,test-kmem-lazy,test-helper,test-helper-probe,test-boot-ext,test-kext-vt,test-slideshare,test-opsize}
 #   make UM_TESTS=1           test build: with the code behind XNU_UM_TESTS, never for use (give it its own B=)
 #   make ARCH=aarch64         cross build, static (secondary)      -> build/aarch64/...
 #   make test                 loader unit tests (+ under qemu-aarch64 for ARCH=aarch64), kmem lazy and helper
@@ -84,7 +84,7 @@ XNU_UM_SRCS := $(TLS_FIRST) main.c $(RUNTIME_SRCS) $(LOADER_SRCS) $(MODULE_SRCS)
 
 obj = $(patsubst %,$(B)/obj/%.o,$(1))
 
-all: $(B)/xnu-um $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper \
+all: $(B)/xnu-um $(B)/xnu-um-net $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper \
      $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native \
      $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-where $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iphf $(B)/test-iphfc $(B)/test-iphfa $(B)/test-iplate $(B)/test-ippages $(B)/test-linuxmem $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax $(B)/test-vfudma
 ifeq ($(ARCH),x86_64)
@@ -103,6 +103,11 @@ $(B)/obj/%.S.o: %.S
 
 $(B)/xnu-um: $(call obj,$(XNU_UM_SRCS))
 	$(CC) $(STATIC) $(INTERPOSE_LDFLAGS) -o $@.tmp $^ -lpthread $(MODULE_LDLIBS) && mv -f $@.tmp $@
+
+# the NAT helper of net0 (dev/net/natmain.c), for both host modes: always a dynamic program (it loads libslirp), and
+# it exports only its connect/send guard (dev/net/natguard.list), so that libslirp's calls bind to it
+$(B)/xnu-um-net: $(call obj,$(NET_HELPER_SRCS)) dev/net/natguard.list
+	$(CC) -Wl,--dynamic-list=dev/net/natguard.list -o $@.tmp $(filter %.o,$^) -ldl && mv -f $@.tmp $@
 
 $(B)/umld-inspect: $(call obj,tools/umld_inspect.c $(LOADER_SRCS))
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
@@ -288,11 +293,12 @@ clean:
 
 $(B)/obj/user/fast/ipsync.c.o: CFLAGS_COMMON += -fno-builtin
 
-# fast mode: inproc's module set (hostfs, smc, skas, display; no net), objects in their own
+# fast mode: inproc's module set (hostfs, smc, skas, display, net), objects in their own
 # directory (-fPIC, ipsync.h forced in)
 # This host program loads no shared library at run time: one would be mapped in the main process only, not in the guest
 # processes that use the same memory. The viewer's ZRLE encoding needs zlib: the compiler's static libz.a is linked in
-# when there is one, without it ZRLE is off.
+# when there is one, without it ZRLE is off. net0's NAT runs in the helper $(B)/xnu-um-net, which fast/ names by a
+# symlink (the helper is found next to the host program).
 FAST_ZLIB := $(filter /%,$(shell $(CC) -print-file-name=libz.a))
 FAST_ZDEF := $(if $(FAST_ZLIB),-DUM_ZLIB)
 # what the fast-mode objects (and zlib) call outside themselves
@@ -306,12 +312,14 @@ FAST_MODULES := dev/pci/pcislot_module.c dev/pci/pcislot_host.c dev/hostfs/hostf
 	dev/smc/smc_module.c $(FAST_SKAS) \
 	dev/display/display.c \
 	dev/display/input.c dev/display/png.c dev/display/edid.c dev/display/inscript.c \
-	dev/display/sdl.c dev/display/share.c dev/display/vnc.c dev/display/display_module.c
-fast:
+	dev/display/sdl.c dev/display/share.c dev/display/vnc.c dev/display/display_module.c \
+	dev/net/umnet.c dev/net/netpol.c dev/net/net_module.c
+fast: $(B)/xnu-um-net
 	$(MAKE) B=$(B)/fast UM_FAST=1 "MODULE_SRCS=$(FAST_MODULES)" "MODULE_LDLIBS=$(FAST_ZLIB) -pthread" \
 	  MODULE_CFLAGS='-fPIC -include user/fast/ipsync.h $(FAST_ZDEF)' INTERPOSE_CFLAGS= \
 	  INTERPOSE_LDFLAGS='-Wl,-e,um_ip_start,-z,norelro,-z,noexecstack' STATIC=-static-pie HOSTTHREAD_TEST= \
 	  $(B)/fast/xnu-um $(FAST_EXTRA)
+	ln -sfn ../xnu-um-net $(B)/fast/.xnu-um-net.new && mv -Tf $(B)/fast/.xnu-um-net.new $(B)/fast/xnu-um-net
 	@# guest processes share these locks: no fast-mode object may call the C library's own (process-private) ones
 	@if $(FAST_NM) | grep -E ' U (pthread_(cond|mutex|rwlock|once)|sem_)'; then \
 	  echo "fast: the objects above call the C library's locks, not user/fast/ipsync.c's" >&2; exit 1; fi

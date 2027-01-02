@@ -24,6 +24,12 @@
  *   - setpriority: only PRIO_PROCESS, who 0 (the calling thread), nice 0..19; sched_setscheduler: only pid 0 and
  *     SCHED_BATCH or SCHED_IDLE. helper.c sets RLIMIT_NICE 0, so priority can only go down. flock: allowed.
  *   - everything else not listed: EPERM (or SIGSYS with trap_unknown, for finding a missing syscall).
+ * The net profile (cfg->net, the NAT helper xnu-um-net; it has no render node):
+ *   - socket: AF_INET and AF_INET6 only; connect, get/setsockopt, getsockname, getpeername, sendmmsg, recvmmsg allowed;
+ *     bind, listen, accept, accept4: EACCES (the NAT never listens or binds);
+ *   - ioctl: FIONREAD and FIONBIO only, on any fd; getdents64 and readlinkat (the socket audit lists a /proc/self/fd
+ *     it opened before the lock);
+ *   - Landlock: TCP connect not handled (outbound connections), TCP bind still denied; files as above.
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -39,6 +45,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -95,7 +102,7 @@ int um_sandbox_early(void)
 }
 
 /* ---------------- Landlock ---------------- */
-static int landlock_apply(void)
+static int landlock_apply(int net)
 {
 	long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
 	if (abi < 1) {
@@ -114,7 +121,8 @@ static int landlock_apply(void)
 		a.handled_access_fs |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
 	size_t sz = offsetof(struct um_landlock_attr, handled_access_net);
 	if (abi >= 4) {
-		a.handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP;
+		/* net profile: TCP connect stays open (the NAT's outbound connections), bind is still denied */
+		a.handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP | (net ? 0 : LANDLOCK_ACCESS_NET_CONNECT_TCP);
 		sz = offsetof(struct um_landlock_attr, scoped);
 	}
 	if (abi >= 6) {
@@ -317,7 +325,25 @@ static int build(struct prog *p, const struct um_sandbox_cfg *c)
 	ret_for(p, NR(openat), eacces);
 	ret_for(p, NR(openat2), eacces);
 	ret_for(p, NR_OPT_creat, eacces);
-	ret_for(p, NR(socket), eacces);
+	if (c->net) {
+		/* the NAT helper: IPv4 / IPv6 sockets (any type; the helper's connect/send guard checks each address),
+		   never a listening one; FIONREAD / FIONBIO on any fd; the socket audit lists its pre-opened /proc/self/fd */
+		static const uint32_t fam[] = { AF_INET, AF_INET6 };
+		allow_values(p, NR(socket), 0, fam, 2, eacces);
+		ret_for(p, NR(bind), eacces);
+		ret_for(p, NR(listen), eacces);
+		ret_for(p, NR(accept), eacces);
+		ret_for(p, NR(accept4), eacces);
+		static const uint32_t io_ok[] = { FIONREAD, FIONBIO };
+		allow_values(p, NR(ioctl), 1, io_ok, 2, eperm);
+		static const long net_plain[] = { NR(connect), NR(getsockopt), NR(setsockopt), NR(getsockname),
+		                                  NR(getpeername), NR(sendmmsg), NR(recvmmsg), NR(getdents64),
+		                                  NR(readlinkat) };
+		for (unsigned i = 0; i < sizeof(net_plain) / sizeof(net_plain[0]); i++)
+			allow(p, net_plain[i]);
+	} else {
+		ret_for(p, NR(socket), eacces);
+	}
 	ret_for(p, NR(socketpair), eacces);
 	/* threads only */
 	allow_masked(p, NR(clone), 0, CLONE_THREAD, CLONE_THREAD, eperm);
@@ -326,7 +352,7 @@ static int build(struct prog *p, const struct um_sandbox_cfg *c)
 	ret_for(p, NR_OPT_vfork, eperm);
 	/* memfd without MFD_EXEC */
 	allow_masked(p, NR(memfd_create), 1, MFD_EXEC, 0, eperm);
-	/* ioctl only on the render node */
+	/* ioctl only on the render node (the net profile's two were allowed above) */
 	if (c->drm_fd >= 0) {
 		uint32_t fd = (uint32_t)c->drm_fd;
 		allow_values(p, NR(ioctl), 0, &fd, 1, eperm);
@@ -393,12 +419,12 @@ int um_sandbox_lock(const struct um_sandbox_cfg *cfg, const char **what)
 	const char *dummy;
 	if (!what)
 		what = &dummy;
-	struct um_sandbox_cfg c = cfg ? *cfg : (struct um_sandbox_cfg){ -1, 1, 0 };
+	struct um_sandbox_cfg c = cfg ? *cfg : (struct um_sandbox_cfg){ .drm_fd = -1, .allow_exec = 1 };
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) {
 		*what = "no_new_privs";
 		return -errno;
 	}
-	int r = landlock_apply();
+	int r = landlock_apply(c.net);
 	if (r) {
 		*what = "landlock";
 		return r;

@@ -1,6 +1,6 @@
 /*
- * The subset of the libslirp 4.x C ABI that host/dev/net uses, declared here so that the host builds without
- * libslirp-dev (the library itself, libslirp.so.0, is dlopen'ed at run time when --net is given; xnu-um-dev ships
+ * The subset of the libslirp 4.x C ABI that the NAT helper xnu-um-net uses, declared here so that it builds without
+ * libslirp-dev (the library itself, libslirp.so.0, is dlopen'ed by the helper at run time; xnu-um-dev ships
  * libslirp0 4.8.0). Layouts follow libslirp's versioned SlirpConfig/SlirpCb contract: fields are only ever appended,
  * and the library reads no field beyond cfg->version. tests/net/abi_check.c compares every offset with the real
  * <slirp/libslirp.h> (xnu-um-net image).

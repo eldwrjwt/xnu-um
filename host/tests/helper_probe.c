@@ -364,7 +364,7 @@ int main(int argc, char **argv)
 		return root_mode(argc, argv);
 	if (!strcmp(mode, "exec")) {
 		const char *what;
-		struct um_sandbox_cfg cfg = { -1, 0, 0 };
+		struct um_sandbox_cfg cfg = { .drm_fd = -1 };
 		if (um_sandbox_lock(&cfg, &what)) {
 			say("FAIL lock");
 			return 1;
