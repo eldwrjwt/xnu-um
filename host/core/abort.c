@@ -12,13 +12,13 @@
  */
 #define _GNU_SOURCE
 #include "runtime_int.h"
+#include <os.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
-#include <time.h>
 #include <unistd.h>
 
 /* ---------------- one crash report per process ---------------- */
@@ -67,9 +67,7 @@ void um_crash_flush_console(void)
 
 static void sleep_ms(long ms)
 {
-	struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
-	while (nanosleep(&ts, &ts))
-		;
+	os_sleep_ns((uint64_t)ms * 1000000ull);
 }
 
 void um_crash_wait(int code)

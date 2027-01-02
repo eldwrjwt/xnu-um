@@ -7,6 +7,7 @@
 #include "loader.h"
 #include "runtime_int.h"
 #include "inproc.h"
+#include <os.h>
 #include <errno.h>
 #include <stdatomic.h>
 #include <poll.h>
@@ -16,7 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <time.h>
 #include <unistd.h>
 
 int um_verbose;
@@ -138,9 +138,7 @@ static uint64_t op_now_ns(void) { return um_now_ns(); }
 
 static uint64_t op_wall_ns(void)
 {
-	struct timespec ts;
-	clock_gettime(CLOCK_REALTIME, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+	return os_wall_ns();
 }
 
 /* ---------------- options ---------------- */

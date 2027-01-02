@@ -33,10 +33,10 @@
 #include "where.h"
 #include "um_skas.h"
 #include "loader.h"
+#include <os.h>
 #include <um/hostops_b.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/futex.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -47,9 +47,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
-#include <sys/prctl.h>
 #include <sys/syscall.h>
-#include <time.h>
 #include <unistd.h>
 
 #define RETRY_NS 1000000ull
@@ -153,40 +151,14 @@ void um_cpu_set_kick_hook(void (*hook)(uint32_t)) { atomic_store(&g_kick_hook, h
 
 uint64_t um_now_ns(void)
 {
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+	return os_now_ns();
 }
 
-/* Callers pass FUTEX_WAIT / FUTEX_WAKE. One rule for every waiter and waker here: shared futexes in fast mode
-   (the words live in memory shared between processes), private ones otherwise (as live: no page lookup). */
-static long futex(_Atomic uint32_t *a, int op, uint32_t v, const struct timespec *ts)
-{
-	if (!um_ip_on)
-		op |= FUTEX_PRIVATE_FLAG;
-	return syscall(SYS_futex, (uint32_t *)a, op, v, ts, NULL, 0);
-}
-
+/* every waiter and waker here goes through os_park and os_wake, so they agree on the kind of futex */
 static void futex_wake_all(_Atomic uint32_t *a)
 {
 	atomic_fetch_add(a, 1);
-	futex(a, FUTEX_WAKE, INT32_MAX, NULL);
-}
-
-/* wait while *a == v, up to deadline (absolute now_ns), UINT64_MAX = forever */
-static void futex_wait_until(_Atomic uint32_t *a, uint32_t v, uint64_t deadline)
-{
-	struct timespec ts, *tp = NULL;
-	if (deadline != UINT64_MAX) {
-		uint64_t now = um_now_ns();
-		if (deadline <= now)
-			return;
-		uint64_t d = deadline - now;
-		ts.tv_sec = (time_t)(d / 1000000000ull);
-		ts.tv_nsec = (long)(d % 1000000000ull);
-		tp = &ts;
-	}
-	futex(a, FUTEX_WAIT, v, tp);
+	os_wake((volatile uint32_t *)a, OS_ALL);
 }
 
 /* the process id, cached (glibc has not cached getpid since 2.25: one syscall per kick). Set in
@@ -515,7 +487,7 @@ static void tslack_apply(void)
 {
 	unsigned long n = atomic_load(&g_tslack_ns);
 	if (n)
-		prctl(PR_SET_TIMERSLACK, n, 0, 0, 0);
+		os_park_exact(n);
 }
 
 void um_cpu_set_timerslack(unsigned long ns)
@@ -608,7 +580,7 @@ static void *timer_thread(void *a)
 			}
 		}
 		atomic_store(&g_tnext, next);
-		futex_wait_until(&g_tseq, seq, next);
+		(void)os_park((volatile uint32_t *)&g_tseq, seq, next);
 	}
 	return NULL;
 }
@@ -782,7 +754,7 @@ static void op_cpu_idle(uint32_t cpu, uint64_t deadline)
 			if (atomic_exchange(&v->wake_tok, 0) || g_shared[cpu].pending || um_now_ns() >= deadline)
 				break;
 			slept = 1;
-			futex_wait_until(&v->wake_seq, seq, deadline);
+			(void)os_park((volatile uint32_t *)&v->wake_seq, seq, deadline);
 		}
 		atomic_store(&v->idle, 0);
 		if (slept) {
@@ -807,7 +779,7 @@ static void op_cpu_idle(uint32_t cpu, uint64_t deadline)
 		/* a cpu_wake since the last cpu_idle returned ends this one, even one sent just before it */
 		if (atomic_exchange(&v->wake_tok, 0) || g_shared[cpu].pending || um_now_ns() >= deadline)
 			break;
-		futex_wait_until(&v->wake_seq, seq, deadline);
+		(void)os_park((volatile uint32_t *)&v->wake_seq, seq, deadline);
 	}
 	atomic_store(&v->idle, 0);
 }
@@ -837,7 +809,7 @@ static uint32_t op_lock_park(uint32_t cpu, uint64_t deadline)
 	_Atomic uint32_t *w = &g_vcpu[cpu].park;
 	if (deadline == 0) {
 		if (atomic_exchange(w, 1) == 2)
-			futex(w, FUTEX_WAKE, 1, NULL);
+			os_wake((volatile uint32_t *)w, 1);
 		return 1;
 	}
 	if (cpu != t_cpu)
@@ -845,7 +817,7 @@ static uint32_t op_lock_park(uint32_t cpu, uint64_t deadline)
 	uint32_t z = 0;
 	if (atomic_compare_exchange_strong(w, &z, 2)) {
 		while (atomic_load(w) == 2 && um_now_ns() < deadline)
-			futex_wait_until(w, 2, deadline);
+			(void)os_park((volatile uint32_t *)w, 2, deadline);
 	}
 	return atomic_exchange(w, 0) == 1;
 }
@@ -955,7 +927,7 @@ static void slot_wake(int c)
 				atomic_fetch_add_explicit(&g_slot_wold[c], 1, memory_order_relaxed);
 		}
 		atomic_fetch_add_explicit(&g_slot_wk[c], 1, memory_order_relaxed);
-		if (syscall(SYS_futex, (uint32_t *)&g_slot_gen[c], FUTEX_WAKE, 1, NULL, NULL, 0) != 0 || !g_slot_wake1)
+		if (os_wake((volatile uint32_t *)&g_slot_gen[c], 1) != 0 || !g_slot_wake1)
 			return;
 		/* nobody slept. A waiter may have gone to sleep since, and a release after that may have relied on this wake: its
 		   slot is visible now */
@@ -975,8 +947,8 @@ static void slot_pass(int c, uint64_t use)
 }
 static void slot_sleep(int c, uint32_t gen, uint64_t use)
 {
-	const struct timespec ts = { 0, SLOT_LOOK };
-	if (syscall(SYS_futex, (uint32_t *)&g_slot_gen[c], FUTEX_WAIT, gen, g_slot_wake1 ? &ts : NULL, NULL, 0) && errno == ETIMEDOUT) {
+	const uint64_t until = g_slot_wake1 ? um_now_ns() + SLOT_LOOK : UINT64_MAX;
+	if (os_park((volatile uint32_t *)&g_slot_gen[c], gen, until) == OS_LATE) {
 		atomic_fetch_add_explicit(&g_slot_looks, 1, memory_order_relaxed);
 		if (atomic_load(&g_slot_gen[c]) == gen && slot_any(use))
 			atomic_fetch_add_explicit(&g_slot_late, 1, memory_order_relaxed);
@@ -1116,22 +1088,18 @@ static void *slot_stress_thread(void *a)
 	if (ss.ss_sp == MAP_FAILED || sigaltstack(&ss, NULL))
 		um_host_abort("slot stress: sigaltstack failed");
 	void (*fn)(uint32_t, uint32_t) = atomic_load(&g_slot_entry);
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	uint64_t z = 0, now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+	uint64_t z = 0, now = os_now_ns();
 	atomic_compare_exchange_strong(&g_stress_t0_ns, &z, now);
 	for (uint32_t i = 0; i < g_stress_iters; i++) {
 		uint32_t s = op_slot_claim((i & 3) == 0 ? UM_SLOT_LOCKED : 0);
 		fn(s, UM_SLOT_KIND_STRESS);
 		if (i & 1)
-			sched_yield();
+			os_yield();
 		op_slot_release(s);
 		atomic_fetch_add_explicit(&g_stress_calls, 1, memory_order_relaxed);
 	}
-	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-	atomic_fetch_add(&g_stress_cpu_ns, (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec);
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	atomic_store(&g_stress_t1_ns, (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec);
+	atomic_fetch_add(&g_stress_cpu_ns, os_thread_cpu_ns());
+	atomic_store(&g_stress_t1_ns, os_now_ns());
 	atomic_fetch_add(&g_stress_done, 1);
 	return NULL;
 }
@@ -1170,7 +1138,7 @@ static void op_thread_use(uint64_t u[4])
 static void op_host_yield(void)
 {
 	atomic_fetch_add_explicit(&g_host_yields, 1, memory_order_relaxed);
-	(void)sched_yield();
+	os_yield();
 }
 
 /* kernel halves (shape B) */
@@ -1351,7 +1319,7 @@ static int op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t dead
 		int late = 0;
 		for (unsigned k = 0; __atomic_load_n(word, __ATOMIC_SEQ_CST) == val; k++) {
 			const uint64_t d = um_now_ns() + (k < 10 ? 1000000000ull : 10000000000ull);
-			futex_wait_until((_Atomic uint32_t *)(uintptr_t)word, val, d);
+			(void)os_park(word, val, d);
 			late = um_now_ns() >= d;
 		}
 		um_ip_in();   /* um_ip_on here */
@@ -1359,7 +1327,7 @@ static int op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t dead
 			atomic_fetch_add_explicit(&um_ip_late, 1, memory_order_relaxed);
 		return late;                          /* the kernel counts it: work found by the deadline, not by a wake */
 	}
-	futex_wait_until((_Atomic uint32_t *)(uintptr_t)word, val, deadline);
+	(void)os_park(word, val, deadline);
 	if (um_ip_on)
 		um_ip_in();
 	if (__atomic_load_n(word, __ATOMIC_SEQ_CST) == val && deadline != UINT64_MAX && um_now_ns() >= deadline) {
@@ -1372,15 +1340,13 @@ static int op_kb_futex_wait(volatile uint32_t *word, uint32_t val, uint64_t dead
 /* hostops_b.h lock_wait: as a spinning waiter the thread stays inside the kernel, so no um_ip_out / um_ip_in */
 static void op_lock_wait(volatile uint32_t *word, uint32_t val, uint64_t deadline)
 {
-	futex_wait_until((_Atomic uint32_t *)(uintptr_t)word, val, deadline);
+	(void)os_park(word, val, deadline);
 }
 
 static void op_kb_futex_wake(volatile uint32_t *word, uint32_t n)
 {
 	atomic_fetch_add_explicit(&g_kb_wakes, 1, memory_order_relaxed);
-	/* same flag rule as futex(), which the waiter (op_kb_futex_wait) uses: private unless fast mode */
-	const int op = um_ip_on ? FUTEX_WAKE : FUTEX_WAKE | FUTEX_PRIVATE_FLAG;
-	(void)syscall(SYS_futex, (uint32_t *)(uintptr_t)word, op, (int)(n > INT32_MAX ? INT32_MAX : n), NULL, NULL, 0);
+	(void)os_wake(word, n);
 }
 
 /* user halves: the backend's no-spin uthread_run (skas: um_skas_uthread_run_nospin) */

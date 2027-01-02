@@ -37,7 +37,7 @@ endif
 
 B := build/$(ARCH)
 CFLAGS_COMMON := -std=c11 -O2 -g -Wall -Wextra -Werror -fno-strict-aliasing -I../include -I. -Icore -Icpu -Iloader -Iuser/fast -Iuser/skas -Iuser/skas/x86_64 \
-                 -Iuser/sysrw -Iarch -Idev/hostfs -Itools/slidegen \
+                 -Iuser/sysrw -Iarch -Idev/hostfs -Itools/slidegen -Ios -Ios/linux \
                  -fno-omit-frame-pointer
 # some distributions' gcc turns _FORTIFY_SOURCE on by itself (Ubuntu): the same code and warnings everywhere
 CFLAGS_COMMON += -U_FORTIFY_SOURCE
