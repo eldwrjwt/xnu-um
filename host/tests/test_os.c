@@ -3,32 +3,12 @@
 #define _GNU_SOURCE
 #include "os.h"
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <test_sys.h>                     /* of the system: can_read, can_write, pipe */
 
 static int g_fail;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); g_fail = 1; } } while (0)
-
-/* Can one byte there be read, or written? The system's own calls are asked, so no fault has to be caught. */
-static bool can_read(const void *p)
-{
-	int f[2];
-	if (pipe(f))
-		return false;
-	const bool yes = write(f[1], p, 1) == 1;
-	close(f[0]);
-	close(f[1]);
-	return yes;
-}
-static bool can_write(void *p)
-{
-	const int f = open("/dev/zero", O_RDONLY | O_CLOEXEC);
-	const bool yes = f >= 0 && read(f, p, 1) == 1;
-	if (f >= 0)
-		close(f);
-	return yes;
-}
 
 static int g_names, g_mine;
 static void name(void *arg, const char *n)
@@ -77,6 +57,11 @@ static void files(void)
 	CHECK(((const uint8_t *)v)[pg + 9] == 9);
 	os_file_view_end(v, size);
 	CHECK(!os_empty(p + pg, pg) && !can_read(p + pg));
+	/* an own piece of two pages is cut: what was written in the rest stays */
+	CHECK(!os_file_open(n, &f) && !os_file_show(p + 5 * pg, 2 * pg, OS_READ | OS_WRITE, f, 0, true));
+	os_file_close(f);
+	p[6 * pg + 1] = 77;
+	CHECK(!os_zeros(p + 5 * pg, pg, OS_READ) && p[5 * pg + 1] == 0 && p[6 * pg + 1] == 77 && p[6 * pg + 2] == 2);
 	os_area_drop(a, 8 * pg);
 	CHECK(!remove(n));
 }
@@ -124,14 +109,15 @@ int main(void)
 
 	uint8_t *a = v, *b = w;
 	CHECK(!os_ram_make("test-os", n, &ram) && ram >= 0);
-	CHECK(!os_ram_used(ram, &used0) && !used0);
+	const bool counts = os_ram_used(ram, &used0) != ENOTSUP;
+	CHECK(!used0);
 	CHECK(!os_ram_show(a, 8 * pg, rw, ram, 0) && !os_ram_show(b + 4 * pg, 2 * pg, OS_READ, ram, 2 * pg));
 	CHECK(!can_read(a + 8 * pg) && !can_read(b + 3 * pg) && !can_read(b + 6 * pg));
 	CHECK(a[2 * pg] == 0 && !can_write(b + 4 * pg));
 	a[2 * pg] = 1;
 	a[3 * pg + 5] = 2;
 	CHECK(b[4 * pg] == 1 && b[5 * pg + 5] == 2);
-	CHECK(!os_ram_used(ram, &used) && used >= 2 * pg);
+	CHECK(!counts || (!os_ram_used(ram, &used) && used >= 2 * pg));
 	CHECK(!os_resident(a + 2 * pg, 2, here) && (here[0] & 1) && (here[1] & 1));
 
 	/* rights of a part; what the pages hold stays */
@@ -149,9 +135,28 @@ int main(void)
 
 	/* given back: zero at every address */
 	CHECK(!os_undumped(a, 8 * pg));
-	CHECK(!os_ram_give_back(ram, 2 * pg, 2 * pg) && a[2 * pg] == 0 && b[4 * pg] == 0 && a[3 * pg + 5] == 0);
+	const int gone = os_ram_give_back(ram, 2 * pg, 2 * pg);
+	CHECK(gone == ENOTSUP || (!gone && a[2 * pg] == 0 && b[4 * pg] == 0 && a[3 * pg + 5] == 0));
 	a[2 * pg] = 9;
 	CHECK(b[4 * pg] == 9);
+
+	/* single pages: one is replaced, its neighbours stay, also what is written there */
+	CHECK(!os_ram_show_pages(a + 32 * pg, 4 * pg, rw, ram, 32 * pg));
+	a[32 * pg] = 3;
+	a[34 * pg] = 4;
+	CHECK(!os_empty(a + 33 * pg, pg) && !can_read(a + 33 * pg) && a[32 * pg] == 3 && a[34 * pg] == 4);
+
+	/* zeros are cut: the rests keep their contents and their rights */
+	CHECK(!os_zeros(b + 40 * pg, 5 * pg, rw));
+	b[40 * pg] = 5;
+	b[44 * pg] = 6;
+	CHECK(!os_protect(b + 44 * pg, pg, OS_READ) && !os_empty(b + 42 * pg, pg) && !can_read(b + 42 * pg));
+	CHECK(b[40 * pg] == 5 && b[41 * pg] == 0 && b[44 * pg] == 6 && can_write(b + 41 * pg) && !can_write(b + 44 * pg));
+
+	/* a range over two pieces and the empty pages around them; the first keeps its rest */
+	CHECK(!os_zeros(b + 50 * pg, 2 * pg, rw) && !os_ram_show(b + 53 * pg, 2 * pg, rw, ram, 0));
+	b[50 * pg] = 8;
+	CHECK(!os_empty(b + 51 * pg, 6 * pg) && b[50 * pg] == 8 && !can_read(b + 51 * pg) && !can_read(b + 54 * pg));
 
 	CHECK(!os_empty(a, n) && !os_empty(b, n) && !can_read(a) && !can_read(b + 4 * pg));
 	os_area_drop(a, n);

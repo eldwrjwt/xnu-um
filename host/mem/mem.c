@@ -970,7 +970,7 @@ static int64_t op_kmem_map_phys(void *va, uint64_t pa, uint64_t size, uint32_t p
 		(void)um_ip_kset(v, pa, size, prot, 1, 0, &had);
 	}
 	const int bad = um_ip_on ? um_ip_kmmap(v, size, prot_of(prot), fd, off) :
-	                os_ram_show(va, size, prot_of(prot), fd, off);
+	                os_ram_show_pages(va, size, prot_of(prot), fd, off);
 	if (um_ip_on) {
 		um_ip_kunlock();
 		if (had)

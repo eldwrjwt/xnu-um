@@ -13,7 +13,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #define MACHO_PAGE 0x4000ull  /* arm64 Mach-O segment alignment; x86_64 images use 4 KiB but 16 KiB is safe */
 
@@ -279,8 +278,7 @@ uint64_t um_sym_lookup(const char *name)
 static void lazy_binder_unreachable(void)
 {
 	static const char msg[] = "xnu-um loader: dyld_stub_binder reached (lazy bind not applied)\n";
-	if (write(2, msg, sizeof(msg) - 1) < 0) {
-	}
+	os_say(msg, sizeof(msg) - 1);
 	abort();
 }
 

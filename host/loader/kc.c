@@ -10,12 +10,10 @@
 #include "macho_defs.h"
 #include "os.h"
 #include "plist.h"
-#include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #define KC_MAX 2
 #define BASEMENT_LO 0xff80b71000ull  /* VM_MIN_KERNEL_AND_KEXT_ADDRESS */
@@ -969,7 +967,7 @@ void um_kc_release(void)
 		   pages stay in the page cache, shared, and fault back in if a crash report needs them) */
 		os_file_view_idle(c->im->file, c->im->file_size);
 	}
-	malloc_trim(0);
+	os_malloc_trim();
 }
 
 /* ---------------- lookups for bundle kexts linked against loaded entries ---------------- */

@@ -12,7 +12,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifndef OS_HERE                            /* defined empty by a system that has them as ordinary functions in files */
 #define OS_HERE static __attribute__((unused))   /* whether it becomes a call is left to the compiler */
+#endif
 
 /* ---------------- memory ----------------
  * Addresses are taken in areas. An area starts empty: every access faults. Pieces of it, whole pages, are then filled
@@ -33,15 +35,20 @@ OS_HERE int os_ram_make(const char *name, uint64_t size, os_ram_t *ram);   /* pr
 OS_HERE void os_ram_drop(os_ram_t ram);
 /* in place of whatever the piece holds */
 OS_HERE int os_ram_show(void *at, uint64_t size, int prot, os_ram_t ram, uint64_t off);
-/* the system gets the memory; the pages read zero, at every address. An error: it did not get it */
+/* the same for single pages that are replaced later, each for itself, while other threads use the others */
+OS_HERE int os_ram_show_pages(void *at, uint64_t size, int prot, os_ram_t ram, uint64_t off);
+/* the system gets the memory; the pages read zero, at every address. An error: it did not get it. ENOTSUP, here and for
+ * os_ram_used: this system can not, ever */
 OS_HERE int os_ram_give_back(os_ram_t ram, uint64_t off, uint64_t size);
 OS_HERE int os_ram_used(os_ram_t ram, uint64_t *bytes);                    /* what it takes now, swapped out or not */
 
 OS_HERE int os_zeros(void *at, uint64_t size, int prot);                   /* [ANY] private zero pages in the piece */
 OS_HERE int os_empty(void *at, uint64_t size);
 OS_HERE int os_protect(void *at, uint64_t size, int prot);                 /* of a filled piece; 0: it stays filled */
-OS_HERE int os_resident(const void *at, uint64_t pages, uint8_t *yes);     /* a byte a page, bit 0: in memory now */
+/* a byte a page, bit 0: in memory now, or unknown */
+OS_HERE int os_resident(const void *at, uint64_t pages, uint8_t *yes);
 OS_HERE int os_undumped(void *at, uint64_t size);                          /* not in a memory dump of this process */
+OS_HERE void os_malloc_trim(void);         /* what free() has kept goes back to the system, if it can be asked to */
 
 /* ---------------- plain files: the kernel, kexts, collections ---------------- */
 typedef int os_file_t;                     /* < 0: none. On Linux a file descriptor; engines of Linux use it as one */
@@ -60,6 +67,7 @@ OS_HERE enum os_kind os_kind_of(const char *path);
 OS_HERE int os_folder_each(const char *path, void (*fn)(void *arg, const char *name), void *arg);
 
 /* ---------------- console ---------------- */
+OS_HERE void os_say(const void *b, uint64_t n);                            /* [ANY] messages of the host program */
 OS_HERE int64_t os_console_write(const void *b, uint64_t n);               /* how much was written, or -error number */
 OS_HERE bool os_console_ready(void);                                       /* os_console_read would not wait */
 OS_HERE int64_t os_console_read(void *b, uint64_t n);                      /* how much was read, or -error number */

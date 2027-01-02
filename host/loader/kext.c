@@ -10,11 +10,9 @@
 #include "os.h"
 #include "plist.h"
 #include <errno.h>
-#include <malloc.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 static struct um_kext *g_kexts, *g_load_first, *g_load_last;
 static unsigned g_nloaded;
@@ -235,7 +233,7 @@ uint64_t um_kext_release_sources(void)
 		if (!os_empty(g_src[i].p, g_src[i].len))
 			tot += g_src[i].len;
 	}
-	malloc_trim(0);
+	os_malloc_trim();
 	return tot;
 }
 
@@ -648,8 +646,8 @@ void um_kext_unresolved_call(const char *name)
 {
 	char b[512];
 	int n = snprintf(b, sizeof(b), "\nxnu-um: kext code called an unresolved import: %s\n", name ? name : "?");
-	if (n > 0 && write(2, b, (size_t)n) < 0) {
-	}
+	if (n > 0)
+		os_say(b, (uint64_t)n);
 	__builtin_trap();
 }
 

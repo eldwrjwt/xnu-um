@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <linux/futex.h>
+#include <malloc.h>
 #include <poll.h>
 #include <sched.h>
 #include <sys/ioctl.h>
@@ -75,6 +76,10 @@ OS_HERE int os_ram_show(void *at, uint64_t size, int prot, os_ram_t ram, uint64_
 {
 	return mmap(at, size, prot, MAP_SHARED | MAP_FIXED, ram, (off_t)off) == MAP_FAILED ? errno : 0;
 }
+OS_HERE int os_ram_show_pages(void *at, uint64_t size, int prot, os_ram_t ram, uint64_t off)
+{
+	return os_ram_show(at, size, prot, ram, off);
+}
 OS_HERE int os_ram_give_back(os_ram_t ram, uint64_t off, uint64_t size) { return um_fpunch(ram, off, size); }
 OS_HERE int os_ram_used(os_ram_t ram, uint64_t *bytes)
 {
@@ -95,6 +100,7 @@ OS_HERE int os_resident(const void *at, uint64_t pages, uint8_t *yes)
 {
 	return mincore((void *)(uintptr_t)at, pages * os_page_size(), yes) ? errno : 0;
 }
+OS_HERE void os_malloc_trim(void) { malloc_trim(0); }
 OS_HERE int os_undumped(void *at, uint64_t size) { return madvise(at, size, MADV_DONTDUMP) ? errno : 0; }
 
 OS_HERE void os_file_close(os_file_t f) { close(f); }
@@ -147,6 +153,7 @@ OS_HERE int os_folder_each(const char *path, void (*fn)(void *arg, const char *n
 	return 0;
 }
 
+OS_HERE void os_say(const void *b, uint64_t n) { (void)!write(2, b, n); }
 OS_HERE int64_t os_console_write(const void *b, uint64_t n)
 {
 	const ssize_t w = write(1, b, n);

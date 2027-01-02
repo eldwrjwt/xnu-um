@@ -38,8 +38,8 @@ void um_log(const char *fmt, ...)
 	if (n > (int)sizeof(buf) - 2)
 		n = (int)sizeof(buf) - 2;
 	buf[n++] = '\n';
-	(void)!write(2, "xnu-um: ", 8);
-	(void)!write(2, buf, (size_t)n);
+	os_say("xnu-um: ", 8);
+	os_say(buf, (uint64_t)n);
 }
 
 /* ---------------- console ---------------- */

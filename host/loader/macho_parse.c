@@ -12,7 +12,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 void um_seterr(char *err, size_t n, const char *fmt, ...)
 {
