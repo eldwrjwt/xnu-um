@@ -17,6 +17,7 @@
 #include "iplk.h"
 #define UM_IPHF_LK(kind, call) UM_IP_LK(kind, 0, call)
 #include "iphf.h"
+#include "iphfa.h"
 #include "iphfc.h"
 #include "um/hostops.h"
 #include "um/hostops_b.h"
@@ -89,6 +90,8 @@ struct ipp {
 	void *arg;
 	void *rseq;
 	uint64_t t_new;
+	uint64_t hfa_pages;               /* pages of the heap file mapped ahead in it (XNU_UM_INPROC_HFAHEAD) */
+	uint32_t hfa_ctl;                 /* it got nothing ahead, so its page map counts */
 	uint32_t trf;
 	_Atomic uint32_t act;             /* a thread entered the kernel since the helper last looked */
 	_Atomic uint32_t trimmed;         /* its page tables were dropped and nothing ran since: the helper sleeps without a timer */
@@ -1190,6 +1193,143 @@ static int hfc_punch(void *ctx, uint64_t off, uint64_t size)
 	return UM_IP_LK(LK_PUNCH, size, um_fpunch(g_hf_fd, off, size));
 }
 static const struct um_hfc_ops g_hfc_ops = { hfc_make, hfc_punch, NULL, HFC_AHEAD / UM_HFC_PG };
+/* XNU_UM_INPROC_HFAHEAD (iphfa.h, needs the chunks): 1 a new process gets the pages in use of the common chunks mapped
+   at once; 2 only the counting, for a comparison. Only the first range (the zones), whose file offset is its address
+   less its base; its chunks as far as they are whole (hfa_n). What was mapped ahead looks used in the page map, so the counting
+   takes only processes that got nothing ahead: with 1, one new process in HFA_CTL. A process that ends is looked at at
+   most every HFA_EVERY_NS, those of each kind apart */
+#ifndef MADV_POPULATE_READ
+#define MADV_POPULATE_READ 22
+#endif
+#define HFA_EVERY_NS 200000000ull
+#define HFA_CTL      8u
+#define HFA_FULL     (UM_HFC_NPG * 15 / 16)   /* "full": the chunk a fixed rule would map ahead, for the figures */
+static int g_hfa_on;
+static _Atomic uint32_t g_hfa[HFC_MAX], g_hfa_samples, g_hfa_new;
+static _Atomic uint64_t g_hfa_t[2], g_hfa_common;
+static _Atomic int g_hfa_busy;
+/* [k]: k 0 processes that got nothing ahead, 1 those that did */
+static _Atomic uint64_t st_hfa_fills, st_hfa_pages, st_hfa_ns, st_hfa_err, st_hfa_ends[2], st_hfa_seen[2], st_hfa_present[2],
+	st_hfa_ahead, st_hfa_unused, st_hfa_look_ns, st_hfa_holes, st_hfa_noguard, st_hfa_short,
+	st_hfa_fpresent, st_hfa_funused, st_hfa_full;
+static _Atomic int st_hfa_errno;
+static uint64_t hfa_n(void)
+{
+	return hf_nr() ? __atomic_load_n(&um_ip_hf_size[0], __ATOMIC_ACQUIRE) / UM_HFC_SIZE : 0;
+}
+static int hfa_map(void *ctx, uint64_t off, uint64_t size)
+{
+	(void)ctx;
+	return syscall(SYS_madvise, um_ip_hf_base[0] + off, size, MADV_POPULATE_READ) ? errno : 0;
+}
+/* p is new (child_main): the common chunks at once, or nothing (then it counts). It takes no lock, so it may be ended
+   here. guarded: its own hole guard is registered, so a page punched meanwhile gives EFAULT and no page; without the
+   guard nothing is mapped ahead */
+static void hfa_fill(struct ipp *p, int guarded)
+{
+	p->hfa_pages = 0;
+	p->hfa_ctl = g_hfa_on != 1 || !guarded || atomic_fetch_add_explicit(&g_hfa_new, 1, memory_order_relaxed) % HFA_CTL == 0;
+	if (g_hfa_on == 1 && !guarded)
+		atomic_fetch_add_explicit(&st_hfa_noguard, 1, memory_order_relaxed);
+	if (p->hfa_ctl || !hfa_n())
+		return;
+	const uint64_t t0 = um_now_ns();
+	uint64_t pages = 0, holes = 0;
+	const int e = um_hfa_fill(g_hfa, g_hfc, hfa_n(), hfa_map, NULL, &pages, &holes);
+	if (e) {
+		atomic_fetch_add_explicit(&st_hfa_err, 1, memory_order_relaxed);
+		atomic_store_explicit(&st_hfa_errno, e, memory_order_relaxed);
+		if (e == EINVAL) {              /* no MADV_POPULATE_READ (Linux before 5.14), or refused: no more tries */
+			g_hfa_on = 2;
+			um_log("inproc: heap file: mapping ahead off: errno %d", e);
+		}
+	}
+	atomic_fetch_add_explicit(&st_hfa_holes, holes, memory_order_relaxed);
+	p->hfa_pages = pages;
+	atomic_fetch_add_explicit(&st_hfa_fills, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&st_hfa_pages, pages, memory_order_relaxed);
+	atomic_fetch_add_explicit(&st_hfa_ns, um_now_ns() - t0, memory_order_relaxed);
+}
+struct hfa_look {
+	int fd, bad;
+	uint64_t present, unused, fpresent, funused, full;  /* f: in full chunks, the candidate for a fixed rule */
+	uint64_t pm[UM_HFC_NPG];
+	uint64_t had[HFC_MAX / 64];     /* chunks with a page mapped */
+};
+/* first pass: reads the page map of each chunk in use; bad: a read came short (the look does not count) */
+static void hfa_read(struct hfa_look *l, uint64_t n)
+{
+	for (uint64_t i = 0; i < n && !l->bad; i++) {
+		const uint32_t cnt = atomic_load_explicit(&g_hfc[i].w, memory_order_relaxed) & UM_HFC_CNT;
+		if (!cnt)
+			continue;
+		const off_t at = (off_t)(((um_ip_hf_base[0] + i * UM_HFC_SIZE) >> IP_PGSH) * 8);
+		if (pread(l->fd, l->pm, sizeof(l->pm), at) != (ssize_t)sizeof(l->pm)) {
+			l->bad = 1;
+			break;
+		}
+		uint64_t in = 0;
+		for (unsigned k = 0; k < UM_HFC_NPG; k++)
+			in += l->pm[k] >> 63;
+		l->present += in;
+		const int t = um_hfa_touched(l->pm), full = cnt >= HFA_FULL;
+		l->full += full;
+		l->fpresent += full ? in : 0;
+		l->funused += full && !t;
+		l->had[i / 64] |= (uint64_t)t << (i % 64);
+		l->unused += !t && (atomic_load_explicit(&g_hfa[i], memory_order_relaxed) & UM_HFA_COMMON);
+	}
+}
+static int hfa_touched(void *ctx, uint64_t i)
+{
+	const struct hfa_look *l = ctx;
+	return (int)(l->had[i / 64] >> (i % 64) & 1);
+}
+static int ru_open(const struct ipp *p, const char *f);
+/* p's address space is destroyed; its host process still has the heap file mapped as it used it */
+static void hfa_take(struct ipp *p)
+{
+	if (!g_hfa_on || !hfa_n())
+		return;
+	if (p->uses || dead(p))         /* a reused one has the page tables of all its programs; a dead one has none */
+		return;
+	const int k = !p->hfa_ctl;
+	atomic_fetch_add_explicit(&st_hfa_ends[k], 1, memory_order_relaxed);
+	const uint64_t now = um_now_ns();
+	uint64_t t = atomic_load_explicit(&g_hfa_t[k], memory_order_relaxed);
+	int idle = 0;
+	if (now - t < HFA_EVERY_NS || !atomic_compare_exchange_strong(&g_hfa_busy, &idle, 1))
+		return;
+	static struct hfa_look l;               /* one at a time: g_hfa_busy */
+	const uint64_t n = hfa_n();
+	if (atomic_compare_exchange_strong(&g_hfa_t[k], &t, now) && (l.fd = ru_open(p, "pagemap")) >= 0) {
+		l.present = l.unused = l.fpresent = l.funused = l.full = 0;
+		l.bad = 0;
+		memset(l.had, 0, sizeof(l.had));
+		hfa_read(&l, n);
+		close(l.fd);
+		if (l.bad || dead(p)) {         /* the look does not count */
+			atomic_fetch_add_explicit(&st_hfa_short, 1, memory_order_relaxed);
+			atomic_store(&g_hfa_busy, 0);
+			return;
+		}
+		if (k == 0) {                   /* nothing was mapped ahead: it counts */
+			atomic_store_explicit(&g_hfa_common, um_hfa_sample(g_hfa, &g_hfa_samples, g_hfc, n, hfa_touched, &l),
+			                      memory_order_relaxed);
+			atomic_fetch_add_explicit(&st_hfa_unused, l.unused, memory_order_relaxed);
+			atomic_fetch_add_explicit(&st_hfa_fpresent, l.fpresent, memory_order_relaxed);
+			atomic_fetch_add_explicit(&st_hfa_funused, l.funused, memory_order_relaxed);
+			atomic_fetch_add_explicit(&st_hfa_full, l.full, memory_order_relaxed);
+		} else {
+			atomic_fetch_add_explicit(&st_hfa_ahead, p->hfa_pages < l.present ? p->hfa_pages : l.present,
+			                          memory_order_relaxed);
+		}
+		atomic_fetch_add_explicit(&st_hfa_seen[k], 1, memory_order_relaxed);
+		atomic_fetch_add_explicit(&st_hfa_present[k], l.present, memory_order_relaxed);
+		atomic_fetch_add_explicit(&st_hfa_look_ns, um_now_ns() - now, memory_order_relaxed);
+	}
+	atomic_store(&g_hfa_busy, 0);
+}
 /* the part of [fo, fo + size) below HFC_LIM goes by chunk, the rest page by page: each page always the same way */
 static uint64_t hfc_part(uint64_t fo, uint64_t size)
 {
@@ -1334,6 +1474,12 @@ int64_t um_ip_heap_region(struct um_heap_region *hr)
 			return -12;
 		g = getenv("XNU_UM_INPROC_HFCHUNK");
 		g_hfc_on = g && atoi(g);
+		g = getenv("XNU_UM_INPROC_HFAHEAD");
+		g_hfa_on = g && (atoi(g) == 1 || atoi(g) == 2) ? atoi(g) : 0;
+		if (g_hfa_on && !g_hfc_on) {
+			um_log("inproc: XNU_UM_INPROC_HFAHEAD needs XNU_UM_INPROC_HFCHUNK=1: off");
+			g_hfa_on = 0;
+		}
 	}
 	const uint64_t off = g_hf_len;
 	if (ftruncate(g_hf_fd, (off_t)(off + size)))
@@ -1551,6 +1697,36 @@ static void hf_stats(void)
 		       (unsigned long long)atomic_load(&st_hfc.ahead_cut), (unsigned long long)atomic_load(&st_hfc_reads),
 		       (unsigned long long)(atomic_load(&st_hfc_reads) ? atomic_load(&st_hfc_read_ns) / atomic_load(&st_hfc_reads) : 0),
 		       (unsigned long long)atomic_load(&st_hfc_read_max));
+	}
+	if (g_hfa_on) {
+		const uint64_t s0 = atomic_load(&st_hfa_seen[0]), s1 = atomic_load(&st_hfa_seen[1]), fl = atomic_load(&st_hfa_fills),
+		               e0 = atomic_load(&st_hfa_ends[0]), e1 = atomic_load(&st_hfa_ends[1]), nl = atomic_load(&g_nlive),
+		               f0 = s0 ? atomic_load(&st_hfa_present[0]) / s0 : 0,
+		               f1 = s1 ? (atomic_load(&st_hfa_present[1]) - atomic_load(&st_hfa_ahead)) / s1 : 0,
+		               un = s0 ? atomic_load(&st_hfa_unused) / s0 : 0;
+		um_log("inproc: heap file: ahead %d: common chunks %llu after %u samples; filled %llu times, %llu pages "
+		       "(avg %llu ns), runs that met a hole %llu, failed %llu (errno %d), without a guard %llu; looked at ended "
+		       "processes avg %llu ns, looks that did not count %llu",
+		       g_hfa_on, (unsigned long long)atomic_load(&g_hfa_common), atomic_load(&g_hfa_samples), (unsigned long long)fl,
+		       (unsigned long long)atomic_load(&st_hfa_pages), (unsigned long long)(fl ? atomic_load(&st_hfa_ns) / fl : 0),
+		       (unsigned long long)atomic_load(&st_hfa_holes), (unsigned long long)atomic_load(&st_hfa_err),
+		       atomic_load(&st_hfa_errno), (unsigned long long)atomic_load(&st_hfa_noguard),
+		       (unsigned long long)(s0 + s1 ? atomic_load(&st_hfa_look_ns) / (s0 + s1) : 0),
+		       (unsigned long long)atomic_load(&st_hfa_short));
+		um_log("inproc: heap file: ahead (first programs of their process only): with nothing ahead %llu ended (%llu "
+		       "looked at): faults avg %llu, common chunks "
+		       "not used avg %llu; with pages ahead %llu ended (%llu looked at): faults avg %llu, ahead avg %llu; all "
+		       "processes so far (%u live) about %llu faults, page tables of unused common chunks about %llu KiB",
+		       (unsigned long long)e0, (unsigned long long)s0, (unsigned long long)f0, (unsigned long long)un,
+		       (unsigned long long)e1, (unsigned long long)s1, (unsigned long long)f1,
+		       (unsigned long long)(s1 ? atomic_load(&st_hfa_ahead) / s1 : 0), (unsigned)nl,
+		       (unsigned long long)(e0 + e1 + nl ? (f0 * e0 + f1 * e1) + (e1 ? f1 : f0) * nl : 0),
+		       (unsigned long long)(un * 4 * (nl - nl / HFA_CTL)));     /* with 2: what 1 would cost */
+		um_log("inproc: heap file: ahead: a fixed rule, full chunks (%u of %u pages in use) only: of the faults with "
+		       "nothing ahead avg %llu in full chunks, full chunks avg %llu, of them not used avg %llu",
+		       (unsigned)HFA_FULL, (unsigned)UM_HFC_NPG, (unsigned long long)(s0 ? atomic_load(&st_hfa_fpresent) / s0 : 0),
+		       (unsigned long long)(s0 ? atomic_load(&st_hfa_full) / s0 : 0),
+		       (unsigned long long)(s0 ? atomic_load(&st_hfa_funused) / s0 : 0));
 	}
 	const uint64_t tf = atomic_load(&st_hf_tmf);
 	if (tf)
@@ -2529,11 +2705,13 @@ static void child_main(void *a)
 	while (atomic_load(&p->used) != 2)
 		sched_yield();
 	if (hf_nr()) {                           /* the mappings are inherited, their guard is not */
-		const int e = hf_guard(&p->ufd, hf_have());
+		const unsigned have = hf_have();
+		const int e = hf_guard(&p->ufd, have);
 		if (e)
 			hf_noguard(1, e);
 		if (um_ip_lk_on && (p - g_p) % 8 == 0)
 			hf_time();
+		hfa_fill(p, g_hf_guard && (have & 1) && !e);
 	}
 	atomic_fetch_add(&st_rdy_ns, um_now_ns() - p->t_new);
 	atomic_fetch_add(&st_rdy_n, 1);
@@ -3497,6 +3675,7 @@ void um_ip_finish(struct ipp *p)
 		if (fx(&p->live, FUTEX_WAIT, l, &ts) && errno == ETIMEDOUT && ++w % 10 == 0)
 			um_log("inproc: process %d: address space destroyed %u s ago, %u threads still in the kernel", p->pid, w, l);
 	}
+	hfa_take(p);
 	if (!ru_try(p))
 		ip_end(p);
 }
