@@ -40,6 +40,8 @@ def put(path, data=b"x", mode=0o644):
 KCD = "System/Library/KernelCollections/"
 shutil.copytree(os.path.join(R, "tools"), os.path.join(T, "tools"))
 put("bin/docker", b'#!/bin/sh\nprintf "%s\\0" "$@" > "$FAKE_DOCKER_OUT"\n', 0o755)
+# the launcher asks for the machine: x86_64 on every one; the refusal elsewhere has a check with an answer of its own
+put("bin/uname", b"#!/bin/sh\necho x86_64\n", 0o755)
 put("osk.txt", b"not a key\n", 0o600)
 put("xnu-um/xnu/out/xnu-um.kernel", b"\xcf\xfa um_pcislot um_inproc um_pvlock_park")
 HOST = b"\x7fELF smc: Apple SMC present, pci-slot op_lock_park syscall rewrite: %s"

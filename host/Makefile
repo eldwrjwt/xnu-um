@@ -20,9 +20,9 @@ endif
 ifeq ($(ARCH),aarch64)
 ifneq ($(HOST_ARCH),aarch64)
 CC := aarch64-linux-gnu-gcc
+RUN := qemu-aarch64 -cpu max
 endif
 STATIC := -static
-RUN := qemu-aarch64 -cpu max
 ADIR := arm64
 else
 CC ?= gcc
