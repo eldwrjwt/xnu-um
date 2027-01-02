@@ -51,6 +51,8 @@ interface headers change: rebuild both.
 
 Run the smallest test that covers your change first, then one boot. `tools/ci/unit.sh` runs all unit tests that need only
 a plain Linux host; its first lines name the packages. `.github/workflows/unit.yml` runs it on x86_64 and arm64.
+`tools/ci/kernel.sh DIR` builds the kernel from public sources and starts it with `tests/kernel-smoke` and
+`tests/userland`, without any file of macOS.
 
 | change | test |
 |---|---|

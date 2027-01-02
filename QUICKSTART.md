@@ -102,7 +102,7 @@ The build has no network. It reads these inputs from `$WORK`:
 |---|---|---|
 | Apple's XNU, commit `ac9718fb`, a git checkout | `UniXNU/out/feeds/xnu-3199e8bc` | `PRISTINE` |
 | Apple's libdispatch 1542.100.32, commit `701f4d1a` | `UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache/libdispatch-work` | `LIBDISPATCH` |
-| UniXNU's folder of build headers ("fakeroot") | `UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache/fakeroot` | `UNIXNU_FAKEROOT` |
+| a folder of build headers ("fakeroot"), see below | `UniXNU/out/turner/macos-27.3-26C5035r/turner_macos/tree/.cache/fakeroot` | `UNIXNU_FAKEROOT` |
 | UniXNU's `scripts/pbxproj.py`, reads corecrypto's project file | `UniXNU` | `UNIXNU` |
 | Apple's corecrypto, commit `11fba65b`, a git checkout; optional | `cache/unixnu-out-macos/feeds/corecrypto-2023-c0651bae` | `CORECRYPTO_SRC` |
 
@@ -121,13 +121,17 @@ To use another place, give the variable to the container (`-e PRISTINE=/k/...`; 
         701f4d1a24ae9c6863901bbbb22624b7d1b87321
     git -C "$C/libdispatch-work" checkout FETCH_HEAD
 
-**The fakeroot** is a by-product of UniXNU's own kernel build. `scripts/build-xnu-4k-baseline.sh` there fills it before
-it compiles the kernel: the `availability.pl` and headers of AvailabilityVersions, headers of libplatform and
-libdispatch, a `TargetConditionals.h`, and XNU's exported headers. To make it, run in the image `unixnu-linux`, with
-network, UniXNU's `./unixnu defconfig`, `./unixnu fetch` and `./unixnu build kernel` with a device repository whose OS
-profile is `macos-27.3-26C5035r` (UniXNU's `docs/building.md`). It is then in `out/`, in the `tree/.cache/fakeroot` of
-that device; a later failure of that build does not matter. **This has not been tried on a new machine with the UniXNU
-commit above.** A copy of the folder from a machine that has it (38 MB) works.
+**The fakeroot** holds the few build headers that are not XNU's own: `availability.pl` and the headers of
+AvailabilityVersions, headers of libplatform and libdispatch, and a `TargetConditionals.h`. A script fetches their sources
+by commit and puts them together, in the image `xnu-um-dev`:
+
+    export F="$WORK/scratch/fakeroot"
+    tools/ci/kernel/fetch.sh "$F/src" sources
+    tools/drun.sh -u $(id -u):$(id -g) -e HOME=/tmp -v "$WORK":/k -w "/k/${R##*/}" xnu-um-dev:latest \
+        tools/ci/kernel/fakeroot.sh /k/scratch/fakeroot/src /k/scratch/fakeroot/root
+
+Then give `-e UNIXNU_FAKEROOT=/k/scratch/fakeroot/root` to the build below. `$F/src` also has XNU and libdispatch at the
+commits above, for `PRISTINE` and `LIBDISPATCH`.
 
 **corecrypto** is under Apple's internal-use licence. Read
 [drivers/UMCoreCrypto/README.md](drivers/UMCoreCrypto/README.md) before you fetch it, and never pass on a kernel image
@@ -146,6 +150,10 @@ Then build:
 
 `JOBS=N` sets the number of compile jobs (12). The result is `xnu/out/xnu-um.kernel`; logs are in `xnu/out/logs/`.
 Apple's source is unpacked and patched in `xnu/src/`, which is not under version control.
+
+**Only to see it start, without macOS:** `tools/ci/kernel.sh DIR` does all of sections 2 to 4 by itself in the folder
+`DIR`, with a smaller image of its own and without corecrypto, and starts the kernel with our own test programs. Its
+compile of clang takes most of the time and is done once.
 
 ## 4. Build the host program
 
