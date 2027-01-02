@@ -71,12 +71,18 @@ program and the NAT exchange one Ethernet frame per packet over a socket pair.
 | guest address | 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3 |
 | from outside | nothing can connect to the guest |
 | blocked | the host's loopback and own addresses, 169.254.0.0/16, fd00:ec2::254 (metadata), multicast, `deny=` |
+| with `lan=0` | also 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7 |
 | MTU | 16384 by default, 1280 to 65520 |
 
 With `NET=1` the container gets Docker's bridge network, and **the guest can reach every other address the host can
-reach**, including your local network and the container's gateway. `NET_OPTS` takes further options: `pcap=FILE`,
-`deny=CIDR[:CIDR]`, `mac=`, `mtu=`, `ipv6=`, `slots=`, `csum=`. The host reads its own addresses once, at start: an
-address it gets later (a new DHCP lease, an IPv6 privacy address) stays reachable from the guest.
+reach**, including your local network and the container's gateway. `NET_OPTS=lan=0` refuses the private address
+ranges of the table, also in their IPv4-mapped and NAT64 forms. It goes by address range, not by what is really on your
+network: machines there with public addresses stay reachable, above all over IPv6, where a home or company network
+usually gives every machine a global address. `deny=` takes IPv4 networks only; `ipv6=off` as well gives the guest no
+IPv6 at all. DNS to 10.0.2.3 still works with `lan=0`, even with the nameserver in such a range. `NET_OPTS` takes
+further options: `pcap=FILE`, `deny=CIDR[:CIDR]`, `mac=`, `mtu=`, `ipv6=`, `slots=`, `csum=`. The host reads its own
+addresses once, at start: an address it gets later (a new DHCP lease, an IPv6 privacy address) stays reachable from the
+guest.
 
 The host copies each frame out of shared memory before it checks the address, so the guest cannot change it afterwards.
 `xnu-um-net` checks again every address its sockets connect or send to, so a mistake inside the NAT cannot get around

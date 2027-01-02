@@ -20,6 +20,16 @@
 void umnp_default(struct umnp *p)
 {
 	memset(p, 0, sizeof(*p));
+	p->lan = 1;
+}
+
+/* lan=0's IPv4 networks */
+static int lan4(uint32_t a)
+{
+	return (a >> 24) == 10 ||                          /* 10.0.0.0/8 */
+	       (a & 0xfff00000u) == 0xac100000u ||           /* 172.16.0.0/12 */
+	       (a & 0xffff0000u) == 0xc0a80000u ||           /* 192.168.0.0/16 */
+	       (a & 0xffc00000u) == 0x64400000u;             /* 100.64.0.0/10 */
 }
 
 int umnp_add_deny(struct umnp *p, const char *cidr)
@@ -145,6 +155,8 @@ int umnp_check4(const struct umnp *p, uint32_t a)
 	for (uint32_t i = 0; i < p->nown4 && i < UMNP_MAX_OWN; i++)
 		if (a == p->own4[i])
 			return UMNP_OWN;
+	if (!p->lan && lan4(a))
+		return UMNP_LAN;
 	for (uint32_t i = 0; i < p->ndeny && i < UMNP_MAX_DENY; i++)
 		if ((a & p->deny_mask[i]) == p->deny_net[i])
 			return UMNP_DENY;
@@ -180,6 +192,8 @@ int umnp_check6(const struct umnp *p, const uint8_t a[16])
 	for (uint32_t i = 0; i < p->nown6 && i < UMNP_MAX_OWN; i++)
 		if (!memcmp(a, p->own6[i], 16))
 			return UMNP_OWN;
+	if (!p->lan && (a[0] & 0xfe) == 0xfc)      /* fc00::/7 */
+		return UMNP_LAN;
 	return UMNP_OK;
 }
 
@@ -235,14 +249,14 @@ const char *umnp_reason(int r)
 {
 	static const char *const n[] = { "allowed", "loopback", "unspecified address", "link-local", "metadata service",
 	                                 "deny= network", "multicast or broadcast", "the host's own address",
-	                                 "IPv4 inside IPv6" };
+	                                 "IPv4 inside IPv6", "local network" };
 	return r >= 0 && r < (int)(sizeof(n) / sizeof(n[0])) ? n[r] : "?";
 }
 
 int umnp_to_arg(const struct umnp *p, char *buf, size_t len)
 {
 	size_t o = 0;
-	int n = snprintf(buf, len, "deny=");
+	int n = snprintf(buf, len, "lan=%u;deny=", p->lan ? 1u : 0u);
 	if (n < 0 || (size_t)n >= len)
 		return -1;
 	o = (size_t)n;
@@ -286,7 +300,9 @@ int umnp_from_arg(struct umnp *p, const char *arg)
 	snprintf(b, sizeof(b), "%s", arg);
 	char *save = NULL;
 	for (char *kv = strtok_r(b, ";", &save); kv; kv = strtok_r(NULL, ";", &save)) {
-		if (!strncmp(kv, "deny=", 5)) {
+		if (!strcmp(kv, "lan=0") || !strcmp(kv, "lan=1")) {
+			p->lan = kv[4] == '1';
+		} else if (!strncmp(kv, "deny=", 5)) {
 			char *s2 = NULL;
 			for (char *t = strtok_r(kv + 5, "+", &s2); t; t = strtok_r(NULL, "+", &s2))
 				if (umnp_add_deny(p, t))

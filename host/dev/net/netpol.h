@@ -16,7 +16,11 @@
  *   deny=   IPv4 networks (a.b.c.d/n);
  *   own=    the host's own interface addresses, IPv4 and IPv6 (the host fills them in at start, net_module.c: a
  *           service of the host bound to 0.0.0.0 or to such an address must stay out of the guest's reach; the
- *           container's gateway and the rest of its network are not the host's own).
+ *           container's gateway and the rest of its network are not the host's own);
+ *   lan=0   the local and private networks too: IPv4 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10;
+ *           IPv6 fc00::/7 (link-local and multicast are refused always). lan=1 (the default) lets them through.
+ *           The NAT's own DNS answers still come from the host's resolvers, even when these sit in such a network:
+ *           the helper asks them itself (natdns.c), not for the guest.
  * Frames that stay on the guest's own link (10.0.2.0/24, DHCP to 255.255.255.255, fe80::/10, ff02::/16 and
  * fd00:10:0:2::/64: ARP, DHCP, neighbour discovery, the gateway and the DNS address) are not checked by the host:
  * they do not leave the NAT as they are. What the NAT makes of them is checked again in the helper.
@@ -34,6 +38,7 @@
 #define UMNP_MAX_OWN  16             /* own addresses per family */
 
 struct umnp {
+	uint32_t lan;                    /* 1: local and private networks allowed (the default); 0: refused */
 	uint32_t ndeny;
 	uint32_t deny_net[UMNP_MAX_DENY], deny_mask[UMNP_MAX_DENY];   /* host byte order */
 	uint32_t nown4, nown6;
@@ -52,9 +57,10 @@ enum {
 	UMNP_MULTICAST,                  /* 224/4, 240/4 (255.255.255.255 with it), ff00::/8 */
 	UMNP_OWN,                        /* an own= address: one of the host's own interfaces */
 	UMNP_V4IN6,                      /* ::/96, 64:ff9b:1::/48, 2002::/16: IPv4 inside another IPv6 form */
+	UMNP_LAN,                        /* a local or private network, with lan=0 */
 };
 
-void umnp_default(struct umnp *p);
+void umnp_default(struct umnp *p);   /* lan=1, no deny= networks */
 /* "a.b.c.d/n": 0, or -1 (bad syntax, list full) */
 int  umnp_add_deny(struct umnp *p, const char *cidr);
 /* one own address, IPv4 or IPv6 text; 0, or -1 (bad syntax). A full list keeps the first UMNP_MAX_OWN: -1 too */
@@ -76,7 +82,8 @@ int  umnp_check_sa(const struct umnp *p, const struct sockaddr *sa, socklen_t le
 int  umnp_frame_check(const struct umnp *p, const uint8_t *frame, uint32_t len);
 const char *umnp_reason(int r);
 
-/* the table as one argument for the helper ("deny=a.b.c.d/n+...;own=a.b.c.d+x:y::z+...") and back. 0, or -1 */
+/* the table as one argument for the helper ("lan=0|1;deny=a.b.c.d/n+...;own=a.b.c.d+x:y::z+...") and back.
+   0, or -1 */
 #define UMNP_ARG_MAX 2048             /* the longest such argument */
 int  umnp_to_arg(const struct umnp *p, char *buf, size_t len);
 int  umnp_from_arg(struct umnp *p, const char *arg);

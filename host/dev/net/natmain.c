@@ -510,8 +510,9 @@ int main(int argc, char **argv)
 	char dd[256] = "";
 	if (g.dns_b)
 		g.dns->describe(g.dns_b, dd, sizeof(dd));
-	hlog("slirp %s, mtu %u, IPv6 %s, DNS via %s: %s; sandbox locked (Landlock ABI %d)", g.api.slirp_version_string(),
-	     g.mtu, ipv6 == 1 ? "on" : "off", g.dns->name, g.dns_b ? dd : "none", um_sandbox_landlock_abi());
+	hlog("slirp %s, mtu %u, IPv6 %s, local networks %s, DNS via %s: %s; sandbox locked (Landlock ABI %d)",
+	     g.api.slirp_version_string(), g.mtu, ipv6 == 1 ? "on" : "off", g.pol.lan ? "allowed" : "refused", g.dns->name,
+	     g.dns_b ? dd : "none", um_sandbox_landlock_abi());
 	audit("start");
 
 	int64_t next_audit = mono_ms() + AUDIT_MS;

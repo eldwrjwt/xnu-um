@@ -4,6 +4,7 @@
  *
  *   --net slirp[,mac=02:00:00:00:00:01][,pcap=FILE][,deny=CIDR[:CIDR...]][,slots=N][,ipv6=auto|on|off]
  *              [,mtu=1280..65520 (default 16384: large-MTU link, ring v2.1)][,csum=0 (no checksum offload)][,prof=1]
+ *              [,lan=0|1 (default 1; 0 refuses the local and private networks, netpol.h)]
  *   (deny= takes IPv4 networks, ':'-separated because ',' separates options; the fixed denies of netpol.h always
  *   hold)
  *
@@ -259,6 +260,13 @@ static void net_install(struct um_hostops *ops)
 		g_cfg.no_csum = 1;
 	if (um_opt_kv(o, "slots", v, sizeof(v)))
 		g_cfg.tx_slots = g_cfg.rx_slots = (uint32_t)strtoul(v, NULL, 0);
+	if (um_opt_kv(o, "lan", v, sizeof(v))) {
+		if (strcmp(v, "0") && strcmp(v, "1")) {
+			um_log("--net: bad lan=%s (0 or 1); networking stays off", v);
+			return;
+		}
+		g_cfg.pol.lan = v[0] == '1';
+	}
 	if (um_opt_kv(o, "deny", v, sizeof(v))) {
 		char *save = NULL;
 		for (char *t = strtok_r(v, ":", &save); t; t = strtok_r(NULL, ":", &save))
@@ -280,7 +288,7 @@ static void net_install(struct um_hostops *ops)
 		return;
 	}
 	um_log("net0: registered (NAT helper xnu-um-net pid %d, outbound-only NAT, guest 10.0.2.15, gateway 10.0.2.2, "
-	       "dns 10.0.2.3; %u IPv4 and %u IPv6 addresses of this host refused)", (int)um_helper_pid(g_helper),
-	       g_cfg.pol.nown4, g_cfg.pol.nown6);
+	       "dns 10.0.2.3; %u IPv4 and %u IPv6 addresses of this host refused%s)", (int)um_helper_pid(g_helper),
+	       g_cfg.pol.nown4, g_cfg.pol.nown6, g_cfg.pol.lan ? "" : ", its private ones as local networks");
 }
 UM_HOST_MODULE(net, 310, net_install);

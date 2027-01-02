@@ -281,6 +281,7 @@
 #            the UMNet kext (drivers/UMNet) as a KEXT_BUNDLES entry and com.apple.iokit.IONetworkingFamily from the
 #            boot KC (with KC=0: --kc-boot for the families only).
 #     NET_OPTS=k=v,...  extra --net options: pcap=FILE (container path, e.g. /k/scratch/...), deny=CIDR[:CIDR], mac=02:..
+#                       lan=0 (the guest may not reach 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7)
 #     NET_NETWORK=NAME  the container's docker network [bridge]; an existing network made with
 #                       `docker network create --internal` keeps the guest off the Internet (tests: a server in the
 #                       same container or on that network). host and container:... are refused

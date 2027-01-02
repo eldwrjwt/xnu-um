@@ -26,6 +26,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <net/if.h>
+#include <poll.h>
 #include <sched.h>
 #include <stdarg.h>
 #include <sys/ioctl.h>
@@ -267,14 +268,21 @@ static uint32_t udp(uint8_t *f, const uint8_t *dmac, uint32_t src, uint32_t dst,
 	return ip4(f, dmac, src, dst, 17, 8 + n);
 }
 
-static void arp_reply_to(const uint8_t *req)
+/* the guest's answer to an ARP request for MYIP, as a 60-byte frame in f[64] */
+static void arp_reply_build(uint8_t *f, const uint8_t *req)
 {
-	uint8_t f[64] = { 0 };
+	memset(f, 0, 64);
 	eth(f, req + 6, 0x0806);
 	uint8_t *a = f + 14;
 	put16(a, 1); put16(a + 2, 0x0800); a[4] = 6; a[5] = 4; put16(a + 6, 2);
 	memcpy(a + 8, MYMAC, 6); put32(a + 14, MYIP);
 	memcpy(a + 18, req + 14 + 8, 6); memcpy(a + 24, req + 14 + 14, 4);
+}
+
+static void arp_reply_to(const uint8_t *req)
+{
+	uint8_t f[64];
+	arp_reply_build(f, req);
 	tx(f, 60);
 }
 
@@ -613,8 +621,9 @@ static int write_file(const char *path, const char *s)
 }
 
 #define OWNIP 0xc0000202u   /* 192.0.2.2: the test's "own address of the host" (own=), with a listener */
+#define LANIP 0x0a630001u   /* 10.99.0.1: a "local network" address for lan=0 */
 
-/* own user + network namespace; lo up with 192.0.2.1 and 192.0.2.2 as more addresses. 0, or -1 */
+/* own user + network namespace; lo up with 192.0.2.1, 192.0.2.2 and 10.99.0.1 as more addresses. 0, or -1 */
 static int own_network(void)
 {
 	const unsigned uid = (unsigned)getuid(), gid = (unsigned)getgid();
@@ -634,7 +643,7 @@ static int own_network(void)
 	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "lo");
 	ifr.ifr_flags = IFF_UP | IFF_LOOPBACK | IFF_RUNNING;
 	int r = s >= 0 && !ioctl(s, SIOCSIFFLAGS, &ifr) ? 0 : -1;
-	static const uint32_t addr[] = { 0xc0000201, OWNIP };   /* lo:1 192.0.2.1, lo:2 192.0.2.2 */
+	static const uint32_t addr[] = { 0xc0000201, OWNIP, LANIP };   /* lo:1 192.0.2.1, lo:2 192.0.2.2, lo:3 10.99.0.1 */
 	for (unsigned i = 0; i < sizeof(addr) / sizeof(addr[0]) && !r; i++) {
 		memset(&ifr, 0, sizeof(ifr));
 		snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "lo:%u", i + 1);
@@ -649,10 +658,10 @@ static int own_network(void)
 	return r;
 }
 
-static _Atomic unsigned g_dns_q, g_http_conns, g_forbidden_conns, g_own_conns;
+static _Atomic unsigned g_dns_q, g_http_conns, g_forbidden_conns, g_own_conns, g_lan_conns;
 static _Atomic int g_dns_mute;   /* 1: the test's resolver reads queries and never answers */
 
-/* DNS on 127.0.0.1:53: "test.example" A -> 192.0.2.1, anything else NXDOMAIN */
+/* DNS on 127.0.0.1:53 and 10.99.0.1:53: "test.example" A -> 192.0.2.1, anything else NXDOMAIN */
 static void *dns_server(void *arg)
 {
 	int s = (int)(intptr_t)arg;
@@ -715,6 +724,20 @@ static void *own_server(void *arg)
 	return NULL;
 }
 
+/* a TCP listener on 10.99.0.1:8080: counts connections, lan=1 reaches it, lan=0 must not */
+static void *lan_server(void *arg)
+{
+	int s = (int)(intptr_t)arg;
+	for (;;) {
+		int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
+		if (c >= 0) {
+			g_lan_conns++;
+			close(c);
+		}
+	}
+	return NULL;
+}
+
 static void *forbidden_server(void *arg)
 {
 	int s = (int)(intptr_t)arg;
@@ -760,11 +783,14 @@ static int start_servers(void)
 {
 	int d = listen_on(SOCK_DGRAM, 0x7f000001, 53), h = listen_on(SOCK_STREAM, 0xc0000201, 8080),
 	    x = listen_on(SOCK_STREAM, 0x7f000001, 8081), e = listen_on(SOCK_DGRAM, 0xc0000201, 7),
-	    o = listen_on(SOCK_STREAM, OWNIP, 8080);
-	if (d < 0 || h < 0 || x < 0 || e < 0 || o < 0)
+	    o = listen_on(SOCK_STREAM, OWNIP, 8080), ld = listen_on(SOCK_DGRAM, LANIP, 53),
+	    lh = listen_on(SOCK_STREAM, LANIP, 8080);
+	if (d < 0 || h < 0 || x < 0 || e < 0 || o < 0 || ld < 0 || lh < 0)
 		return -1;
 	pthread_t t;
 	pthread_create(&t, NULL, own_server, (void *)(intptr_t)o);
+	pthread_create(&t, NULL, dns_server, (void *)(intptr_t)ld);
+	pthread_create(&t, NULL, lan_server, (void *)(intptr_t)lh);
 	pthread_create(&t, NULL, echo_server, (void *)(intptr_t)e);
 	pthread_create(&t, NULL, dns_server, (void *)(intptr_t)d);
 	pthread_create(&t, NULL, http_server, (void *)(intptr_t)h);
@@ -810,8 +836,9 @@ static unsigned hlog_count(const char *s)
 	return k;
 }
 
-/* the helper on one end of a new link (its stderr into hlog_reader); the host end, or -1 */
-static int spawn_helper(const char *path, const char *resolv, const char *pol)
+/* the helper on one end of a new link, with the policy table pol (umnp_to_arg), ipv6 ("ipv6=on" or "ipv6=off") and
+   its stderr into hlog_reader; the host end, or -1 */
+static int spawn_helper(const char *path, const char *resolv, const char *pol, const char *ipv6)
 {
 	int sp[2], lp[2];
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp) || pipe2(lp, O_CLOEXEC))
@@ -828,7 +855,7 @@ static int spawn_helper(const char *path, const char *resolv, const char *pol)
 	}
 	static char a_pol[4 + UMNP_ARG_MAX];
 	snprintf(a_pol, sizeof(a_pol), "pol=%s", pol);
-	const char *argv[] = { "mtu=16384", "ipv6=on", "verbose=1", a_pol, NULL };
+	const char *argv[] = { "mtu=16384", ipv6, "verbose=1", a_pol, NULL };
 	struct um_helper_cfg c = { .name = "xnu-um-net", .path = path, .argv = argv, .env = env, .fds = &sp[1],
 	                           .nfds = 1, .watch_fd = -1, .rlimit_nofile = 4096, .keep_net = 1, .on_exit = h_exit };
 	/* the helper's fds 1 and 2 are the runtime's stderr: a pipe to the reader while it starts */
@@ -866,10 +893,16 @@ static void test_host_addrs(const char *dir, int own)
 	umnp_default(&p);
 	int e4, e6;
 	int full = umnp_add_host_addrs(&p, NULL, &e4, &e6);
-	const int has1 = p.nown4 >= 1 && p.own4[0] == 0xc0000201, has2 = p.nown4 == 2 && p.own4[1] == OWNIP;
+	unsigned seen = 0;   /* bit 0: 192.0.2.1, 1: 192.0.2.2, 2: 10.99.0.1, in any order */
+	for (uint32_t i = 0; i < p.nown4; i++)
+		seen |= p.own4[i] == 0xc0000201 ? 1u : p.own4[i] == OWNIP ? 2u : p.own4[i] == LANIP ? 4u : 8u;
+	const int has1 = p.nown4 == 3, has2 = seen == 7;
+	for (uint32_t i = 0; own && !has2 && i < p.nown4; i++)
+		printf("     own IPv4 %08x\n", p.own4[i]);
 	if (own)
-		CHECK(!e4 && !full && has1 && has2 && p.nown6 == 0, "host addresses: 192.0.2.1 and 192.0.2.2 of lo taken, "
-		      "127.0.0.1 and ::1 left out (%u IPv4, %u IPv6, if_inet6: %s)", p.nown4, p.nown6, e6 ? strerror(e6) : "ok");
+		CHECK(!e4 && !full && has1 && has2 && p.nown6 == 0, "host addresses: 192.0.2.1, 192.0.2.2 and 10.99.0.1 of lo "
+		      "taken, 127.0.0.1 and ::1 left out (%u IPv4, %u IPv6, if_inet6: %s)", p.nown4, p.nown6,
+		      e6 ? strerror(e6) : "ok");
 	else
 		CHECK(!e4 && !full, "host addresses: this namespace's read (%u IPv4, %u IPv6)", p.nown4, p.nown6);
 	/* 30 lines refused anyway, then 20 global addresses, then a line cut off: 16 taken, the list full */
@@ -899,6 +932,158 @@ static void test_host_addrs(const char *dir, int own)
 	snprintf(path, sizeof(path), "%s/no-such-file", dir);
 	umnp_add_host_addrs(&p, path, &e4, &e6);
 	CHECK(e6 == ENOENT && p.nown6 == 0, "host addresses: a missing if_inet6 is reported (%s)", strerror(e6));
+}
+
+/* the next frame on the link matching p within ms, answering libslirp's ARP requests for MYIP meanwhile; its length,
+   or 0 */
+static uint32_t link_match(int link, uint8_t *out, int ms, pred_fn p, void *arg)
+{
+	const int64_t end = now_ms() + ms;
+	for (;;) {
+		const int64_t left = end - now_ms();
+		struct pollfd pf = { .fd = link, .events = POLLIN };
+		if (left <= 0 || poll(&pf, 1, (int)left) <= 0)
+			return 0;
+		const ssize_t n = recv(link, out, 65536, MSG_DONTWAIT);
+		if (n == 0)
+			return 0;   /* the helper is gone */
+		if (n < 0)
+			continue;
+		if (n >= 42 && get16(out + 12) == 0x0806 && get16(out + 20) == 1 && get32(out + 38) == MYIP) {
+			uint8_t a[64];
+			arp_reply_build(a, out);
+			send(link, a, 60, MSG_NOSIGNAL);
+			continue;
+		}
+		if (p(out, (uint32_t)n, arg))
+			return (uint32_t)n;
+	}
+}
+
+/* lan=0: a second helper whose resolver sits at 10.99.0.1 (a local network), driven by frames written onto its link
+   directly (the host's check never sees them: this is the helper's own check) */
+static void test_lan0(const char *helper, const char *dir)
+{
+	char resolv[1024], a1[16];
+	snprintf(resolv, sizeof(resolv), "%s/resolv-lan.conf", dir);
+	FILE *rf0 = fopen(resolv, "w");
+	if (rf0) {
+		fprintf(rf0, "# test-net: the test's DNS server, in a local network\nnameserver 10.99.0.1\n");
+		fclose(rf0);
+	}
+	struct umnp p;
+	umnp_default(&p);
+	p.lan = 0;
+	char arg[UMNP_ARG_MAX];
+	const unsigned s0 = hlog_count("local networks refused"), a0 = hlog_count("socket audit (start)");
+	g_h_exited = 0;
+	const int link = umnp_to_arg(&p, arg, sizeof(arg)) ? -1 : spawn_helper(helper, resolv, arg, "ipv6=on");
+	for (int64_t until = now_ms() + 3000; link >= 0 && hlog_count("sandbox locked") < 2 && now_ms() < until;)
+		usleep(10000);
+	CHECK(link >= 0 && hlog_count("local networks refused") == s0 + 1, "lan=0: a second helper (pid %d, \"%s\"), "
+	      "its start line says local networks refused", H ? (int)um_helper_pid(H) : -1, arg);
+	if (link < 0)
+		return;
+	static uint8_t f[2048], rf[65536];
+
+	/* libslirp learns the guest's MAC and address from its ARP request for the gateway */
+	static const uint8_t bc[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	memset(f, 0, 60);
+	eth(f, bc, 0x0806);
+	put16(f + 14, 1); put16(f + 16, 0x0800); f[18] = 6; f[19] = 4; put16(f + 20, 1);
+	memcpy(f + 22, MYMAC, 6); put32(f + 28, MYIP); put32(f + 38, 0x0a000202);
+	send(link, f, 60, MSG_NOSIGNAL);
+	uint32_t n = link_match(link, rf, 2000, is_arp_reply_gw, NULL);
+	CHECK(n != 0, "lan=0: ARP for 10.0.2.2 answered on the link");
+
+	/* DNS via 10.0.2.3: the helper asks the resolver on 10.99.0.1 itself, so lan=0 does not cut it off */
+	struct dns_arg da = { 0x5353, 33400 };
+	const unsigned q0 = g_dns_q;
+	uint32_t fl = dns_query(f, "test.example", da.id, da.port);
+	send(link, f, fl, MSG_NOSIGNAL);
+	n = link_match(link, rf, 5000, is_dns_reply, &da);
+	unsigned an = 0;
+	const uint32_t aip = n ? dns_first_a(rf, n, &an) : 0;
+	CHECK(n && aip == 0xc0000201 && g_dns_q == q0 + 1, "lan=0: DNS via 10.0.2.3 still answered by the resolver on "
+	      "10.99.0.1: test.example -> %s", ipstr(aip, a1));
+
+	/* the guest's own traffic: to 10.99.0.1 (TCP, UDP), fd12::1 and ::ffff:10.99.0.1 refused; 192.0.2.1 reached */
+	static const uint8_t rootq[17] = { 0x12, 0x34, 1, 0, 0, 1, [12] = 0, 0, 1, 0, 1 };   /* ". A" */
+	static const uint8_t fd12[16] = { 0xfd, 0x12, [15] = 1 };
+	static const uint8_t m4[16] = { [10] = 0xff, [11] = 0xff, [12] = 10, [13] = 99, [14] = 0, [15] = 1 };
+	const unsigned l0 = hlog_count("refused: local network"), c0 = g_lan_conns, q1 = g_dns_q, h0 = g_http_conns;
+	fl = syn_frame(f, LANIP, 8080, 42030);
+	send(link, f, fl, MSG_NOSIGNAL);
+	fl = udp(f, GWMAC, MYIP, LANIP, 42031, 53, rootq, sizeof(rootq));
+	send(link, f, fl, MSG_NOSIGNAL);
+	fl = udp6(f, GWMAC, MYIP6, fd12, 42032, 53, rootq, sizeof(rootq));
+	send(link, f, fl, MSG_NOSIGNAL);
+	fl = udp6(f, GWMAC, MYIP6, m4, 42033, 53, rootq, sizeof(rootq));
+	send(link, f, fl, MSG_NOSIGNAL);
+	struct tcp_arg ta = { 0xc0000201, 8080, 42034 };
+	fl = syn_frame(f, ta.rip, ta.rport, ta.lport);
+	send(link, f, fl, MSG_NOSIGNAL);
+	n = link_match(link, rf, 3000, is_tcp_from, &ta);
+	const int syn = n && (rf[47] & 0x12) == 0x12;
+	fl = tcp_seg(f, &ta, 0x5001, 0, 0x04, NULL, 0, 0);
+	send(link, f, fl, MSG_NOSIGNAL);
+	usleep(1000000);
+	const unsigned l1 = hlog_count("refused: local network");
+	CHECK(l1 >= l0 + 4 && g_lan_conns == c0 && g_dns_q == q1 && syn && g_http_conns == h0 + 1,
+	      "lan=0: TCP and UDP to 10.99.0.1, UDP to fd12::1 and ::ffff:10.99.0.1 refused in the helper (%u), nothing "
+	      "reached (%u connections, %u queries); TCP to 192.0.2.1:8080 answered", l1 - l0, g_lan_conns - c0,
+	      g_dns_q - q1);
+
+	CHECK(um_helper_kill(H) == 0, "lan=0: helper killed");
+	for (int64_t until = now_ms() + 3000; !g_h_exited && now_ms() < until;)
+		usleep(10000);
+	CHECK(g_h_exited && hlog_count("socket audit (start)") == a0 + 1 && hlog_count("POLICY VIOLATION") == 0,
+	      "lan=0: the helper's socket audit ran and found no listener; it is gone");
+	um_helper_stop(H);
+	close(link);
+}
+
+/* ipv6=off with lan=0: the guest's IPv6 frames reach no socket of the helper (else the guard would log its refusal
+   of fd12::1 and ::ffff:10.99.0.1, family 10); IPv4 to 10.99.0.1 is still refused (family 2) */
+static void test_ipv6_off(const char *helper, const char *dir)
+{
+	char resolv[1024];
+	snprintf(resolv, sizeof(resolv), "%s/resolv-lan.conf", dir);
+	struct umnp p;
+	umnp_default(&p);
+	p.lan = 0;
+	char arg[UMNP_ARG_MAX];
+	const unsigned s0 = hlog_count("sandbox locked"), o0 = hlog_count("IPv6 off, local networks refused");
+	const unsigned r4 = hlog_count("refused: local network (family 2)");
+	const unsigned r6 = hlog_count("refused: local network (family 10)"), q0 = g_dns_q;
+	g_h_exited = 0;
+	const int link = umnp_to_arg(&p, arg, sizeof(arg)) ? -1 : spawn_helper(helper, resolv, arg, "ipv6=off");
+	for (int64_t until = now_ms() + 3000; link >= 0 && hlog_count("sandbox locked") == s0 && now_ms() < until;)
+		usleep(10000);
+	CHECK(link >= 0 && hlog_count("IPv6 off, local networks refused") == o0 + 1, "ipv6=off: a third helper (pid %d), "
+	      "its start line says IPv6 off", H ? (int)um_helper_pid(H) : -1);
+	if (link < 0)
+		return;
+	static uint8_t f[2048];
+	static const uint8_t rootq[17] = { 0x12, 0x34, 1, 0, 0, 1, [12] = 0, 0, 1, 0, 1 };   /* ". A" */
+	static const uint8_t fd12[16] = { 0xfd, 0x12, [15] = 1 };
+	static const uint8_t m4[16] = { [10] = 0xff, [11] = 0xff, [12] = 10, [13] = 99, [14] = 0, [15] = 1 };
+	uint32_t fl = udp6(f, GWMAC, MYIP6, fd12, 42040, 53, rootq, sizeof(rootq));
+	send(link, f, fl, MSG_NOSIGNAL);
+	fl = udp6(f, GWMAC, MYIP6, m4, 42041, 53, rootq, sizeof(rootq));
+	send(link, f, fl, MSG_NOSIGNAL);
+	fl = udp(f, GWMAC, MYIP, LANIP, 42042, 53, rootq, sizeof(rootq));
+	send(link, f, fl, MSG_NOSIGNAL);
+	usleep(1000000);
+	const unsigned d4 = hlog_count("refused: local network (family 2)") - r4;
+	const unsigned d6 = hlog_count("refused: local network (family 10)") - r6;
+	CHECK(d6 == 0 && d4 == 1 && g_dns_q == q0, "ipv6=off: UDP to fd12::1 and ::ffff:10.99.0.1 reached no socket of "
+	      "the helper (%u IPv6 refusals), UDP to 10.99.0.1 was refused (%u), nothing reached the resolver", d6, d4);
+	CHECK(um_helper_kill(H) == 0, "ipv6=off: helper killed");
+	for (int64_t until = now_ms() + 3000; !g_h_exited && now_ms() < until;)
+		usleep(10000);
+	um_helper_stop(H);
+	close(link);
 }
 
 /* ---------------- main ---------------- */
@@ -1066,6 +1251,70 @@ static void test_pure(void)
 	ok &= umnp_check_sa(&p, (struct sockaddr *)&s4, 4) == UMNP_UNSPEC;   /* short */
 	CHECK(ok, "policy: socket addresses (loopback, unspecified, link-local, IPv4-mapped, NAT64, a deny= network) "
 	      "refused, others allowed");
+	/* lan=0|1: the same addresses with both settings, as sockets (IPv4, IPv6, IPv4-mapped) and as guest frames */
+	static const char *const lan[] = { "10.99.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.1", "100.64.0.1",
+	                                   "fd12::1", "fc00::1", "::ffff:10.99.0.1", "::ffff:192.168.1.1",
+	                                   "64:ff9b::a63:1" };
+	static const char *const wan[] = { "172.32.0.1", "100.128.0.1", "11.0.0.1", "192.169.0.1", "2001:db8::1",
+	                                   "fe00::1", "::ffff:17.1.2.3" };
+	struct umnp l0, l1;
+	umnp_default(&l1);
+	umnp_default(&l0);
+	l0.lan = 0;
+	int on = 1, off = 1;
+	for (unsigned i = 0; i < sizeof(lan) / sizeof(lan[0]); i++) {
+		int r0, r1;
+		if (strchr(lan[i], ':')) {
+			sa6(&s6, lan[i]);
+			r0 = umnp_check_sa(&l0, (struct sockaddr *)&s6, sizeof(s6));
+			r1 = umnp_check_sa(&l1, (struct sockaddr *)&s6, sizeof(s6));
+		} else {
+			sa4(&s4, lan[i]);
+			r0 = umnp_check_sa(&l0, (struct sockaddr *)&s4, sizeof(s4));
+			r1 = umnp_check_sa(&l1, (struct sockaddr *)&s4, sizeof(s4));
+		}
+		if (r0 != UMNP_LAN || r1 != UMNP_OK)
+			printf("     lan: %s -> lan=0 %s, lan=1 %s\n", lan[i], umnp_reason(r0), umnp_reason(r1));
+		off &= r0 == UMNP_LAN;
+		on &= r1 == UMNP_OK;
+	}
+	for (unsigned i = 0; i < sizeof(wan) / sizeof(wan[0]); i++) {
+		int r0;
+		if (strchr(wan[i], ':')) {
+			sa6(&s6, wan[i]);
+			r0 = umnp_check_sa(&l0, (struct sockaddr *)&s6, sizeof(s6));
+		} else {
+			sa4(&s4, wan[i]);
+			r0 = umnp_check_sa(&l0, (struct sockaddr *)&s4, sizeof(s4));
+		}
+		if (r0 != UMNP_OK)
+			printf("     lan=0: %s -> %s\n", wan[i], umnp_reason(r0));
+		off &= r0 == UMNP_OK;
+	}
+	CHECK(on && off, "policy: lan=1 lets 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7 (also IPv4-mapped, NAT64) "
+	      "through; lan=0 refuses them (%s) and nothing next to them", umnp_reason(UMNP_LAN));
+	/* as guest frames: the guest's own net and the DNS address stay open with lan=0 */
+	uint8_t h[64] = { 0 };
+	put16(h + 12, 0x0800);
+	h[14] = 0x45;
+	put32(h + 30, 0x0a000203);
+	const int own0 = umnp_frame_check(&l0, h, 64);
+	put32(h + 30, 0x0a630001);
+	const int f0 = umnp_frame_check(&l0, h, 64), f1 = umnp_frame_check(&l1, h, 64);
+	static const uint8_t fd12[16] = { 0xfd, 0x12, [15] = 1 }, own6[16] = { 0xfd, 0, 0, 0x10, 0, 0, 0, 2, [15] = 3 };
+	memset(g, 0, sizeof(g));
+	put16(g + 12, 0x86dd);
+	g[14] = 0x60;
+	memcpy(g + 14 + 24, fd12, 16);
+	const int g0 = umnp_frame_check(&l0, g, sizeof(g)), g1 = umnp_frame_check(&l1, g, sizeof(g));
+	memcpy(g + 14 + 24, own6, 16);
+	const int gown = umnp_frame_check(&l0, g, sizeof(g));
+	CHECK(own0 == UMNP_OK && f0 == UMNP_LAN && f1 == UMNP_OK && g0 == UMNP_LAN && g1 == UMNP_OK && gown == UMNP_OK,
+	      "policy: guest frames to 10.99.0.1 and fd12::1 refused with lan=0, allowed with lan=1; 10.0.2.3 and "
+	      "fd00:10:0:2::3 (the guest's own link) allowed with lan=0");
+	CHECK(!umnp_to_arg(&l0, arg, sizeof(arg)) && !strncmp(arg, "lan=0;", 6) && !umnp_from_arg(&q, arg) && !q.lan &&
+	      !umnp_from_arg(&q, "deny=") && q.lan && umnp_from_arg(&q, "lan=2") == -1 && umnp_from_arg(&q, "lan=") == -1,
+	      "policy: lan= in the helper's argument (%s); default 1; lan=2 and lan= refused", arg);
 	struct umnet_cfg c;
 	umnet_cfg_default(&c);
 	CHECK(umnet_shm_size(&c) % 16384 == 0 && umnet_shm_size(&c) >= 2 * 256 * 2048, "layout: shm %llu bytes",
@@ -1207,7 +1456,7 @@ int main(int argc, char **argv)
 	char tpol_arg[UMNP_ARG_MAX];
 	if (umnp_to_arg(&tpol, tpol_arg, sizeof(tpol_arg)))
 		return 1;
-	const int link = spawn_helper(helper, resolv, tpol_arg);
+	const int link = spawn_helper(helper, resolv, tpol_arg, "ipv6=on");
 	CHECK(link >= 0, "helper %s spawned (pid %d)", helper, H ? (int)um_helper_pid(H) : -1);
 	if (link < 0)
 		return 1;
@@ -1547,6 +1796,17 @@ int main(int argc, char **argv)
 		CHECK(g_own_conns == 0 && st.tx_denied == dn1 + 1 && ow1 >= ow0 + 1, "own=: SYN to 192.0.2.2:8080 dropped by "
 		      "the host through the ring and refused by the helper on the link (%u), nothing accepted (%u)",
 		      ow1 - ow0, g_own_conns);
+
+		/* lan=1 (the default): 10.99.0.1:8080, in a local network, is reached like any other address */
+		const unsigned lc0 = g_lan_conns;
+		struct tcp_arg la = { LANIP, 8080, 42020 };
+		tx(f, syn_frame(f, LANIP, 8080, la.lport));
+		n = rx_match(rf, 3000, is_tcp_from, &la);
+		const int lsyn = n && (rf[47] & 0x12) == 0x12;
+		tx(f, tcp_seg(f, &la, 0x5001, 0, 0x04, NULL, 0, 0));
+		usleep(300000);
+		CHECK(lsyn && g_lan_conns == lc0 + 1, "lan=1: SYN to 10.99.0.1:8080 answered, %u connection accepted",
+		      g_lan_conns - lc0);
 	}
 
 	test_hostile_sizes();
@@ -1570,6 +1830,10 @@ int main(int argc, char **argv)
 	CHECK(g_h_exited && S->link_status == 0 && (S->irq_status & UMNET_IRQ_LINK) && !st.link_up &&
 	      st.tx_dropped == txd1 + 1, "helper gone: link down, IRQ_LINK raised, later TX dropped, the device goes on");
 	um_helper_stop(H);
+	if (servers)
+		test_lan0(helper, dir);
+	if (servers)
+		test_ipv6_off(helper, dir);
 
 	umnet_get_stats(D, &st);
 	printf("     stats: tx %llu (dropped %llu, denied %llu), rx %llu (dropped %llu, held %llu), irqs %u\n",
