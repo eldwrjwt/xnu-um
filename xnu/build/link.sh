@@ -221,10 +221,10 @@ if [ -s "$W/um.failed.fatal" ]; then
 fi
 if [ -n "$CC_DRV" ]; then
 	if grep -q "/drivers/UMCoreCrypto/" "$W/um.failed"; then say "UMCoreCrypto boot TU failed to compile"; exit 1; fi
-	# the real provider replaces the machine layer's interim one (um_crypto.c + um_aes.c; um_crypto_register() is
+	# the real provider replaces the machine layer's interim one (um_crypto.c, um_aes.c, um_hash.c; um_crypto_register() is
 	# provided by drivers/UMCoreCrypto as a no-op, the registration happens at STARTUP EARLY_BOOT)
-	grep -vE -- "/machine-um_(crypto|aes)\.c\.o\$" "$W/um.objs" > "$W/um.objs.t" || true; mv "$W/um.objs.t" "$W/um.objs"
-	say "corecrypto: $(wc -l < "$W/corecrypto.objs") objects; dropping machine-layer um_crypto.c/um_aes.c (interim provider)"
+	grep -vE -- "/machine-um_(crypto|aes|hash)\.c\.o\$" "$W/um.objs" > "$W/um.objs.t" || true; mv "$W/um.objs.t" "$W/um.objs"
+	say "corecrypto: $(wc -l < "$W/corecrypto.objs") objects; dropping machine-layer um_crypto.c/um_aes.c/um_hash.c (interim provider)"
 fi
 
 # entry: the machine layer's _um_kernel_entry wins over the stub entry
