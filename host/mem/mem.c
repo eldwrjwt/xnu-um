@@ -500,6 +500,43 @@ int64_t um_nat_discard(uint64_t pa, uint64_t size)
 	return nat_punch(pa, size);
 }
 
+/*
+ * The kernel pages [0, nk) of vec at window byte offset off whose bit 0 is clear are asked again: mincore says 0 for a
+ * page Linux has swapped out, but the memfd's SEEK_DATA counts it as data, as it does a resident one; only a page that
+ * was never made, or was punched, is in a hole. A page made between the two questions comes out as data, which is
+ * what the callers want: they treat "not there" as never made (zero fill, and um_shm punches the old page), so any
+ * doubt answers "there". A failed seek answers "there" for the rest of its run. One seek per swapped-out page and one
+ * per run that ends in a hole: SEEK_DATA returns at once on data, while SEEK_HOLE would walk all data up to the next
+ * hole, far past the run. No I/O; the seek waits only for a punch of the memfd that runs. The memfd's file offset,
+ * which the seeks move, is used by nobody.
+ */
+static void nat_data_fill(uint64_t off, uint64_t nk, uint8_t *vec)
+{
+	for (uint64_t k = 0; k < nk;) {
+		if (vec[k] & 1) {
+			k++;
+			continue;
+		}
+		uint64_t e = k + 1;   /* [k, e): a run of clear pages */
+		while (e < nk && !(vec[e] & 1))
+			e++;
+		for (uint64_t at = k; at < e;) {
+			const off_t d = lseek(g_nfd, (off_t)(off + at * NAT_KPAGE), SEEK_DATA);
+			if (d < 0) {
+				if (errno != ENXIO)   /* no answer: the rest of the run is there */
+					memset(vec + at, 1, e - at);
+				break;                /* ENXIO: no data up to the end of the memfd */
+			}
+			const uint64_t dk = ((uint64_t)d - off) / NAT_KPAGE;
+			if (dk >= e)
+				break;                /* the rest of the run is a hole */
+			vec[dk] = 1;
+			at = dk + 1;
+		}
+		k = e;
+	}
+}
+
 int64_t um_nat_mincore(uint64_t pa, uint64_t size, uint8_t *vec)
 {
 	if (!vec || !nat_args_ok(pa, size))
@@ -511,14 +548,17 @@ int64_t um_nat_mincore(uint64_t pa, uint64_t size, uint8_t *vec)
 		uint64_t kn = nk - done;
 		if (kn * per > sizeof(tmp))
 			kn = sizeof(tmp) / per;
-		if (mincore(g_nat_va + (pa - g_nat_pa) + done * NAT_KPAGE, kn * NAT_KPAGE, tmp))
-			return um_err(errno);
-		for (uint64_t k = 0; k < kn; k++) {
-			uint8_t res = 0;
-			for (uint64_t j = 0; j < per; j++)
-				res |= tmp[k * per + j] & 1;
-			vec[done + k] = res;
+		if (mincore(g_nat_va + (pa - g_nat_pa) + done * NAT_KPAGE, kn * NAT_KPAGE, tmp)) {
+			memset(vec + done, 0, kn);   /* no answer: the seeks give it, resident pages are data too */
+		} else {
+			for (uint64_t k = 0; k < kn; k++) {
+				uint8_t res = 0;
+				for (uint64_t j = 0; j < per; j++)
+					res |= tmp[k * per + j] & 1;
+				vec[done + k] = res;
+			}
 		}
+		nat_data_fill(pa - g_nat_pa + done * NAT_KPAGE, kn, vec + done);
 		done += kn;
 	}
 	return 0;
@@ -1261,12 +1301,11 @@ void um_mem_fill_ops(struct um_hostops *ops)
 		ops->nat_resident = um_nat_resident;
 #endif
 #ifdef UM_HOSTOPS_NAT_SWAP
-		/* evaluated once here; the kernel keeps native anon on only for 0 */
+		/* evaluated once here; a report, the kernel does not act on it */
 		const char *why = "";
 		const int64_t sw = um_swap_state_init(&why);
 		ops->nat_swap_state = um_nat_swap_state;
-		um_log("nat_swap_state: %lld (%s; native anon %s)", (long long)sw, why,
-		       sw == 0 ? "may stay on" : "stays off");
+		um_log("nat_swap_state: %lld (%s)", (long long)sw, why);
 #endif
 	}
 #endif

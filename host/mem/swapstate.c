@@ -1,14 +1,15 @@
 /*
- * xnu-um host runtime: can this host process's memory be swapped out (hostop nat_swap_state)? Native anon stays on
- * only when the answer is exactly 0. Evaluated once at host start, in this order:
+ * xnu-um host runtime: can this host process's memory be swapped out (hostop nat_swap_state)? A report for the log
+ * and the op; the kernel does not act on it (nat_mincore counts swapped-out pages as data, see mem.c). Evaluated once
+ * at host start, in this order:
  *   1. the own cgroup v2 memory.swap.max is readable and exactly 0 -> 0: no page of this cgroup (shmem and memfd
  *      included) can be swapped, whatever the host has;
  *   2. else SwapTotal > 0 in /proc/meminfo, or an active entry in /proc/swaps -> 1. On cgroup v1, memsw == mem does
  *      not give 0: global reclaim can still swap the pages out there;
  *   3. else, both files read and the host has no swap -> 0, also with memory.swap.max "max";
  *   4. anything needed but unreadable or unparsable -> -UM_DARWIN_EIO.
- * Known limit: evaluated once, so swap turned on after the host started is not noticed (per machine the effect is
- * uncharged pages, no data loss). um_swap_state_eval is pure (fixture text in tests/test_swapstate.c).
+ * Evaluated once, so swap turned on after the host started is not noticed. um_swap_state_eval is pure (fixture text
+ * in tests/test_swapstate.c).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */

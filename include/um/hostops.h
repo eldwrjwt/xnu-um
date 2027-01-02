@@ -490,8 +490,9 @@ struct um_hostops {
 	   nat_alloc: *pa = a new zero-filled range of size bytes; 0, or -ENOMEM (window full), -EINVAL (size).
 	   nat_free: give back a page-aligned subrange of earlier nat_alloc ranges. Its host pages go (punched) and the
 	   pas may be handed out again; the caller removed every as_map of it first. 0 or -EINVAL.
-	   nat_mincore: one byte per kernel page of [pa, pa + size): bit 0 = resident on the host, other bits 0. It never
-	   blocks on I/O. 0 or -EINVAL.
+	   nat_mincore: one byte per kernel page of [pa, pa + size): bit 0 = the page holds data on the host, resident or
+	   swapped out; 0 only for a page never touched or punched. Other bits 0. Where the host cannot tell, the answer
+	   is 1. It never blocks on I/O. 0 or -EINVAL.
 	   phys_discard on native pas punches them (they read zero after). as_map / as_batch take native pas with any
 	   prot: the stub maps the memfd MAP_SHARED at that offset. --- */
 	int64_t (*nat_alloc)(uint64_t size, uint64_t *pa); /* [SLEEP] */
@@ -523,11 +524,11 @@ struct um_hostops {
 	int64_t (*nat_resident)(void); /* [IRQ] */
 	/* --- nat_swap_state (optional: NULL or ops->size too small = absent; the
 	   host fills it only with a native window). Can this host process's memory be swapped out? 0 = no swap
-	   possible, 1 = swap possible, -UM_DARWIN_EIO = unknown. The kernel keeps native anon on ONLY for exactly 0:
-	   absent, < 0 and > 0 all mean off. Host rules, in order: own cgroup v2 memory.swap.max readable and "0" -> 0;
-	   else SwapTotal > 0 or an active /proc/swaps entry -> 1 (cgroup v1 memsw == mem does not give 0); else both
-	   files read and no host swap -> 0; else -UM_DARWIN_EIO. Evaluated once at host start (known limit: swap
-	   turned on later is not noticed; the effect is uncharged pages, no data loss). O(1), never blocks. --- */
+	   possible, 1 = swap possible, -UM_DARWIN_EIO = unknown. A report only: the kernel does not read it, and swap
+	   loses no data because nat_mincore counts a swapped-out page as there. Host rules, in order: own cgroup v2
+	   memory.swap.max readable and "0" -> 0; else SwapTotal > 0 or an active /proc/swaps entry -> 1 (cgroup v1
+	   memsw == mem does not give 0); else both files read and no host swap -> 0; else -UM_DARWIN_EIO. Evaluated
+	   once at host start: swap turned on later is not noticed. O(1), never blocks. --- */
 	int64_t (*nat_swap_state)(void); /* [IRQ] */
 	/* --- PCI slot (optional: NULL, or ops->size too small, = no slot; an empty slot
 	   changes nothing in the boot layout or any fault path). A generic PCI slot backed by a separate device process
