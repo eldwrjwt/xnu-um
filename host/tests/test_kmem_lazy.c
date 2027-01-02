@@ -103,6 +103,7 @@ static double now_us(void)
 int main(void)
 {
 	setenv("XNU_UM_DAX", "0", 1);
+	setenv("XNU_UM_WINDOW_CLAMP", "0", 1); /* the windows are sparse and this test uses little: also in a small container */
 	setenv("XNU_UM_GPU_MB", "64", 1);      /* 64 MiB kernel part + 4 MiB host part */
 	setenv("XNU_UM_GPU_HOST_MB", "4", 1);
 	struct sigaction sa = { 0 };

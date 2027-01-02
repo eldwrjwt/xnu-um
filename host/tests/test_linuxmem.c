@@ -176,21 +176,32 @@ static void shared(int fd, uint64_t limit, const char *dir)
 		const uint64_t more = limit + (64ull << 20);
 		int big = make_file(dir);
 		unsigned long wrong = 0;
-		for (int round = 0; big >= 0 && round < 2; round++)
-			for (uint64_t off = 0; off < more; off += sizeof(buf)) {
-				if (round == 0) {
+		int ok = big >= 0;
+		if (!ok)
+			printf("FAIL shared, under the cgroup limit: no second file: %s\n", strerror(errno));
+		for (int round = 0; ok && round < 2; round++)
+			for (uint64_t off = 0; ok && off < more; off += sizeof(buf)) {
+				if (round == 0)
 					fill(buf, sizeof(buf), off, 3);
-					if (pwrite(big, buf, sizeof(buf), (off_t)off) != (ssize_t)sizeof(buf))
-						break;
-				} else if (pread(big, buf, sizeof(buf), (off_t)off) == (ssize_t)sizeof(buf)) {
+				errno = 0;
+				const ssize_t n = round == 0 ? pwrite(big, buf, sizeof(buf), (off_t)off) :
+				    pread(big, buf, sizeof(buf), (off_t)off);
+				ok = n == (ssize_t)sizeof(buf);
+				if (!ok)
+					printf("FAIL shared, under the cgroup limit: %s at %lu MiB of %lu: %zd of %zu bytes%s%s\n",
+					    round == 0 ? "write" : "read", (unsigned long)(off >> 20), (unsigned long)(more >> 20),
+					    n, sizeof(buf), n < 0 ? ": " : "", n < 0 ? strerror(errno) : "");
+				else if (round == 1)
 					wrong += buf[0] != pat(off, 3);
-				}
 			}
 		if (big >= 0)
 			close(big);
-		printf("shared: %lu MiB more read through under the cgroup limit of %lu MiB (%lu wrong)\n",
-		    (unsigned long)(more >> 20), (unsigned long)(limit >> 20), wrong);
-		g_bad |= wrong != 0;
+		if (ok)
+			printf("shared: %lu MiB more read through under the cgroup limit of %lu MiB (%lu wrong)\n",
+			    (unsigned long)(more >> 20), (unsigned long)(limit >> 20), wrong);
+		if (wrong != 0)
+			printf("FAIL shared, under the cgroup limit: %lu MiB read back wrong\n", wrong);
+		g_bad |= !ok || wrong != 0;
 		check("shared MADV_RANDOM, after Linux's own reclaim", rnd, bytes, 0, 1);
 	}
 	munmap(rnd, bytes);

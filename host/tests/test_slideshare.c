@@ -80,6 +80,7 @@ static int put_run(const char *path, const uint8_t *buf, uint64_t size, mode_t m
 int main(void)
 {
 	setenv("XNU_UM_DAX_GB", "1", 1);
+	setenv("XNU_UM_WINDOW_CLAMP", "0", 1); /* the windows are sparse and this test uses little: also in a small container */
 	setenv("XNU_UM_SLIDE_MB", "64", 1);
 	setenv("XNU_UM_GPU_MB", "64", 1);
 	setenv("XNU_UM_GPU_HOST_MB", "4", 1);

@@ -57,6 +57,7 @@ static int near(double v, double want) { return v >= want - 0.6 && v <= want + 0
 int main(void)
 {
 	setenv("XNU_UM_DAX", "0", 1);
+	setenv("XNU_UM_WINDOW_CLAMP", "0", 1); /* the windows are sparse and this test uses little: also in a small container */
 	setenv("XNU_UM_SLIDE_MB", "64", 1);
 	setenv("XNU_UM_GPU_MB", "64", 1);
 	setenv("XNU_UM_GPU_HOST_MB", "4", 1);
