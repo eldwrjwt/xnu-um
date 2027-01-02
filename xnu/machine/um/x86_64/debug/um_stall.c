@@ -51,6 +51,8 @@
 #include "um_slot.h"
 
 extern queue_head_t threads;
+extern unsigned int real_ncpus;
+extern const char *um_tasks_holder(uint64_t *since, const void **th);        /* um_hosted.c */
 extern char *proc_name_address(void *p);
 extern int task_pid(task_t task);
 
@@ -91,6 +93,7 @@ static int um_stall_debt_pid[UM_STALL_DEBTORS];
 
 /* the answer of a running owner; written by the interrupt, one question at a time */
 static struct {
+	const void *th;                 /* compared only */
 	uint64_t tid;
 	uint64_t when;
 	unsigned int n;
@@ -573,6 +576,7 @@ um_stall_answer(void *arg)
 	struct backtrace_control ctl = BTCTL_INIT;
 
 	ctl.btc_flags = BTF_KERN_INTERRUPTED;
+	um_stall_ans.th = current_thread();
 	um_stall_ans.tid = current_thread()->thread_id;
 	um_stall_ans.n = ml_at_interrupt_context() ? backtrace(um_stall_ans.pc, UM_STALL_PC, &ctl, NULL) : 0;
 	um_stall_ans.when = mach_absolute_time();
@@ -632,6 +636,64 @@ um_stall_ask(const struct um_stall_rec *r)
 	printf("xnu-um stall:   CPU %d answers after %llu ms%s\n", r->cpu,
 	    (unsigned long long)um_stall_to_ms(um_stall_ans.when - t0), um_stall_ans.n == 0 ? ", it runs its program" : "");
 	um_stall_print_chain(pc, (int)um_stall_ans.n);
+}
+
+/*
+ * Who has tasks_threads_lock, which no fork, exec, exit or new thread gets past. One of our walks over all tasks says so itself; any other owner is
+ * only compared with what each CPU runs (it may be gone), and the one that runs it gives its chain.
+ */
+static void
+um_stall_tasks_owner(uint64_t now)
+{
+	const void *mine;
+	uint64_t since;
+	const char *const who = um_tasks_holder(&since, &mine);
+	const uint32_t c = os_atomic_load(&tasks_threads_lock.lck_mtx_owner, relaxed);
+	const void *const owner = c != 0 ? ctid_get_thread_unsafe(c) : NULL;
+
+	if (owner == NULL) {
+		printf("xnu-um stall:   its owner is not known (it was given back just now)\n");
+		return;
+	}
+	if (who != NULL && owner == mine) {
+		printf("xnu-um stall:   held by %s for %llu ms\n", who, (unsigned long long)um_stall_to_ms(now - MIN(now, since)));
+		return;
+	}
+	for (unsigned int cpu = 0; cpu < real_ncpus; cpu++) {
+		const uint64_t t0 = mach_absolute_time();
+		uint32_t q = um_stall_asked;
+
+		if (os_atomic_load(&um_stall_answered, acquire) != q) {
+			printf("xnu-um stall:   its owner is not ours; not asked: an earlier question is still open\n");
+			return;
+		}
+		um_stall_asked = ++q;
+		if (mp_cpus_call(cpu_to_cpumask(cpu), NOSYNC, um_stall_answer, (void *)(uintptr_t)q) == 0) {
+			um_stall_asked = q - 1;
+			continue;
+		}
+		for (int i = 0; i < UM_STALL_ASK_MS && os_atomic_load(&um_stall_answered, acquire) != q; i++) {
+			assert_wait_timeout((event_t)&um_stall_asked, THREAD_UNINT, 1, NSEC_PER_MSEC);
+			thread_block(THREAD_CONTINUE_NULL);
+		}
+		if (os_atomic_load(&um_stall_answered, acquire) != q) {
+			printf("xnu-um stall:   its owner is not ours; CPU %u gives no answer for %d ms, the others are not asked\n", cpu,
+			    UM_STALL_ASK_MS);
+			return;
+		}
+		if (um_stall_ans.th == owner) {
+			uint64_t pc[UM_STALL_PC];
+			for (unsigned int i = 0; i < um_stall_ans.n; i++) {
+				pc[i] = um_stall_ans.pc[i];
+			}
+			printf("xnu-um stall:   held by tid %llu, not ours, which runs on vCPU %u (answer after %llu ms)\n",
+			    (unsigned long long)um_stall_ans.tid, cpu, (unsigned long long)um_stall_to_ms(um_stall_ans.when - t0));
+			um_stall_print_chain(pc, (int)um_stall_ans.n);
+			return;
+		}
+	}
+	printf("xnu-um stall:   held by a thread that is not ours and runs on no vCPU: it waits (a lock, a CPU slot, the host)\n");
+	printf("xnu-um stall:   or runs as a native thread\n");
 }
 
 static void
@@ -770,6 +832,7 @@ um_stall_thread(__unused void *param, __unused wait_result_t wr)
 			if (um_stall_due(tick, sleep)) {
 				printf("xnu-um stall: the lock of the thread list is taken for %llu ms\n",
 				    (unsigned long long)tick);
+				um_stall_tasks_owner(now);
 			}
 			continue;
 		}
