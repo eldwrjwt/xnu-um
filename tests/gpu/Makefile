@@ -55,9 +55,32 @@ check-framedone: $(OUT)/test_framedone $(LIBDISP)
 	mkdir -p $(OUT)/out-framedone
 	$(OUT)/test_framedone $(OUT)/out-framedone
 
-check: all check-share check-window check-pic check-framedone
+# the plain C parts of the macOS 27 display driver (drivers/UMDisplay/iomfb): call table, half floats, surface kinds,
+# modes and swap records, notices, and a surface written as a PNG
+IOMFB = $(R)/drivers/UMDisplay/iomfb
+IOMFB_T = $(OUT)/iomfb
+$(IOMFB_T)/calls: $(IOMFB)/umiomfb_calls.c
+$(IOMFB_T)/half: $(IOMFB)/umiomfb_half.c
+$(IOMFB_T)/kind: $(IOMFB)/umiomfb_kind.c $(IOMFB)/umiomfb_scanout.c
+$(IOMFB_T)/mode: $(IOMFB)/umiomfb_mode.c $(IOMFB)/umiomfb_swap.c
+$(IOMFB_T)/notice: $(IOMFB)/umiomfb_notice.c
+$(IOMFB_T)/scanout: $(IOMFB)/umiomfb_scanout.c $(R)/host/dev/display/png.c
+IOMFB_TESTS = $(addprefix $(IOMFB_T)/,calls half kind mode notice scanout)
+$(IOMFB_TESTS): $(IOMFB_T)/%: umiomfb_%_test.c $(wildcard $(IOMFB)/*.h)
+	@mkdir -p $(IOMFB_T)
+	$(CC) $(CFLAGS) -I$(IOMFB) $(filter %.c,$^) -lm -o $@
+check-iomfb: $(IOMFB_TESTS)
+	$(IOMFB_T)/calls
+	$(IOMFB_T)/half
+	$(IOMFB_T)/kind
+	$(IOMFB_T)/mode
+	$(IOMFB_T)/notice
+	$(IOMFB_T)/scanout $(IOMFB_T)/scanout.png
+	python3 -I check_png.py $(IOMFB_T)/scanout.png 40 30
+
+check: all check-share check-window check-pic check-framedone check-iomfb
 
 clean:
 	rm -rf $(OUT)
 FORCE:
-.PHONY: all check check-share check-vnc check-window check-pic check-framedone clean FORCE
+.PHONY: all check check-iomfb check-share check-vnc check-window check-pic check-framedone clean FORCE

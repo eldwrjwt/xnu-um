@@ -7,7 +7,14 @@ HDIRS := $(sort $(dir $(shell find .. -name tests -prune -o -name 'um_*.h' -prin
 PMAP_CORE := $(shell find .. -name um_pmap_core.c)
 CPPFLAGS += -I../../../../include $(addprefix -iquote,$(HDIRS))
 vpath %.h $(HDIRS)
-TESTS = test_pmap_core test_regconv test_text_rewrite test_cpuid test_x2apic
+TESTS = test_pmap_core test_text_rewrite test_cpuid test_x2apic
+# these use the x86_64 form of struct um_uregs
+X86_TESTS = test_regconv test_trap_core test_trap_fpu
+ifneq ($(filter x86_64%,$(shell $(CC) -dumpmachine)),)
+TESTS += $(X86_TESTS)
+else
+LEFT_OUT = $(X86_TESTS)
+endif
 all: run
 test_pmap_core: test_pmap_core.c $(PMAP_CORE) um_pmap_core.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_pmap_core.c $(PMAP_CORE)
@@ -20,7 +27,6 @@ test_cpuid: test_cpuid.c um_cpuid_core.h
 test_x2apic: test_x2apic.c um_x2apic_core.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_x2apic.c
 # trap helper: return-to-user loop + FPU layer (x86_64/um_trap_core.h, um_fpu_core.h)
-TESTS += test_trap_core test_trap_fpu
 test_trap_core: test_trap_core.c um_trap_core.h um_regconv.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_trap_core.c
 test_trap_fpu: test_trap_fpu.c um_fpu_core.h
@@ -37,8 +43,10 @@ test_pmap_x86: test_pmap_x86.c um_pmap_x86.h
 TESTS += test_slide_key
 test_slide_key: test_slide_key.c um_slide_key.h ../../../../host/tools/slidegen/sha256.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I../../../../host/tools/slidegen -o $@ test_slide_key.c ../../../../host/tools/slidegen/sha256.c
+all-tests: $(TESTS)
 run: $(TESTS)
-	@for t in $(TESTS); do ./$$t || exit 1; done
+	@bad=0; for t in $(TESTS); do ./$$t || { echo "FAIL $$t"; bad=1; }; done; exit $$bad
+	@for t in $(LEFT_OUT); do echo "$$t: SKIP, x86_64 only"; done
 clean:
 	rm -f $(TESTS)
-.PHONY: all run clean
+.PHONY: all all-tests run clean

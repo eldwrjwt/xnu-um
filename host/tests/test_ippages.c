@@ -82,6 +82,7 @@ int main(void)
 		look("own, without the zero page", um_pages_in, fd, m, 1, own);
 	}
 	check("no such file", um_pages_read(-1, 0, P, 1, 0, NULL) < 0 && um_pages_in(-1, 0, P, 1, 0, NULL) < 0);
-	printf("test-ippages: %s, Linux %s the scan\n", g_bad ? "FAIL" : "PASS", scan ? "has" : "does not have");
+	printf("test-ippages: %s, Linux %s\n", g_bad ? "FAIL" : "PASS",
+	       scan ? "has the scan" : "does not have the scan: its part is skipped");
 	return g_bad != 0;
 }

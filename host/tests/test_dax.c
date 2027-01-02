@@ -307,7 +307,7 @@ static void resident_case(const char *dir)
 	CHECK(fsync(fd) == 0 && posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0, "drop");
 	CHECK(um_dax_resident(pa, n, &bits) == 0, "look");
 	if (bits == ~0ull) {
-		printf("test-dax: this file system keeps its pages: the absent case is not tested\n");
+		printf("test-dax: this file system keeps its pages: the absent case is skipped\n");
 	} else {
 		CHECK(bits == 0, "dropped: %llx", (unsigned long long)bits);
 		CHECK(um_dax_resident(pa, n, &bits) == 0 && bits == 0, "the look read nothing in");
