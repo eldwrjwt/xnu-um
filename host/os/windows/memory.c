@@ -45,11 +45,13 @@ static struct piece *find(uint64_t at)
 	}
 }
 
-static int room(void)
+/* A new piece needs the record below `most`. Emptying may go beyond MOST, as it must work when nothing new does: it
+ * adds one piece at most, when it cuts the middle out of one. */
+static int room(uint32_t most)
 {
 	if (!g_rec)
 		g_rec = VirtualAlloc(NULL, PLACES * sizeof(*g_rec), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-	return !g_rec || g_n >= MOST ? ENOMEM : 0;
+	return !g_rec || g_n >= most ? ENOMEM : 0;
 }
 
 static void note(const struct piece *p)
@@ -267,7 +269,7 @@ static int put(void *at, uint64_t size, int prot, struct piece p)
 	p.size = size;
 	if (!size || (p.at | size | p.off) & (PG - 1))
 		return EINVAL;
-	int e = room();
+	int e = room(MOST);
 	if (!e)
 		e = clear(p.at, p.at + size);
 	if (!e)
@@ -306,9 +308,7 @@ void os_area_drop(void *area, uint64_t size)
 {
 	const uint64_t at = (uint64_t)(uintptr_t)area;
 	AcquireSRWLockExclusive(&g_lock);
-	int e = room();                            /* rests may be noted */
-	if (!e)
-		e = clear(at, at + ((size + PG - 1) & ~(PG - 1)));
+	int e = clear(at, at + ((size + PG - 1) & ~(PG - 1)));
 	if (!e && !VirtualFree(area, 0, MEM_RELEASE))
 		e = win_error();
 	ReleaseSRWLockExclusive(&g_lock);
@@ -380,7 +380,7 @@ int os_empty(void *at, uint64_t size)
 	if ((a | size) & (PG - 1))
 		return EINVAL;
 	AcquireSRWLockExclusive(&g_lock);
-	int e = room();                            /* rests may be noted */
+	int e = room(PLACES - 2);
 	if (!e)
 		e = clear(a, a + size);
 	ReleaseSRWLockExclusive(&g_lock);
