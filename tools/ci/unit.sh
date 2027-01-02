@@ -17,6 +17,9 @@
 set -uo pipefail
 export LC_ALL=C
 R=$(cd "$(dirname "$0")/../.." && pwd)
+if [[ ${1:-} =~ ^[a-z0-9-]+$ ]] && grep -qE "^[[:space:]]*(suite|skip) $1 " "$0"; then
+	echo "unit.sh: $1 is a suite, but the first argument is the folder OUT: unit.sh OUT $1 (a folder of that name: ./$1)" >&2; exit 2
+fi
 OUT=$(realpath -m "${1:-$R/../scratch/unit}"); [ $# -gt 0 ] && shift
 only=" $* "
 J=${JOBS:-4} LIMIT=${LIMIT:-900} ARCH=$(uname -m)
