@@ -11,12 +11,31 @@ today:
 
 | part | state |
 |---|---|
-| host program: loader, CPUs, interrupts, memory | builds with `make -C host ARCH=aarch64`; its tests pass under qemu |
+| host program: loader, CPUs, interrupts, memory | builds on arm64 with `make -C host`, or elsewhere with `ARCH=aarch64`; its tests pass |
 | kernel build | `UM_ARCH=arm64` compiles Apple's sources and links `xnu-um-arm64.kernel` |
 | machine layer | the first pieces, `xnu/machine/um/arm64` |
-| user processes | none. `host/user/skas/arm64/NOTES.md` has design notes. |
-| display and network on the host | x86_64 only |
-| fast mode | the arm64 files are present but not built |
+| user processes, normal mode | none. `host/user/skas/arm64/NOTES.md` has design notes. |
+| user processes, fast mode: the host's half | `make -C host fast` builds it; its tests pass (`make -C host a64-tests`). No kernel in this tree uses it yet. |
+| network on the host | x86_64 only |
+| display on the host | part of the fast-mode host, not tried with a guest |
+
+## User processes in fast mode
+
+Each address space is a Linux process that also has the kernel and the host program mapped, as on x86_64
+(`host/user/skas/arm64/skas_arm64.c`). **Nothing keeps a program away from the kernel's memory**: x86_64 has protection
+keys against accidents, here there is no such thing. Trusted programs only.
+
+- **System calls.** A seccomp filter turns each `svc` of the program into a signal with all registers. Linux changes x0
+  for a few values on that way; the filter passes on what is lost (`a64inproc.c`).
+- **Thread register.** macOS programs read `tpidrro_el0`, which Linux keeps at 0. After XNU has checked a page, the
+  kernel hands the host a copy in which these reads name `tpidr_el0`. Executable mappings show the copy, all others the
+  original (`text_copy`, `a64text.c`). The host accepts no other change. The files on disk stay as they are.
+- **Shared library cache.** For the cache, a list says where these instructions are. `XNU_UM_TEXT_SITES=DIR` names the
+  folder with the lists. Without a list the kernel gets "no list" and decides itself.
+- **Return from a kernel fault** is a `brk`, not a signal the thread raises: guest processes block that signal.
+- **Kernel threads** stay on virtual CPUs, as on x86_64: only the first process can make host threads.
+- **Limit of mappings.** When a process has used up Linux's limit of mappings, the host ends the machine with a message.
+  On x86_64 it gives mappings back first.
 
 ## What differs from x86_64
 

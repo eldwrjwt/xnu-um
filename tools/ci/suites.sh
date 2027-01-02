@@ -32,6 +32,13 @@ skip() {   # skip SUITE REASON
 	nskip=$((nskip + 1)); say "$(printf '%-18s skipped: %s' "$1" "$2")"
 }
 
+lacks() {   # as skip, but a failure where everything must be there (XNU_UM_TEST_ALL=1)
+	[ "${XNU_UM_TEST_ALL:-}" = 1 ] || { skip "$@"; return; }
+	wanted "$1" || return 0
+	nfail=$((nfail + 1)); say "$(printf '%-18s FAILED: %s' "$1" "$2")"
+	[ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=$1::$2"
+}
+
 suite() {   # suite NAME COMMAND...
 	local n=$1 f=$L/$1.log r bad left s=$SECONDS; shift
 	wanted "$n" || return 0

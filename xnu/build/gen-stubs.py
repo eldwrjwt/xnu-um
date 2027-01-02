@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Generate UM-STUB definitions for every external symbol the link set references but nobody defines.
 
-Usage: gen-stubs.py <arch> <objlist.txt> <excluded-objlist.txt> <out.c> <out.json>
+Usage: gen-stubs.py <arch> <objlist.txt> <excluded-objlist.txt> <out.c> <out.json> [corecrypto]
+
+corecrypto: the objects of corecrypto are in objlist.txt (for the allowlist, see its first lines).
 
 * function (referenced by a branch relocation, or defined as text by an excluded XNU object):
       void f(void) { um_stub_hit("<sym>"); }
@@ -19,6 +21,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 arch, objlist, exlist, out_c, out_json = sys.argv[1:6]
+parts = set(sys.argv[6:])
 NM = os.environ.get('NM', 'llvm-nm-19')
 OTOOL = os.environ.get('OTOOL', '/opt/unixnu-linux/CommandLineTools/usr/bin/otool')
 OBJDUMP = os.environ.get('OBJDUMP', 'llvm-objdump-19')
@@ -175,12 +178,13 @@ json.dump({'count': len(missing), 'symbols': {s: {'kind': kinds[s][0], 'size': k
           open(out_json, 'w'), indent=1)
 print(f'[stubs] {len(missing)} missing symbols -> {out_c}')
 
-# Guard: the stubbed set must equal xnu/config/stubs-allow-<arch>.txt exactly. A symbol that is newly
-# missing (e.g. a patch not applied before the link) would otherwise become a silent stub.
+# Guard: the stubbed set must equal xnu/config/stubs-allow-<arch>.txt exactly, without the lines for a part that is not
+# linked. A symbol that is newly missing (e.g. a patch not applied before the link) would otherwise become a silent stub.
 allow_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', f'stubs-allow-{arch}.txt')
 if not os.path.exists(allow_path):
     sys.exit(f'[stubs] FAIL: no allowlist {allow_path}; refusing to auto-stub {len(missing)} symbols')
-allowed = {ln.strip() for ln in open(allow_path) if ln.strip() and not ln.lstrip().startswith('#')}
+lines = [ln.split() for ln in open(allow_path) if ln.strip() and not ln.lstrip().startswith('#')]
+allowed = {f[0] for f in lines if set(f[1:]) <= parts}
 extra, gone = sorted(missing_set - allowed), sorted(allowed - missing_set)
 if extra or gone:
     for s in extra:

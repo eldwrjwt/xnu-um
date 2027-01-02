@@ -207,6 +207,10 @@ static void fault_handler_body(int sig, siginfo_t *si, void *uc)
 	for (unsigned i = 0; i < n; i++)
 		if (g_hooks[i](sig, si, uc))
 			return;
+#if defined(__aarch64__)
+	if (sig == SIGTRAP && um_arch_trap_ret(uc))
+		return;
+#endif
 	/* kernel page fault on kernel VA -> kfault upcall on the interrupted kernel stack */
 	if (um_kfault_try(sig, si, uc))
 		return;

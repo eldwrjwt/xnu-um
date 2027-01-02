@@ -558,6 +558,20 @@ struct um_hostops {
 	   runs, so a take that finds nothing can ask pci_slot_info whether the slot is gone, with no register access.
 	   Never blocks; callable with interrupts off. */
 	uint64_t (*pci_msi_take)(uint32_t slot); /* [IRQ] */
+#if defined(__aarch64__) || defined(__arm64__)
+	/* --- arm64 only. Changed copies of text pages (optional: NULL = absent). pa: a 16 KiB page of the file window
+	   (hfs_dax_map), or of guest RAM for the last page of a file, that passed XNU's check; page: the same page with thread
+	   register instructions changed. From now on an executable mapping of pa in any address space shows a copy of page,
+	   every other mapping the original. Every word must be the original's or what um_text_rewrite.h makes of it, else
+	   -UM_DARWIN_EPERM and no copy. page NULL: a copy of a file page stays only if it still fits the file; for a RAM page
+	   it ends, and no address space may map pa then. pa 0 and page NULL: returns the number of copies. A copy goes with
+	   the extent (last hfs_dax_unmap). Call it before pa is mapped with execute. --- */
+	int64_t (*text_copy)(uint64_t pa, const void *page); /* [SLEEP] */
+	/* --- The site list of a dyld cache file (optional, as text_copy): file offsets / 4 of its thread register
+	   instructions, ascending. uuid, size: from its header and its length. Returns their number; they are written to site
+	   only if all of them fit in n. -UM_DARWIN_ENOENT: no list. The caller checks the list like any input. --- */
+	int64_t (*text_sites)(const uint8_t uuid[16], uint64_t size, uint32_t *site, uint32_t n); /* [SLEEP] */
+#endif
 };
 /* Appended ops never move: a kernel and a host built from different headers must agree on every slot. */
 #ifndef __cplusplus
@@ -578,6 +592,14 @@ _Static_assert(__builtin_offsetof(struct um_hostops, nat_swap_state) == 640, "ho
 _Static_assert(__builtin_offsetof(struct um_hostops, pci_slot_info) == 648, "hostops slot moved");
 _Static_assert(__builtin_offsetof(struct um_hostops, pci_mmio) == 656, "hostops slot moved");
 _Static_assert(__builtin_offsetof(struct um_hostops, pci_msi_take) == 664, "hostops slot moved");
+#if defined(__aarch64__) || defined(__arm64__)
+_Static_assert(__builtin_offsetof(struct um_hostops, text_copy) == 672, "hostops slot moved");
+_Static_assert(__builtin_offsetof(struct um_hostops, text_sites) == 680, "hostops slot moved");
+#endif
+#endif
+#if defined(__aarch64__) || defined(__arm64__)
+#define UM_HOSTOPS_TEXT_COPY 1u     /* struct um_hostops has text_copy (arm64) */
+#define UM_HOSTOPS_TEXT_SITES 1u    /* struct um_hostops has text_sites (arm64) */
 #endif
 #define UM_HOSTOPS_PCI_SLOT 1u      /* struct um_hostops has pci_slot_info / pci_mmio / pci_msi_take */
 #define UM_HOSTOPS_KFAULT_REGS 1u   /* struct um_hostops has set_kfault_entry_regs */

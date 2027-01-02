@@ -87,5 +87,7 @@
 	FN(pci_slot_info) \
 	FN(pci_mmio) \
 	FN(pci_msi_take) \
+	FN(text_copy) \
+	FN(text_sites) \
 	/* end */
-#define UM_A64_HOSTOPS_NFN 83
+#define UM_A64_HOSTOPS_NFN 85

@@ -8,6 +8,9 @@
 # Goes on after a failure. One line per suite: ok, FAILED or skipped; what a suite itself left out (a test says SKIP or
 # "skipped", or exits with 77) is listed under its line. Exit status 1 if anything failed.
 #
+# A suite, or a part of one, that needs what this machine does not have is skipped and says what it needs. On GitHub
+# XNU_UM_TEST_ALL=1 is set: there net, skas, hostfs-copyup and display-share fail instead, as its machines have it all.
+#
 # Packages on Ubuntu 24.04: gcc make python3 zlib1g-dev libslirp-dev tcpdump liblzfse1 libvulkan-dev
 # mesa-vulkan-drivers libsdl2-2.0-0. In a container: --cap-add SYS_PTRACE --security-opt seccomp=unconfined.
 #
@@ -16,8 +19,9 @@
 # tests/*/guest (a guest), tests/bench and the skas programs that are built on request (not tests with a verdict).
 set -uo pipefail
 export LC_ALL=C
+[ -z "${GITHUB_ACTIONS:-}" ] || export XNU_UM_TEST_ALL=1
 R=$(cd "$(dirname "$0")/../.." && pwd)
-if [[ ${1:-} =~ ^[a-z0-9-]+$ ]] && grep -qE "^[[:space:]]*(suite|skip) $1 " "$0"; then
+if [[ ${1:-} =~ ^[a-z0-9-]+$ ]] && grep -qE "^[[:space:]]*(suite|skip|lacks) $1 " "$0"; then
 	echo "unit.sh: $1 is a suite, but the first argument is the folder OUT: unit.sh OUT $1 (a folder of that name: ./$1)" >&2; exit 2
 fi
 OUT=$(realpath -m "${1:-$R/../scratch/unit}"); [ $# -gt 0 ] && shift
@@ -106,7 +110,7 @@ suite hostfs      mk tests/hostfs native run B="$OUT/hostfs" TESTDIR="$(dir host
 if unshare -Urm sh -c 'mount -t tmpfs none /tmp' 2> /dev/null; then
 	suite hostfs-copyup step sh tests/hostfs/cpup.sh "$(mktemp -u -p "$(dir hostfs-run)" cpup.XXXXXX)" 8
 else
-	skip hostfs-copyup "no mounts in a user namespace here"
+	lacks hostfs-copyup "no mounts in a user namespace here"
 fi
 suite net         mk tests/net all test OUT="$OUT/net" OFFLINE=1
 suite smc         mk host/dev/smc "$OUT/smc/test-smc" test B="$OUT/smc" TMPROOT="$OUT/smc/run"
@@ -117,7 +121,7 @@ icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' 2> /dev/null | head -n 
 if [ -n "$icd" ]; then
 	suite display-share mk tests/gpu all check-share OUT="$OUT/gpu" VK_ICD_FILENAMES="$icd"
 else
-	skip display-share "no software Vulkan driver (lavapipe) here"
+	lacks display-share "needs mesa-vulkan-drivers (lavapipe)"
 fi
 if [ "$ARCH" = x86_64 ]; then
 	suite skas mk tests/skas all check

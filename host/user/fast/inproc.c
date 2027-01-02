@@ -3905,6 +3905,10 @@ static void *srv_watch(void *a)
 				                       "while it had the kernel mapped: kernel state may be inconsistent, stopping the VM\n", pn[k], ix[k], gn[k],
 				                       p->pid, atomic_load(&p->gen), atomic_load(&p->live), how);
 				(void)!write(2, m, (size_t)l);
+#if defined(__aarch64__)
+				extern void um_ip_last_line(void);
+				um_ip_last_line();
+#endif
 				_exit(134);
 			}
 		}

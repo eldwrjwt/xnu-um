@@ -40,9 +40,11 @@ static struct um_hostops_x g_kx;
 /* With shape D off the kernel gets the base table alone: at offset 0 of g_kx, with its own
    size, every slot at its base offset. A header change that moves this must update
    UM_HOSTOPS_P24_SIZE on purpose. The size is 648, or 672 with the PCI slot's three ops
-   appended; dev/pci fills the PCI ops only while a slot is up, else they reach the kernel as
-   NULL. */
-#ifdef UM_HOSTOPS_PCI_SLOT
+   appended, or 688 with arm64's text_copy and text_sites; dev/pci fills the PCI ops only while a slot is up, else
+   they reach the kernel as NULL. */
+#if defined(UM_HOSTOPS_TEXT_SITES)
+#define UM_HOSTOPS_P24_SIZE 688u
+#elif defined(UM_HOSTOPS_PCI_SLOT)
 #define UM_HOSTOPS_P24_SIZE 672u
 #else
 #define UM_HOSTOPS_P24_SIZE 648u

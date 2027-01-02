@@ -9,7 +9,7 @@
  *     mm syscall instruction: never executed (a SYSCALL event, or an exception), and still no userfaultfd in the stub
  *
  *   track_test [mailbox|ptrace]        (XNU_UM_SKAS_RUN=ring|ptrace for the run mode)
- * Exit 0 = pass, 1 = failure, 77 = skipped (no userfaultfd write protection on this host).
+ * Exit 0 = pass, 1 = failure, 77 = the rest skipped (this Linux does not have what tracking needs: wp_async.h).
  *
  * Copyright (c) 2026 xnu-um contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
  */
@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "um_skas.h"
+#include "wp_async.h"
 
 #define PHYS_BASE 0x800000000ull
 #define PHYS_SIZE (64ull << 20)
@@ -151,9 +152,9 @@ int main(int argc, char **argv)
 	run(t, TEXT_VA, GW_VA + 1 * PG, GW_VA + 2 * PG, 0, &ev);   /* written before the arm: part of the full report */
 
 	const char *s = dirty(&rc);
-	if (rc == -ENODEV || rc == -EOPNOTSUPP) {
-		printf("SKIP: write tracking unavailable here (userfaultfd WP_ASYNC / PAGEMAP_SCAN), see the stderr line\n");
-		return 77;
+	if (!have_wp_async()) {
+		CHECK(rc == -EOPNOTSUPP && stub_uffds(spid) == 0, "without it: not exact (rc %d), the stub holds no userfaultfd", rc);
+		return failures ? 1 : 77;
 	}
 	CHECK(rc == 0 && count_set() == WIN_PG && !bad_runs, "first call after the map: the whole window (rc %d) %s", rc, s);
 	s = dirty(&rc);

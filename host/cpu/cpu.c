@@ -144,6 +144,21 @@ int um_sig_irq(void) { return g_sig_irq; }
 int um_sig_iret(void) { return g_sig_iret; }
 uint32_t um_ncpus(void) { return g_ncpus; }
 uint32_t um_cpu_self(void) { return t_cpu; }
+
+/* For use after a call that may have switched kernel threads: this code then runs on another host thread. On aarch64 a
+   plain t_cpu is not enough there, because gcc keeps the thread pointer in a register across the call. */
+#if defined(__aarch64__)
+#define AFTER_SWITCH __attribute__((noinline))
+#define AFTER_SWITCH_BARRIER() __asm__ volatile("")
+#else
+#define AFTER_SWITCH inline
+#define AFTER_SWITCH_BARRIER() ((void)0)
+#endif
+static AFTER_SWITCH uint32_t cpu_now(void)
+{
+	AFTER_SWITCH_BARRIER();
+	return t_cpu;
+}
 struct um_cpu_shared *um_cpus_array(void) { return g_shared; }
 struct um_cpu_shared *um_cpu_shared(uint32_t cpu) { return cpu < g_ncpus ? &g_shared[cpu] : NULL; }
 int um_cpu_tid(uint32_t cpu) { return cpu < g_ncpus ? atomic_load(&g_vcpu[cpu].tid) : 0; }
@@ -233,7 +248,7 @@ static int drain(uint32_t cpu)
 		if (entry)
 			rc |= entry(cpu, lines) == 1;
 		/* irq_entry may have switched kernel threads and come back on another host thread */
-		cpu = t_cpu;
+		cpu = cpu_now();
 		c = &g_shared[cpu];
 	}
 	return rc;
@@ -251,7 +266,7 @@ int um_irq_dispatch(void)
 		c->in_irq = 1;
 		preempt |= drain(cpu);
 		/* irq_entry may have switched kernel threads and come back on another host thread */
-		cpu = t_cpu;
+		cpu = cpu_now();
 		c = &g_shared[cpu];
 		c->in_irq = 0;
 		c->irq_enabled = 1;
@@ -263,7 +278,7 @@ int um_irq_dispatch(void)
 	void (*fn)(void) = atomic_load(&um_preempt_fn);
 	if (!preempt || !fn)
 		return 0;
-	g_vcpu[t_cpu].preempts++;
+	g_vcpu[cpu_now()].preempts++;
 #if defined(__x86_64__)
 	return 1;
 #else
@@ -370,6 +385,14 @@ int um_kfault_try(int sig, void *vsi, void *uc)
 	return 1;
 }
 
+/* see cpu_now */
+static AFTER_SWITCH void kf_fatal(uint64_t pc, uint64_t addr)
+{
+	AFTER_SWITCH_BARRIER();
+	t_kf_fatal_pc = pc;
+	t_kf_fatal_addr = addr;
+}
+
 /* trampoline target, on the interrupted kernel stack in normal context; irq_enabled untouched. save = the
    trampoline's saved frame (x86_64: the SAVE_ALL frame, as for ktrap; arm64: struct a64_frame) */
 int um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *save)
@@ -394,10 +417,8 @@ int um_kfault_dispatch(uint64_t addr, uint32_t access, uint64_t pc, uint64_t *sa
 	}
 	/* fn may have switched kernel threads: t_ variables are those of the host thread that resumes. On rc != 0
 	   nothing was written back, so the retry faults at the same pc and address and takes the crash dump */
-	if (rc) {
-		t_kf_fatal_pc = pc;
-		t_kf_fatal_addr = addr;
-	}
+	if (rc)
+		kf_fatal(pc, addr);
 	return 0;
 }
 
@@ -831,7 +852,7 @@ static void op_irq_poll(uint32_t cpu)
 	c->irq_enabled = 0;
 	c->in_irq = 1;
 	(void)drain(cpu); /* preempt requests are ignored here: the kernel is at a synchronous point */
-	c = &g_shared[t_cpu];
+	c = &g_shared[cpu_now()];
 	c->in_irq = 0;
 	c->irq_enabled = was;
 }
@@ -1596,10 +1617,19 @@ int um_cpus_init(uint32_t ncpus, uint64_t stack)
 	   pending is re-checked by the trampoline anyway. */
 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
 	sigemptyset(&sa.sa_mask);
+#if defined(__aarch64__)
+	/* The trampoline ends by raising g_sig_iret. If a kick is pending too, Linux builds the kick's frame first and, were
+	   g_sig_iret not blocked in it, the iret frame on top. iret would then resume the interrupted code straight from
+	   there: the kick's handler never runs, and the thread goes on with kicks blocked for good. */
+	sigaddset(&sa.sa_mask, g_sig_iret);
+#endif
 	if (sigaction(g_sig_irq, &sa, NULL))
 		return -1;
 	sa.sa_sigaction = iret_signal;
 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+#if defined(__aarch64__)
+	sigemptyset(&sa.sa_mask);
+#endif
 	if (sigaction(g_sig_iret, &sa, NULL) || um_where_init())
 		return -1;
 	pthread_t t;

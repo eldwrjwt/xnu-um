@@ -97,6 +97,15 @@ Nothing checks the tags at run time.
 | `boot_ext`, `boot_phase` | BOOT | |
 | `smc_read_key` | IRQ | the values can be secret: never log them |
 
+## arm64 only
+
+These two end the table on arm64 (`UM_HOSTOPS_TEXT_COPY`, `UM_HOSTOPS_TEXT_SITES`). On x86_64 they do not exist.
+
+| Entry | Context | Note |
+|---|---|---|
+| `text_copy` | SLEEP | after XNU's check of the page and before it is mapped with execute |
+| `text_sites` | SLEEP | the kernel checks the list like any input |
+
 ## Slot table: CPU slots and kernel threads
 
 The host offers this table only when shape B or fast mode is on.

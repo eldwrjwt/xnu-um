@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """test_run_macos_layers.py [SCRATCH_DIR]: tests for tools/run-macos.sh's overlay layer stack.
 
-A throwaway layer tree M (a new mktemp dir under SCRATCH_DIR [$K/scratch/rootfs]: run-macos requires every layer under
-$K; nothing is deleted, AGENTS.md) with stand-in layers: root, xnu-um-A/B (mount_hostfs + the link), warm-A/B
+A throwaway work folder K (a new mktemp dir under SCRATCH_DIR [$WORK/scratch]; nothing is deleted, AGENTS.md) gets a copy
+of tools/ and a layer tree M, as run-macos takes every layer from its own work folder. M has stand-in layers: root, xnu-um-A/B (mount_hostfs + the link), warm-A/B
 (.base), autologin-A/B (user.plist, kcpassword, .base). run-macos runs with M=... LAYERS_ONLY=1, which prints the
 resolved stack ("run-macos: lowers ...") and stops before anything is written or started.
 1. a fresh run gets the current stack (autologin:warm:xnu-um:root);
@@ -15,12 +15,10 @@ resolved stack ("run-macos: lowers ...") and stops before anything is written or
 Run: python3 -I -B tools/macos-root/test_run_macos_layers.py. Env RUN_MACOS= tests another copy of the script.
 Prints "test_run_macos_layers: N checks, 0 failures".
 """
-import os, subprocess, sys, tempfile
+import os, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 R = os.path.dirname(os.path.dirname(HERE))
-K = os.path.dirname(R)
-SCRIPT = os.environ.get("RUN_MACOS", os.path.join(R, "tools", "run-macos.sh"))
 n = fails = 0
 
 
@@ -44,9 +42,14 @@ def link(m, name, target):
     os.replace(tmp, os.path.join(m, "layer", name))
 
 
-base = sys.argv[1] if len(sys.argv) > 1 else os.path.join(K, "scratch", "rootfs")
+base = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(R), "scratch")
 os.makedirs(base, exist_ok=True)
-M = tempfile.mkdtemp(prefix="rmlayers-test.", dir=base)
+K = os.path.realpath(tempfile.mkdtemp(prefix="rmlayers-test.", dir=base))
+shutil.copytree(os.path.join(R, "tools"), os.path.join(K, "xnu-um", "tools"))
+SCRIPT = os.path.join(K, "xnu-um", "tools", "run-macos.sh")
+if os.environ.get("RUN_MACOS"):
+    shutil.copy(os.environ["RUN_MACOS"], SCRIPT)
+M = os.path.join(K, "macos26")
 L = os.path.join(M, "layer")
 os.makedirs(os.path.join(M, "root"))
 for v in "AB":
