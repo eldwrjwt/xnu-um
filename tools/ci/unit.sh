@@ -107,15 +107,15 @@ linuxmem() {
 	return $r
 }
 
-# Pages of a memory file that Linux has swapped out: what mincore and SEEK_DATA say of them. Reports, does not judge.
+# Pages of a memory file that Linux has swapped out: what mincore and SEEK_DATA say of them; um_nat_mincore must see them.
 swapmib() { awk 'NR > 1 { s += $3 - $4 } END { print int(s / 1024) }' /proc/swaps 2> /dev/null; }
 swapseek() {
 	local r
 	limited swap 192M 1G timeout -k 10 "$LIMIT" sh -c "\"\$1\" 320; r=\$?; echo \"memory.events:\" \$(cat $cg/memory.events); exit \$r" sh \
 		"$OUT/host/test-swapseek"
 	r=$?
-	[ $r = 0 ] || echo "test-swapseek: no answer, exit $r"
-	[ $r = 0 ] || return 77
+	[ $r != 77 ] || echo "test-swapseek: no answer, exit $r"
+	return $r
 }
 
 # the folder for run-time files of a suite
