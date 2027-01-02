@@ -7,6 +7,7 @@
 #include "kc.h"
 #include "loader_int.h"
 #include "macho_defs.h"
+#include "os.h"
 #include "plist.h"
 #include <dirent.h>
 #include <errno.h>
@@ -14,7 +15,6 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -215,9 +215,13 @@ void um_src_add(void *p, uint64_t size)
 void *um_src_alloc(uint64_t size)
 {
 	size = (size + 4095) & ~4095ull;
-	void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (p == MAP_FAILED)
+	void *p;
+	if (os_area_take(NULL, size, 0, false, &p))
 		return NULL;
+	if (os_zeros(p, size, OS_READ | OS_WRITE)) {
+		os_area_drop(p, size);
+		return NULL;
+	}
 	um_src_add(p, size);
 	return p;
 }
@@ -230,8 +234,7 @@ uint64_t um_kext_release_sources(void)
 	uint64_t tot = 0;
 	for (unsigned i = 0; i < g_nsrc; i++) {
 		/* replace with an inaccessible reservation: a late reader faults at a recognizable address */
-		void *p = mmap(g_src[i].p, g_src[i].len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-		if (p != MAP_FAILED)
+		if (!os_empty(g_src[i].p, g_src[i].len))
 			tot += g_src[i].len;
 	}
 	malloc_trim(0);

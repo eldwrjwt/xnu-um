@@ -8,6 +8,7 @@
 #include "loader.h"
 #include "loader_int.h"
 #include "macho_defs.h"
+#include "os.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
@@ -369,36 +370,21 @@ static void *anon_alloc(void *ctx, uint64_t size, uint64_t align, void *hint, ui
 {
 	(void)ctx;
 	*pa = 0;
-	uint64_t total = size + align;
-	int fl = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
-	void *p = MAP_FAILED;
-	if (hint) {
-		p = mmap(hint, size, PROT_READ | PROT_WRITE, fl | MAP_FIXED_NOREPLACE, -1, 0);
-		if (p != MAP_FAILED && ((uintptr_t)p & (align - 1))) {
-			munmap(p, size);
-			p = MAP_FAILED;
-		}
-		if (p != MAP_FAILED)
-			return p;
-	}
-	p = mmap(hint, total, PROT_READ | PROT_WRITE, fl, -1, 0);
-	if (p == MAP_FAILED)
+	void *p;
+	if (os_area_take(hint, size, align, false, &p))
 		return NULL;
-	uintptr_t a = ((uintptr_t)p + align - 1) & ~(uintptr_t)(align - 1);
-	if (a > (uintptr_t)p)
-		munmap(p, a - (uintptr_t)p);
-	uintptr_t e = (uintptr_t)p + total, ae = a + size;
-	if (e > ae)
-		munmap((void *)ae, e - ae);
-	return (void *)a;
+	if (!os_zeros(p, size, OS_READ | OS_WRITE))
+		return p;
+	os_area_drop(p, size);
+	return NULL;
 }
 
 static int prot_of(uint32_t vmprot)
 {
 	int p = 0;
-	if (vmprot & VM_PROT_READ) p |= PROT_READ;
-	if (vmprot & VM_PROT_WRITE) p |= PROT_WRITE;
-	if (vmprot & VM_PROT_EXECUTE) p |= PROT_EXEC;
+	if (vmprot & VM_PROT_READ) p |= OS_READ;
+	if (vmprot & VM_PROT_WRITE) p |= OS_WRITE;
+	if (vmprot & VM_PROT_EXECUTE) p |= OS_EXEC;
 	return p;
 }
 
@@ -420,7 +406,7 @@ static int seg_has_code(const struct um_seg *g)
 
 static int set_protections(struct um_image *im, int rwx, char *err, size_t errlen)
 {
-	uint64_t hp = (uint64_t)sysconf(_SC_PAGESIZE);
+	uint64_t hp = os_page_size();
 	uint64_t npages = (im->vmhi - im->vmlo + hp - 1) / hp;
 	uint8_t *pp = calloc(npages, 1);
 	if (!pp)
@@ -431,26 +417,28 @@ static int set_protections(struct um_image *im, int rwx, char *err, size_t errle
 			continue;
 		uint64_t a = (g->vmaddr - im->vmlo) / hp, b = (g->vmaddr + g->vmsize - im->vmlo + hp - 1) / hp;
 		for (uint64_t k = a; k < b && k < npages; k++)
-			pp[k] |= (uint8_t)(prot_of(g->initprot) | (seg_has_code(g) ? PROT_READ | PROT_EXEC : 0) |
-			                   (rwx && strcmp(g->name, "__LINKEDIT") ? PROT_READ | PROT_WRITE | PROT_EXEC : 0));
+			pp[k] |= (uint8_t)(prot_of(g->initprot) | (seg_has_code(g) ? OS_READ | OS_EXEC : 0) |
+			                   (rwx && strcmp(g->name, "__LINKEDIT") ? OS_READ | OS_WRITE | OS_EXEC : 0));
 	}
 	for (uint64_t k = 0; k < npages;) {
 		uint64_t j = k;
 		while (j < npages && pp[j] == pp[k])
 			j++;
-		if (mprotect(im->base + k * hp, (j - k) * hp, pp[k])) {
-			um_seterr(err, errlen, "%s: mprotect: %s", im->path, strerror(errno));
+		const int e = os_protect(im->base + k * hp, (j - k) * hp, pp[k]);
+		if (e) {
+			um_seterr(err, errlen, "%s: mprotect: %s", im->path, strerror(e));
 			free(pp);
 			return -1;
 		}
-		if (pp[k] & PROT_EXEC)
+		if (pp[k] & OS_EXEC)
 			add_xrange((uint64_t)(uintptr_t)(im->base + k * hp), (uint64_t)(uintptr_t)(im->base + j * hp));
 		k = j;
 	}
 	free(pp);
 	if (im->island_size) {
-		if (mprotect(im->island, im->island_size, PROT_READ | PROT_EXEC)) {
-			um_seterr(err, errlen, "%s: mprotect island: %s", im->path, strerror(errno));
+		const int e = os_protect(im->island, im->island_size, OS_READ | OS_EXEC);
+		if (e) {
+			um_seterr(err, errlen, "%s: mprotect island: %s", im->path, strerror(e));
 			return -1;
 		}
 		add_xrange((uint64_t)(uintptr_t)im->island, (uint64_t)(uintptr_t)(im->island + im->island_size));
@@ -460,7 +448,7 @@ static int set_protections(struct um_image *im, int rwx, char *err, size_t errle
 
 void um_image_file_dontneed(struct um_image *im)
 {
-	uintptr_t hp = (uintptr_t)sysconf(_SC_PAGESIZE), a = (uintptr_t)im->file, lo = a & ~(hp - 1);
+	uintptr_t hp = (uintptr_t)os_page_size(), a = (uintptr_t)im->file, lo = a & ~(hp - 1);
 	if (im->file && im->file_size)
 		madvise((void *)lo, (a + im->file_size - lo + hp - 1) & ~(hp - 1), MADV_DONTNEED);
 }
@@ -473,7 +461,7 @@ void um_image_file_dontneed(struct um_image *im)
  */
 static void share_file_pages(struct um_image *im)
 {
-	uint64_t hp = (uint64_t)sysconf(_SC_PAGESIZE);
+	uint64_t hp = os_page_size();
 	int fd = im->file_path ? open(im->file_path, O_RDONLY | O_CLOEXEC) : -1;
 	struct stat st;
 	if (fd < 0)

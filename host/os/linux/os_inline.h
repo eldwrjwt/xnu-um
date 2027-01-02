@@ -3,13 +3,96 @@
 #include <errno.h>
 #include <linux/futex.h>
 #include <sched.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 /* For um_ip_on alone, and nothing else of an engine: in fast mode the words lie in memory that several processes share,
    and only a shared futex finds a sleeper in another process. Otherwise a private one, which needs no page lookup. */
 #include "inproc.h"
+#include "um_falloc.h"
+
+_Static_assert(OS_READ == PROT_READ && OS_WRITE == PROT_WRITE && OS_EXEC == PROT_EXEC, "passed on as they are");
+#define OS_NOTHING (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE)
+
+OS_HERE uint64_t os_page_size(void) { return (uint64_t)sysconf(_SC_PAGESIZE); }
+
+OS_HERE void os_area_drop(void *area, uint64_t size) { munmap(area, size); }
+OS_HERE int os_area_take(void *at, uint64_t size, uint64_t align, bool exact, void **area)
+{
+	const uint64_t page = os_page_size();
+	*area = NULL;
+	if (align < page)
+		align = page;
+	if (exact || (at && !((uintptr_t)at & (align - 1)))) {
+		void *p = mmap(at, size, PROT_NONE, OS_NOTHING | MAP_FIXED_NOREPLACE, -1, 0);
+		if (p != MAP_FAILED && (p == at || !exact)) {
+			*area = p;
+			return 0;
+		}
+		if (p != MAP_FAILED)               /* Linux before 4.17 takes the address as a wish */
+			munmap(p, size);
+		if (exact)
+			return p == MAP_FAILED ? errno : EEXIST;
+	}
+	const uint64_t total = align > page ? size + align : size;
+	uint8_t *p = mmap(at, total, PROT_NONE, OS_NOTHING, -1, 0);
+	if (p == MAP_FAILED)
+		return errno;
+	uint8_t *a = p;
+	if (total > size) {
+		a = (uint8_t *)(((uintptr_t)p + align - 1) & ~(uintptr_t)(align - 1));
+		if (a > p)
+			munmap(p, (size_t)(a - p));
+		if (p + total > a + size)
+			munmap(a + size, (size_t)(p + total - (a + size)));
+	}
+	*area = a;
+	return 0;
+}
+
+OS_HERE void os_ram_drop(os_ram_t ram) { close(ram); }
+OS_HERE int os_ram_make(const char *name, uint64_t size, os_ram_t *ram)
+{
+	/* not CLOEXEC: the processes of guest programs map it. Sealed against shrinking, as udmabuf wants it; never against
+	   growing or writing, and holes may be punched */
+	const int fd = memfd_create(name, MFD_ALLOW_SEALING);
+	if (fd >= 0 && !ftruncate(fd, (off_t)size) && !fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK)) {
+		*ram = fd;
+		return 0;
+	}
+	const int e = errno;
+	if (fd >= 0)
+		close(fd);
+	return e;
+}
+OS_HERE int os_ram_show(void *at, uint64_t size, int prot, os_ram_t ram, uint64_t off)
+{
+	return mmap(at, size, prot, MAP_SHARED | MAP_FIXED, ram, (off_t)off) == MAP_FAILED ? errno : 0;
+}
+OS_HERE int os_ram_give_back(os_ram_t ram, uint64_t off, uint64_t size) { return um_fpunch(ram, off, size); }
+OS_HERE int os_ram_used(os_ram_t ram, uint64_t *bytes)
+{
+	struct stat st;
+	if (fstat(ram, &st))
+		return errno;
+	*bytes = (uint64_t)st.st_blocks * 512;
+	return 0;
+}
+
+OS_HERE int os_zeros(void *at, uint64_t size, int prot)
+{
+	return mmap(at, size, prot, OS_NOTHING | MAP_FIXED, -1, 0) == MAP_FAILED ? errno : 0;
+}
+OS_HERE int os_empty(void *at, uint64_t size) { return os_zeros(at, size, PROT_NONE); }
+OS_HERE int os_protect(void *at, uint64_t size, int prot) { return mprotect(at, size, prot) ? errno : 0; }
+OS_HERE int os_resident(const void *at, uint64_t pages, uint8_t *yes)
+{
+	return mincore((void *)(uintptr_t)at, pages * os_page_size(), yes) ? errno : 0;
+}
+OS_HERE int os_undumped(void *at, uint64_t size) { return madvise(at, size, MADV_DONTDUMP) ? errno : 0; }
 
 static long os_futex(volatile uint32_t *word, int op, uint32_t v, const struct timespec *ts)
 {

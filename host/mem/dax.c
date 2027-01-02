@@ -22,7 +22,7 @@
  * Indexes (all under g_lk; a desktop holds ~2000 extents, which a list walk per call made a cost): the list of all
  * extents sorted by pa (first-fit allocation, starting at g_scan, below which no slot is free), a hash on (dev, ino)
  * of the live extents (reuse), and g_slot, one pointer per 2 MiB slot of the window to the extent that has it (unmap,
- * lookups). g_slot is an anonymous NORESERVE map: only the pages for slots ever used cost memory (8 bytes a slot).
+ * lookups). g_slot is a big block of calloc, fresh pages: only those for slots ever used cost memory (8 bytes a slot).
  * Locking: every read and write of the list, g_scan, g_ihash, the g_slot entries, g_alloc_sum and the extents is under
  * g_lk. g_va, g_pa, g_size and the g_slot pointer are set once in um_dax_window_init, before any vCPU thread exists, and
  * only read after that. No signal handler touches the indexes: the SIGBUS hook below reads g_va, g_size and g_hpage only,
@@ -55,6 +55,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "inproc.h"
+#include "os.h"
 
 /* inproc: every guest process maps extents in its own page tables, one table per 2 MiB touched: pack them */
 #define DAX_ALIGN (um_ip_on ? 64ull << 10 : 2ull << 20)
@@ -154,13 +155,13 @@ int um_dax_giveback(void)
 }
 
 /*
- * Put an extent's slot back to the reservation (g_lk held); 0 = done. replaces the whole slot, which belongs to this
- * extent alone: replacing only the file's pages leaves the page-table page and, with it, 2 VMAs per slot ever used.
+ * Put an extent's slot back to the reservation (g_lk held); 0 or the system's error. replaces the whole slot, which
+ * belongs to this extent alone: replacing only the file's pages leaves the page-table page and, with it, 2 VMAs per
+ * slot ever used.
  */
 static int slot_back(uint64_t pa, uint64_t size, uint64_t alloc)
 {
-	return mmap(g_va + (pa - g_pa), g_giveback ? alloc : size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE,
-	            -1, 0) == MAP_FAILED ? -1 : 0;
+	return os_empty(g_va + (pa - g_pa), g_giveback ? alloc : size);
 }
 
 static inline int in_win(uint64_t pa, uint64_t len)
@@ -232,7 +233,7 @@ void um_dax_window_init(void *va, uint64_t pa, uint64_t size)
 {
 	g_va = va;
 	g_pa = pa;
-	g_hpage = (uint64_t)sysconf(_SC_PAGESIZE);
+	g_hpage = os_page_size();
 	g_giveback = um_dax_giveback();
 	if (g_giveback && um_ip_on) {
 		um_log("dax: XNU_UM_DAX_GIVEBACK=1 is refused in in-process mode: give-back off");
@@ -244,12 +245,10 @@ void um_dax_window_init(void *va, uint64_t pa, uint64_t size)
 		um_ip_dax_base((uint64_t)(uintptr_t)va);
 	if (size) {
 		/* 8 bytes per slot of VA (256 KiB for 64 GiB; inproc 8 MiB); only touched pages cost memory, and slots fill
-		   from the bottom. inproc: calloc is the shared heap (a big block is fresh pages), so every process sees it */
+		   from the bottom. calloc: a big block is fresh pages; inproc it is the shared heap, so every process sees it */
 		const size_t tb = (size >> DAX_SLOT_SHIFT) * sizeof(*g_slot);
-		void *t = um_ip_on ? calloc(1, tb) : mmap(NULL, tb, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-		if (!t)
-			t = MAP_FAILED;
-		if (t == MAP_FAILED) {
+		void *t = calloc(1, tb);
+		if (!t) {
 			um_log("dax: no memory for the window's slot table (%s): DAX off", strerror(errno));
 			return;
 		}
@@ -375,8 +374,7 @@ int64_t um_dax_unmap(uint64_t pa, uint64_t size)
 			const uint64_t v = (uint64_t)(uintptr_t)g_va + (x->pa - g_pa), xs = x->size;
 			pthread_mutex_unlock(&g_lk);
 			um_ip_klock();
-			const int bad = mmap((void *)(uintptr_t)v, xs, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE,
-			                     -1, 0) == MAP_FAILED ? errno : 0;
+			const int bad = os_empty((void *)(uintptr_t)v, xs);
 			um_ip_kunlock();
 			atomic_fetch_add(&g_unmaps, 1);
 			atomic_fetch_sub(&g_bytes, xs);
@@ -405,7 +403,7 @@ int64_t um_dax_unmap(uint64_t pa, uint64_t size)
 		}
 		if (x->refs == 0) {
 			ihash_del(x);
-			int bad = slot_back(x->pa, x->size, x->alloc) ? errno : 0;
+			int bad = slot_back(x->pa, x->size, x->alloc);
 			close(x->fd);
 			x->fd = -1;
 			g_ext_n--;
@@ -467,8 +465,9 @@ int64_t um_dax_resident(uint64_t pa, uint32_t n, uint64_t *bits)
 		return -UM_DARWIN_EINVAL;
 	if (!r.own)
 		return -UM_DARWIN_EPERM;
-	if (mincore(g_va + (pa - g_pa), n * g_hpage, v))
-		return um_err(errno);
+	const int e = os_resident(g_va + (pa - g_pa), n, v);
+	if (e)
+		return um_err(e);
 	for (uint32_t i = 0; i < n; i++)
 		*bits |= (uint64_t)(v[i] & 1) << i;
 	return 0;
@@ -478,7 +477,7 @@ int64_t um_dax_resident(uint64_t pa, uint32_t n, uint64_t *bits)
 void um_dax_drop(void)
 {
 	/* a failed drop would leave old files mapped at addresses that are given out again (wrong data) */
-	if (um_ip_on && g_size && mmap(g_va, g_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED)
+	if (um_ip_on && g_size && os_empty(g_va, g_size))
 		um_host_abort("inproc: dropping the file window failed: stale file mappings would stay");
 }
 
@@ -594,7 +593,7 @@ static int dax_sigbus_hook(int sig, void *vsi, void *uc)
 	if (a < g_va || a >= g_va + g_size)
 		return 0;
 	uint8_t *pg = (uint8_t *)((uintptr_t)a & ~(uintptr_t)(g_hpage - 1));
-	if (mmap(pg, g_hpage, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+	if (os_zeros(pg, g_hpage, OS_READ))
 		return 0;
 	atomic_fetch_add(&g_sigbus, 1);
 	static const char m[] = "xnu-um dax: SIGBUS on a DAX window page (host file shrank): zero page mapped\n";

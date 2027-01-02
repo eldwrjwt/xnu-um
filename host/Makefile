@@ -81,7 +81,7 @@ obj = $(patsubst %,$(B)/obj/%.o,$(1))
 
 all: $(B)/xnu-um $(B)/umld-inspect $(B)/umld-kextlink $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper \
      $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-hostfit $(B)/test-native \
-     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-where $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iphf $(B)/test-iphfc $(B)/test-iphfa $(B)/test-iplate $(B)/test-ippages $(B)/test-linuxmem $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax $(B)/test-vfudma
+     $(B)/test-memlog $(B)/test-irq $(B)/test-slots $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-where $(B)/test-falloc $(B)/test-os $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iphf $(B)/test-iphfc $(B)/test-iphfa $(B)/test-iplate $(B)/test-ippages $(B)/test-linuxmem $(HOSTTHREAD_TEST) $(B)/um-slidegen $(B)/test-slidegen $(B)/test-dax $(B)/test-vfudma
 ifeq ($(ARCH),x86_64)
 all: fast $(B)/test-xstate
 test: $(B)/test-xstate
@@ -193,6 +193,10 @@ $(B)/test-iphf: $(call obj,tests/test_iphf.c)
 $(B)/test-pkey: $(call obj,tests/test_pkey.c)
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
+# what host/os/os.h promises
+$(B)/test-os: $(call obj,tests/test_os.c)
+	$(CC) $(LDFLAGS) -o $@.tmp $^ && mv -f $@.tmp $@
+
 # fallocate while signals arrive (core/um_falloc.h, a header)
 $(B)/test-falloc: $(call obj,tests/test_falloc.c)
 	$(CC) $(STATIC) -o $@.tmp $^ -lpthread && mv -f $@.tmp $@
@@ -238,7 +242,7 @@ $(B)/test-slidegen: $(call obj,tests/test_slidegen.c $(SLIDEGEN_SRCS))
 	$(CC) $(STATIC) -o $@.tmp $^ && mv -f $@.tmp $@
 
 XNU_UM_TEST_REQUIRE_NS ?= 0
-test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-where $(B)/test-falloc $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iphf $(B)/test-iphfc $(B)/test-iphfa $(B)/test-iplate $(B)/test-ippages $(B)/test-linuxmem $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax $(B)/test-vfudma
+test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-probe $(B)/test-boot-ext $(B)/test-kext-vt $(B)/test-slideshare $(B)/test-opsize $(B)/test-slots $(B)/test-hostfit $(B)/test-native $(B)/test-memlog $(B)/test-irq $(B)/test-abort $(B)/test-exitrep $(B)/test-swapstate $(B)/test-memroom $(B)/test-where $(B)/test-falloc $(B)/test-os $(B)/test-pkey $(B)/test-ipdrop $(B)/test-iphf $(B)/test-iphfc $(B)/test-iphfa $(B)/test-iplate $(B)/test-ippages $(B)/test-linuxmem $(HOSTTHREAD_TEST) $(B)/test-slidegen $(B)/test-dax $(B)/test-vfudma
 	$(RUN) $(abspath $(B))/test-loader
 	$(RUN) $(abspath $(B))/test-slidegen
 	$(RUN) $(abspath $(B))/test-abort
@@ -247,6 +251,7 @@ test: $(B)/test-loader $(B)/test-kmem-lazy $(B)/test-helper $(B)/test-helper-pro
 	$(RUN) $(abspath $(B))/test-memroom
 	$(RUN) $(abspath $(B))/test-where
 	$(RUN) $(abspath $(B))/test-falloc
+	$(RUN) $(abspath $(B))/test-os
 	$(RUN) $(abspath $(B))/test-pkey
 	$(RUN) $(abspath $(B))/test-opsize
 	$(RUN) $(abspath $(B))/test-kext-vt

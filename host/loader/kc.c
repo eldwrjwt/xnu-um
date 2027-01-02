@@ -8,6 +8,7 @@
 #include "kext.h"
 #include "loader_int.h"
 #include "macho_defs.h"
+#include "os.h"
 #include "plist.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -763,7 +764,7 @@ static uint8_t *map_entry(struct ent *e, uint64_t sz)
 			if (phi > plo) {
 				memset(b + at, 0, plo - at);
 				memset(b + phi, 0, nlo - phi);
-				if (mmap(b + plo, phi - plo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+				if (os_zeros(b + plo, phi - plo, OS_READ | OS_WRITE))
 					memset(b + plo, 0, phi - plo);
 			} else {
 				memset(b + at, 0, nlo - at);

@@ -37,9 +37,9 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "iplk.h"
-#include "um_falloc.h"
+#include "os.h"
 
-static int g_fd = -1;
+static os_ram_t g_fd = -1;
 static uint8_t *g_map;
 static uint64_t g_base, g_size, g_boot_next, g_avail_end, g_host_next;
 static uint64_t g_hpage;
@@ -52,10 +52,10 @@ static struct { uint64_t lo, hi; } g_kr[MAX_KRANGES];
 static unsigned g_nkr;
 
 int um_physmem_fd(void) { return g_fd; }
-/* 0 or the Linux error */
+/* 0 or the system's error */
 static int um_ram_punch(uint64_t off, uint64_t len)
 {
-	return UM_IP_LK(LK_PUNCH, 0, um_fpunch(g_fd, off, len));
+	return UM_IP_LK(LK_PUNCH, 0, os_ram_give_back(g_fd, off, len));
 }
 void *um_physmem_map(void) { return g_map; }
 uint64_t um_physmem_base(void) { return g_base; }
@@ -76,14 +76,10 @@ int um_kwin_init(void)
 #if defined(__x86_64__) || defined(__aarch64__)
 	/* aarch64: the window ends at 0x180_0000_0000 (> 2^40), so a host with a 39-bit user VA fails here (ENOMEM) */
 	uint64_t len = UM_KWIN_END - UM_KWIN_BASE;
-	void *p = mmap((void *)(uintptr_t)UM_KWIN_BASE, len, PROT_NONE,
-	               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-	if (p == MAP_FAILED)
-		return -errno;
-	if (p != (void *)(uintptr_t)UM_KWIN_BASE) { /* pre-4.17 kernels ignore MAP_FIXED_NOREPLACE */
-		munmap(p, len);
-		return -EEXIST;
-	}
+	void *p;
+	const int e = os_area_take((void *)(uintptr_t)UM_KWIN_BASE, len, 0, true, &p);
+	if (e)
+		return -e;
 	g_kwin_on = 1;
 #endif
 	return 0;
@@ -206,7 +202,7 @@ int64_t um_slide_discard(uint64_t pa, uint64_t size)
  * Both are backed by g_gfd ("xnu-um-gpu") at offset pa - g_gpu_pa and mapped RW linearly in the physmap after the
  * slide window. It is the only guest memory a helper process may receive: never guest RAM.
  * Sparse; XNU_UM_GPU_MB (default 512, 0 = off), XNU_UM_GPU_HOST_MB (default 32). */
-static int g_gfd = -1;
+static os_ram_t g_gfd = -1;
 static uint64_t g_gpu_pa, g_gpu_size, g_gpu_end, g_gpu_host_next;
 
 static uint64_t env_mb(const char *name, uint64_t dflt, uint64_t max)
@@ -257,7 +253,7 @@ int64_t um_gpu_discard(uint64_t pa, uint64_t size)
 {
 	if (!in_gpu(pa, size) || ((pa | size) & (g_hpage - 1)))
 		return -UM_DARWIN_EINVAL;
-	const int e = um_fpunch(g_gfd, pa - g_gpu_pa, size);
+	const int e = os_ram_give_back(g_gfd, pa - g_gpu_pa, size);
 	return e ? um_err(e) : 0;
 }
 
@@ -267,30 +263,23 @@ void um_gpu_window_log(void)
 		um_log("slide window: %llu discards gave back %llu KiB",
 		       (unsigned long long)atomic_load(&g_slide_discards),
 		       (unsigned long long)atomic_load(&g_slide_discard_bytes) >> 10);
-	struct stat st;
-	if (g_gfd < 0 || fstat(g_gfd, &st))
+	uint64_t used;
+	if (g_gfd < 0 || os_ram_used(g_gfd, &used))
 		return;
 	um_log("gpu window: kernel %#llx+%#llx, host part %llu/%llu KiB used, memfd %llu KiB allocated",
 	       (unsigned long long)g_gpu_pa, (unsigned long long)g_gpu_size,
 	       (unsigned long long)(g_gpu_host_next - g_gpu_pa - g_gpu_size) >> 10,
-	       (unsigned long long)(g_gpu_end - g_gpu_pa - g_gpu_size) >> 10, (unsigned long long)st.st_blocks / 2);
+	       (unsigned long long)(g_gpu_end - g_gpu_pa - g_gpu_size) >> 10, (unsigned long long)used >> 10);
 }
 
 static uint64_t gpu_window_open(uint64_t want)
 {
 	if (!want)
 		return 0;
-	g_gfd = memfd_create("xnu-um-gpu", MFD_ALLOW_SEALING); /* no CLOEXEC: stubs map it, like the RAM memfd */
-	if (g_gfd >= 0 && !ftruncate(g_gfd, (off_t)want)) {
-		if (fcntl(g_gfd, F_ADD_SEALS, F_SEAL_SHRINK))
-			um_log("gpu memfd: F_SEAL_SHRINK failed (%s); udmabuf export unavailable", strerror(errno));
-		return want;
-	}
-	um_log("gpu window off: memfd: %s", strerror(errno));
-	if (g_gfd >= 0)
-		close(g_gfd);
-	g_gfd = -1;
-	return 0;
+	const int e = os_ram_make("xnu-um-gpu", want, &g_gfd);
+	if (e)
+		um_log("gpu window off: no memory for it: %s", strerror(e));
+	return e ? 0 : want;
 }
 
 /* ---------------- PCI slot memory window (the slot device's own memfd, below RAM) ----------------
@@ -354,11 +343,12 @@ int um_pcimem_attach(int memfd, uint64_t len)
 {
 	if (!g_pci_va || g_pci_fd >= 0 || memfd < 0 || !len || len > PCIMEM_WIN || (len & (g_hpage - 1)))
 		return -EINVAL;
-	if (mmap(g_pci_va, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, memfd, 0) == MAP_FAILED)
-		return -errno;
+	int e = os_ram_show(g_pci_va, len, OS_READ | OS_WRITE, memfd, 0);
+	if (e)
+		return -e;
 	/* a new mapping loses MADV_DONTDUMP: set it again; the coredump filter covers the default case */
-	if (madvise(g_pci_va, len, MADV_DONTDUMP))
-		um_log("pci memory window: MADV_DONTDUMP failed (%s)", strerror(errno));
+	if ((e = os_undumped(g_pci_va, len)))
+		um_log("pci memory window: MADV_DONTDUMP failed (%s)", strerror(e));
 	g_pci_len = len;
 	g_pci_fd = memfd;
 	return 0;
@@ -370,7 +360,7 @@ int um_pcimem_attach(int memfd, uint64_t len)
  * XNU event. Ranges are handed out by a first-fit extent allocator (offsets into the window, page granular); freeing
  * punches the pages. The memfd is sparse: host memory is only what tasks and the kernel touched. */
 #define NAT_MAX_EXTENTS 65536
-static int g_nfd = -1;
+static os_ram_t g_nfd = -1;
 static uint8_t *g_nat_va;
 static uint64_t g_nat_pa, g_nat_size;
 static struct { uint64_t lo, hi; } g_nx[NAT_MAX_EXTENTS];   /* free extents, sorted, disjoint, not adjacent */
@@ -391,14 +381,10 @@ static uint64_t nat_window_open(uint64_t want)
 		       NAT_KPAGE);
 		return 0;
 	}
-	g_nfd = memfd_create("xnu-um-nat", 0);   /* no CLOEXEC: stubs map it (the zygote dups it) */
-	if (g_nfd >= 0 && !ftruncate(g_nfd, (off_t)want))
-		return want;
-	um_log("native window off: memfd: %s", strerror(errno));
-	if (g_nfd >= 0)
-		close(g_nfd);
-	g_nfd = -1;
-	return 0;
+	const int e = os_ram_make("xnu-um-nat", want, &g_nfd);
+	if (e)
+		um_log("native window off: no memory for it: %s", strerror(e));
+	return e ? 0 : want;
 }
 
 int um_nat_window(uint64_t *pa, uint64_t *size, int *memfd)
@@ -446,7 +432,7 @@ int64_t um_nat_alloc(uint64_t size, uint64_t *pa)
 /* punch [pa, pa + size) out of the native memfd: every mapping (physmap, stubs) reads zero afterwards */
 static int64_t nat_punch(uint64_t pa, uint64_t size)
 {
-	const int e = um_fpunch(g_nfd, pa - g_nat_pa, size);
+	const int e = os_ram_give_back(g_nfd, pa - g_nat_pa, size);
 	return e ? um_err(e) : 0;
 }
 
@@ -566,12 +552,12 @@ int64_t um_nat_mincore(uint64_t pa, uint64_t size, uint8_t *vec)
 
 void um_nat_stats(uint64_t *allocs, uint64_t *frees, uint64_t *live, uint64_t *discards, uint64_t *alloc_bytes)
 {
-	struct stat st;
+	uint64_t used;
 	*allocs = atomic_load(&g_nat_allocs);
 	*frees = atomic_load(&g_nat_frees);
 	*live = atomic_load(&g_nat_live);
 	*discards = atomic_load(&g_nat_discards);
-	*alloc_bytes = g_nfd >= 0 && !fstat(g_nfd, &st) ? (uint64_t)st.st_blocks * 512 : 0;   /* host memory in use */
+	*alloc_bytes = g_nfd >= 0 && !os_ram_used(g_nfd, &used) ? used : 0;   /* host memory in use */
 }
 
 /* nat_resident: the window memfd's allocated bytes (shmem i_blocks: resident and swapped-out pages; holes and
@@ -579,12 +565,10 @@ void um_nat_stats(uint64_t *allocs, uint64_t *frees, uint64_t *live, uint64_t *d
 #define UM_DARWIN_EIO 5
 int64_t um_nat_resident(void)
 {
-	struct stat st;
+	uint64_t used;
 	if (g_nfd < 0)
 		return 0;
-	if (fstat(g_nfd, &st))
-		return -UM_DARWIN_EIO;
-	return (int64_t)st.st_blocks * 512;
+	return os_ram_used(g_nfd, &used) ? -UM_DARWIN_EIO : (int64_t)used;
 }
 
 /* cgroup v2 memory.max of this process's container (bytes), 0 = none or unreadable */
@@ -645,15 +629,9 @@ uint64_t um_native_clamp(uint64_t ram, uint64_t mx, uint64_t used, uint64_t nreq
 
 int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 {
-	g_hpage = (uint64_t)sysconf(_SC_PAGESIZE);
+	g_hpage = os_page_size();
 	if (size < (64ull << 20) || (size & 0x3fff) || (base & 0x3fff) || host_mem >= size / 2)
 		return -EINVAL;
-	/* inherited by stub processes on purpose (no CLOEXEC). sealable, and sealed against shrinking once its
-	   final size is set below (udmabuf needs F_SEAL_SHRINK). Hole punching (freerep) stays allowed; F_SEAL_GROW and
-	   F_SEAL_WRITE are never set. */
-	g_fd = memfd_create("xnu-um-ram", MFD_ALLOW_SEALING);
-	if (g_fd < 0)
-		return -errno;
 	/* the DAX window's VA follows the physmap, so phystokv stays linear (dax.c).
 	   the slide window follows the DAX window, backed by the RAM memfd past the RAM (offset = size). */
 	int aligned = !((base + size) & ((2ull << 20) - 1));
@@ -689,8 +667,9 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 		gk = gh = 0;
 	/* the guest (um_native.c) wants base and size 2 MiB aligned; env_mb sizes are 2 MiB multiples, checked anyway */
 	uint64_t nat = aligned && !((base + size + win + slide + gpu) & ((2ull << 20) - 1)) ? nat_window_open(nreq) : 0;
-	if (ftruncate(g_fd, (off_t)(size + slide)))
-		return -errno;
+	int e = os_ram_make("xnu-um-ram", size + slide, &g_fd);
+	if (e)
+		return -e;
 	/* the PCI slot's memory window, VA only, phys_base - PCIMEM_PA below the physmap (see um_pcimem_attach): the
 	   reservation starts pci_lead lower; the physmap is r + pci_lead */
 	uint64_t pci_lead = 0;
@@ -700,40 +679,35 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 #endif
 	const uint64_t span = pci_lead + size + win + slide + gpu + nat;
 	/* fast mode: a fixed address shared by every process; normal mode: anywhere, as before fast mode existed */
-	void *r = um_ip_on ? mmap((void *)IP_PHYS, span, PROT_NONE,
-	                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0)
-	                   : mmap(NULL, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (r == MAP_FAILED && um_ip_on) {   /* fast mode: guest RAM must be at IP_PHYS, no second try elsewhere */
-		const int e = errno;
+	void *r;
+	e = os_area_take(um_ip_on ? (void *)IP_PHYS : NULL, span, 0, um_ip_on, &r);
+	if (e && um_ip_on) {   /* fast mode: guest RAM must be at IP_PHYS, no second try elsewhere */
 		fprintf(stderr, "xnu-um: fast mode: guest RAM at its fixed address: %s\n", strerror(e));
 		return -e;
 	}
-	if (r == MAP_FAILED && (win || slide || gpu || nat || pci_lead)) {
+	if (e && (win || slide || gpu || nat || pci_lead)) {
 		win = slide = gpu = gk = gh = nat = pci_lead = 0;
 		if (g_gfd >= 0)
-			close(g_gfd);
+			os_ram_drop(g_gfd);
 		g_gfd = -1;
 		if (g_nfd >= 0)
-			close(g_nfd);
+			os_ram_drop(g_nfd);
 		g_nfd = -1;
-		if (ftruncate(g_fd, (off_t)size))
-			return -errno;
-		r = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		os_ram_drop(g_fd);           /* without the part for the slide window */
+		g_fd = -1;
+		if ((e = os_ram_make("xnu-um-ram", size, &g_fd)))
+			return -e;
+		e = os_area_take(NULL, size, 0, false, &r);
 	}
-	if (r == MAP_FAILED)
-		return -errno;
-	void *p = mmap((uint8_t *)r + pci_lead, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, g_fd, 0);
-	if (p == MAP_FAILED)
-		return -errno;
-	if (slide && mmap((uint8_t *)p + size + win, slide, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED,
-	                  g_fd, (off_t)size) == MAP_FAILED)
-		return -errno;
-	if (gpu && mmap((uint8_t *)p + size + win + slide, gpu, PROT_READ | PROT_WRITE,
-	                MAP_SHARED | MAP_NORESERVE | MAP_FIXED, g_gfd, 0) == MAP_FAILED)
-		return -errno;
-	if (nat && mmap((uint8_t *)p + size + win + slide + gpu, nat, PROT_READ | PROT_WRITE,
-	                MAP_SHARED | MAP_NORESERVE | MAP_FIXED, g_nfd, 0) == MAP_FAILED)
-		return -errno;
+	if (e)
+		return -e;
+	uint8_t *p = (uint8_t *)r + pci_lead;
+	const int rw = OS_READ | OS_WRITE;
+	if ((e = os_ram_show(p, size, rw, g_fd, 0)) ||
+	    (slide && (e = os_ram_show(p + size + win, slide, rw, g_fd, size))) ||
+	    (gpu && (e = os_ram_show(p + size + win + slide, gpu, rw, g_gfd, 0))) ||
+	    (nat && (e = os_ram_show(p + size + win + slide + gpu, nat, rw, g_nfd, 0))))
+		return -e;
 	g_nat_va = nat ? (uint8_t *)p + size + win + slide + gpu : NULL;
 	g_pci_va = pci_lead ? (uint8_t *)p - pci_lead : NULL;      /* = r: physmap + (PCIMEM_PA - phys_base) */
 	g_pci_pa = pci_lead ? PCIMEM_PA : 0;
@@ -748,8 +722,6 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	g_gpu_size = gk;
 	g_gpu_end = g_gpu_pa + gpu;
 	g_gpu_host_next = g_gpu_pa + gk;
-	if (fcntl(g_fd, F_ADD_SEALS, F_SEAL_SHRINK))
-		um_log("guest RAM memfd: F_SEAL_SHRINK failed (%s); udmabuf export unavailable", strerror(errno));
 	g_slide_pa = slide ? base + size + win : 0;
 	g_slide_size = slide;
 	g_slide_off = size;
@@ -759,9 +731,9 @@ int um_physmem_init(uint64_t base, uint64_t size, uint64_t host_mem)
 	   made later inside the range (DAX extents) are new VMAs and rely on the filter. */
 	/* the DAX window's reservation is untouched PROT_NONE memory, which a dump skips anyway */
 	uint64_t skip = um_dax_giveback() ? win : 0;
-	if (madvise(p, size + win - skip, MADV_DONTDUMP) ||
-	    (slide + gpu + nat && madvise((uint8_t *)p + size + win, slide + gpu + nat, MADV_DONTDUMP)))
-		um_log("guest windows: MADV_DONTDUMP failed (%s)", strerror(errno));
+	if ((e = os_undumped(p, size + win - skip)) ||
+	    (slide + gpu + nat && (e = os_undumped(p + size + win, slide + gpu + nat))))
+		um_log("guest windows: MADV_DONTDUMP failed (%s)", strerror(e));
 	g_map = p;
 	g_base = base;
 	g_size = size;
@@ -864,30 +836,8 @@ static void *reserve(uint64_t size, uint64_t align, void *hint, int exact)
 		align = g_hpage;
 	if (g_kwin_on) /* the window is already PROT_NONE */
 		return kwin_claim(size, align, (uint64_t)(uintptr_t)hint, exact);
-	if (exact) {
-		void *p = mmap(hint, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-		if (p != MAP_FAILED && p != hint) {
-			munmap(p, size);
-			p = MAP_FAILED;
-		}
-		return p == MAP_FAILED ? NULL : p;
-	}
-	int fl = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
-	if (hint && !((uintptr_t)hint & (align - 1))) {
-		void *p = mmap(hint, size, PROT_NONE, fl | MAP_FIXED_NOREPLACE, -1, 0);
-		if (p != MAP_FAILED)
-			return p;
-	}
-	uint64_t total = size + align;
-	uint8_t *p = mmap(hint, total, PROT_NONE, fl, -1, 0);
-	if (p == MAP_FAILED)
-		return NULL;
-	uintptr_t a = rup((uintptr_t)p, align);
-	if (a > (uintptr_t)p)
-		munmap(p, a - (uintptr_t)p);
-	if ((uintptr_t)p + total > a + size)
-		munmap((void *)(a + size), (uintptr_t)p + total - (a + size));
-	return (void *)a;
+	void *p;
+	return os_area_take(hint, size, align, exact, &p) ? NULL : p;
 }
 
 /* loader alloc callback. ctx != NULL (any non-NULL pointer, e.g. &um_alloc_exact): the image must
@@ -904,7 +854,7 @@ void *um_phys_image_alloc(void *ctx, uint64_t size, uint64_t align, void *hint, 
 	void *va = reserve(size, align, hint, exact);
 	if (!va)
 		return NULL;
-	if (mmap(va, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, g_fd, (off_t)(p - g_base)) == MAP_FAILED)
+	if (os_ram_show(va, size, OS_READ | OS_WRITE, g_fd, p - g_base))
 		return NULL;
 	add_krange((uint64_t)(uintptr_t)va, (uint64_t)(uintptr_t)va + size);
 	if ((uint64_t)(uintptr_t)va + size > g_img_end)
@@ -928,8 +878,8 @@ int um_phys_alias_file(int fd, uint64_t pa, uint64_t len, uint64_t fileoff)
 
 static int prot_of(uint32_t p)
 {
-	return ((p & UM_PROT_READ) ? PROT_READ : 0) | ((p & UM_PROT_WRITE) ? PROT_WRITE : 0) |
-	       ((p & UM_PROT_EXEC) ? PROT_EXEC : 0);
+	return ((p & UM_PROT_READ) ? OS_READ : 0) | ((p & UM_PROT_WRITE) ? OS_WRITE : 0) |
+	       ((p & UM_PROT_EXEC) ? OS_EXEC : 0);
 }
 
 static void *op_kmem_reserve(uint64_t size, uint64_t align)
@@ -1019,7 +969,7 @@ static int64_t op_kmem_map_phys(void *va, uint64_t pa, uint64_t size, uint32_t p
 		(void)um_ip_kset(v, pa, size, prot, 1, 0, &had);
 	}
 	const int bad = um_ip_on ? um_ip_kmmap(v, size, prot_of(prot), fd, off) :
-	                mmap(va, size, prot_of(prot), MAP_SHARED | MAP_FIXED, fd, (off_t)off) == MAP_FAILED ? errno : 0;
+	                os_ram_show(va, size, prot_of(prot), fd, off);
 	if (um_ip_on) {
 		um_ip_kunlock();
 		if (had)
@@ -1044,7 +994,7 @@ static int64_t kmem_unmap1(void *va, uint64_t size, int lazy)
 		um_ip_klock();
 		lz = um_ip_kset(v, 0, size, 0, 0, lazy, &had);
 	}
-	const int bad = mmap(va, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED ? errno : 0;
+	const int bad = os_empty(va, size);
 	if (um_ip_on) {
 		um_ip_kunlock();
 		if (lz)
@@ -1071,14 +1021,15 @@ static int64_t op_kmem_protect(void *va, uint64_t size, uint32_t prot)
 		/* the table first, then drop the range everywhere: the next touch maps it with the new protection */
 		um_ip_klock();
 		const int less = um_ip_kreprot(v, size, prot);
-		const int bad = mmap(va, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED ? errno : 0;
+		const int bad = os_empty(va, size);
 		um_ip_kunlock();
 		if (less)
 			um_ip_zap(v, size);
 		return bad ? um_err(bad) : 0;
 	}
-	if (mprotect(va, size, prot_of(prot)))
-		return um_err(errno);
+	const int e = os_protect(va, size, prot_of(prot));
+	if (e)
+		return um_err(e);
 	if (um_ip_on)
 		um_ip_kprot(v, size, (uint32_t)prot_of(prot));
 	return 0;
@@ -1181,8 +1132,9 @@ static int64_t op_kmem_map_lazy(void *va, uint64_t pa, uint64_t size, uint32_t p
 		return -UM_DARWIN_EINVAL;
 	/* PROT_NONE until registered: with the final prot, an access in between (copyio re-touching a page that pageout
 	   is relazying at another pa) would fault the memfd page in silently, a host PTE behind the kernel's back */
-	if (mmap(va, size, PROT_NONE, MAP_SHARED | MAP_FIXED, g_fd, (off_t)(pa - g_base)) == MAP_FAILED)
-		return um_err(errno);
+	const int bad = os_ram_show(va, size, 0, g_fd, pa - g_base);
+	if (bad)
+		return um_err(bad);
 	struct uffdio_register r = { .range = { .start = v, .len = size },
 	                             .mode = UFFDIO_REGISTER_MODE_MISSING | UFFDIO_REGISTER_MODE_MINOR };
 	if (ioctl(g_uffd, UFFDIO_REGISTER, &r) ||
@@ -1190,12 +1142,12 @@ static int64_t op_kmem_map_lazy(void *va, uint64_t pa, uint64_t size, uint32_t p
 	        ((1ull << _UFFDIO_CONTINUE) | (1ull << _UFFDIO_ZEROPAGE))) {
 		int e = errno ? errno : EOPNOTSUPP;
 		/* never leave a plain (fault-on-demand) mapping behind: guards would become readable */
-		mmap(va, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+		os_empty(va, size);
 		return e == EINVAL ? -UM_DARWIN_ENOTSUP : um_err(e);
 	}
-	if (prot_of(prot) != PROT_NONE && mprotect(va, size, prot_of(prot))) {
-		int e = errno;
-		mmap(va, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+	const int e = prot_of(prot) ? os_protect(va, size, prot_of(prot)) : 0;
+	if (e) {
+		os_empty(va, size);
 		return um_err(e);
 	}
 	atomic_fetch_add(&g_lz_maps, 1);
