@@ -79,6 +79,18 @@ suite() {   # suite NAME COMMAND...
 	[ -z "$left" ] || say "$(cut -c1-200 <<< "$left" | sed 's/^/    /')"
 }
 
+tell() { ! wanted "$1" || say "$(grep -E "$2" "$L/$1.log" | cut -c1-200 | sed 's/^/    /')"; }   # tell SUITE PATTERN: lines of its log
+timed() { "$@" 2>&1 | while IFS= read -r l; do echo "$l"; [[ $l != /*/test-* ]] || { l=${l%% *}; echo "# at $((SECONDS - s)) s: ${l##*/}"; }; done; return "${PIPESTATUS[0]}"; }
+
+# Linux reclaims memory by itself only near a limit: test-linuxmem again in a cgroup with one, as the same user. Needs
+# root to make the cgroup, so only on GitHub's machines. memory.events: "max" counts how often the limit was met.
+limited() { sudo -n systemd-run --quiet --scope --collect -p MemoryMax=512M -p MemorySwapMax=0 --uid="$(id -u)" --gid="$(id -g)" "$@"; }
+cg='/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)'
+linuxmem() {
+	limited timeout -k 10 "$LIMIT" sh -c "\"\$1\" \"\$2\"; r=\$?; echo \"memory.events:\" \$(cat $cg/memory.events); exit \$r" sh \
+		"$OUT/host/test-linuxmem" "$OUT/host"
+}
+
 # the folder for run-time files of a suite
 dir() { mkdir -p "$OUT/$1" && echo "$OUT/$1"; }
 py() { local t=$1; shift; step python3 -I -B "tools/macos-root/test_$t.py" "$@"; }
@@ -93,7 +105,17 @@ py() { local t=$1; shift; step python3 -I -B "tools/macos-root/test_$t.py" "$@";
 } | sed 's/^/# /'
 
 suite host-build  mk host all - B="$OUT/host"
-suite host        mk host all test B="$OUT/host"
+suite host        timed mk host all test B="$OUT/host"
+! wanted host || say "    started after (s): $(sed -n 's/^# at \([0-9]*\) s: test-\(.*\)/\2 \1/p' "$L/host.log" | paste -sd, | sed 's/,/, /g')"
+tell host '^test-linuxmem:'
+if [ -z "${GITHUB_ACTIONS:-}" ]; then
+	skip linuxmem-limit "needs root for a cgroup; only on GitHub's machines"
+elif [ "$(limited sh -c "cat $cg/memory.max" 2> /dev/null < /dev/null)" != 536870912 ]; then
+	skip linuxmem-limit "no cgroup with a memory limit here"
+else
+	suite linuxmem-limit linuxmem
+	tell linuxmem-limit '^test-linuxmem:|under the cgroup limit|^memory.events:'
+fi
 suite machine     mk xnu/machine/um/tests all-tests run
 suite hostfs      mk tests/hostfs native run B="$OUT/hostfs" TESTDIR="$(dir hostfs-run)"
 if unshare -Urm sh -c 'mount -t tmpfs none /tmp' 2> /dev/null; then
