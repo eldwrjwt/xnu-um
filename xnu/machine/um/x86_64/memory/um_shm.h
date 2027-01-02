@@ -23,8 +23,6 @@ void um_pmap_shm_count(pmap_t pmap, int64_t bytes);     /* um_shm.c only: change
 void um_shm_free(vm_object_t object, vm_object_offset_t start, vm_object_size_t size);
 /* pmap_destroy, after the host address space is gone */
 void um_shm_pmap_gone(pmap_t pmap);
-/* before a memory figure of a task is read */
-void um_shm_ledger_settle(ledger_t l, ledger_entry_id_t entry);
 /* machdep.um.shm, machdep.um.shm_left */
 int um_shm_report(char *buf, size_t len);
 int um_shm_left_report(char *buf, size_t len);

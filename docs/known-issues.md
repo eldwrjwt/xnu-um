@@ -111,6 +111,9 @@ These rise during use, and it is not known whether they level off. Restart the g
 - The first login of a new root is slow; on a loaded host the Dock takes minutes to appear. A `warm` layer avoids it.
 - With `um_fs` (off by default): a file that programs read, write and map at the same time changes between XNU and Linux
   again and again, and a copy between the kernel and such a mapping takes the page map's lock once for each page.
+- With `um_shm` (off by default): a task's memory figures (footprint, resident and internal memory) count what Linux
+  has made for its shared memory as of the last pass, up to about a second ago. Peaks of programs that live less than
+  a second are too low, and a task over its limit only through such memory is noticed at its next charge or check.
 
 See [performance.md](performance.md).
 

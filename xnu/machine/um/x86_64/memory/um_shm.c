@@ -503,33 +503,13 @@ um_shm_ask(struct um_shm *r, ledger_t who)
 	}
 }
 
-void
-um_shm_ledger_settle(ledger_t l, ledger_entry_id_t entry)
-{
-	if (l == LEDGER_NULL || (entry != task_ledgers.phys_footprint && entry != task_ledgers.phys_mem && entry != task_ledgers.internal &&
-	    entry != task_ledgers.purgeable_nonvolatile && entry != task_ledgers.purgeable_volatile) ||
-	    get_preemption_level() != 0 || !ml_get_interrupts_enabled() || um_shm_live[0] == 0) {
-		return;
-	}
-	bool mine;
-	/* ends at the newest object there was at the start: the list is in the order of the ids */
-	LIST_LOCK();
-	const uint64_t last = um_shm_ids;
-	LIST_UNLOCK();
-	for (struct um_shm *r = NULL; (r = um_shm_step(r, l, last, &mine)) != NULL;) {
-		if (!mine) {
-			continue;
-		}
-		SHM_LOCK(r);
-		while (r->asking && um_shm_charges(r, l)) {     /* that answer can be from before what the caller has just done: ask again after it */
-			um_shm_asked_wait(r);
-		}
-		if (!r->dead && r->ending == 0 && um_shm_charges(r, l)) {       /* ending: its charges are about to go */
-			um_shm_ask(r, l);
-		}
-		SHM_UNLOCK(r);
-	}
-}
+/*
+ * A reader of a task's memory figures gets the last charge: the pass below runs every second, and nobody asks the host
+ * or waits in a read. Readers hold locks of their own (task_info the task's lock, memorystatus its list's), and a
+ * question to the host for every record could keep them for seconds. No reader needs a newer figure: task_info,
+ * rusage, memorystatus, coalitions and the figures at exit all take a snapshot. Peaks that come and go between two
+ * passes are not seen, and a task over its limit only through this memory is noticed at its own next charge or check.
+ */
 
 static void
 um_shm_thread(__unused void *arg, __unused wait_result_t wr)

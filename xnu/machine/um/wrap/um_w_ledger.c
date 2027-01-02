@@ -65,7 +65,8 @@ um_ledger_slot_close_count(void)
 #include "um_hosted.h"
 
 /*
- * um_shm=1: what a task has of memory that Linux owns is counted when somebody asks for it. Host-owned private memory (um_hosted=1)
+ * um_shm=1: what a task has of memory that Linux owns is charged by a pass every second (um_shm.c); a read gives the
+ * last charge and never waits. Host-owned private memory (um_hosted=1)
  * is in the footprint with its whole size and not at all in resident and internal memory: every reader outside this file gets the
  * true figure here; the checks inside it see the bound. With both off stock's functions and two compares each.
  */
@@ -80,9 +81,6 @@ kern_return_t ledger_get_balance(ledger_t ledger, ledger_entry_id_t entry, ledge
 kern_return_t
 ledger_get_balance(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *balance)
 {
-	if (__improbable(um_shm_on)) {
-		um_shm_ledger_settle(ledger, entry);
-	}
 	if (__probable(!um_ledger_task_mem(ledger, entry))) {
 		return um_st_ledger_get_balance(ledger, entry, options, balance);
 	}
@@ -93,9 +91,6 @@ kern_return_t ledger_get_lifetime_max(ledger_t ledger, ledger_entry_id_t entry, 
 kern_return_t
 ledger_get_lifetime_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *max)
 {
-	if (__improbable(um_shm_on)) {
-		um_shm_ledger_settle(ledger, entry);
-	}
 	if (um_ledger_task_mem(ledger, entry)) {
 		um_hosted_peak(ledger, false);
 	}
@@ -106,9 +101,6 @@ kern_return_t ledger_get_interval_max(ledger_t ledger, ledger_entry_id_t entry, 
 kern_return_t
 ledger_get_interval_max(ledger_t ledger, ledger_entry_id_t entry, ledger_get_options_t options, ledger_amount_t *max)
 {
-	if (__improbable(um_shm_on)) {
-		um_shm_ledger_settle(ledger, entry);
-	}
 	if (um_ledger_task_mem(ledger, entry)) {
 		um_hosted_peak(ledger, (options & LEO_RESET_INTERVAL_MAX) != 0);
 	}
@@ -121,9 +113,6 @@ ledger_get_task_entry_info_multiple(task_t task, void **buf, int *len, bool v2)
 {
 	const ledger_t l = task->ledger;
 
-	if (__improbable(um_shm_on)) {
-		um_shm_ledger_settle(l, task_ledgers.phys_footprint);
-	}
 	if (um_ledger_task_mem(l, task_ledgers.phys_footprint)) {
 		um_hosted_peak(l, false);
 	}

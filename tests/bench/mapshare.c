@@ -452,7 +452,7 @@ static uint64_t storm(size_t n, size_t times, int nth)
 				(void)kill(pid[k], SIGKILL);
 			break;
 		}
-		asked += proc_pid_rusage(pid[i % n], 0, ru) == 0;       /* has the footprint: the kernel settles first */
+		asked += proc_pid_rusage(pid[i % n], 0, ru) == 0;       /* reads the footprint while the others work */
 		if (i % 64 == 63)
 			usleep(100);
 	}
