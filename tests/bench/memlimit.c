@@ -523,7 +523,8 @@ static int told(long mb, long rounds)
 		}
 		const int fatal = r % 3 == 0;
 		int st = -1, f = 0;
-		long ms = -1, c1 = -1, c2 = -1, low = -1, fp = -1;
+		long ms = -1, c1 = -1, c2 = -1, cu = -1, low = -1, fp = -1;
+		int back = -1;                  /* 0: the child did not unmap, or did not read s2, in time */
 
 		g->go = 1;
 		g->step = 0;
@@ -558,16 +559,19 @@ static int told(long mb, long rounds)
 				usleep(10000);
 			ms = (long)((now_us() - t0) / 1000);
 			f |= c1 != 1;
-			f |= !await(3, 1000);           /* the way back: no more callbacks, and the footprint falls */
+			back = await(3, 1000);          /* the way back: no more callbacks, and the footprint falls */
 			for (int i = 0; i < 300 && (low = footprint_mb(c)) >= mb; i++)
 				usleep(10000);
-			f |= low < 0 || low >= mb || critical(c) - c0 != 1;
+			cu = critical(c) - c0;
+			f |= !back || low < 0 || low >= mb || cu != 1;
 			fill(s2, sz, (uint64_t)r + 1);
-			f |= !await(4, 3000);
+			back = back && await(4, 3000);
+			f |= !back;
 			for (int i = 0; i < 300 && (c2 = critical(c) - c0) < 2; i++)
 				usleep(10000);
 			fp = footprint_mb(c);
-			f |= c2 != 2 || !await(5, 1000) || waitpid(c, &st, 0) != c || st != 0;
+			g->go = 5;                      /* the child exits at once: no step to wait for */
+			f |= c2 != 2 || waitpid(c, &st, 0) != c || st != 0;
 		}
 		if (st == -1) {
 			(void)kill(c, SIGKILL);
@@ -575,9 +579,9 @@ static int told(long mb, long rounds)
 		}
 		(void)munmap(s1, sz);
 		(void)munmap(s2, sz);
-		dprintf(1, "@@ML told round %ld %s limit %ld MiB: status %d, %ld ms, callbacks %ld then %ld, "
-		    "footprint after unmap %ld MiB, at the second %ld MiB: %s\n", r, fatal ? "fatal" : "soft", mb, st, ms, c1, c2,
-		    low, fp, f ? "FAIL" : "ok");
+		dprintf(1, "@@ML told round %ld %s limit %ld MiB: status %d, %ld ms, callbacks %ld, after unmap %ld, then %ld, "
+		    "footprint after unmap %ld MiB, at the second %ld MiB, child's steps %s: %s\n", r, fatal ? "fatal" : "soft", mb,
+		    st, ms, c1, cu, c2, low, fp, back < 0 ? "-" : back ? "in time" : "LATE", f ? "FAIL" : "ok");
 		bad += f;
 	}
 	return bad;
