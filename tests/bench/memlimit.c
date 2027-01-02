@@ -42,6 +42,11 @@
  *                      take more than 8 GiB: then the child does not run. Needs um_room=1 (the room as XNU's
  *                      looks see it, now_mb).
  *                      With um_shm=1, before the first sweep or with no answer at all: not judged, exit 77.
+ *   frees MB CHILDREN  (um_shm=0) a timing, not judged beyond the calls: CHILDREN children together write MB of
+ *                      shared memory, then all unmap it at the same moment, on all CPUs; three rounds. Shows the
+ *                      longest munmap and the time until all are done, to compare kernels. Each round starts after
+ *                      the first sweep of free-page reporting and 11 s after the last, so that the pages it takes
+ *                      carry the discard mark; without a first sweep: not judged, exit 77.
  *   steps FILE_MB ROUNDS     XNU acts before the last resort (um_room=1): a file of FILE_MB is read through a mapping, then
  *                      a child takes memory until 560 MiB are left. Its unused pages must go (not with um_fs=1, where
  *                      XNU has none) and macOS must report the critical
@@ -428,6 +433,59 @@ static int heldback(long mb, long rounds)
 		nothing += none;
 	}
 	return nothing == rounds ? -1 : bad;
+}
+
+static int frees(long mb, long children)
+{
+	const size_t sz = ((size_t)mb << 20) / (size_t)children;
+	int bad = 0;
+
+	for (int i = 0; i < 120 && figure("machdep.um.freerep", " sweeps:") < 1; i++)
+		usleep(500000);
+	if (figure("machdep.um.freerep", " sweeps:") < 1)
+		return -1;
+	for (int r = 0; r < 3; r++) {
+		usleep(11000000);       /* a sweep has passed the pages freed by the last round: they carry the mark */
+		g->ready = g->go = g->late = g->pages = 0;
+		for (long i = 0; i < children; i++) {
+			const pid_t c = fork();
+			if (c < 0)
+				return bad + 1;
+			if (c != 0)
+				continue;
+			uint64_t *const p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+			if (p == MAP_FAILED)
+				_exit(20);
+			for (size_t k = 0; k < sz / 8; k += PG)
+				p[k] = k;
+			__atomic_fetch_add(&g->ready, 1, __ATOMIC_RELAXED);
+			while (g->go == 0)
+				;
+			const uint64_t t0 = now_us();
+			if (munmap(p, sz) != 0)
+				_exit(21);
+			const uint64_t t = now_us() - t0;
+			for (uint64_t l = g->late; t > l && !__atomic_compare_exchange_n(&g->late, &l, t, 0,
+			    __ATOMIC_RELAXED, __ATOMIC_RELAXED);)
+				;
+			__atomic_fetch_add(&g->pages, 1, __ATOMIC_RELAXED);
+			_exit(0);
+		}
+		while (g->ready < (uint64_t)children)
+			usleep(1000);
+		const uint64_t t0 = now_us();
+		g->go = 1;
+		while (g->pages < (uint64_t)children)
+			;
+		const uint64_t t = now_us() - t0;
+		int st, all = 0;
+		for (long i = 0; i < children; i++)
+			all |= waitpid(-1, &st, 0) < 0 || st != 0;
+		dprintf(1, "@@ML frees round %d: %ld MiB in %ld children, longest munmap %llu us, all done in %llu us: "
+		    "%s\n", r, mb, children, (unsigned long long)g->late, (unsigned long long)t, all ? "FAIL" : "ok");
+		bad += all;
+	}
+	return bad;
 }
 
 static int shared(long mb, long rounds, int judged)
@@ -868,11 +926,13 @@ int main(int argc, char **argv)
 	const int ov = argc == 4 && strcmp(argv[1], "over") == 0, tw = argc == 4 && strcmp(argv[1], "twice") == 0;
 	const int sh = argc == 4 && strcmp(argv[1], "shared") == 0, sp = argc == 4 && strcmp(argv[1], "steps") == 0;
 	const int to = argc == 4 && strcmp(argv[1], "told") == 0, hb = argc == 4 && strcmp(argv[1], "heldback") == 0;
-	const int known = ov || sh || sp || to || hb;
+	const int fr = argc == 4 && strcmp(argv[1], "frees") == 0;
+	const int known = ov || sh || sp || to || hb || (fr && n <= 64);
 
 	if (a < 1 || n < 1 || (!known && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
 		dprintf(2, "usage: memlimit over MB ROUNDS | endless THREADS ROUNDS | twice THREADS ROUNDS | "
-		    "shared MB ROUNDS | told MB ROUNDS | heldback MB ROUNDS | steps FILE_MB ROUNDS\n");
+		    "shared MB ROUNDS | told MB ROUNDS | heldback MB ROUNDS | frees MB CHILDREN | "
+		    "steps FILE_MB ROUNDS\n");
 		return 2;
 	}
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
@@ -880,9 +940,9 @@ int main(int argc, char **argv)
 		return 3;
 	const int judged = !sh || shm_on() != 0;
 	const int bad = sp ? steps(a, n) : to ? told(a, n) : ov ? over(a, n) : sh ? shared(a, n, judged) :
-	    hb ? heldback(a, n) : endless(a, n, tw);
+	    hb ? heldback(a, n) : fr ? frees(a, n) : endless(a, n, tw);
 	room();
-	if (hb && bad < 0) {
+	if ((hb || fr) && bad < 0) {
 		dprintf(1, "@@ML %s %ld %ld: not judged (um_shm=1, no first sweep or no answer)\n", argv[1], a, n);
 		return 77;
 	}
