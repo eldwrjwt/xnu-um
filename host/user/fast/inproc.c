@@ -17,6 +17,7 @@
 #include "iplk.h"
 #define UM_IPHF_LK(kind, call) UM_IP_LK(kind, 0, call)
 #include "iphf.h"
+#include "iphfc.h"
 #include "um/hostops.h"
 #include "um/hostops_b.h"
 #include "iptrim.h"
@@ -1137,6 +1138,75 @@ static int g_hf_sfd = -1;                              /* the server's userfault
 static _Atomic uint64_t st_hf_map, st_hf_map_ns, st_hf_had, st_hf_noguard[2], st_hf_fill, st_hf_intr, st_hf_fillp, st_hf_fill_ns, st_hf_pun, st_hf_punp, st_hf_pun_ns,
 	st_hf_pun_max, st_hf_reg, st_hf_reg_ns;
 static _Atomic int st_hf_errno[2];                     /* the last failure of each caller of hf_guard: hf_map, child_main */
+/* XNU_UM_INPROC_HFCHUNK=1: the file is made by 2 MiB chunk (iphfc.h), by file offset over all ranges, when the host has
+   the memory at once: a cached um_mem_room of at least HFC_ROOM, at most HFC_ROOM_OLD old; the pages made ahead of all
+   chunks stay within HFC_AHEAD, and the room must hold twice that. A fill never reads the room itself (memory.stat can
+   be slow in a container with a limit): when the value is older than HFC_ROOM_NS it asks, and the server's watch thread
+   reads it (hfc_room_read). Offsets from HFC_LIM on are made page by page as without chunks. The bookkeeping is in the
+   shared data, touched only where the heap is used */
+#define HFC_MAX      131072u                           /* chunks: file offsets up to 256 GiB */
+#define HFC_LIM      ((uint64_t)HFC_MAX * UM_HFC_SIZE)
+#define HFC_AHEAD    (32ull << 20)
+#define HFC_ROOM     (2 * HFC_AHEAD)
+#define HFC_ROOM_NS  100000000ull
+#define HFC_ROOM_OLD 1000000000ull
+static struct um_hfc_chunk g_hfc[HFC_MAX];
+static struct um_hfc_st st_hfc;
+static int g_hfc_on;
+static struct um_hfc_room g_hfc_room;
+static _Atomic uint64_t st_hfc_reads, st_hfc_read_ns, st_hfc_read_max;
+static int hfc_room(void)
+{
+	return um_hfc_room_ok(&g_hfc_room, um_now_ns(), HFC_ROOM_NS, HFC_ROOM_OLD, (int64_t)HFC_ROOM);
+}
+/* each round of srv_watch (at most 100 ms apart): the room, when a fill asked for it. Buffers of its own (the kernel's
+   mem_room op has the others) */
+static void hfc_room_read(void)
+{
+	static struct um_mem_room_buf b;
+	if (!g_hfc_on || !um_hfc_room_due(&g_hfc_room))
+		return;
+	const uint64_t t0 = um_now_ns();
+	const int64_t v = um_mem_room_buf(&b);
+	const uint64_t t1 = um_now_ns(), d = t1 - t0;
+	um_hfc_room_put(&g_hfc_room, v, t1);
+	atomic_fetch_add_explicit(&st_hfc_reads, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&st_hfc_read_ns, d, memory_order_relaxed);
+	if (d > atomic_load_explicit(&st_hfc_read_max, memory_order_relaxed))
+		atomic_store_explicit(&st_hfc_read_max, d, memory_order_relaxed);
+}
+static int hfc_make(void *ctx, uint64_t off, uint64_t size)
+{
+	int again;
+	(void)ctx;
+	const int e = um_fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, off, size, &again);
+	if (again)
+		atomic_fetch_add_explicit(&st_hf_intr, 1, memory_order_relaxed);
+	return e;
+}
+static int hfc_punch(void *ctx, uint64_t off, uint64_t size)
+{
+	(void)ctx;
+	return UM_IP_LK(LK_PUNCH, size, um_fpunch(g_hf_fd, off, size));
+}
+static const struct um_hfc_ops g_hfc_ops = { hfc_make, hfc_punch, NULL, HFC_AHEAD / UM_HFC_PG };
+/* the part of [fo, fo + size) below HFC_LIM goes by chunk, the rest page by page: each page always the same way */
+static uint64_t hfc_part(uint64_t fo, uint64_t size)
+{
+	return !g_hfc_on || fo >= HFC_LIM ? 0 : size < HFC_LIM - fo ? size : HFC_LIM - fo;
+}
+static int hfc_fill(uint64_t fo, uint64_t size)
+{
+	const uint64_t k = hfc_part(fo, size);
+	const int e = k ? um_hfc_fill(g_hfc, &g_hfc_ops, &st_hfc, fo, k, hfc_room()) : 0;
+	return e || k == size ? e : hfc_make(NULL, fo + k, size - k);
+}
+static int hfc_punch_fo(uint64_t fo, uint64_t size)
+{
+	const uint64_t k = hfc_part(fo, size);
+	const int e = k ? um_hfc_punch(g_hfc, &g_hfc_ops, &st_hfc, fo, k) : 0;
+	return e || k == size ? e : hfc_punch(NULL, fo + k, size - k);
+}
 static void hf_noguard(int who, int e)
 {
 	atomic_fetch_add(&st_hf_noguard[who], 1);
@@ -1262,6 +1332,8 @@ int64_t um_ip_heap_region(struct um_heap_region *hr)
 		g_hf_fd = memfd_create("xnu-um-heap", MFD_CLOEXEC);
 		if (g_hf_fd < 0)
 			return -12;
+		g = getenv("XNU_UM_INPROC_HFCHUNK");
+		g_hfc_on = g && atoi(g);
 	}
 	const uint64_t off = g_hf_len;
 	if (ftruncate(g_hf_fd, (off_t)(off + size)))
@@ -1304,9 +1376,13 @@ int64_t um_ip_heap_region(struct um_heap_region *hr)
 			g_hf_rosz = 0;
 	} else {
 		/* the moved pages' old entries go: a run that kmap_one maps around a fault below the range must not go on into
-		   it with the old RAM pages. Only now: after a failure the kernel goes on with those pages */
-		for (uint64_t o = 0; o < hr->moved; o += IP_PG)
+		   it with the old RAM pages. Only now: after a failure the kernel goes on with those pages. The chunk notes of
+		   the moved pages also only now: a refused first range leaves the file to a later one from offset 0 */
+		for (uint64_t o = 0; o < hr->moved; o += IP_PG) {
+			if ((atomic_load(kt(v + o)) & 1) && hfc_part(off + o, IP_PG))
+				um_hfc_note(g_hfc, &st_hfc, off + o, IP_PG);
 			atomic_store(kt(v + o), 0);
+		}
 	}
 	um_ip_kunlock();
 	if (e) {
@@ -1349,10 +1425,7 @@ int um_ip_hf_fill(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot)
 		return EINVAL;
 	}
 	const uint64_t t0 = um_now_ns();
-	int again;
-	const int e = um_fallocate(g_hf_fd, FALLOC_FL_KEEP_SIZE, fo, size, &again);
-	if (again)
-		atomic_fetch_add_explicit(&st_hf_intr, 1, memory_order_relaxed);
+	const int e = hfc_fill((uint64_t)fo, size);
 	if (e == ENOMEM || e == ENOSPC) {             /* not a bug: the kernel waits outside its locks (um_pmap.c um_hf_fill) */
 		if (atomic_fetch_add(&st_hf_short, 1) % 1000 == 0)
 			um_log("heap file: no host memory for %#llx + %#llx: %s", (unsigned long long)va, (unsigned long long)size, strerror(e));
@@ -1373,7 +1446,7 @@ int um_ip_hf_punch(uint64_t va, uint64_t size)
 	if (fo < 0)
 		return EINVAL;
 	const uint64_t t0 = um_now_ns();
-	const int e = UM_IP_LK(LK_PUNCH, size, um_fpunch(g_hf_fd, fo, size));
+	const int e = hfc_punch_fo((uint64_t)fo, size);
 	if (e)
 		return e;
 	const uint64_t d = um_now_ns() - t0;
@@ -1464,6 +1537,21 @@ static void hf_stats(void)
 	       (unsigned long long)atomic_load(&st_hf_fillp), (unsigned long long)f, (unsigned long long)(f ? atomic_load(&st_hf_fill_ns) / f : 0),
 	       (unsigned long long)atomic_load(&st_hf_punp), (unsigned long long)u, (unsigned long long)(u ? atomic_load(&st_hf_pun_ns) / u : 0),
 	       (unsigned long long)atomic_load(&st_hf_pun_max), atomic_load(&g_nlive), (unsigned long long)atomic_load(&st_hf_intr));
+	if (g_hfc_on) {
+		const uint64_t used = atomic_load(&st_hfc.used), made = atomic_load(&st_hfc.made);
+		um_log("inproc: heap file: by chunk: %llu pages in use (%llu KiB), chunks made %llu, pieces made alone %llu, with no "
+		       "call %llu, chunks punched %llu, pieces punched %llu",
+		       (unsigned long long)used, (unsigned long long)used * 4, (unsigned long long)atomic_load(&st_hfc.chunk_made),
+		       (unsigned long long)atomic_load(&st_hfc.page_made), (unsigned long long)atomic_load(&st_hfc.no_call),
+		       (unsigned long long)atomic_load(&st_hfc.whole_punched), (unsigned long long)atomic_load(&st_hfc.page_punched));
+		um_log("inproc: heap file: size: file %lld KiB, pages made %llu KiB, in use %llu KiB, made ahead %lld KiB (at most "
+		       "%llu KiB), chunks not made whole for that %llu; room read %llu times off the fills (avg %llu ns, max %llu ns)",
+		       (long long)sb.st_blocks / 2, (unsigned long long)made * 4, (unsigned long long)used * 4,
+		       ((long long)made - (long long)used) * 4, (unsigned long long)(HFC_AHEAD >> 10),
+		       (unsigned long long)atomic_load(&st_hfc.ahead_cut), (unsigned long long)atomic_load(&st_hfc_reads),
+		       (unsigned long long)(atomic_load(&st_hfc_reads) ? atomic_load(&st_hfc_read_ns) / atomic_load(&st_hfc_reads) : 0),
+		       (unsigned long long)atomic_load(&st_hfc_read_max));
+	}
 	const uint64_t tf = atomic_load(&st_hf_tmf);
 	if (tf)
 		um_log("inproc: heap file: test: %llu pages touched with %llu Linux faults, %llu ns per fault", (unsigned long long)atomic_load(&st_hf_tn),
@@ -3603,6 +3691,7 @@ static void *srv_watch(void *a)
 		static int pn[NIPP];
 		static uint32_t gn[NIPP];
 		late_say();
+		hfc_room_read();
 		for (int i = 1; i < atomic_load_explicit(&g_np, memory_order_acquire); i++) {
 			const uint32_t g = atomic_load(&g_p[i].gen);
 			/* > 0: a slot that is used for the first time has pidfd 0 (static data) until it is set up. Polled, that is our stdin,
