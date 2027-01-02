@@ -77,7 +77,7 @@ static struct um_uevent step(struct job *j, uint64_t pc, uint64_t x1, uint64_t x
 }
 static int brk_at(const struct um_uevent *e, const struct um_uregs *r, uint64_t pc)
 {
-	return e->kind == UM_UEV_EXCEPTION && e->host_signo == SIGTRAP && r->pc == pc;
+	return e->kind == UM_UEV_EXCEPTION && e->host_signo == SIGTRAP && r->pc == pc && e->imm16 == 0x77;
 }
 
 static int far_op(struct job *j, int op, uint64_t va, uint64_t pa, uint64_t n, uint32_t p, int64_t *r);

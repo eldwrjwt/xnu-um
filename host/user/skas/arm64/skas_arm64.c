@@ -260,6 +260,13 @@ static int64_t as_protect(struct plan *p, uint64_t va, uint64_t size, uint32_t p
 			return um_err(EACCES);
 		}
 		const int again = c && ((*e ^ prot) & UM_PROT_EXEC) && (!in_ram(E_PA(*e), GSIZE) || um_a64_text_has(E_PA(*e)));
+		struct um_dax_ref x;
+		/* before this page changes: show() needs its file */
+		if (again && in_dax(E_PA(*e), GSIZE) && um_dax_lookup_range(E_PA(*e), GSIZE, &x, 1) == -1) {
+			if (s)
+				add(p, SYS_mprotect, s, v - s, prot_of(prot), 0, 0, 0);
+			return um_err(EACCES);
+		}
 		if (c)
 			*e = E_PA(*e) | (prot & 7) | E_HERE;
 		if (again)
@@ -548,7 +555,6 @@ static void uthread_kick(um_uthread_t h)
 static void event(struct ipthr *h, struct um_uevent *ev)
 {
 	const uint64_t esr = h->g[0];           /* ia_regs_out; 0: Linux gave none */
-	const uint32_t ec = (uint32_t)(esr >> 26) & 63;
 	ev->host_signo = h->sig;
 	ev->host_code = h->si.si_code;
 	ev->esr = esr;
@@ -565,8 +571,8 @@ static void event(struct ipthr *h, struct um_uevent *ev)
 	} else {
 		ev->kind = UM_UEV_EXCEPTION;
 		ev->addr = (uint64_t)(uintptr_t)h->si.si_addr;
-		if (ec == 0x3c)                 /* brk */
-			ev->imm16 = (uint32_t)esr & 0xffff;
+		if (h->sig == SIGTRAP)
+			ev->imm16 = a64_brk_number(h->u->pc);
 	}
 	atomic_fetch_add_explicit(&st_ev[ev->kind == UM_UEV_SYSCALL ? 0 : ev->kind == UM_UEV_FAULT ? 1 : 2], 1,
 	    memory_order_relaxed);

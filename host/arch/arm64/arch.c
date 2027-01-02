@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include "runtime_int.h"
 #include "loader.h"
+#include "inproc.h"
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -242,6 +243,10 @@ static uint64_t push_frame_checked(ucontext_t *uc)
 		f.fpcr = fp->fpcr;
 		memcpy(f.v, fp->vregs, sizeof(f.v));
 	}
+	/* the frame can begin on a stack page that this guest process has not mapped yet, and the system call that
+	   writes it does not map it */
+	if (um_ip_on)
+		um_ip_kpages(fa, sizeof(f));
 	return um_safe_write(fa, &f, sizeof(f)) ? 0 : fa;
 }
 
@@ -295,7 +300,8 @@ uint32_t um_arch_fault_access(void *vuc, void *si)
 	uint32_t ec = (uint32_t)(e->esr >> 26) & 0x3f;
 	if (ec == 0x20 || ec == 0x21)
 		return UM_PROT_EXEC;
-	if ((ec == 0x24 || ec == 0x25) && (e->esr & (1u << 6)))
+	/* bit 8: cache maintenance, which always says write but needs only read rights */
+	if ((ec == 0x24 || ec == 0x25) && (e->esr & 0x140) == 0x40)
 		return UM_PROT_WRITE;
 	return UM_PROT_READ;
 }

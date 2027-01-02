@@ -108,6 +108,9 @@ uint64_t um_ip_kset(uint64_t va, uint64_t pa, uint64_t size, uint32_t prot, int 
 int  um_ip_kreprot(uint64_t va, uint64_t size, uint32_t prot);     /* klk held; 1 = some page lost a right */
 int  um_ip_kmmap(uint64_t va, uint64_t size, int pr, int fd, uint64_t off);   /* klk held: 0 or errno */
 void um_ip_stray(uint64_t addr, uint64_t pc);
+#if defined(__aarch64__)
+void um_ip_kpages(uint64_t va, uint64_t size);                     /* map what of the range this process lacks */
+#endif
 void um_ip_map_wait(uint64_t va, uint64_t size);                   /* the wait of um_ip_premap, before the kernel's pmap lock */
 void um_ip_premap(uint64_t va, uint64_t size, int map);            /* before klk and any change of the window */
 void um_ip_lz_wake(uint64_t va, uint64_t size, uint64_t n);

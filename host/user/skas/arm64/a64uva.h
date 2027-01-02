@@ -13,6 +13,8 @@
 #define UM_A64UVA_H
 #include <stdint.h>
 #include <stdlib.h>
+#include <sys/uio.h>
+#include <unistd.h>
 #include "um/hostops.h"
 #include "inproc.h"
 
@@ -69,5 +71,13 @@ static inline void uva_tab_free(uva_tab t)
 		free(t[i]);
 	}
 	free(t);
+}
+/* The number in the brk at pc: Linux's signal does not say it. Read with a system call, because another thread of the
+   program may take the page away; 0 then. */
+static inline uint32_t a64_brk_number(uint64_t pc)
+{
+	uint32_t insn = 0;
+	struct iovec l = { &insn, 4 }, r = { (void *)(uintptr_t)pc, 4 };
+	return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == 4 ? insn >> 5 & 0xffff : 0;
 }
 #endif
