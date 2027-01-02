@@ -13,10 +13,13 @@ bad=0
 say() { echo "$*" | tee -a "$report"; }
 
 say "# $(clang --version | head -n 1)"
-for p in layout segbase memory fault whp; do
+for p in layout segbase memory fault whp frame pages; do
 	say ""
 	say "## $p"
-	if ! clang -std=gnu11 -O2 -Wall -Wextra -o "$out/p_$p.exe" "$here/p_$p.c" -lsynchronization > "$out/$p.log" 2>&1; then
+	more=()
+	[ $p != pages ] || more=(-DOS_HERE= "-I$here/.." "-I$here/../.." "$here/../memory.c" "$here/../system.c")
+	if ! clang -std=gnu11 -O2 -Wall -Wextra -o "$out/p_$p.exe" "$here/p_$p.c" ${more[@]+"${more[@]}"} \
+		-lsynchronization > "$out/$p.log" 2>&1; then
 		say "does not compile"
 		head -n 25 "$out/$p.log" | tee -a "$report"
 		bad=1

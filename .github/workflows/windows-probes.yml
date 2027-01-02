@@ -8,6 +8,7 @@ on:
     branches: [windows]
     paths:
       - host/os/windows/probes/**
+      - host/os/windows/memory.c
       - .github/workflows/windows-probes.yml
 
 permissions:

@@ -35,6 +35,8 @@ does the same on GitHub's machines. They report and judge nothing, use no networ
 | `p_segbase.c` | does Windows keep a gs or fs base that a program set, across switches, system calls and exceptions |
 | `p_memory.c` | single 4 KiB pages of one section at chosen addresses, their cost, giving memory back |
 | `p_fault.c` | cost of an exception handler, also on a foreign stack; redirecting a running thread; waking a thread |
+| `p_frame.c` | a fault that goes on in a trampoline, the stack Windows uses, three ways to interrupt a thread |
+| `p_pages.c` | what kernel memory shown page by page costs with `memory.c`, and how many pages its record holds |
 | `p_whp.c` | is the Windows Hypervisor Platform there, and what do an exit, a system call inside, and a cancel cost |
 
 ## Limits that are known already
