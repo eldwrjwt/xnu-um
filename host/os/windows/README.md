@@ -16,12 +16,17 @@ All code for Windows belongs into this folder. Nothing outside it knows about Wi
 | `errno.c` | Windows' error numbers as Darwin's; takes the place of `core/errno.c` |
 | `none.c` | says "not there" for the parts of guest memory that only Linux has |
 | `test_mem.c` | `mem/mem.c` on Windows: guest RAM, and kernel memory in the kernel window |
+| `test_window.c` | is the kernel window free at the start; if not, what lies there |
 | `test_abi.c` | compiled only: does the compiler find a function with the wrong calling convention |
 | `test_sys.h` | what `tests/test_os.c` needs of the system |
 
 `build.sh OUT` compiles them, the loader and `mem/mem.c` in Git's bash on Windows, with the gcc of mingw-w64, and runs
-test-os and test-mem. `.github/workflows/windows-host.yml` does the same on GitHub's machines. The processors, the
+the tests. `.github/workflows/windows-host.yml` does the same on GitHub's machines. The processors, the
 kernel and any engine for user programs are missing.
+
+**Link the host program with `-Wl,--disable-high-entropy-va`.** Otherwise Windows places stacks and heaps at random in
+the low part of the address space, and at some starts one lies in the kernel window, which cannot move. The option
+concerns this program alone.
 
 When a part of a shown range is replaced, its rest is gone for a moment, and a thread that uses it then faults. Kernel
 memory is therefore shown page by page (`os_ram_show_pages`). Time and Windows' own memory
