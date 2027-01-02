@@ -879,7 +879,8 @@ um_native_purge(vm_object_t object)
 	return (unsigned int)(b >> PAGE_SHIFT);
 }
 
-/* pages of [start, start + size) that are present in the window: present memory of the object, though not resident in it. Object locked */
+/* pages of [start, start + size) that hold data in the window (resident or swapped out on the host): present memory of
+   the object, though not resident in it. Object locked */
 uint64_t um_native_pages(vm_object_t object, vm_object_offset_t start, vm_object_size_t size);
 uint64_t
 um_native_pages(vm_object_t object, vm_object_offset_t start, vm_object_size_t size)
@@ -890,8 +891,9 @@ um_native_pages(vm_object_t object, vm_object_offset_t start, vm_object_size_t s
 	if (r == NULL || start >= r->n.size || size == 0) {
 		return 0;
 	}
-	const int64_t n = um_native_resident(r->n.pa + start, MIN(round_page_64(size), r->n.size - start), NULL);
-	return n > 0 ? (uint64_t)n : 0;
+	const uint64_t len = MIN(round_page_64(size), r->n.size - start);
+	const int64_t n = um_native_resident(r->n.pa + start, len, NULL);
+	return n >= 0 ? (uint64_t)n : len >> PAGE_SHIFT;   /* no answer: all there, so no caller takes a page for empty */
 }
 
 /* a page of the object is about to be mapped executable, or signed: is there still something to bring back? Object locked, shared is enough */

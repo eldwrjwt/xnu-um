@@ -202,7 +202,8 @@ um_native_free(uint64_t pa, uint64_t size)
 	os_atomic_add(&um_native_st[3], size, relaxed);
 }
 
-/* resident pages of [pa, +size) on the host, or -1; vec (optional) gets one byte per page, bit 0 = resident */
+/* pages of [pa, +size) that hold data on the host (resident or swapped out), or -1; vec (optional) gets one byte per
+   page, bit 0 = holds data */
 int64_t um_native_resident(uint64_t pa, uint64_t size, uint8_t *vec);
 int64_t
 um_native_resident(uint64_t pa, uint64_t size, uint8_t *vec)
@@ -820,7 +821,8 @@ um_nw_take(struct um_nobj *e, vm_object_t object, vm_object_offset_t offset)
 		(void)um_nw_unmap(e->pmap, pa + offset, PAGE_SIZE);     /* a dying program's late writes are nobody's data */
 	}
 	um_np_unlock(e->np);
-	if (um_native_resident(pa + offset, PAGE_SIZE, &res) < 0 || (res & 1) == 0) {
+	/* never made or punched: nothing to keep. Without an answer the page is copied, it may hold data */
+	if (um_native_resident(pa + offset, PAGE_SIZE, &res) >= 0 && (res & 1) == 0) {
 		os_atomic_inc(&um_native_st[11], relaxed);
 		return 0;
 	}
