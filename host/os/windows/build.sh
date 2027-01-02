@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # build.sh OUT: on Windows, in Git's bash, with the gcc of mingw-w64 (UCRT): compile what there is of the host
 # program, link test-os and run it. OUT gets the objects, the program and report.txt. Exit status 0: all compiled
-# without a warning, and test-os passed.
+# without a warning, a forgotten calling convention is found, and test-os passed.
 set -uo pipefail
 host=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "${1:?usage: build.sh OUT}" || exit 2
@@ -27,6 +27,24 @@ for f in loader/{apply,fixups,pac,plist,load,macho_parse,kext,kc}.c os/windows/{
 		say "FAIL $f"
 		grep -E 'error|warning' "$o.log" | head -n 12 | tee -a "$report"
 		bad=1
+	fi
+done
+
+say "## calling convention"
+for forgot in 0 1 2; do
+	# an error in newer compilers anyway
+	gcc "${flags[@]}" -Werror=incompatible-pointer-types -DFORGOT=$forgot -c os/windows/test_abi.c \
+		-o "$out/abi$forgot.o" > "$out/abi$forgot.log" 2>&1
+	r=$?
+	if [ $forgot = 0 ] && [ $r != 0 ]; then
+		say "FAIL does not compile"
+		head -n 12 "$out/abi0.log" | tee -a "$report"
+		bad=1
+	elif [ $forgot != 0 ] && ! grep -q 'incompatible' "$out/abi$forgot.log"; then
+		say "FAIL forgotten marker $forgot not found"
+		bad=1
+	else
+		say "ok   $forgot"
 	fi
 done
 

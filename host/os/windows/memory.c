@@ -10,6 +10,7 @@
  * section it shows. */
 #include "win.h"
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #define PG 4096ull
@@ -305,9 +306,17 @@ void os_area_drop(void *area, uint64_t size)
 {
 	const uint64_t at = (uint64_t)(uintptr_t)area;
 	AcquireSRWLockExclusive(&g_lock);
-	if (!clear(at, at + ((size + PG - 1) & ~(PG - 1))))
-		VirtualFree(area, 0, MEM_RELEASE);
+	int e = room();                            /* rests may be noted */
+	if (!e)
+		e = clear(at, at + ((size + PG - 1) & ~(PG - 1)));
+	if (!e && !VirtualFree(area, 0, MEM_RELEASE))
+		e = win_error();
 	ReleaseSRWLockExclusive(&g_lock);
+	if (e) {
+		char b[128];
+		const int n = snprintf(b, sizeof(b), "xnu-um: an area at %p could not be given back (error %d)\n", area, e);
+		os_say(b, (uint64_t)n);
+	}
 }
 
 #define RAMS 16

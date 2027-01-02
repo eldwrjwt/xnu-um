@@ -14,6 +14,7 @@ All code for Windows belongs into this folder. Nothing outside it knows about Wi
 | `memory.c` | areas as placeholders, guest RAM as a section, files as views |
 | `system.c` | plain files, the console, parking, time |
 | `errno.c` | Windows' error numbers as Darwin's; takes the place of `core/errno.c` |
+| `test_abi.c` | compiled only: does the compiler find a function with the wrong calling convention |
 | `test_sys.h` | what `tests/test_os.c` needs of the system |
 
 `build.sh OUT` compiles them and the loader in Git's bash on Windows, with the gcc of mingw-w64, and runs test-os.
