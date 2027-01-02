@@ -75,7 +75,8 @@ program and the NAT exchange one Ethernet frame per packet over a socket pair.
 
 With `NET=1` the container gets Docker's bridge network, and **the guest can reach every other address the host can
 reach**, including your local network and the container's gateway. `NET_OPTS` takes further options: `pcap=FILE`,
-`deny=CIDR[:CIDR]`, `mac=`, `mtu=`, `ipv6=`, `slots=`, `csum=`.
+`deny=CIDR[:CIDR]`, `mac=`, `mtu=`, `ipv6=`, `slots=`, `csum=`. The host reads its own addresses once, at start: an
+address it gets later (a new DHCP lease, an IPv6 privacy address) stays reachable from the guest.
 
 The host copies each frame out of shared memory before it checks the address, so the guest cannot change it afterwards.
 `xnu-um-net` checks again every address its sockets connect or send to, so a mistake inside the NAT cannot get around

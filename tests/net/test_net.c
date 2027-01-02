@@ -859,6 +859,48 @@ static uint32_t syn_frame(uint8_t *f, uint32_t dst, uint16_t dport, uint16_t spo
 	return tcp_seg(f, &a, 0x5000, 0, 0x02, NULL, 0, 1);
 }
 
+/* the host's own addresses (umnp_add_host_addrs): the test's namespace, and an if_inet6 file of its own */
+static void test_host_addrs(const char *dir, int own)
+{
+	struct umnp p;
+	umnp_default(&p);
+	int e4, e6;
+	int full = umnp_add_host_addrs(&p, NULL, &e4, &e6);
+	const int has1 = p.nown4 >= 1 && p.own4[0] == 0xc0000201, has2 = p.nown4 == 2 && p.own4[1] == OWNIP;
+	if (own)
+		CHECK(!e4 && !full && has1 && has2 && p.nown6 == 0, "host addresses: 192.0.2.1 and 192.0.2.2 of lo taken, "
+		      "127.0.0.1 and ::1 left out (%u IPv4, %u IPv6, if_inet6: %s)", p.nown4, p.nown6, e6 ? strerror(e6) : "ok");
+	else
+		CHECK(!e4 && !full, "host addresses: this namespace's read (%u IPv4, %u IPv6)", p.nown4, p.nown6);
+	/* 30 lines refused anyway, then 20 global addresses, then a line cut off: 16 taken, the list full */
+	char path[1100];
+	snprintf(path, sizeof(path), "%s/if_inet6", dir);
+	FILE *f = fopen(path, "w");
+	if (!f) {
+		CHECK(0, "host addresses: %s: %s", path, strerror(errno));
+		return;
+	}
+	for (int i = 0; i < 15; i++)
+		fprintf(f, "fe8000000000000000000000000000%02x 02 40 20 80       lo\n", i + 1);
+	for (int i = 0; i < 15; i++)
+		fprintf(f, "00000000000000000000000000000001 01 80 10 80       lo\n");
+	for (int i = 0; i < 20; i++)
+		fprintf(f, "20010db80000000000000000000000%02x 03 40 00 80     eth0\n", i + 1);
+	fprintf(f, "20010db8000000000000000000ff");   /* no end of line */
+	fclose(f);
+	umnp_default(&p);
+	full = umnp_add_host_addrs(&p, path, &e4, &e6);
+	static const uint8_t first[16] = { 0x20, 0x01, 0x0d, 0xb8, [15] = 1 };
+	static const uint8_t last[16] = { 0x20, 0x01, 0x0d, 0xb8, [15] = 16 };
+	CHECK(!e6 && (full & UMNP_HOST_FULL6) && p.nown6 == 16 && !memcmp(p.own6[0], first, 16) &&
+	      !memcmp(p.own6[15], last, 16), "host addresses: of 20 global ones after 30 link-local and loopback lines "
+	      "the first 16 taken, the list full (%u)", p.nown6);
+	umnp_default(&p);
+	snprintf(path, sizeof(path), "%s/no-such-file", dir);
+	umnp_add_host_addrs(&p, path, &e4, &e6);
+	CHECK(e6 == ENOENT && p.nown6 == 0, "host addresses: a missing if_inet6 is reported (%s)", strerror(e6));
+}
+
 /* ---------------- main ---------------- */
 
 static void test_csum(void)
@@ -1144,6 +1186,7 @@ int main(int argc, char **argv)
 	/* first, while single-threaded: the test's own network */
 	const int own = own_network() == 0;
 	test_pure();
+	test_host_addrs(dir, own);
 	test_dns_pure();
 	test_csum();
 	test_audit_detects_listener();

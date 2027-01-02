@@ -6,10 +6,16 @@
 #define _GNU_SOURCE
 #include "netpol.h"
 #include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 void umnp_default(struct umnp *p)
 {
@@ -62,6 +68,55 @@ int umnp_add_own6(struct umnp *p, const uint8_t a[16])
 		return -1;
 	memcpy(p->own6[p->nown6++], a, 16);
 	return 0;
+}
+
+static int hexval(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
+
+int umnp_add_host_addrs(struct umnp *p, const char *if6, int *e4, int *e6)
+{
+	int full = 0;
+	*e4 = *e6 = 0;
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	static struct ifreq rq[64];
+	struct ifconf ic = { .ifc_len = sizeof(rq), .ifc_req = rq };
+	if (s < 0 || ioctl(s, SIOCGIFCONF, &ic)) {
+		*e4 = errno ? errno : EIO;
+	} else {
+		for (int i = 0; i < ic.ifc_len / (int)sizeof(rq[0]); i++) {
+			const struct sockaddr_in *a = (const struct sockaddr_in *)(const void *)&rq[i].ifr_addr;
+			const uint32_t v = ntohl(a->sin_addr.s_addr);
+			if (a->sin_family == AF_INET && umnp_check4(p, v) == UMNP_OK && umnp_add_own4(p, v))
+				full |= UMNP_HOST_FULL4;
+		}
+	}
+	if (s >= 0)
+		close(s);
+	static char b[8192];
+	ssize_t n = 0, r = 0;
+	const int fd = open(if6 ? if6 : "/proc/net/if_inet6", O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		*e6 = errno ? errno : EIO;
+		return full;
+	}
+	while (n < (ssize_t)sizeof(b) - 1 && (r = read(fd, b + n, sizeof(b) - 1 - (size_t)n)) > 0)
+		n += r;
+	if (r < 0)
+		*e6 = errno ? errno : EIO;
+	close(fd);
+	b[n] = 0;
+	/* whole lines only ("20010db8000000000000000000000001 02 40 00 80 eth0\n"): a full buffer may cut the last */
+	for (char *l = b, *e; !*e6 && (e = strchr(l, '\n')); l = e + 1) {
+		uint8_t a[16];
+		int ok = e - l >= 32;
+		for (int i = 0; i < 16 && ok; i++) {
+			const int h = hexval(l[2 * i]), lo = h < 0 ? -1 : hexval(l[2 * i + 1]);
+			ok = h >= 0 && lo >= 0;
+			a[i] = (uint8_t)(h << 4 | lo);
+		}
+		if (ok && umnp_check6(p, a) == UMNP_OK && umnp_add_own6(p, a))
+			full |= UMNP_HOST_FULL6;
+	}
+	return full;
 }
 
 int umnp_add_own(struct umnp *p, const char *addr)

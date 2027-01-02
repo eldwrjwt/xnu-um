@@ -112,7 +112,7 @@ if unshare -Urm sh -c 'mount -t tmpfs none /tmp' 2> /dev/null; then
 else
 	lacks hostfs-copyup "no mounts in a user namespace here"
 fi
-suite net         mk tests/net all test OUT="$OUT/net" OFFLINE=1
+suite net         mk tests/net all test OUT="$OUT/net"
 suite smc         mk host/dev/smc "$OUT/smc/test-smc" test B="$OUT/smc" TMPROOT="$OUT/smc/run"
 for t in vnc iomfb pic framedone window; do
 	suite "display-$t" mk tests/gpu all "check-$t" OUT="$OUT/gpu"

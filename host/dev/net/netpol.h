@@ -61,6 +61,12 @@ int  umnp_add_deny(struct umnp *p, const char *cidr);
 int  umnp_add_own(struct umnp *p, const char *addr);
 int  umnp_add_own4(struct umnp *p, uint32_t a);                    /* host byte order */
 int  umnp_add_own6(struct umnp *p, const uint8_t a[16]);
+/* the network namespace's own interface addresses into own= (the helper keeps this namespace): IPv4 by SIOCGIFCONF,
+   IPv6 from if6 (NULL: /proc/net/if_inet6). Addresses refused anyway (loopback, link-local) are left out. 0, or
+   UMNP_HOST_FULL4 / UMNP_HOST_FULL6 when a list is full; *e4 / *e6: 0, or the errno that left that list unknown */
+#define UMNP_HOST_FULL4 1
+#define UMNP_HOST_FULL6 2
+int  umnp_add_host_addrs(struct umnp *p, const char *if6, int *e4, int *e6);
 /* destination checks: UMNP_OK or the reason */
 int  umnp_check4(const struct umnp *p, uint32_t a);               /* host byte order */
 int  umnp_check6(const struct umnp *p, const uint8_t a[16]);
