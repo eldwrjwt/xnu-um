@@ -123,7 +123,8 @@ These rise during use, and it is not known whether they level off. Restart the g
   again and again, and a copy between the kernel and such a mapping takes the page map's lock once for each page.
 - With `um_shm` (off by default): a task's memory figures (footprint, resident and internal memory) count what Linux
   has made for its shared memory as of the last pass, up to about a second ago. Peaks of programs that live less than
-  a second are too low, and a task over its limit only through such memory is noticed at its next charge or check.
+  a second are too low. A limit crossed only through such memory acts up to about a second late; through purgeable or
+  tagged memory charged to its owner, at the owner's next charge of its own.
 
 See [performance.md](performance.md).
 

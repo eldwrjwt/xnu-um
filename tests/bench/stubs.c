@@ -7,7 +7,7 @@
 S(open) S(close) S(read) S(write) S(fsync) S(mkdir) S(pipe) S(dup2) S(fork) S(execve) S(_exit) S(getpid)
 S(getppid) S(kill) S(waitpid) S(usleep) S(mmap) S(munmap) S(_NSGetEnviron) S(posix_spawn)
 S(unlink) S(rename) S(rmdir) S(ftruncate) S(shm_open) S(shm_unlink) S(pread) S(pwrite) S(msync)
-S(sysctlbyname) S(proc_pidinfo) S(proc_name) S(proc_listallpids) S(proc_pid_rusage) S(minherit)
+S(sysctlbyname) S(proc_pidinfo) S(proc_name) S(proc_listallpids) S(proc_pid_rusage) S(minherit) S(memorystatus_control)
 S(setuid) S(setgid) S(gettimeofday) S(dlopen) S(dlsym)
 S(posix_spawn_file_actions_init) S(posix_spawn_file_actions_addopen) S(posix_spawn_file_actions_destroy)
 S(pthread_create) S(pthread_join) S(__error) S(strerror) S(strcmp) S(strlen) S(memset) S(memcpy) S(malloc) S(free)

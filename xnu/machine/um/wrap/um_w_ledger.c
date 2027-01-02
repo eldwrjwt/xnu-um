@@ -152,6 +152,7 @@ kern_return_t um_ledger_balance_raw(ledger_t l, ledger_entry_id_t entry, bool se
 ledger_amount_t um_ledger_max_raw(ledger_t l, ledger_entry_id_t entry, bool interval);
 void um_ledger_max_set(ledger_t l, ledger_entry_id_t entry, bool interval, ledger_amount_t v);
 void um_ledger_callback_again(ledger_t l);
+bool um_ledger_callback_owed(ledger_t l);
 
 kern_return_t
 um_ledger_balance_raw(ledger_t l, ledger_entry_id_t entry, bool settle, ledger_amount_t *v)
@@ -185,5 +186,26 @@ void
 um_ledger_callback_again(ledger_t l)
 {
 	flag_clear(&le_get(l, task_ledgers.phys_footprint)->le_flags, LF_CALLED_BACK | LF_WARNED);
+}
+
+/*
+ * A footprint callback of l is owed: ledger_ast would make it now (the test of ledger_check_needblock). A charge sets
+ * the AST of the thread that makes it (le_check_callback), so one made from outside the task leaves the task untold.
+ * A charge that falls clears the flags there as in stock.
+ */
+bool
+um_ledger_callback_owed(ledger_t l)
+{
+	const ledger_entry_t le = le_get(l, task_ledgers.phys_footprint);
+	const uint32_t f = os_atomic_load(&le->le_flags, relaxed);
+
+	if (!(f & LEDGER_ACTION_CALLBACK)) {
+		return false;
+	}
+	const ledger_amount_t bal = le_balance(le);
+	if (bal > le->le_limit) {
+		return !(f & LF_CALLED_BACK);
+	}
+	return bal > le_warn_limit(le) && !(f & (LF_CALLED_BACK | LF_WARNED));
 }
 #endif /* __x86_64__ */

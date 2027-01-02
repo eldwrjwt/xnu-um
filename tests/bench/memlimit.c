@@ -14,6 +14,14 @@
  *   shared MB ROUNDS   (um_shm=1) each round a child takes shared memory, at most MB, 64 MiB every 100 ms, while the
  *                      second program has 128 MiB of private memory, more than the child has of that kind. XNU must end
  *                      the child and not the second program. MB: more than the container has left, less than the guest.
+ *   told MB ROUNDS     (um_shm=1) a limit of MB that a child crosses only through shared memory which the parent
+ *                      fills: the child only reads it and makes no charge of its own. Fatal: it must be ended within 3 s.
+ *                      Not fatal: within 3 s the callback of the limit must come for it (what puts it first among the
+ *                      programs macOS ends when memory runs short, as in stock); when it unmaps the memory its
+ *                      footprint must fall below the limit, and a second crossing must bring a second callback. Many:
+ *                      20 children over a soft limit of theirs through such memory sleep in the kernel, so the callback
+ *                      stays owed to all of them; one more child then crosses a fatal limit as above and must be ended
+ *                      within 3 s all the same. Needs root and a test kernel (machdep.um.hosted_cb).
  *   steps FILE_MB ROUNDS     XNU acts before the last resort (um_room=1): a file of FILE_MB is read through a mapping, then
  *                      a child takes memory until 560 MiB are left. Its unused pages must go (not with um_fs=1, where
  *                      XNU has none) and macOS must report the critical
@@ -36,6 +44,7 @@ struct shared {
 	volatile uint64_t pages, stop, turns, bad, late;        /* late: longest turn of the second program, us */
 	volatile uint64_t go;                                   /* twice: the other child starts */
 	volatile uint64_t ready;                                /* twice: the third program has its memory */
+	volatile uint64_t step;                                 /* told: what the child has done of go */
 };
 static struct shared *g;
 
@@ -341,6 +350,228 @@ static int shared(long mb, long rounds)
 	return bad;
 }
 
+int memorystatus_control(uint32_t, int, uint32_t, void *, size_t);
+int proc_pid_rusage(int, int, void *);
+#define ML_SOFT  5                      /* MEMORYSTATUS_CMD_SET_JETSAM_HIGH_WATER_MARK: MB, not fatal */
+#define ML_FATAL 6                      /* MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT: MB, fatal */
+
+/* callbacks over the limit (machdep.um.hosted_cb "i:pid:c:...") for pid among the last ones; -1: not known */
+static long critical(pid_t pid)
+{
+	if (figure("machdep.um.hosted_cb", "@@CB ") < 0)
+		return -1;
+	long n = 0;
+	for (const char *p = g_buf; *p != 0; p++) {
+		if (*p != ' ')
+			continue;
+		const char *q = p + 1;
+		while (*q >= '0' && *q <= '9')
+			q++;
+		if (*q != ':' || q == p + 1)
+			continue;
+		char *e;
+		const long who = strtol(q + 1, &e, 10);
+		n += who == pid && e[0] == ':' && e[1] == 'c';
+	}
+	return n;
+}
+
+static long footprint_mb(pid_t pid)
+{
+	uint64_t ru[16];                        /* rusage_info_v0: uuid, then ri_phys_footprint is the 8th figure */
+
+	return proc_pid_rusage(pid, 0, ru) == 0 ? (long)(ru[9] >> 20) : -1;
+}
+
+/* the child of told: touches both regions once while they are empty (the kernel gives it the ranges), then does what
+   g->go says. Reading makes no charge, and the loop touches no new memory of its own */
+static void __attribute__((noreturn)) reader(uint64_t *s1, uint64_t *s2, size_t sz)
+{
+	uint64_t sum = s1[0] + s2[0];
+
+	g->step = 1;
+	for (uint64_t done = 1;;) {
+		const uint64_t go = g->go;
+		if (go == done)
+			continue;
+		if (go == 2 || go == 4)
+			for (size_t k = 0; k < sz / 8; k += PG)
+				sum += (go == 2 ? s1 : s2)[k];
+		else if (go == 3)
+			(void)munmap(s1, sz);
+		else if (go == 5)
+			_exit(0);
+		done = go;
+		g->turns = sum;
+		g->step = go;
+	}
+}
+
+static void fill(uint64_t *s, size_t sz, uint64_t v)
+{
+	for (size_t k = 0; k < sz / 8; k += PG)
+		s[k] = v + k;
+}
+
+/* the child waits for go: 1 when it has done it within ms */
+static int await(uint64_t go, long ms)
+{
+	g->go = go;
+	for (long i = 0; i < ms / 10; i++) {
+		if (g->step == go)
+			return 1;
+		usleep(10000);
+	}
+	return 0;
+}
+
+#define SLEEPERS 20
+
+/* the many case of told: SLEEPERS children read a region the parent filled and sleep in the kernel over a soft limit;
+   then one child crosses a fatal limit of mb. 1: it failed */
+static int told_many(long mb, long r)
+{
+	const size_t sz = (size_t)(mb + 64) << 20;
+	pid_t sl[SLEEPERS];
+	int fd[2], st = -1, f = 0, n = 0;
+	long ms = -1;
+
+	if (pipe(fd) != 0)
+		return 1;
+	uint64_t *const s0 = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	uint64_t *const s1 = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	if (s0 == MAP_FAILED || s1 == MAP_FAILED)
+		return 1;
+	fill(s0, sz, (uint64_t)r);
+	g->ready = 0;
+	for (; n < SLEEPERS; n++) {
+		sl[n] = fork();
+		if (sl[n] == 0) {
+			uint64_t sum = 0;
+			char ch;
+			(void)close(fd[1]);
+			for (size_t k = 0; k < sz / 8; k += PG)
+				sum += s0[k];
+			g->turns = sum;
+			__atomic_fetch_add(&g->ready, 1, __ATOMIC_RELAXED);
+			_exit(read(fd[0], &ch, 1) == 0 ? 0 : 24);       /* asleep until the parent closes the pipe */
+		}
+		if (sl[n] < 0)
+			break;
+	}
+	for (int i = 0; i < 1000 && g->ready < (uint64_t)n; i++)
+		usleep(10000);
+	usleep(300000);                         /* into read */
+	for (int i = 0; i < n; i++)
+		f |= memorystatus_control(ML_SOFT, sl[i], (uint32_t)(mb / 4), NULL, 0) != 0;
+	usleep(2500000);                        /* the passes find them owed */
+	g->go = 1;
+	g->step = 0;
+	const pid_t c = fork();
+	if (c == 0)
+		reader(s1, s1, sz);             /* never touches s0: its only record is the later one */
+	for (int i = 0; c > 0 && i < 500 && g->step != 1; i++)
+		usleep(10000);
+	f |= n != SLEEPERS || c < 0 || g->step != 1 || memorystatus_control(ML_FATAL, c, (uint32_t)mb, NULL, 0) != 0;
+	fill(s1, sz, (uint64_t)r + 1);
+	const uint64_t t0 = now_us();
+	g->go = 2;
+	for (int i = 0; !f && i < 600 && waitpid(c, &st, WNOHANG) != c; i++)
+		usleep(10000);
+	if (st != -1)
+		ms = (long)((now_us() - t0) / 1000);
+	f |= (st & 0177) != SIGKILL || ms > 3000;
+	if (c > 0 && st == -1) {
+		(void)kill(c, SIGKILL);
+		(void)waitpid(c, &st, 0);
+	}
+	(void)close(fd[1]);
+	int alive = 0;
+	for (int i = 0; i < n; i++) {
+		int s2 = -1;
+		alive += waitpid(sl[i], &s2, 0) == sl[i] && s2 == 0;
+	}
+	(void)close(fd[0]);
+	f |= alive != SLEEPERS;
+	(void)munmap(s0, sz);
+	(void)munmap(s1, sz);
+	dprintf(1, "@@ML told round %ld many: %d sleepers over a soft limit, %d ended well; the last child: status %d, "
+	    "%ld ms: %s\n", r, n, alive, st, ms, f ? "FAIL" : "ok");
+	return f;
+}
+
+static int told(long mb, long rounds)
+{
+	const size_t sz = (size_t)(mb + 64) << 20;
+	int bad = 0;
+
+	for (long r = 0; r < rounds * 3; r++) {
+		if (r % 3 == 2) {
+			bad += told_many(mb, r);
+			continue;
+		}
+		const int fatal = r % 3 == 0;
+		int st = -1, f = 0;
+		long ms = -1, c1 = -1, c2 = -1, low = -1, fp = -1;
+
+		g->go = 1;
+		g->step = 0;
+		uint64_t *const s1 = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+		uint64_t *const s2 = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+		if (s1 == MAP_FAILED || s2 == MAP_FAILED)
+			return bad + 1;
+		const pid_t c = fork();
+		if (c == 0)
+			reader(s1, s2, sz);
+		if (c < 0)
+			return bad + 1;
+		for (int i = 0; i < 500 && g->step != 1; i++)
+			usleep(10000);
+		if (g->step != 1 || memorystatus_control(fatal ? ML_FATAL : ML_SOFT, c, (uint32_t)mb, NULL, 0) != 0) {
+			dprintf(1, "@@ML told round %ld: no start or no limit (%s)\n", r, g->step != 1 ? "child" : strerror(errno));
+			f = 1;
+		}
+		const long c0 = critical(c);
+		fill(s1, sz, (uint64_t)r);
+		const uint64_t t0 = now_us();
+		g->go = 2;
+		if (!f && fatal) {
+			for (int i = 0; i < 600 && waitpid(c, &st, WNOHANG) != c; i++)
+				usleep(10000);
+			ms = st != -1 ? (long)((now_us() - t0) / 1000) : -1;
+			c1 = critical(c) - c0;
+			f = (st & 0177) != SIGKILL || ms > 3000;
+		} else if (!f) {
+			f = !await(2, 3000);
+			while ((c1 = critical(c) - c0) < 1 && now_us() - t0 < 3000000)
+				usleep(10000);
+			ms = (long)((now_us() - t0) / 1000);
+			f |= c1 != 1;
+			f |= !await(3, 1000);           /* the way back: no more callbacks, and the footprint falls */
+			for (int i = 0; i < 300 && (low = footprint_mb(c)) >= mb; i++)
+				usleep(10000);
+			f |= low < 0 || low >= mb || critical(c) - c0 != 1;
+			fill(s2, sz, (uint64_t)r + 1);
+			f |= !await(4, 3000);
+			for (int i = 0; i < 300 && (c2 = critical(c) - c0) < 2; i++)
+				usleep(10000);
+			fp = footprint_mb(c);
+			f |= c2 != 2 || !await(5, 1000) || waitpid(c, &st, 0) != c || st != 0;
+		}
+		if (st == -1) {
+			(void)kill(c, SIGKILL);
+			(void)waitpid(c, &st, 0);
+		}
+		(void)munmap(s1, sz);
+		(void)munmap(s2, sz);
+		dprintf(1, "@@ML told round %ld %s limit %ld MiB: status %d, %ld ms, callbacks %ld then %ld, "
+		    "footprint after unmap %ld MiB, at the second %ld MiB: %s\n", r, fatal ? "fatal" : "soft", mb, st, ms, c1, c2,
+		    low, fp, f ? "FAIL" : "ok");
+		bad += f;
+	}
+	return bad;
+}
+
 static long level(void)
 {
 	int v = -1;
@@ -482,16 +713,17 @@ int main(int argc, char **argv)
 	const long a = argc == 4 ? strtol(argv[2], NULL, 10) : 0, n = argc == 4 ? strtol(argv[3], NULL, 10) : 0;
 	const int ov = argc == 4 && strcmp(argv[1], "over") == 0, tw = argc == 4 && strcmp(argv[1], "twice") == 0;
 	const int sh = argc == 4 && strcmp(argv[1], "shared") == 0, sp = argc == 4 && strcmp(argv[1], "steps") == 0;
+	const int to = argc == 4 && strcmp(argv[1], "told") == 0;
 
-	if (a < 1 || n < 1 || (!ov && !sh && !sp && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
+	if (a < 1 || n < 1 || (!ov && !sh && !sp && !to && ((!tw && strcmp(argv[1], "endless") != 0) || a > 256))) {
 		dprintf(2, "usage: memlimit over MB ROUNDS | endless THREADS ROUNDS | twice THREADS ROUNDS | "
-		    "shared MB ROUNDS | steps FILE_MB ROUNDS\n");
+		    "shared MB ROUNDS | told MB ROUNDS | steps FILE_MB ROUNDS\n");
 		return 2;
 	}
 	g = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
 	if (g == MAP_FAILED)
 		return 3;
-	const int bad = sp ? steps(a, n) : ov ? over(a, n) : sh ? shared(a, n) : endless(a, n, tw);
+	const int bad = sp ? steps(a, n) : to ? told(a, n) : ov ? over(a, n) : sh ? shared(a, n) : endless(a, n, tw);
 	room();
 	dprintf(1, "@@ML %s %ld %ld: %s\n", argv[1], a, n, bad ? "FAIL" : "PASS");
 	return bad != 0;

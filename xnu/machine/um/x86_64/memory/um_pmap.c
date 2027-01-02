@@ -212,6 +212,7 @@ struct um_pmap_ext {
 	uint32_t              ho_out;
 	uint64_t              shm_held;            /* bytes of window memory its program has (um_shm_held) */
 	struct um_shm_map    *shm_maps;            /* its records of shared objects, um_shm.c's alone */
+	uint32_t              shm_told;            /* the last pass of um_shm that told its task, um_shm.c's alone */
 	/* file mappings that belong to Linux (um_fs_pmap.h) */
 	_Atomic uint32_t      fs_around;           /* fault-arounds under way (um_pmap_fs_around) */
 	uint64_t              fs_gen;              /* file ranges ever made here, for the checker (pmap lock) */
@@ -3487,6 +3488,12 @@ struct um_shm_map **
 um_pmap_shm_maps(pmap_t pmap)
 {
 	return &um_ext(pmap)->shm_maps;
+}
+
+uint32_t *
+um_pmap_shm_told(pmap_t pmap)
+{
+	return &um_ext(pmap)->shm_told;
 }
 
 void
